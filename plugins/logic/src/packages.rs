@@ -1,10 +1,11 @@
-//! A project's library packages (ADR-015 step 1, stage P1b): each package file kept whole in
-//! `<project>/logic/packages/<id>/<version>.zip`, listed with its SHA-256 and origin in
+//! A project's library packages (ADR-015 step 1, stages P1b and P1c): each package file kept
+//! whole in `<project>/logic/packages/<id>/<version>.zip`, listed with its SHA-256 and origin in
 //! `<project>/logic/packages.json`.
 //!
-//! A package is kept and listed; **programs are not compiled with it yet** (that is the next
-//! stage): `read_project`, what a compile is given, the library check and the builds do not
-//! look at packages.
+//! Every program is compiled with the project's packages (P1c): `read_project` reads each listed
+//! file again through [`of_project`], and a compile is given the package sources between the
+//! project's types and its library. A listed package whose file is missing, changed or no
+//! longer reads refuses every program, naming the file; it is never left out.
 //!
 //! The file is hostile until [`mythos_logic_package::read`] has read it: nothing of it reaches
 //! the disk, a path or an answer before that, and every bound is the crate's constant. What is
@@ -18,7 +19,7 @@
 //! writes leaves a state the routes describe truthfully.
 
 use super::{
-    about_to_write, block_json, body, error, read_project, reply, write_synced, Refusal,
+    about_to_write, block_json, body, error, of_source, read_project, reply, write_synced, Refusal,
     PACKAGES_DIR, PACKAGES_FILE,
 };
 use base64::Engine as _;
@@ -256,6 +257,81 @@ fn read_stored(data: &Path, entry: &PackageEntry) -> Result<Package, String> {
         ));
     }
     Ok(package)
+}
+
+/// A package of the project as every compile is given it: its file read again and checked
+/// against the SHA-256 `packages.json` records ([`read_stored`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProjectPackage {
+    /// The manifest's id, as `packages.json` lists it.
+    pub(crate) id: String,
+    pub(crate) version: String,
+    /// `(source name, text)` of each source, named `logic/packages/<id>/<version>/<path>`
+    /// ([`source_name`]), in byte order of the path in the package.
+    pub(crate) sources: Vec<(String, String)>,
+}
+
+impl ProjectPackage {
+    /// The name of each FUNCTION and FUNCTION_BLOCK the package's sources declare, as the
+    /// parser reads them.
+    pub(crate) fn blocks(&self) -> Vec<String> {
+        self.sources
+            .iter()
+            .flat_map(|(_, text)| declarations(text))
+            .filter(|(_, kind)| *kind == Kind::Block)
+            .map(|(name, _)| name)
+            .collect()
+    }
+}
+
+/// The project's packages as every compile is given them (the P1 contract R21), in byte order
+/// of their lowercase ids, each listed file read again through the package reader and checked
+/// against its recorded SHA-256; and a diagnostic for each listed package whose file is
+/// missing, changed since it was added or no longer reads, naming the file (its `source`), and
+/// for a `packages.json` that cannot be read as the project's packages, naming that. Each such
+/// diagnostic refuses every program, as a library source that cannot be read does: a package
+/// is never left out of a compile in silence. A missing `packages.json` is no package.
+pub(crate) fn of_project(data: &Path) -> (Vec<ProjectPackage>, Vec<Diagnostic>) {
+    let mut file = match load(data) {
+        Ok(file) => file,
+        Err((_, body)) => {
+            let words = body["error"].as_str().unwrap_or_default().to_string();
+            return (
+                Vec::new(),
+                vec![of_source(format!("logic/{PACKAGES_FILE}"), words)],
+            );
+        }
+    };
+    file.packages.sort_by(|a, b| {
+        a.id.to_ascii_lowercase()
+            .as_bytes()
+            .cmp(b.id.to_ascii_lowercase().as_bytes())
+    });
+    let mut packages = Vec::new();
+    let mut unreadable = Vec::new();
+    for entry in &file.packages {
+        match read_stored(data, entry) {
+            Ok(package) => packages.push(ProjectPackage {
+                id: entry.id.clone(),
+                version: entry.version.clone(),
+                sources: package
+                    .sources()
+                    .iter()
+                    .map(|(path, text)| {
+                        (source_name(&entry.id, &entry.version, path), text.clone())
+                    })
+                    .collect(),
+            }),
+            Err(why) => unreadable.push(of_source(
+                shown_path(&entry.id, &entry.version),
+                format!(
+                    "package '{}' {} cannot be compiled with the project's programs: {why}",
+                    entry.id, entry.version
+                ),
+            )),
+        }
+    }
+    (packages, unreadable)
 }
 
 fn entry_json(entry: &PackageEntry) -> Value {

@@ -1291,3 +1291,375 @@ fn the_package_tools_name_every_refusal_and_the_keys_that_carry_it() {
         assert!(summary(tool).contains(said), "{tool}: {said}");
     }
 }
+
+// -----------------------------------------------------------------------------
+// Compiled with the project (stage P1c: the P1 contract R21, R22)
+// -----------------------------------------------------------------------------
+
+/// A program of Structured Text that calls `Twice`, the base package's function.
+const DOUBLER: &str =
+    "PROGRAM Doubler\nVAR_OUTPUT y : INT; END_VAR\n  y := Twice(x := 21);\nEND_PROGRAM\n";
+
+/// A program of Structured Text that uses nothing of a library.
+const COUNTER: &str = "PROGRAM Counter\nVAR_OUTPUT n : INT; END_VAR\n  n := n + 1;\nEND_PROGRAM\n";
+
+/// A program `name` of Structured Text with `source` saved, its settings as made.
+async fn program(logic: &Logic, p: &Project, name: &str, source: &str) {
+    let made = send(
+        logic,
+        p,
+        "POST",
+        "/programs",
+        &[],
+        Some(json!({ "name": name })),
+    )
+    .await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let saved = send(
+        logic,
+        p,
+        "PUT",
+        "/programs/:program/source",
+        &[("program", name)],
+        Some(json!({ "source": source })),
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.body);
+}
+
+/// The check of program `name`'s saved source.
+async fn checked(logic: &Logic, p: &Project, name: &str) -> Value {
+    let a = send(
+        logic,
+        p,
+        "POST",
+        "/programs/:program/check",
+        &[("program", name)],
+        None,
+    )
+    .await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    a.body
+}
+
+async fn build_program(logic: &Logic, p: &Project, name: &str) -> Answer {
+    send(
+        logic,
+        p,
+        "POST",
+        "/programs/:program/build",
+        &[("program", name)],
+        None,
+    )
+    .await
+}
+
+/// `POST /library/check` of the stored library.
+async fn library_checked(logic: &Logic, p: &Project) -> Value {
+    let a = send(logic, p, "POST", "/library/check", &[], None).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    a.body
+}
+
+async fn library_source(logic: &Logic, p: &Project, name: &str, source: &str) {
+    let a = send(
+        logic,
+        p,
+        "PUT",
+        "/library/:name",
+        &[("name", name)],
+        Some(json!({ "source": source })),
+    )
+    .await;
+    assert_eq!(a.status, 200, "{}", a.body);
+}
+
+/// The configured runtime `Line` running `programs` in one cyclic task.
+async fn runtime(logic: &Logic, p: &Project, programs: &[&str]) {
+    let a = send(
+        logic,
+        p,
+        "PUT",
+        "/runtimes/:runtime",
+        &[("runtime", "Line")],
+        Some(json!({ "module": "vm", "target": "pc", "run": true, "tasks": [
+            { "name": "t", "kind": { "type": "cyclic", "interval_ms": 10 }, "priority": 1, "programs": programs }
+        ]})),
+    )
+    .await;
+    assert_eq!(a.status, 200, "{}", a.body);
+}
+
+async fn build_runtime(logic: &Logic, p: &Project) -> Answer {
+    send(
+        logic,
+        p,
+        "POST",
+        "/runtimes/:runtime/build",
+        &[("runtime", "Line")],
+        None,
+    )
+    .await
+}
+
+/// The diagnostics of an answer that names `source`.
+fn about<'a>(diagnostics: &'a Value, source: &str) -> Vec<&'a Value> {
+    diagnostics
+        .as_array()
+        .unwrap_or_else(|| panic!("no diagnostics: {diagnostics}"))
+        .iter()
+        .filter(|d| d["source"] == source)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_stored_package_changed_after_it_was_added_refuses_every_program_naming_it() {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    // One program uses the package, one does not; a runtime runs the second.
+    program(&logic, &p, "Doubler", DOUBLER).await;
+    program(&logic, &p, "Counter", COUNTER).await;
+    runtime(&logic, &p, &["Counter"]).await;
+    for name in ["Doubler", "Counter"] {
+        assert_eq!(checked(&logic, &p, name).await["ok"], true, "{name}");
+    }
+    assert_eq!(library_checked(&logic, &p).await["ok"], true);
+    let stored = p.stored("org.example.base", "1.0.0.zip");
+    let shown = "logic/packages/org.example.base/1.0.0.zip";
+    let changed = package(
+        "org.example.base",
+        "1.0.0",
+        &[],
+        &[(
+            "base",
+            "FUNCTION Twice : INT\nVAR_INPUT x : INT; END_VAR\nTwice := x * 3;\nEND_FUNCTION\n",
+        )],
+    );
+    for (file, why) in [
+        // Another valid package of the same id and version: it reads, and is not the one added.
+        (Some(changed), format!("{shown} does not have the SHA-256 logic/packages.json records; it was changed after it was added")),
+        (Some(b"garbage".to_vec()), format!(
+            "{shown} no longer reads as a package: {}",
+            mythos_logic_package::read(b"garbage").unwrap_err()
+        )),
+        (None, format!("{shown} is missing: logic/packages.json lists the package and its file is not there")),
+    ] {
+        match &file {
+            Some(bytes) => std::fs::write(&stored, bytes).unwrap(),
+            None => std::fs::remove_file(&stored).unwrap(),
+        }
+        let said = json!({
+            "line": 0, "col": 0, "end_line": 0, "end_col": 0, "source": shown,
+            "message": format!("package 'org.example.base' 1.0.0 cannot be compiled with the project's programs: {why}"),
+        });
+        // Every program, the one that does not use it too, and never compiled without it.
+        for name in ["Doubler", "Counter"] {
+            let check = checked(&logic, &p, name).await;
+            assert_eq!(check["ok"], false, "{name}: {check}");
+            assert_eq!(check["diagnostics"], json!([said]), "{name}");
+        }
+        // Built alone, and in a runtime (Counter is in Line).
+        let build = build_program(&logic, &p, "Doubler").await;
+        assert_eq!(build.status, 400, "{}", build.body);
+        assert_eq!(build.body["diagnostics"], json!([said]));
+        let built = build_runtime(&logic, &p).await;
+        assert_eq!(built.status, 400, "{}", built.body);
+        assert_eq!(built.body["diagnostics"], json!([said]));
+        let library = library_checked(&logic, &p).await;
+        assert_eq!(
+            library,
+            json!({ "ok": false, "diagnostics": [said] }),
+            "no blocks of a library that does not check"
+        );
+    }
+    // Put back as it was added: every program compiles again.
+    std::fs::write(&stored, base()).unwrap();
+    for name in ["Doubler", "Counter"] {
+        assert_eq!(checked(&logic, &p, name).await["ok"], true, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_packages_json_that_cannot_be_read_refuses_every_program_naming_it() {
+    let logic = Logic::default();
+    let p = project();
+    program(&logic, &p, "Counter", COUNTER).await;
+    std::fs::write(p.list_file(), b"{ \"packages\": 7 }").unwrap();
+    let check = checked(&logic, &p, "Counter").await;
+    assert_eq!(check["ok"], false, "{check}");
+    let said = about(&check["diagnostics"], "logic/packages.json");
+    assert_eq!(said.len(), 1, "{check}");
+    assert!(
+        said[0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("logic/packages.json cannot be read as the project's packages: "),
+        "{check}"
+    );
+}
+
+#[tokio::test]
+async fn a_project_with_packages_and_no_library_compiles_a_program_that_uses_one() {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    added(&add(&logic, &p, &motors(), None).await);
+    program(&logic, &p, "Doubler", DOUBLER).await;
+    let check = checked(&logic, &p, "Doubler").await;
+    assert_eq!(check["ok"], true, "{check}");
+    assert_eq!(check["diagnostics"], json!([]));
+    let build = build_program(&logic, &p, "Doubler").await;
+    assert_eq!(build.status, 200, "{}", build.body);
+    assert_eq!(build.body["version"], check["version"]);
+    // A block of a package that calls a function of the package it depends on.
+    program(
+        &logic,
+        &p,
+        "Drive",
+        "PROGRAM Drive\nVAR m : Motor; speed : INT; END_VAR\n  m(start := TRUE);\n  speed := m.speed;\nEND_PROGRAM\n",
+    )
+    .await;
+    assert_eq!(checked(&logic, &p, "Drive").await["ok"], true);
+    // The runtime build compiles its programs with the packages as the program build does.
+    runtime(&logic, &p, &["Doubler", "Drive"]).await;
+    let built = build_runtime(&logic, &p).await;
+    assert_eq!(built.status, 200, "{}", built.body);
+    // Without the package the same program does not compile: it was compiled with it.
+    let gone = remove_one(&logic, &p, "org.example.motors").await;
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    let gone = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    let check = checked(&logic, &p, "Doubler").await;
+    assert_eq!(check["ok"], false, "{check}");
+    let built = build_runtime(&logic, &p).await;
+    assert_eq!(built.status, 400, "{}", built.body);
+}
+
+#[tokio::test]
+async fn adding_a_package_no_program_uses_changes_no_programs_version() {
+    let logic = Logic::default();
+    let p = project();
+    program(&logic, &p, "Counter", COUNTER).await;
+    let before = checked(&logic, &p, "Counter").await;
+    let built_before = build_program(&logic, &p, "Counter").await;
+    assert_eq!(built_before.status, 200, "{}", built_before.body);
+    // A project of nothing else, then a project with a package and a library source.
+    added(&add(&logic, &p, &base(), None).await);
+    let after = checked(&logic, &p, "Counter").await;
+    assert_eq!(after["ok"], true, "{after}");
+    assert_eq!(after["version"], before["version"]);
+    let built_after = build_program(&logic, &p, "Counter").await;
+    assert_eq!(built_after.status, 200, "{}", built_after.body);
+    assert_eq!(built_after.body["version"], built_before.body["version"]);
+    assert_eq!(built_after.body["instance"], built_before.body["instance"]);
+    library_source(
+        &logic,
+        &p,
+        "Valves",
+        "FUNCTION_BLOCK Valve\nVAR_INPUT open : BOOL; END_VAR\nEND_FUNCTION_BLOCK\n",
+    )
+    .await;
+    let with_library = checked(&logic, &p, "Counter").await;
+    added(&add(&logic, &p, &motors(), None).await);
+    assert_eq!(
+        checked(&logic, &p, "Counter").await["version"],
+        with_library["version"]
+    );
+    assert_eq!(with_library["version"], before["version"]);
+}
+
+#[tokio::test]
+async fn a_library_source_that_clashes_with_a_package_is_told_at_the_library_source() {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    program(&logic, &p, "Counter", COUNTER).await;
+    // Saved as any text is (the P1 contract H4): then every program is refused, told at the
+    // library source in the compiler's words.
+    library_source(
+        &logic,
+        &p,
+        "Mine",
+        "FUNCTION Twice : INT\nVAR_INPUT x : INT; END_VAR\nTwice := x;\nEND_FUNCTION\n",
+    )
+    .await;
+    let told = "Twice is declared twice: in the library source 'logic/packages/org.example.base/1.0.0/src/base.st' and in the library source 'logic/library/Mine.st'";
+    let at_the_library_source = |diagnostics: &Value| {
+        let found = about(diagnostics, "logic/library/Mine.st");
+        assert_eq!(found.len(), 1, "{diagnostics}");
+        assert_eq!(found[0]["message"], told, "{diagnostics}");
+        assert!(
+            about(
+                diagnostics,
+                "logic/packages/org.example.base/1.0.0/src/base.st"
+            )
+            .is_empty(),
+            "{diagnostics}"
+        );
+    };
+    // With the stored data checking, and with it not checking (the types left out).
+    for data_problem in [false, true] {
+        if data_problem {
+            let data = p.root.path().join("data");
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::write(data.join("blocks.json"), b"not json").unwrap();
+        }
+        let library = library_checked(&logic, &p).await;
+        assert_eq!(library["ok"], false, "{library}");
+        at_the_library_source(&library["diagnostics"]);
+        let check = checked(&logic, &p, "Counter").await;
+        assert_eq!(check["ok"], false, "{check}");
+        assert_eq!(
+            check.get("project_problems").is_some(),
+            data_problem,
+            "{check}"
+        );
+        at_the_library_source(&check["diagnostics"]);
+    }
+    // A draft is told at its own source too.
+    let a = send(
+        &logic,
+        &p,
+        "POST",
+        "/library/check",
+        &[],
+        Some(json!({ "name": "Draft", "source": "FUNCTION_BLOCK TWICE\nEND_FUNCTION_BLOCK\n" })),
+    )
+    .await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(
+        about(&a.body["diagnostics"], "logic/library/Draft.st").len(),
+        1,
+        "{}",
+        a.body
+    );
+}
+
+#[tokio::test]
+async fn the_library_check_answers_a_packages_blocks_with_its_id_and_the_projects_own_without() {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    added(&add(&logic, &p, &motors(), None).await);
+    // A library source that uses a package's block checks with the packages.
+    library_source(
+        &logic,
+        &p,
+        "Valves",
+        "FUNCTION_BLOCK Valve\nVAR_INPUT open : BOOL; END_VAR\nVAR_OUTPUT pos : INT; END_VAR\npos := Twice(x := 1);\nEND_FUNCTION_BLOCK\n",
+    )
+    .await;
+    let library = library_checked(&logic, &p).await;
+    assert_eq!(
+        library,
+        json!({ "ok": true, "diagnostics": [], "blocks": [
+            { "name": "Twice", "kind": "function", "inputs": [{ "name": "x", "type": "INT" }],
+              "outputs": [], "result": "INT", "package": "org.example.base" },
+            { "name": "Motor", "kind": "function_block", "inputs": [{ "name": "start", "type": "BOOL" }],
+              "outputs": [{ "name": "speed", "type": "INT" }], "result": null, "package": "org.example.motors" },
+            { "name": "Valve", "kind": "function_block", "inputs": [{ "name": "open", "type": "BOOL" }],
+              "outputs": [{ "name": "pos", "type": "INT" }], "result": null },
+        ]})
+    );
+}

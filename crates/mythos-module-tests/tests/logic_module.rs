@@ -616,6 +616,84 @@ async fn a_program_is_written_checked_built_loaded_and_runs_the_plant() {
     rig.close().await;
 }
 
+/// A program that calls a block of a library package (ADR-015 step 1, P1c): the package added
+/// through the server, the program checked, built with it, loaded, and it runs the plant; the
+/// library check answers the package's block with its id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_uses_a_package_block_compiles_and_runs() {
+    let rig = rig().await;
+    let tank = format!("{PROGRAMS}/Tank");
+    let packages = "/api/v1/projects/plant/logic/packages";
+    rig.eng(
+        "POST",
+        packages,
+        Some(json!({"file": base64_of(&package_file())})),
+        201,
+    )
+    .await;
+    rig.eng("POST", PROGRAMS, Some(json!({"name": "Tank"})), 201)
+        .await;
+    // `Twice` is the package's; the project has no library source of its own.
+    let source = "PROGRAM Tank
+VAR_INPUT level : INT; level_ok : BOOL; END_VAR
+VAR_OUTPUT speed : INT; END_VAR
+  IF level_ok THEN speed := Twice(x := level); ELSE speed := 0; END_IF;
+END_PROGRAM
+";
+    rig.eng(
+        "PUT",
+        &format!("{tank}/source"),
+        Some(json!({"source": source})),
+        200,
+    )
+    .await;
+    let mut with_settings = settings();
+    with_settings["published"] = json!([]);
+    rig.eng("PUT", &format!("{tank}/settings"), Some(with_settings), 200)
+        .await;
+    let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
+    assert_eq!(checked["ok"], true, "{checked}");
+    let library = rig
+        .eng(
+            "POST",
+            "/api/v1/projects/plant/logic/library/check",
+            None,
+            200,
+        )
+        .await;
+    assert_eq!(
+        library["blocks"],
+        json!([{"name": "Twice", "kind": "function", "inputs": [{"name": "x", "type": "INT"}],
+            "outputs": [], "result": "INT", "package": "org.example.base"}]),
+        "{library}"
+    );
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(rig.io_config()),
+        200,
+    )
+    .await;
+    let built = rig.eng("POST", &format!("{tank}/build"), None, 200).await;
+    assert_eq!(built["version"], checked["version"], "{built}");
+    let applied = rig
+        .eng(
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(json!({"instances": [built["instance"]]})),
+            200,
+        )
+        .await;
+    assert_eq!(
+        applied["changes"]["started"],
+        json!(["runtime:Tank"]),
+        "{applied}"
+    );
+    // Level 20, doubled by the package's function.
+    rig.speed_is("the program commands Twice(20)", 40).await;
+    rig.close().await;
+}
+
 /// A Ladder Diagram program (ADR-013 L3b-1): created as a TC6 document, its source read and
 /// saved as XML, checked with a diagnostic at its element, built, loaded, and it runs the
 /// plant; an ST program saved before programs had a language goes on as it was.

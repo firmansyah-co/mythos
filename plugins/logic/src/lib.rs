@@ -323,6 +323,13 @@ struct Project {
     /// Library sources that cannot be read as text, each a diagnostic naming its source: a
     /// mistake of the library, which refuses every program as any other does.
     unreadable_library: Vec<Diagnostic>,
+    /// The project's library packages, each file read again and checked against the SHA-256
+    /// `packages.json` records, in byte order of their lowercase ids ([`packages::of_project`]).
+    packages: Vec<packages::ProjectPackage>,
+    /// Each listed package whose file is missing, changed since it was added or no longer
+    /// reads, and a `packages.json` that cannot be read, each a diagnostic naming its file:
+    /// like an unreadable library source, it refuses every program.
+    unreadable_packages: Vec<Diagnostic>,
 }
 
 impl Project {
@@ -333,6 +340,8 @@ impl Project {
             && self.blocks.is_empty()
             && self.problems.is_empty()
             && self.unreadable_library.is_empty()
+            && self.packages.is_empty()
+            && self.unreadable_packages.is_empty()
     }
 }
 
@@ -441,14 +450,15 @@ fn data_dir_of(logic: &Path) -> Result<PathBuf, Refusal> {
     })
 }
 
-/// The project's library, types and data blocks, read and never written. `blocks.json` is
+/// The project's library, packages, types and data blocks, read and never written. `blocks.json` is
 /// read before and after the types: when another process wrote it between, everything is read
 /// once more (a write between two reads can still give one compile a state that never was; the
 /// data module's lock is taken by its writes only, and this module writes nothing there).
 ///
 /// Data that cannot be read as it is becomes a problem of the project, never a refusal of the
 /// route: a program that uses none of it still compiles. A library directory that cannot be
-/// listed is a 500 naming it.
+/// listed is a 500 naming it. A package that cannot be read as it was added refuses every
+/// program ([`Project::unreadable_packages`]).
 fn read_project(logic: &Path) -> Result<Project, Refusal> {
     let data = data_dir_of(logic)?;
     let blocks_path = data.join(BLOCKS_FILE);
@@ -509,6 +519,7 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
             of_source(name, message)
         })
         .collect();
+    let (packages, unreadable_packages) = packages::of_project(logic);
     Ok(Project {
         types,
         library: library
@@ -519,7 +530,19 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
         blocks,
         problems,
         unreadable_library,
+        packages,
+        unreadable_packages,
     })
+}
+
+/// The sources of the project's packages as a compile is given them: by package in the order
+/// of [`Project::packages`] (their lowercase ids), then by path.
+fn package_pairs(project: &Project) -> Vec<(&str, &str)> {
+    project
+        .packages
+        .iter()
+        .flat_map(|p| pairs(&p.sources))
+        .collect()
 }
 
 fn pairs(sources: &[(String, String)]) -> Vec<(&str, &str)> {
@@ -559,11 +582,47 @@ fn check_stored_data(project: &Project) -> Result<(), Vec<Diagnostic>> {
 }
 
 /// What refuses every program before it is compiled, each with where it is: a library source
-/// that cannot be read as text; a TYPE declared in a library source, since the project's types
-/// are the data module's (ADR-014 §2.8); a PROGRAM in one, said in the module's words, since
-/// the compiler's own would say a library may hold types.
+/// that cannot be read as text; a package that cannot be read as it was added; a TYPE declared
+/// in a library source, since the project's types are the data module's (ADR-014 §2.8); a
+/// PROGRAM in one, said in the module's words, since the compiler's own would say a library may
+/// hold types; a TYPE or a PROGRAM in a package's source (an add refuses both; a stored file is
+/// read again at every compile).
 fn library_refusals(project: &Project) -> Vec<Diagnostic> {
     let mut found = project.unreadable_library.clone();
+    found.extend(project.unreadable_packages.iter().cloned());
+    for package in &project.packages {
+        for (name, text) in &package.sources {
+            let (read, _) =
+                mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(text)).source();
+            let place = format!(
+                "package {} {}'s source '{name}'",
+                package.id, package.version
+            );
+            let mut at = |span, message: String| {
+                let mut d = Diagnostic::at(span, message);
+                d.source = Some(name.clone());
+                found.push(d);
+            };
+            for t in &read.types {
+                at(
+                    t.span,
+                    format!(
+                        "{} is a TYPE in {place}; types in a package come with ADR-015 step 2",
+                        t.name
+                    ),
+                );
+            }
+            for p in read.pous.iter().filter(|p| p.kind == PouKind::Program) {
+                at(
+                    p.span,
+                    format!(
+                        "{} is a PROGRAM in {place}; a package holds functions and function blocks",
+                        p.name
+                    ),
+                );
+            }
+        }
+    }
     for (name, text) in &project.library {
         let (read, _) =
             mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(text)).source();
@@ -594,7 +653,9 @@ fn library_refusals(project: &Project) -> Vec<Diagnostic> {
 }
 
 /// What a program's compile is given of the project: the library sources (the types first
-/// when the stored data checks) and the data blocks, or none of the blocks, with why. When the
+/// when the stored data checks, then the packages' sources, then the project's own library, so
+/// that a library source declaring what a package declares is told at the library source) and
+/// the data blocks, or none of the blocks, with why. When the
 /// stored data does not check, the types still come first if they check by themselves: a
 /// library source that uses one then still compiles, and no program is refused for blocks it
 /// does not use.
@@ -608,6 +669,7 @@ fn given(project: &Project) -> Given<'_> {
     match check_stored_data(project) {
         Ok(()) => {
             let mut library = pairs(&project.types);
+            library.extend(package_pairs(project));
             library.extend(pairs(&project.library));
             Given {
                 library,
@@ -624,6 +686,7 @@ fn given(project: &Project) -> Given<'_> {
                 })
                 .is_ok();
             let mut library = if typed { types } else { Vec::new() };
+            library.extend(package_pairs(project));
             library.extend(pairs(&project.library));
             Given {
                 library,
@@ -2188,9 +2251,31 @@ fn check_library(mut project: Project, draft: Option<(String, String)>) -> Value
     let body = match checked {
         Ok(blocks) => {
             let mut body = json!({ "ok": true, "diagnostics": [] });
+            // A package's block says the package's id; the project's own says none. A name is
+            // declared once in a library that checks, so the name tells whose a block is.
+            let owners: Vec<(String, &str)> = project
+                .packages
+                .iter()
+                .flat_map(|p| p.blocks().into_iter().map(move |b| (b, p.id.as_str())))
+                .collect();
+            let owner = |name: &str| {
+                owners
+                    .iter()
+                    .find(|(b, _)| b.eq_ignore_ascii_case(name))
+                    .map(|(_, id)| *id)
+            };
             // Only a library that checks names its blocks: one that does not answers no
             // `blocks` at all, never an empty list.
-            body["blocks"] = Value::Array(blocks.iter().map(block_json).collect());
+            body["blocks"] = blocks
+                .iter()
+                .map(|b| {
+                    let mut block = block_json(b);
+                    if let Some(id) = owner(&b.name) {
+                        block["package"] = json!(id);
+                    }
+                    block
+                })
+                .collect();
             body
         }
         Err(diagnostics) => json!({ "ok": diagnostics.is_empty(), "diagnostics": diagnostics }),
