@@ -19,8 +19,8 @@
 //! writes leaves a state the routes describe truthfully.
 
 use super::{
-    about_to_write, block_json, body, error, of_source, read_project, reply, write_synced, Refusal,
-    PACKAGES_DIR, PACKAGES_FILE,
+    about_to_write, block_json, body, error, load as load_programs, lower_entry, of_source,
+    read_project, read_source, reply, write_synced, Project, Refusal, PACKAGES_DIR, PACKAGES_FILE,
 };
 use base64::Engine as _;
 use mythos_logic_compiler::{Diagnostic, Sources};
@@ -266,6 +266,9 @@ pub(crate) struct ProjectPackage {
     /// The manifest's id, as `packages.json` lists it.
     pub(crate) id: String,
     pub(crate) version: String,
+    /// The SHA-256 of the file read and compiled: [`read_stored`] has found it equal to the
+    /// one `packages.json` records.
+    pub(crate) sha256: String,
     /// `(source name, text)` of each source, named `logic/packages/<id>/<version>/<path>`
     /// ([`source_name`]), in byte order of the path in the package.
     pub(crate) sources: Vec<(String, String)>,
@@ -314,6 +317,7 @@ pub(crate) fn of_project(data: &Path) -> (Vec<ProjectPackage>, Vec<Diagnostic>) 
             Ok(package) => packages.push(ProjectPackage {
                 id: entry.id.clone(),
                 version: entry.version.clone(),
+                sha256: package.sha256().to_string(),
                 sources: package
                     .sources()
                     .iter()
@@ -332,6 +336,55 @@ pub(crate) fn of_project(data: &Path) -> (Vec<ProjectPackage>, Vec<Diagnostic>) 
         }
     }
     (packages, unreadable)
+}
+
+/// A program's source lowered: the name of every POU of its unit, or why it does not lower.
+type Lowered = Result<Vec<String>, Vec<Diagnostic>>;
+
+/// The programs that use a package, each with the blocks of it that it holds.
+type Users = Vec<(String, Vec<String>)>;
+
+/// Each program of the project, by its name in the project, with its source lowered with
+/// `project` as its compile is given it ([`lower_entry`]): the name of every POU of its unit, or
+/// the diagnostics of why it does not lower. A source that cannot be read does not lower, and
+/// is said so in the diagnostics. A `programs.json` that cannot be read gives its words: then
+/// no program compiles (each build and check of one is refused with them), and which programs
+/// there are is not known.
+fn programs_lowered(
+    data: &Path,
+    projects: &[&Project],
+) -> Result<Vec<(String, Vec<Lowered>)>, String> {
+    let programs = load_programs(data)
+        .map_err(|(_, body)| body["error"].as_str().unwrap_or_default().to_string())?;
+    Ok(programs
+        .programs
+        .iter()
+        .map(|entry| {
+            let lowered = match read_source(data, entry) {
+                Ok(source) => projects
+                    .iter()
+                    .map(|project| lower_entry(entry, &source, project))
+                    .collect(),
+                Err((_, body)) => {
+                    let why = body["error"].as_str().unwrap_or_default().to_string();
+                    vec![Err(vec![Diagnostic::whole(why)]); projects.len()]
+                }
+            };
+            (entry.name.clone(), lowered)
+        })
+        .collect())
+}
+
+/// The messages of `diagnostics`, joined, each with its source when it names one.
+fn said(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(|d| match &d.source {
+            Some(source) => format!("{source}: {}", d.message),
+            None => d.message.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn entry_json(entry: &PackageEntry) -> Value {
@@ -562,6 +615,15 @@ fn given_file(call: &HttpCall) -> Result<(Vec<u8>, Option<String>), Refusal> {
 struct Incoming<'a> {
     manifest: &'a Manifest,
     sources: &'a [(String, String)],
+    sha256: &'a str,
+}
+
+/// A program that compiles today and would not with the package (R23), with the compiler's
+/// diagnostics of it compiled with the package.
+#[derive(Debug, Clone, Serialize)]
+struct Stopped {
+    program: String,
+    diagnostics: Vec<Diagnostic>,
 }
 
 /// A name the package declares that is declared elsewhere too (R17).
@@ -591,6 +653,10 @@ struct Assessment {
     /// The package checked with its dependencies; `None` when one is missing or does not
     /// read, and the add is refused for that.
     checked: Option<Result<Vec<Value>, Vec<Diagnostic>>>,
+    /// The programs that lower with the project today and would not with the package (R23, the
+    /// P1 contract H9: a program's own POU named like a block of the package). Looked at only
+    /// when nothing before it refuses the add.
+    stopped: Vec<Stopped>,
 }
 
 fn assess(data: &Path, package: &Incoming) -> Result<Assessment, Refusal> {
@@ -732,6 +798,42 @@ fn assess(data: &Path, package: &Incoming) -> Result<Assessment, Refusal> {
     } else {
         None
     };
+    // Every program that lowers today, lowered again with the package as an add would leave
+    // the project: one that then does not is a program the add would stop.
+    let mut stopped = Vec::new();
+    let refused_before = present.is_some()
+        || !misplaced.is_empty()
+        || !clashes.is_empty()
+        || sources > MAX_SOURCES
+        || !matches!(checked, Some(Ok(_)));
+    if !refused_before {
+        let mut with = project.clone();
+        with.packages.push(ProjectPackage {
+            id: id.clone(),
+            version: version.clone(),
+            sha256: package.sha256.to_string(),
+            sources: package
+                .sources
+                .iter()
+                .map(|(path, text)| (source_name(id, version, path), text.clone()))
+                .collect(),
+        });
+        with.packages.sort_by(|a, b| {
+            a.id.to_ascii_lowercase()
+                .as_bytes()
+                .cmp(b.id.to_ascii_lowercase().as_bytes())
+        });
+        // A `programs.json` that cannot be read: no program compiles today, so none is one the
+        // add would stop (as a program that does not compile is not looked at).
+        for (program, lowered) in programs_lowered(data, &[&project, &with]).unwrap_or_default() {
+            if let [Ok(_), Err(diagnostics)] = lowered.as_slice() {
+                stopped.push(Stopped {
+                    program,
+                    diagnostics: diagnostics.clone(),
+                });
+            }
+        }
+    }
     Ok(Assessment {
         present,
         missing,
@@ -740,6 +842,7 @@ fn assess(data: &Path, package: &Incoming) -> Result<Assessment, Refusal> {
         clashes,
         sources,
         checked,
+        stopped,
     })
 }
 
@@ -803,7 +906,26 @@ impl Assessment {
             ));
         }
         match &self.checked {
-            Some(Ok(_)) => None,
+            Some(Ok(_)) if self.stopped.is_empty() => None,
+            Some(Ok(_)) => {
+                let names: Vec<&str> = self.stopped.iter().map(|s| s.program.as_str()).collect();
+                let why: Vec<String> = self
+                    .stopped
+                    .iter()
+                    .map(|s| format!("{}: {}", s.program, said(&s.diagnostics)))
+                    .collect();
+                Some((
+                    409,
+                    json!({
+                        "error": format!(
+                            "{id} {version} would stop program(s) {} from compiling; nothing was added: {}",
+                            names.join(", "),
+                            why.join("; ")
+                        ),
+                        "programs": self.stopped,
+                    }),
+                ))
+            }
             Some(Err(diagnostics)) => Some((
                 400,
                 json!({
@@ -917,6 +1039,7 @@ fn check(call: &HttpCall, data: &Path) -> Result<Value, Refusal> {
     let package = Incoming {
         manifest: read.manifest(),
         sources: read.sources(),
+        sha256: read.sha256(),
     };
     let assessed = assess(data, &package)?;
     let refusal = assessed.refusal(package.manifest);
@@ -939,6 +1062,9 @@ fn check(call: &HttpCall, data: &Path) -> Result<Value, Refusal> {
         Some(Err(diagnostics)) => answer["diagnostics"] = json!(diagnostics),
         None => {}
     }
+    if !assessed.stopped.is_empty() {
+        answer["programs"] = json!(assessed.stopped);
+    }
     if let Some((status, words)) = refusal {
         answer["refusal"] = json!({ "status": status, "error": words["error"] });
     }
@@ -952,6 +1078,7 @@ fn add(call: &HttpCall, data: &Path) -> Result<(Value, PackageEntry), Refusal> {
     let package = Incoming {
         manifest: read.manifest(),
         sources: read.sources(),
+        sha256: read.sha256(),
     };
     let assessed = assess(data, &package)?;
     if let Some(refusal) = assessed.refusal(package.manifest) {
@@ -991,6 +1118,65 @@ fn remove_stored(path: &Path) -> Result<(), String> {
     }
 }
 
+/// The programs that use a block of the package of `entry` (R24): each program that lowers with
+/// the project as it is, whose unit holds a POU the package declares, with those blocks as the
+/// package declares them; and each program that does not lower, so that whether it uses the
+/// package is not known, as `{program, why}` (the P1 contract Q4: it does not refuse the
+/// remove, since a package that makes every program fail could otherwise never be removed). A
+/// package whose own file does not read declares nothing that can be known: every program is
+/// then refused for it, and is answered in the second list.
+fn users_of(data: &Path, entry: &PackageEntry) -> Result<(Users, Vec<Value>), Refusal> {
+    let project = read_project(data)?;
+    let blocks = match project
+        .packages
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(&entry.id))
+    {
+        // It reads and declares no block: no program can use it.
+        Some(package) if package.blocks().is_empty() => return Ok((Vec::new(), Vec::new())),
+        Some(package) => package.blocks(),
+        None => Vec::new(),
+    };
+    let mut users = Vec::new();
+    let mut unknown = Vec::new();
+    let lowered = match programs_lowered(data, &[&project]) {
+        Ok(lowered) => lowered,
+        // Which programs there are is not known: said, with no name made up, and it does not
+        // refuse the remove (Q4).
+        Err(why) => {
+            unknown.push(json!({
+                "program": null,
+                "why": format!("{why}; so which programs use package '{}' is not known", entry.id),
+            }));
+            Vec::new()
+        }
+    };
+    for (program, mut lowered) in lowered {
+        match lowered.pop() {
+            Some(Ok(pous)) => {
+                let used: Vec<String> = blocks
+                    .iter()
+                    .filter(|b| pous.iter().any(|u| u.eq_ignore_ascii_case(b)))
+                    .cloned()
+                    .collect();
+                if !used.is_empty() {
+                    users.push((program, used));
+                }
+            }
+            Some(Err(diagnostics)) => unknown.push(json!({
+                "program": program,
+                "why": format!(
+                    "it does not compile with the project, so whether it uses package '{}' is not known: {}",
+                    entry.id,
+                    said(&diagnostics)
+                ),
+            })),
+            None => {}
+        }
+    }
+    Ok((users, unknown))
+}
+
 /// `DELETE /packages/:package`: the list written first, the file removed second, then its
 /// directory when it is empty.
 fn remove(data: &Path, id: &str) -> Result<(Value, PackageEntry), Refusal> {
@@ -1027,6 +1213,32 @@ fn remove(data: &Path, id: &str) -> Result<(Value, PackageEntry), Refusal> {
             }),
         ));
     }
+    let (users, unknown) = users_of(data, &entry)?;
+    if !users.is_empty() {
+        let names: Vec<&str> = users.iter().map(|(p, _)| p.as_str()).collect();
+        let mut blocks: Vec<&str> = Vec::new();
+        for b in users.iter().flat_map(|(_, b)| b) {
+            if !blocks.iter().any(|seen| seen.eq_ignore_ascii_case(b)) {
+                blocks.push(b);
+            }
+        }
+        let mut refusal = json!({
+            "error": format!(
+                "package '{}' is used by program(s) {}: {}; take them out of the programs first",
+                entry.id,
+                names.join(", "),
+                blocks.join(", ")
+            ),
+            "users": users
+                .iter()
+                .map(|(program, blocks)| json!({ "program": program, "blocks": blocks }))
+                .collect::<Vec<_>>(),
+        });
+        if !unknown.is_empty() {
+            refusal["unknown"] = json!(unknown);
+        }
+        return Err((409, refusal));
+    }
     file.packages.remove(at);
     save(data, &mut file)?;
     let path = stored_path(data, &entry.id, &entry.version);
@@ -1042,6 +1254,9 @@ fn remove(data: &Path, id: &str) -> Result<(Value, PackageEntry), Refusal> {
     }
     if !in_cycle.is_empty() {
         answer["dependents_in_a_cycle"] = json!(in_cycle);
+    }
+    if !unknown.is_empty() {
+        answer["unknown"] = json!(unknown);
     }
     if let Err(why) = remove_stored(&path) {
         // The list no longer names it, so it is not a package; the file is said, not hidden.

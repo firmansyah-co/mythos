@@ -923,7 +923,7 @@ async fn an_add_past_the_source_bound_is_refused_stating_it() {
 }
 
 #[test]
-fn the_manifest_declares_the_five_package_routes_each_a_tool_that_says_programs_are_not_compiled_with_it(
+fn the_manifest_declares_the_five_package_routes_each_a_tool_that_says_programs_are_compiled_with_it(
 ) {
     let manifest = crate::manifest();
     let routes: Vec<String> = manifest
@@ -956,8 +956,7 @@ fn the_manifest_declares_the_five_package_routes_each_a_tool_that_says_programs_
         .filter(|r| r.path.starts_with("/packages"))
     {
         assert!(
-            r.summary
-                .contains("A package is kept and listed; programs are not compiled with it yet."),
+            r.summary.contains(crate::COMPILED_WITH) && !r.summary.contains("not compiled"),
             "{}: {}",
             r.tool,
             r.summary
@@ -1525,11 +1524,16 @@ async fn a_project_with_packages_and_no_library_compiles_a_program_that_uses_one
     runtime(&logic, &p, &["Doubler", "Drive"]).await;
     let built = build_runtime(&logic, &p).await;
     assert_eq!(built.status, 200, "{}", built.body);
-    // Without the package the same program does not compile: it was compiled with it.
-    let gone = remove_one(&logic, &p, "org.example.motors").await;
-    assert_eq!(gone.status, 200, "{}", gone.body);
-    let gone = remove_one(&logic, &p, "org.example.base").await;
-    assert_eq!(gone.status, 200, "{}", gone.body);
+    // A package a program uses is not removed (R24).
+    let refused = remove_one(&logic, &p, "org.example.motors").await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body["users"],
+        json!([{ "program": "Drive", "blocks": ["Motor"] }])
+    );
+    // Without the packages (the list emptied by hand) the same programs do not compile: they
+    // were compiled with them.
+    std::fs::write(p.list_file(), b"{ \"packages\": [] }").unwrap();
     let check = checked(&logic, &p, "Doubler").await;
     assert_eq!(check["ok"], false, "{check}");
     let built = build_runtime(&logic, &p).await;
@@ -1661,5 +1665,352 @@ async fn the_library_check_answers_a_packages_blocks_with_its_id_and_the_project
             { "name": "Valve", "kind": "function_block", "inputs": [{ "name": "open", "type": "BOOL" }],
               "outputs": [{ "name": "pos", "type": "INT" }], "result": null },
         ]})
+    );
+}
+
+// -----------------------------------------------------------------------------
+// The add and the remove look at the programs; a build says what it was built with (stage
+// P1c: the P1 contract R23, R24, R25)
+// -----------------------------------------------------------------------------
+
+/// A program that declares its own `Twice`, as the base package does, and calls it.
+const OWN_TWICE: &str = "FUNCTION Twice : INT\nVAR_INPUT x : INT; END_VAR\nTwice := x + x;\nEND_FUNCTION\nPROGRAM Mine\nVAR_OUTPUT y : INT; END_VAR\n  y := Twice(x := 2);\nEND_PROGRAM\n";
+
+/// A program that does not compile, with the project or without it.
+const BROKEN: &str = "PROGRAM Broken\nVAR_OUTPUT y : INT; END_VAR\n  y := ;\nEND_PROGRAM\n";
+
+/// A package no other uses, of one function.
+fn spare() -> Vec<u8> {
+    package(
+        "org.example.spare",
+        "2.0.0",
+        &[],
+        &[(
+            "spare",
+            "FUNCTION Spare : INT\nVAR_INPUT x : INT; END_VAR\nSpare := x - 1;\nEND_FUNCTION\n",
+        )],
+    )
+}
+
+/// A program that calls `Spare`, the spare package's function.
+const SPARING: &str =
+    "PROGRAM Sparing\nVAR_OUTPUT y : INT; END_VAR\n  y := Spare(x := 3);\nEND_PROGRAM\n";
+
+fn sorted_keys(v: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = v
+        .as_object()
+        .unwrap_or_else(|| panic!("not an object: {v}"))
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[tokio::test]
+async fn a_package_that_would_stop_a_program_from_compiling_is_refused_naming_the_program() {
+    let logic = Logic::default();
+    let p = project();
+    program(&logic, &p, "Mine", OWN_TWICE).await;
+    // A program that does not compile today is not one the package would stop.
+    program(&logic, &p, "Broken", BROKEN).await;
+    program(&logic, &p, "Counter", COUNTER).await;
+    assert_eq!(checked(&logic, &p, "Mine").await["ok"], true);
+    assert_eq!(checked(&logic, &p, "Broken").await["ok"], false);
+    let before = p.files();
+    let file = base();
+    let a = add(&logic, &p, &file, None).await;
+    assert_eq!(a.status, 409, "{}", a.body);
+    let error = words(&a).to_string();
+    assert!(
+        error.starts_with(
+            "org.example.base 1.0.0 would stop program(s) Mine from compiling; nothing was added: Mine: "
+        ),
+        "{error}"
+    );
+    assert!(error.contains("Twice is declared twice"), "{error}");
+    let stopped = a.body["programs"].as_array().unwrap();
+    assert_eq!(stopped.len(), 1, "{}", a.body);
+    assert_eq!(stopped[0]["program"], "Mine");
+    let diagnostics = stopped[0]["diagnostics"].as_array().unwrap();
+    assert!(
+        diagnostics.iter().any(|d| d["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Twice is declared twice")),
+        "{}",
+        a.body
+    );
+    assert!(a.event.is_none());
+    // Nothing written.
+    assert_eq!(p.files(), before);
+    // The check says the same, with 'ok' false.
+    let c = check_file(&logic, &p, &file).await;
+    assert_eq!(c.status, 200, "{}", c.body);
+    assert_eq!(c.body["ok"], false);
+    assert_eq!(c.body["refusal"], json!({ "status": 409, "error": error }));
+    assert_eq!(c.body["programs"], a.body["programs"]);
+    assert_eq!(p.files(), before);
+    // The program's own function renamed: the package is added, and the check said so first.
+    let saved = send(
+        &logic,
+        &p,
+        "PUT",
+        "/programs/:program/source",
+        &[("program", "Mine")],
+        Some(json!({ "source": OWN_TWICE.replace("Twice", "Double") })),
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let c = check_file(&logic, &p, &file).await;
+    assert_eq!(c.body["ok"], true, "{}", c.body);
+    assert!(c.body.get("programs").is_none(), "{}", c.body);
+    added(&add(&logic, &p, &file, None).await);
+}
+
+#[tokio::test]
+async fn removing_a_package_a_program_uses_is_refused_naming_the_program_and_the_blocks() {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    added(&add(&logic, &p, &motors(), None).await);
+    program(&logic, &p, "Doubler", DOUBLER).await;
+    program(
+        &logic,
+        &p,
+        "Drive",
+        "PROGRAM Drive\nVAR m : Motor; speed : INT; END_VAR\n  m(start := TRUE);\n  speed := m.speed;\nEND_PROGRAM\n",
+    )
+    .await;
+    program(&logic, &p, "Counter", COUNTER).await;
+    let before = p.files();
+    let refused = remove_one(&logic, &p, "Org.Example.Motors").await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body,
+        json!({
+            "error": "package 'org.example.motors' is used by program(s) Drive: Motor; take them out of the programs first",
+            "users": [{ "program": "Drive", "blocks": ["Motor"] }],
+        })
+    );
+    assert!(refused.event.is_none());
+    assert_eq!(p.files(), before);
+    // Drive no longer uses Motor: the package is removed.
+    let saved = send(
+        &logic,
+        &p,
+        "PUT",
+        "/programs/:program/source",
+        &[("program", "Drive")],
+        Some(json!({ "source": "PROGRAM Drive\nVAR speed : INT; END_VAR\n  speed := Twice(x := 4);\nEND_PROGRAM\n" })),
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let gone = remove_one(&logic, &p, "org.example.motors").await;
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert_eq!(
+        gone.body,
+        json!({ "removed": { "id": "org.example.motors", "version": "1.2.0" } })
+    );
+    // Base is used by two programs, through the same block.
+    let refused = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body,
+        json!({
+            "error": "package 'org.example.base' is used by program(s) Doubler, Drive: Twice; take them out of the programs first",
+            "users": [
+                { "program": "Doubler", "blocks": ["Twice"] },
+                { "program": "Drive", "blocks": ["Twice"] },
+            ],
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_program_that_does_not_compile_does_not_refuse_the_remove_and_is_answered_unknown() {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    program(&logic, &p, "Doubler", DOUBLER).await;
+    program(&logic, &p, "Broken", BROKEN).await;
+    let unknown_why = "it does not compile with the project, so whether it uses package 'org.example.base' is not known: ";
+    // Used by Doubler: refused, and Broken said beside it.
+    let refused = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body["users"],
+        json!([{ "program": "Doubler", "blocks": ["Twice"] }])
+    );
+    let unknown = refused.body["unknown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{}", refused.body);
+    assert_eq!(unknown[0]["program"], "Broken");
+    assert!(
+        unknown[0]["why"].as_str().unwrap().starts_with(unknown_why),
+        "{}",
+        refused.body
+    );
+    // The stored file changed: no program compiles, which uses it is not known, and it is
+    // removed with each program in 'unknown', never as not using it.
+    std::fs::write(p.stored("org.example.base", "1.0.0.zip"), b"garbage").unwrap();
+    let gone = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert_eq!(
+        gone.body["removed"],
+        json!({ "id": "org.example.base", "version": "1.0.0" })
+    );
+    let unknown = gone.body["unknown"].as_array().unwrap();
+    let names: Vec<&str> = unknown
+        .iter()
+        .map(|u| u["program"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Doubler", "Broken"], "{}", gone.body);
+    for u in unknown {
+        let why = u["why"].as_str().unwrap();
+        assert!(why.starts_with(unknown_why), "{why}");
+    }
+    assert!(
+        unknown[0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("logic/packages/org.example.base/1.0.0.zip no longer reads as a package"),
+        "{}",
+        gone.body
+    );
+}
+
+#[tokio::test]
+async fn a_build_answers_the_logic_modules_version_and_the_packages_the_program_used_and_not_the_others(
+) {
+    let logic = Logic::default();
+    let p = project();
+    let (base_file, motors_file, spare_file) = (base(), motors(), spare());
+    added(&add(&logic, &p, &base_file, None).await);
+    added(&add(&logic, &p, &motors_file, None).await);
+    added(&add(&logic, &p, &spare_file, None).await);
+    program(&logic, &p, "Doubler", DOUBLER).await;
+    program(
+        &logic,
+        &p,
+        "Drive",
+        "PROGRAM Drive\nVAR m : Motor; speed : INT; END_VAR\n  m(start := TRUE);\n  speed := m.speed;\nEND_PROGRAM\n",
+    )
+    .await;
+    program(&logic, &p, "Counter", COUNTER).await;
+    program(&logic, &p, "Sparing", SPARING).await;
+    let base_used =
+        json!({ "id": "org.example.base", "version": "1.0.0", "sha256": sha(&base_file) });
+    let motors_used =
+        json!({ "id": "org.example.motors", "version": "1.2.0", "sha256": sha(&motors_file) });
+    let spare_used =
+        json!({ "id": "org.example.spare", "version": "2.0.0", "sha256": sha(&spare_file) });
+    let with = |packages: Value| json!({ "module": "org.mythos.logic", "module_version": env!("CARGO_PKG_VERSION"), "packages": packages });
+    for (name, packages) in [
+        ("Doubler", json!([base_used])),
+        // Motor calls Twice: a block used through another is used.
+        ("Drive", json!([base_used, motors_used])),
+        ("Counter", json!([])),
+        ("Sparing", json!([spare_used])),
+    ] {
+        let built = build_program(&logic, &p, name).await;
+        assert_eq!(built.status, 200, "{name}: {}", built.body);
+        assert_eq!(built.body["built_with"], with(packages), "{name}");
+    }
+    // A runtime of two programs: each its own, and their union at the top.
+    runtime(&logic, &p, &["Doubler", "Sparing"]).await;
+    let built = build_runtime(&logic, &p).await;
+    assert_eq!(built.status, 200, "{}", built.body);
+    assert_eq!(built.body["programs"][0]["name"], "Doubler");
+    assert_eq!(built.body["programs"][0]["packages"], json!([base_used]));
+    assert_eq!(built.body["programs"][1]["name"], "Sparing");
+    assert_eq!(built.body["programs"][1]["packages"], json!([spare_used]));
+    assert_eq!(
+        built.body["built_with"],
+        with(json!([base_used, spare_used]))
+    );
+}
+
+#[tokio::test]
+async fn the_instance_of_a_build_with_a_package_has_exactly_the_keys_it_had() {
+    let logic = Logic::default();
+    let p = project();
+    program(&logic, &p, "Counter", COUNTER).await;
+    let alone = build_program(&logic, &p, "Counter").await;
+    assert_eq!(alone.status, 200, "{}", alone.body);
+    runtime(&logic, &p, &["Counter"]).await;
+    let in_runtime = build_runtime(&logic, &p).await;
+    assert_eq!(in_runtime.status, 200, "{}", in_runtime.body);
+    // The same program, using a package's block.
+    let file = base();
+    added(&add(&logic, &p, &file, None).await);
+    let saved = send(
+        &logic,
+        &p,
+        "PUT",
+        "/programs/:program/source",
+        &[("program", "Counter")],
+        Some(json!({ "source": "PROGRAM Counter\nVAR_OUTPUT n : INT; END_VAR\n  n := Twice(x := n);\nEND_PROGRAM\n" })),
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let used = json!([{ "id": "org.example.base", "version": "1.0.0", "sha256": sha(&file) }]);
+    let built_in_runtime = build_runtime(&logic, &p).await;
+    assert_eq!(built_in_runtime.status, 200, "{}", built_in_runtime.body);
+    assert_eq!(built_in_runtime.body["built_with"]["packages"], used);
+    // Taken out of the runtime, built alone.
+    let a = send(
+        &logic,
+        &p,
+        "DELETE",
+        "/runtimes/:runtime",
+        &[("runtime", "Line")],
+        None,
+    )
+    .await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    let built = build_program(&logic, &p, "Counter").await;
+    assert_eq!(built.status, 200, "{}", built.body);
+    assert_eq!(built.body["built_with"]["packages"], used);
+    for (before, after) in [
+        (&alone.body, &built.body),
+        (&in_runtime.body, &built_in_runtime.body),
+    ] {
+        let (was, is) = (&before["instance"], &after["instance"]);
+        assert_eq!(sorted_keys(is), sorted_keys(was), "{is}");
+        assert_eq!(
+            sorted_keys(&is["program"]),
+            sorted_keys(&was["program"]),
+            "{is}"
+        );
+        // Nothing of what it was built with is in the instance, at any depth.
+        let text = is.to_string();
+        assert!(!text.contains("built_with"), "{text}");
+        assert!(!text.contains(&sha(&file)), "{text}");
+        assert!(!text.contains("org.example.base"), "{text}");
+        // `built_with` is beside the instance, in both answers.
+        assert_eq!(sorted_keys(after), sorted_keys(before));
+        assert!(after.get("built_with").is_some(), "{after}");
+        assert_eq!(before["built_with"]["packages"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn a_programs_list_that_cannot_be_read_neither_refuses_the_remove_nor_is_taken_as_no_program()
+{
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    program(&logic, &p, "Doubler", DOUBLER).await;
+    std::fs::write(p.logic.join("programs.json"), b"{ not json").unwrap();
+    let gone = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    let unknown = gone.body["unknown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{}", gone.body);
+    assert_eq!(unknown[0]["program"], Value::Null);
+    let why = unknown[0]["why"].as_str().unwrap();
+    assert!(
+        why.contains("cannot be read as the project's programs")
+            && why.ends_with("; so which programs use package 'org.example.base' is not known"),
+        "{why}"
     );
 }
