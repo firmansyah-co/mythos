@@ -4,9 +4,10 @@
 use crate::api::state::ApiState;
 use crate::io::ConfigProblem;
 use crate::runtimes::{
-    revision_of, stored_bytes, ForceAsk, ForceRefusal, RuntimesConfig, RUNTIMES_FILE, WATCH_LIMIT,
+    revision_of, stored_bytes, ForceAsk, ForceRefusal, Refused, RuntimesConfig, RUNTIMES_FILE,
+    WATCH_LIMIT,
 };
-use crate::storage::StorageError;
+use crate::storage::{is_valid_project_id, StorageError};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Extension;
@@ -70,31 +71,105 @@ pub async fn list<S: PlatformShm + 'static>(State(state): State<ApiState<S>>) ->
     }))
 }
 
+/// The query key every command to a runtime takes.
+const COMMAND_KEY: &str = "project_id";
+
+/// The project a command to a runtime names (`?project_id=`), or why the query is refused.
+///
+/// Named, the command is carried out only by a runtime started for that project: the project is
+/// compared with the runtime's own, under the lock that records the command, so a runtime
+/// replaced by another project's in the meantime is not asked. Not named, the command is asked of
+/// whatever the runtime runs, as before the key existed. A key the command does not take is
+/// refused, not ignored: a misspelt `project_id` would otherwise be a command without its check.
+struct CommandQuery;
+
+impl CommandQuery {
+    fn from_pairs(pairs: Vec<(String, String)>) -> Result<Option<String>, ApiError> {
+        let mut project: Option<String> = None;
+        for (key, value) in pairs {
+            if key != COMMAND_KEY {
+                return Err(failure(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "'{key}' is not something this command takes, so nothing was asked: it takes {COMMAND_KEY}"
+                    ),
+                ));
+            }
+            if project.is_some() {
+                return Err(failure(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "'{COMMAND_KEY}' is given more than once, so nothing was asked: give it once"
+                    ),
+                ));
+            }
+            if !is_valid_project_id(&value) {
+                return Err(failure(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "nothing was asked: {}",
+                        StorageError::InvalidProjectId(value)
+                    ),
+                ));
+            }
+            project = Some(value);
+        }
+        Ok(project)
+    }
+}
+
+/// The answer to an ask `refused`: 404 when the runtime is not loaded, 409 when it runs another
+/// project or the watch is past its bounds.
+fn refusal(id: &str, refused: Refused) -> ApiError {
+    match refused {
+        Refused::NotLoaded => failure(
+            StatusCode::NOT_FOUND,
+            format!("no runtime '{id}' is loaded on this node"),
+        ),
+        Refused::Project(why) | Refused::Bounds(why) => failure(StatusCode::CONFLICT, why),
+    }
+}
+
 async fn command<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     id: &str,
     run: bool,
     cold: bool,
+    pairs: Vec<(String, String)>,
+    who: &str,
 ) -> Result<Json<Value>, ApiError> {
-    let known = state.io_manager.as_ref().is_some_and(|io| {
-        if cold {
-            io.runtimes().cold_start(id)
-        } else {
-            io.runtimes().command(id, run)
-        }
-    });
-    if !known {
-        return Err(failure(
-            StatusCode::NOT_FOUND,
-            format!("no runtime '{id}' is loaded on this node"),
-        ));
-    }
+    let asked = if cold {
+        "cold start"
+    } else if run {
+        "run"
+    } else {
+        "stop"
+    };
+    let refuse = |(status, body): ApiError| {
+        tracing::warn!(
+            target: "mythos::audit",
+            "{who} could not {asked} runtime '{id}': {}",
+            body["error"].as_str().unwrap_or_default()
+        );
+        (status, body)
+    };
+    let project = CommandQuery::from_pairs(pairs).map_err(refuse)?;
+    let project = project.as_deref();
+    let asked_it = match &state.io_manager {
+        Some(io) if cold => io.runtimes().cold_start(id, project),
+        Some(io) => io.runtimes().command(id, run, project),
+        None => Err(Refused::NotLoaded),
+    };
+    asked_it.map_err(|refused| refuse(refusal(id, refused)))?;
     Ok(Json(json!({
         "id": id,
-        "asked": if cold { "cold start" } else if run { "run" } else { "stop" },
+        "asked": asked,
         "note": "it takes effect at the runtime's next exchange; read GET /api/v1/runtimes for what it is doing",
     })))
 }
+
+// Every command below takes `?project_id=`: see [`CommandQuery`]. A refusal of run, stop or
+// cold start is written to the audit log with who asked.
 
 /// `POST /api/v1/runtimes/:id/run` — put a loaded program in RUN. From STOP or FAULT that is
 /// a warm restart (IEC 61131-3 §6.5.6): its RETAIN variables keep the values they had, the
@@ -102,8 +177,10 @@ async fn command<S: PlatformShm + 'static>(
 pub async fn run<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(id): Path<String>,
+    identity: Option<Extension<crate::auth::Identity>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Json<Value>, ApiError> {
-    command(&state, &id, true, false).await
+    command(&state, &id, true, false, pairs, &who(identity)).await
 }
 
 /// `POST /api/v1/runtimes/:id/cold-start` — start a program again from its initial values,
@@ -111,8 +188,10 @@ pub async fn run<S: PlatformShm + 'static>(
 pub async fn cold_start<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(id): Path<String>,
+    identity: Option<Extension<crate::auth::Identity>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Json<Value>, ApiError> {
-    command(&state, &id, true, true).await
+    command(&state, &id, true, true, pairs, &who(identity)).await
 }
 
 /// `POST /api/v1/runtimes/:id/stop` — put a program in STOP. Its outputs are written their
@@ -120,8 +199,10 @@ pub async fn cold_start<S: PlatformShm + 'static>(
 pub async fn stop<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(id): Path<String>,
+    identity: Option<Extension<crate::auth::Identity>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Json<Value>, ApiError> {
-    command(&state, &id, false, false).await
+    command(&state, &id, false, false, pairs, &who(identity)).await
 }
 
 /// An answer no older than this is given at once; an older one is waited out. Sent with every
@@ -157,8 +238,10 @@ pub struct WatchBody {
 pub async fn watch<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
     Json(body): Json<WatchBody>,
 ) -> Result<Json<Value>, ApiError> {
+    let project = CommandQuery::from_pairs(pairs)?;
     if body.variables.is_empty() || body.variables.len() > WATCH_LIMIT {
         return Err(failure(
             StatusCode::BAD_REQUEST,
@@ -179,18 +262,12 @@ pub async fn watch<S: PlatformShm + 'static>(
         let woken = answered.notified();
         tokio::pin!(woken);
         woken.as_mut().enable();
-        // Asked again on every turn: the instance may have been unloaded while waiting. Asking
-        // again only renews a list already watched, which is never refused.
-        match runtimes.watch(&id, &body.variables) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(failure(
-                    StatusCode::NOT_FOUND,
-                    format!("no runtime '{id}' is loaded on this node"),
-                ))
-            }
-            Err(why) => return Err(failure(StatusCode::CONFLICT, why)),
-        }
+        // Asked again on every turn: the instance may have been unloaded while waiting, or
+        // replaced by a runtime of another project. Asking again only renews a list already
+        // watched, which is never refused for its bounds.
+        runtimes
+            .watch(&id, &body.variables, project.as_deref())
+            .map_err(|refused| refusal(&id, refused))?;
         if let Some((age, answer)) = runtimes.watched(&id, &body.variables) {
             if age <= WATCH_FRESH {
                 return match answer {
@@ -245,6 +322,7 @@ async fn forcing<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     id: &str,
     ask: ForceAsk,
+    pairs: Vec<(String, String)>,
     who: &str,
 ) -> Result<Json<Value>, ApiError> {
     let what = match &ask {
@@ -256,16 +334,23 @@ async fn forcing<S: PlatformShm + 'static>(
         tracing::warn!(target: "mythos::audit", "{who} could not {what} in runtime '{id}': {why}");
         failure(status, why)
     };
-    let Some(answer) = state
-        .io_manager
-        .as_ref()
-        .and_then(|io| io.runtimes().force(id, ask.clone()))
-    else {
-        return Err(refuse(
-            StatusCode::NOT_FOUND,
-            format!("no runtime '{id}' is loaded on this node"),
-        ));
-    };
+    let project = CommandQuery::from_pairs(pairs).map_err(|(status, body)| {
+        refuse(
+            status,
+            body["error"].as_str().unwrap_or_default().to_string(),
+        )
+    })?;
+    let answer = match &state.io_manager {
+        Some(io) => io.runtimes().force(id, ask.clone(), project.as_deref()),
+        None => Err(Refused::NotLoaded),
+    }
+    .map_err(|refused| {
+        let (status, body) = refusal(id, refused);
+        refuse(
+            status,
+            body["error"].as_str().unwrap_or_default().to_string(),
+        )
+    })?;
     // Past the wait the receiver is dropped, and an ask nobody waits for is not carried out.
     match tokio::time::timeout(FORCE_WAIT, answer).await {
         Ok(Ok(Ok(runtime))) => {
@@ -297,6 +382,7 @@ pub async fn force<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(id): Path<String>,
     identity: Option<Extension<crate::auth::Identity>>,
+    Query(pairs): Query<Vec<(String, String)>>,
     Json(body): Json<ForceBody>,
 ) -> Result<Json<Value>, ApiError> {
     if !(body.value.is_number() || body.value.is_boolean()) {
@@ -309,7 +395,7 @@ pub async fn force<S: PlatformShm + 'static>(
         variable: body.variable,
         value: body.value,
     };
-    forcing(&state, &id, ask, &who(identity)).await
+    forcing(&state, &id, ask, pairs, &who(identity)).await
 }
 
 /// `POST /api/v1/runtimes/:runtime/release` — release one forced variable (`variable`), or
@@ -318,12 +404,13 @@ pub async fn release<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(id): Path<String>,
     identity: Option<Extension<crate::auth::Identity>>,
+    Query(pairs): Query<Vec<(String, String)>>,
     Json(body): Json<ReleaseBody>,
 ) -> Result<Json<Value>, ApiError> {
     let ask = ForceAsk::Release {
         variable: body.variable,
     };
-    forcing(&state, &id, ask, &who(identity)).await
+    forcing(&state, &id, ask, pairs, &who(identity)).await
 }
 
 /// `GET /api/v1/projects/:id/runtimes` — the project's runtimes, or `null` when it has none,

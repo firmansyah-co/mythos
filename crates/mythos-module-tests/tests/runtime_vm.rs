@@ -8,7 +8,7 @@
 use driver_modbus::sim::ModbusSimServer;
 use mythos_core::io::{DriverRegistry, IoConfig, IoRuntime, IoStatusHandle, WriteError};
 use mythos_core::runtimes::{
-    BusTags, ForceAsk, RuntimeEnv, RuntimeStates, RuntimeStatus, RuntimesConfig, TagSource,
+    BusTags, ForceAsk, Refused, RuntimeEnv, RuntimeStates, RuntimeStatus, RuntimesConfig, TagSource,
 };
 use mythos_core::tag::TagCatalog;
 use mythos_logic_compiler::{
@@ -336,8 +336,8 @@ impl Plant {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             assert_eq!(
-                self.states.watch("tank", &variables),
-                Ok(true),
+                self.states.watch("tank", &variables, None),
+                Ok(()),
                 "'tank' is loaded"
             );
             if let Some((age, answer)) = self.states.watched("tank", &variables) {
@@ -509,7 +509,7 @@ async fn a_stopped_program_leaves_its_outputs_at_their_safe_values_and_run_is_a_
     p.drive_is("the pump runs at 100 with setpoint 30", 1, 100)
         .await;
 
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     p.drive_is("stopped: pump off, speed at its safe value", 0, SAFE_SPEED)
         .await;
     p.until("it reports stop with safe outputs", |s| {
@@ -525,7 +525,7 @@ async fn a_stopped_program_leaves_its_outputs_at_their_safe_values_and_run_is_a_
     ));
 
     // RUN again is a cold start: the setpoint is back at its initial 50, not the 30 it had.
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.drive_is("running again from initial values", 1, 300)
         .await;
     p.until("the setpoint tag reads 50 again", |s| {
@@ -533,7 +533,7 @@ async fn a_stopped_program_leaves_its_outputs_at_their_safe_values_and_run_is_a_
     })
     .await;
     assert!(
-        !p.states.command("nobody", true),
+        !p.states.command("nobody", true, None).is_ok(),
         "an unknown runtime is not commanded"
     );
 
@@ -558,7 +558,7 @@ async fn a_program_loaded_without_run_waits_in_stop_with_its_outputs_safe() {
         (Some(0), None, None, Some(0)),
         "{tank:?}"
     );
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.drive_is("then run", 1, 300).await;
     p.runtime.shutdown().await;
 }
@@ -601,7 +601,7 @@ async fn when_the_runtime_process_dies_its_outputs_go_safe_and_it_is_started_aga
 async fn a_program_an_engineer_stopped_stays_stopped_when_its_process_is_started_again() {
     let p = plant(TANK, 20, true).await;
     p.drive_is("the pump runs at 300", 1, 300).await;
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     p.drive_is("stopped: safe values", 0, SAFE_SPEED).await;
     p.until("it reports stop", |s| s.mode() == "stop").await;
     let before = p.tank();
@@ -681,7 +681,7 @@ async fn a_module_that_ignores_stop_still_cannot_write_once_an_engineer_has_stop
     let p = plant_running(stubborn, 20).await;
     p.until("it commands 300", |s| s.speed == Some(300)).await;
 
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     p.until("the safe value is written", |s| s.speed == Some(SAFE_SPEED))
         .await;
     // It still says it runs and still asks for 300. Nothing it asks for is written.
@@ -699,7 +699,7 @@ async fn a_module_that_ignores_stop_still_cannot_write_once_an_engineer_has_stop
         "and the outputs are safe all the same: {tank:?}"
     );
 
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.until("allowed again, it commands 300", |s| s.speed == Some(300))
         .await;
     p.runtime.shutdown().await;
@@ -728,7 +728,7 @@ async fn a_scan_that_faults_stops_the_program_and_its_outputs_go_safe() {
     p.sensors.set_input(0, 5).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(p.tank().mode, "fault");
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.drive_is("run again: 1000 / 5", 1, 200).await;
 
     p.runtime.shutdown().await;
@@ -849,7 +849,7 @@ async fn a_program_that_publishes_no_tag_runs_and_writes_its_outputs() {
     .await;
 
     // Stopped, its outputs go to their safe values like any other program's.
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     p.drive_is("stopped: pump off, speed at its safe value", 0, SAFE_SPEED)
         .await;
     p.runtime.shutdown().await;
@@ -1002,7 +1002,7 @@ async fn any_variable_is_read_as_the_last_scan_left_it_bound_to_a_tag_or_not() {
         .await;
 
     // A stopped program is still read: what it stopped with, and that it is stopped.
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     let stopped = p
         .watched_until("it says it is stopped", &["level", "scans"], |r| {
             r.state.mode == RuntimeMode::Stop
@@ -1015,8 +1015,8 @@ async fn any_variable_is_read_as_the_last_scan_left_it_bound_to_a_tag_or_not() {
     assert_eq!(value(&later, "scans").value, frozen, "no scan runs in STOP");
 
     assert_eq!(
-        p.states.watch("nobody", &["level".to_string()]),
-        Ok(false),
+        p.states.watch("nobody", &["level".to_string()], None),
+        Err(Refused::NotLoaded),
         "an unknown runtime is not watched"
     );
     p.runtime.shutdown().await;
@@ -1394,6 +1394,7 @@ async fn two_programs_in_two_tasks_drive_their_outputs_through_one_runtime() {
                 variable: "runs.pump".to_string(),
                 value: json!(false),
             },
+            None,
         )
         .unwrap()
         .await
@@ -1446,7 +1447,7 @@ async fn a_fault_in_one_program_puts_every_output_of_the_runtime_safe() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(p.tank().mode, "fault");
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.drive_is("run again: 1000 / 5, the pump on", 1, 200).await;
     p.runtime.shutdown().await;
 }
