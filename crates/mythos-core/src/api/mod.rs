@@ -455,12 +455,51 @@ pub(crate) fn not_active_because(
 }
 
 /// The status a project id that could not be resolved is answered with.
-fn unresolved_status(e: &StorageError) -> StatusCode {
+pub(crate) fn unresolved_status(e: &StorageError) -> StatusCode {
     match e {
         StorageError::InvalidProjectId(_) => StatusCode::BAD_REQUEST,
         StorageError::ProjectNotFound(_) => StatusCode::NOT_FOUND,
         StorageError::ProjectIdAmbiguous { .. } => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// A project id refused at a route's door, as every project route answers it.
+pub(crate) type Refused = (StatusCode, Json<serde_json::Value>);
+
+fn refused(id: &str, e: StorageError) -> Refused {
+    let words = match &e {
+        StorageError::ProjectNotFound(_) => format!("there is no project '{id}'"),
+        _ => e.to_string(),
+    };
+    (unresolved_status(&e), Json(json!({ "error": words })))
+}
+
+/// The project a route's `:id` names, resolved once at the route's door by the one rule for ids
+/// ([`crate::storage::ControllerStorage::resolve_project_id`]): its directory name, which the
+/// route then uses for every path, every value it stores and every `project` it answers,
+/// however the request spelled it. Refused the same on every project route: 400 for an id that
+/// cannot be one, 404 for one naming no project, 409 for one matching two directories only by
+/// folding case (the words name both).
+pub(crate) fn project_at_door(
+    storage: &crate::storage::ControllerStorage,
+    id: &str,
+) -> Result<String, Refused> {
+    storage.resolve_project_id(id).map_err(|e| refused(id, e))
+}
+
+/// [`project_at_door`] for a route that may be given a project not stored here: a slice
+/// installed under a new name, the plant of a project that does not exist (answered as one
+/// device, as before). An id naming no project passes as it was asked; the other refusals are
+/// the same.
+pub(crate) fn project_at_door_or_new(
+    storage: &crate::storage::ControllerStorage,
+    id: &str,
+) -> Result<String, Refused> {
+    match storage.resolve_project_id(id) {
+        Ok(dir) => Ok(dir),
+        Err(StorageError::ProjectNotFound(_)) => Ok(id.to_string()),
+        Err(e) => Err(refused(id, e)),
     }
 }
 
@@ -472,8 +511,7 @@ async fn get_project_handler<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let fail = |e: StorageError| (unresolved_status(&e), Json(json!({"error": e.to_string()})));
-    let dir = state.storage.resolve_project_id(&id).map_err(fail)?;
+    let dir = project_at_door(&state.storage, &id)?;
     let config = state.storage.get_project(&dir).map_err(|e| match e {
         StorageError::ProjectNotFound(_) => {
             (StatusCode::NOT_FOUND, Json(json!({"error": e.to_string()})))
@@ -529,6 +567,7 @@ async fn activate_project_handler<S: PlatformShm + 'static>(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     // The marker holds the directory the id resolves to, and the answer names it.
+    let id = project_at_door(&state.storage, &id)?;
     let id = state
         .storage
         .activate_project(&id)

@@ -23,7 +23,11 @@ fn failure(status: StatusCode, message: impl ToString) -> ApiError {
 }
 
 /// The path of an existing project's `runtimes.json`.
+///
+/// The id is resolved at the door ([`super::project_at_door`]): the path is the directory's,
+/// however the request spelled it.
 fn config_path<S: PlatformShm>(state: &ApiState<S>, project: &str) -> Result<PathBuf, ApiError> {
+    let project = &super::project_at_door(&state.storage, project)?;
     let dir = state
         .storage
         .project_dir(project)

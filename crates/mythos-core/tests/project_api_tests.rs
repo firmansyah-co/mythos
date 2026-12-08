@@ -425,3 +425,141 @@ async fn a_plant_already_holding_two_devices_of_one_project_reports_them_and_dow
         "nothing renamed or deleted"
     );
 }
+
+#[tokio::test]
+async fn plant_and_slice_routes_store_and_answer_the_directory_name_not_the_requests_spelling() {
+    let (dir, storage, router) = server(&[("plant_a", "Plant A")]);
+
+    let (status, body) = get_json(&router, "/api/v1/projects/PLANT_A/plant").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["devices"][0]["project"], "plant_a", "{body}");
+
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/PLANT_A/plant/devices/edge1",
+        Some(json!({ "name": "Edge 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"], "plant_a--edge1", "{body}");
+    assert_eq!(
+        root_entries(dir.path()),
+        ["plant_a", "plant_a--edge1"]
+            .map(str::to_string)
+            .into_iter()
+            .collect(),
+        "no directory spelled as the request"
+    );
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("plant_a/plant.json")).unwrap())
+            .unwrap();
+    let projects: Vec<&str> = stored["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["project"].as_str().unwrap())
+        .collect();
+    assert_eq!(projects, ["plant_a", "plant_a--edge1"], "{stored}");
+
+    let (status, body) = get_json(&router, "/api/v1/slices/PLANT_A--EDGE1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"], "plant_a--edge1", "{body}");
+
+    // A slice put by another spelling is installed as, run as and answered by the directory.
+    let slice = mythos_core::plant::pack(&storage, "plant_a").unwrap();
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/slices/PLANT_A",
+        Some(json!({ "slice": slice, "confirm": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"], "plant_a", "{body}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("active")).unwrap(),
+        "plant_a"
+    );
+}
+
+/// Two directories differing only in case, made by hand as on Linux before the rule; `None`
+/// where the filesystem folds case and cannot hold them.
+fn twins() -> Option<(tempfile::TempDir, Arc<ControllerStorage>, Router)> {
+    let (dir, storage, router) = server(&[]);
+    let probe = dir.path().join("case_probe");
+    std::fs::create_dir(&probe).unwrap();
+    let folds = dir.path().join("CASE_PROBE").exists();
+    std::fs::remove_dir(&probe).unwrap();
+    if folds {
+        return None;
+    }
+    for name in ["Plant", "plant"] {
+        let pdir = dir.path().join(name);
+        std::fs::create_dir(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("project.active.json"),
+            serde_json::to_vec(&ProjectConfig::new(name, name)).unwrap(),
+        )
+        .unwrap();
+    }
+    Some((dir, storage, router))
+}
+
+#[tokio::test]
+async fn an_ambiguous_id_is_one_answer_on_every_project_route() {
+    let Some((dir, _storage, router)) = twins() else {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so two directories differing only in \
+             case cannot exist here"
+        );
+        return;
+    };
+    let before = root_entries(dir.path());
+    let words = "no project is stored as 'PLANT' exactly, and 2 are stored under it in other \
+                 letter case: 'Plant', 'plant'; project ids that differ only in case are one id, \
+                 so name one of these exactly";
+    let config = json!({ "connections": [] });
+    for (method, uri, body) in [
+        ("GET", "/api/v1/projects/PLANT", None),
+        ("POST", "/api/v1/projects/PLANT/activate", None),
+        ("GET", "/api/v1/projects/PLANT/io", None),
+        ("PUT", "/api/v1/projects/PLANT/io", Some(config)),
+        ("GET", "/api/v1/projects/PLANT/runtimes", None),
+        ("GET", "/api/v1/projects/PLANT/datatypes", None),
+        ("GET", "/api/v1/projects/PLANT/hmi/screens", None),
+        ("GET", "/api/v1/projects/PLANT/plant", None),
+        (
+            "PUT",
+            "/api/v1/projects/PLANT/plant/devices/edge1",
+            Some(json!({ "name": "Edge 1" })),
+        ),
+        ("DELETE", "/api/v1/projects/PLANT/plant/devices/this", None),
+        (
+            "GET",
+            "/api/v1/projects/PLANT/plant/devices/this/compare",
+            None,
+        ),
+        (
+            "POST",
+            "/api/v1/projects/PLANT/plant/devices/this/download",
+            Some(json!({ "confirm": true })),
+        ),
+        (
+            "POST",
+            "/api/v1/projects/PLANT/plant/download",
+            Some(json!({ "confirm": true })),
+        ),
+        ("GET", "/api/v1/slices/PLANT", None),
+        (
+            "PUT",
+            "/api/v1/slices/PLANT",
+            Some(json!({ "slice": { "files": [], "hash": "" }, "confirm": true })),
+        ),
+    ] {
+        let (status, answer) = send_json(&router, method, uri, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}: {answer}");
+        assert_eq!(answer["error"], words, "{method} {uri}");
+    }
+    assert_eq!(root_entries(dir.path()), before, "nothing made or renamed");
+}

@@ -465,6 +465,9 @@ fn inside(path: &str) -> Option<PathBuf> {
 /// What a node keeps of the slice it ran before a download, to return to.
 pub struct Previous {
     pub dir: Option<PathBuf>,
+    /// The directory name the slice was installed as ([`ControllerStorage::resolve_project_id`]
+    /// of the name it was sent under, or that name for a new project).
+    pub project: String,
 }
 
 /// The content of the file at `path` in `slice`, if it holds one.
@@ -495,6 +498,11 @@ pub fn install(
 ) -> Result<Previous, PlantError> {
     let _creating = storage.creating_projects();
     let target = storage.project_dir(project)?;
+    let project = &target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| project.to_string());
     let engine = base64::engine::general_purpose::STANDARD;
     let mut files = Vec::with_capacity(slice.files.len());
     for file in &slice.files {
@@ -554,7 +562,10 @@ pub fn install(
         }
         return Err(e.into());
     }
-    Ok(Previous { dir: previous })
+    Ok(Previous {
+        dir: previous,
+        project: project.clone(),
+    })
 }
 
 /// Put back what `project` was before [`install`].

@@ -1065,7 +1065,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "list_projects",
         title: "List projects",
-        description: "Every project stored on the controller, by the name of the directory it is stored as: its id. Ids that differ only in letter case are one id: any route given an id in another case reaches the same project.",
+        description: "Every project stored on the controller, by the name of the directory it is stored as: its id. Ids that differ only in letter case are one id: any route given an id in another case reaches the same project, and uses and answers its directory name. An id that matches two directories only by letter case (made on a case-sensitive filesystem before the rule) is refused (409) by every project route, naming both; each is reached by its exact name.",
         method: "GET",
         path: "/api/v1/projects",
         query: &[],

@@ -18,6 +18,7 @@
 use super::ApiState;
 use crate::pairing::Peer;
 use crate::plant::{self, Device, PlantError, Slice};
+use crate::storage::StorageError;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -31,13 +32,30 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
 }
 
 fn failed(e: PlantError) -> Response {
-    let status = match e {
+    let status = match &e {
         PlantError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
         PlantError::NotFound(_) => StatusCode::NOT_FOUND,
+        PlantError::Storage(StorageError::InvalidProjectId(_)) => StatusCode::BAD_REQUEST,
+        PlantError::Storage(StorageError::ProjectIdAmbiguous { .. }) => StatusCode::CONFLICT,
         PlantError::Storage(_) => StatusCode::NOT_FOUND,
         PlantError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     error(status, e.to_string())
+}
+
+/// The plant's project, resolved once at the door ([`super::project_at_door`]): every path,
+/// stored value and answer of the route uses it. `Err` is the answer to give.
+fn door<S: PlatformShm + 'static>(state: &ApiState<S>, id: &str) -> Result<String, Response> {
+    super::project_at_door(&state.storage, id).map_err(IntoResponse::into_response)
+}
+
+/// [`door`] for a route that may be given a project not stored here
+/// ([`super::project_at_door_or_new`]).
+fn door_or_new<S: PlatformShm + 'static>(
+    state: &ApiState<S>,
+    id: &str,
+) -> Result<String, Response> {
+    super::project_at_door_or_new(&state.storage, id).map_err(IntoResponse::into_response)
 }
 
 fn own_id<S: PlatformShm + 'static>(state: &ApiState<S>) -> String {
@@ -67,6 +85,10 @@ pub async fn get<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
 ) -> Response {
+    let project = match door_or_new(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused,
+    };
     match plant::read(&state.storage, &project, &own_id(&state)) {
         Ok((plant, implicit)) => Json(json!({
             "implicit": implicit,
@@ -93,6 +115,10 @@ pub async fn set_device<S: PlatformShm + 'static>(
     Path((project, device)): Path<(String, String)>,
     Json(change): Json<DeviceChange>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused,
+    };
     let own = own_id(&state);
     // A device is assigned to this node or a paired one, never to a node merely heard of.
     if let Some(node) = change.node.as_deref() {
@@ -127,6 +153,10 @@ pub async fn remove_device<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path((project, device)): Path<(String, String)>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused,
+    };
     match plant::remove_device(&state.storage, &project, &own_id(&state), &device) {
         Ok(device) => {
             Json(json!({ "removed": device.id, "project_kept": device.project })).into_response()
@@ -254,6 +284,10 @@ pub async fn compare<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path((project, device)): Path<(String, String)>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused,
+    };
     match find_device(&state, &project, &device) {
         Ok(device) => Json(compare_one(&state, &project, &device).await).into_response(),
         Err(e) => failed(e),
@@ -416,6 +450,10 @@ pub async fn download<S: PlatformShm + 'static>(
     Path((project, device)): Path<(String, String)>,
     Json(confirm): Json<Confirm>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused,
+    };
     if !confirm.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
@@ -438,6 +476,10 @@ pub async fn download_all<S: PlatformShm + 'static>(
     Path(project): Path<String>,
     Json(confirm): Json<Confirm>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused,
+    };
     if !confirm.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
@@ -475,6 +517,10 @@ pub async fn put_slice<S: PlatformShm + 'static>(
     Path(project): Path<String>,
     Json(upload): Json<SliceUpload>,
 ) -> Response {
+    let project = match door_or_new(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused,
+    };
     if !upload.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
@@ -514,6 +560,8 @@ pub async fn put_slice<S: PlatformShm + 'static>(
         Ok(previous) => previous,
         Err(e) => return failed(e),
     };
+    // The directory it was installed as: the name resolved again under the storage's lock.
+    let project = previous.project.clone();
     if let Err(e) = run_here(&state, &project).await {
         // Back to what ran before, as it ran.
         let _ = plant::restore(&state.storage, &project, &previous);
@@ -543,6 +591,10 @@ pub async fn get_slice<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
 ) -> Response {
+    let project = match door_or_new(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused,
+    };
     match plant::hash_here(&state.storage, &project) {
         Ok(Some(hash)) => {
             let active = state.storage.is_active_project(&project).unwrap_or(false);
