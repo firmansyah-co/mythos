@@ -16,6 +16,9 @@ import {
   planLoad,
   sameId,
   sentOf,
+  unattributedWhy,
+  attributionOf,
+  PROJECT_NOT_KNOWN,
   newRuntime,
   type Instance,
   type LoadAnswer,
@@ -368,7 +371,13 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
     // A runtime built again may itself now run a program another instance holds: the same
     // again for it, each configured runtime built once.
     const view = usePrograms.getState().runtimes;
-    const status = { runtimes: view.runtimes, error: view.error, elsewhere: elsewhereOf(useController.getState().activeProjectId, projectId) };
+    const active = useController.getState().activeProjectId;
+    const status = {
+      runtimes: view.runtimes,
+      error: view.error,
+      elsewhere: elsewhereOf(active, projectId),
+      notKnown: attributionOf(active, projectId) === 'unknown' ? PROJECT_NOT_KNOWN : null,
+    };
     const rebuilt: RuntimeBuild[] = [];
     const tried = new Set<string>();
     let list: RuntimesList | null = null;
@@ -641,6 +650,15 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
     command: async (id, run) => {
       const at = opening;
       if (!get().docs[id]) return;
+      // The runtimes the controller lists name no project: one of this id is this project's only
+      // while the controller is known to run it. Stop is refused only while it is known not to.
+      const why = unattributedWhy(useController.getState().activeProjectId, get().projectId, id, !run);
+      if (why !== null) {
+        patch(id, {
+          commanded: { words: '', stopped: { words: `Runtime ${id} was not asked to ${run ? 'run' : 'stop'}: ${why}.`, refusal: null, problems: null }, answer: null },
+        });
+        return;
+      }
       patch(id, { commanded: null });
       try {
         await (run ? core.run(id) : core.stop(id));

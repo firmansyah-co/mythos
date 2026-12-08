@@ -19,9 +19,16 @@ import {
   type RuntimeStatus,
   type Variable,
   type WatchAnswer,
+  useController,
 } from './bridge';
 import { monotonicNow } from '@mythos/workbench-sdk';
-import { type TaskConfig } from './runtimes';
+import { unattributedWhy, type TaskConfig } from './runtimes';
+
+/** For `runState`: why a runtime the controller lists is not taken as project `projectId`'s, or `null`. */
+export const unattributedOf =
+  (active: string | null | undefined, projectId: string | null) =>
+  (runtime: string): string | null =>
+    unattributedWhy(active, projectId, runtime);
 
 export interface ProgramDoc {
   /** The settings being edited. */
@@ -387,7 +394,13 @@ const configuredOf = (name: string, view: RuntimesView): string | undefined => {
  * `version` the version that check answered (`variablesVersion`), which the runtime must run as
  * that PROGRAM for its build to be taken as this program's (`Owner.other`).
  */
-export function runState(name: string, view: RuntimesView, program: string | null = null, version: string | null = null): RunState {
+export function runState(
+  name: string,
+  view: RuntimesView,
+  program: string | null = null,
+  version: string | null = null,
+  unattributed: ((runtime: string) => string | null) | null = null
+): RunState {
   if (view.runtimes === null) {
     return { kind: 'unknown', why: view.error ?? 'the runtimes have not been read yet' };
   }
@@ -398,6 +411,11 @@ export function runState(name: string, view: RuntimesView, program: string | nul
   // one's). After a failed read, the configuration and the runtimes read last are the last known.
   const owner = configuredOf(name, view);
   if (owner !== undefined) {
+    // The runtimes the controller lists name no project: while it is not known to run this one,
+    // nothing it lists under the configured runtime's id (whether it is listed, what it runs, its
+    // versions) is said of this program. Only the configuration, which is this project's, is.
+    const not = unattributed?.(owner) ?? null;
+    if (not !== null) return { kind: 'unknown', runtime: owner, why: view.error ?? `program ${name} is in runtime ${owner}, and ${not}` };
     const running = view.runtimes.find((r) => r.id === owner);
     // Its build alone, loaded before it was put in the runtime: it runs, and Load cannot replace it.
     const alone = runtime ? `; its build alone, loaded before, still runs as runtime ${name}` : '';
@@ -681,11 +699,24 @@ export const usePrograms = create<ProgramsState>((set, get) => {
    * program (Load and Unload replace or drop that instance; Run, Stop and the forces address it),
    * so none would have the effect it reports.
    */
-  const stateOf = (name: string): RunState => runState(name, get().runtimes, find(name)?.variablesProgram ?? null, find(name)?.variablesVersion ?? null);
+  const stateOf = (name: string): RunState =>
+    runState(name, get().runtimes, find(name)?.variablesProgram ?? null, find(name)?.variablesVersion ?? null, unattributedOf(useController.getState().activeProjectId, get().projectId));
   const refusedElsewhere = (name: string, what: string): boolean => {
     const why = inOtherRuntime(stateOf(name), name);
     if (why === null) return false;
     set({ error: `${what}: ${why.replace(/\.$/, '')}.` });
+    return true;
+  };
+
+  /**
+   * Whether a command, a force or a release addressed to runtime `runtime` is refused before it is
+   * sent, and said so: the runtimes the controller lists name no project, and it is not known to
+   * run the open one (Stop is refused only while it is known to run another project or none).
+   */
+  const refusedUnattributed = (runtime: string, what: string, stop = false): boolean => {
+    const why = unattributedWhy(useController.getState().activeProjectId, get().projectId, runtime, stop);
+    if (why === null) return false;
+    set({ error: `${what}: ${why}.` });
     return true;
   };
 
@@ -701,13 +732,16 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       return null;
     }
     const owner = state.kind === 'loaded' ? state.owner : undefined;
+    const runtime = owner?.id ?? name;
+    // Asked first: what another build says (its version) is the listed runtime's, said only of this project's.
+    if (refusedUnattributed(runtime, what)) return null;
     // Another build of this PROGRAM: its variables are not this program's to force or release.
     if (owner !== undefined && owner.other !== null) {
       set({ error: `${what}: ${owner.other}.` });
       return null;
     }
     const prefix = prefixOf(state);
-    return { runtime: owner?.id ?? name, prefix, configured: owner !== undefined };
+    return { runtime, prefix, configured: owner !== undefined };
   };
 
   /** Save what changed. Resolves with whether everything is saved. */
@@ -971,7 +1005,8 @@ export const usePrograms = create<ProgramsState>((set, get) => {
     },
 
     command: async (name, run) => {
-      if (refusedElsewhere(name, `Runtime ${name} was not asked to ${run ? 'run' : 'stop'}`)) return;
+      const what = `Runtime ${name} was not asked to ${run ? 'run' : 'stop'}`;
+      if (refusedElsewhere(name, what) || refusedUnattributed(name, what, !run)) return;
       set({ busy: 'commanding', error: null });
       try {
         await (run ? api.run(name) : api.stop(name));
@@ -1074,8 +1109,19 @@ export const usePrograms = create<ProgramsState>((set, get) => {
         watchApplied.set(key, number);
         return true;
       };
+      // A runtime the controller lists is this project's only while it is known to run this
+      // project: otherwise nothing is asked of it, and no value read of it is kept, before or after.
+      const unattributed = () => unattributedWhy(useController.getState().activeProjectId, get().projectId, runtime);
+      const withheld = (why: string) => {
+        if (!newest() || get().watches[key] === undefined) return;
+        set((state) => ({ watches: { ...state.watches, [key]: { answer: null, error: why, sentAtMs: null } } }));
+      };
+      const before = unattributed();
+      if (before !== null) return withheld(before);
       try {
         const answer = await api.watch(runtime, names);
+        const after = unattributed();
+        if (after !== null) return withheld(after);
         if (!newest()) return;
         set((state) => ({ watches: { ...state.watches, [key]: { answer, error: null, sentAtMs } } }));
       } catch (cause) {

@@ -14,6 +14,7 @@ import { WITHHELD } from './library';
 import { describeStart, usePrograms } from './programs';
 import { RUNTIMES_POLL_MS } from './ProgramEditor';
 import {
+  attributionOf,
   deleteRuntimeQuestion,
   describeLoad,
   elsewhereOf,
@@ -24,8 +25,12 @@ import {
   missingOf,
   newTask,
   PROGRAM_EDITOR,
+  PROJECT_NOT_KNOWN,
+  sentenceOf,
+  stopNotKnown,
   TASK_KINDS,
   taskLabel,
+  unattributedWhy,
   type LoadAnswer,
   type ProgramCheck,
   type RuntimeEntry,
@@ -782,14 +787,32 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
   // The controller lists the runtimes of the project it runs: when that is another project, a
   // runtime of this id it lists is that project's, never this one, which is then not loaded.
   const elsewhere = elsewhereOf(active, projectId);
-  const runtime = elsewhere === null ? view.runtimes?.find((r) => r.id === id) : undefined;
+  // Listed under this id, unless the controller is known to run another project. Shown as this
+  // runtime only while it is known to run this one: the runtimes it lists name no project, so
+  // until it is known which project it runs, one of this id may be another project's. Stop and
+  // Unload go by what is listed: Stop is the safe direction, and Unload saves this project's
+  // runtimes, not the controller's.
+  const listedHere = elsewhere === null ? view.runtimes?.find((r) => r.id === id) : undefined;
+  const attribution = attributionOf(active, projectId);
+  const runtime = attribution === 'mine' ? listedHere : undefined;
+  const runWhy = unattributedWhy(active, projectId, id);
+  const stopWhy = unattributedWhy(active, projectId, id, true);
   const busy = doc?.busy !== null && doc?.busy !== undefined;
-  const runs = runtime === undefined ? [] : runsOf(runtime);
+  const runs = listedHere === undefined ? [] : runsOf(listedHere);
   const listed = runs.length === 0 ? 'no program it names' : runs.join(', ');
+  // Not known to be this project's: the programs its stored configuration names, never the listed
+  // runtime's (another project's, maybe).
+  const configuredPrograms = [...new Set((doc?.saved?.tasks ?? []).flatMap((task) => task.programs))];
+  const unloadQuestion =
+    attribution === 'mine'
+      ? `Take runtime ${id} out of the project's runtimes? It stops running ${listed}, and their outputs go to their safe values. Its configuration in the logic module is kept.`
+      : `Take runtime ${id} out of the project's runtimes? ${sentenceOf(PROJECT_NOT_KNOWN)} What it runs now is not shown; its configuration names ${
+          configuredPrograms.length === 0 ? 'no program' : configuredPrograms.join(', ')
+        }. Whatever it runs stops, and the outputs go to their safe values. Its configuration in the logic module is kept.`;
   return (
     <section className="logic-panel" data-testid="runtime-status" aria-label="Runtime">
       <p>
-        {known || runtime !== undefined || elsewhere !== null ? (
+        {attribution !== 'unknown' && (known || runtime !== undefined || elsewhere !== null) ? (
           <span className={`badge badge--${runtime === undefined ? 'neutral' : (MODE_TONE[runtime.mode] ?? 'neutral')}`} data-testid="runtime-status-mode">
             {runtime === undefined ? 'NOT LOADED' : runtime.mode.toUpperCase()}
           </span>
@@ -812,6 +835,8 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
       <p className="muted" data-testid="runtime-status-why">
         {elsewhere !== null
           ? `Runtime ${id} of this project is not loaded: ${elsewhere}, and a runtime ${id} it lists is that project's, not this one.`
+          : attribution === 'unknown' && runWhy !== null
+          ? `Whether runtime ${id} of this project is loaded is not known: ${runWhy}.`
           : runtime === undefined
           ? known
             ? configured
@@ -826,7 +851,7 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
       </p>
       {active === undefined && (
         <p className="muted" data-testid="runtime-status-project">
-          Which project the controller runs is not known yet: what it lists is shown as this project's.
+          Which project the controller runs is not known yet: what it lists is not shown as this project's.
         </p>
       )}
       {runtime?.reason && (
@@ -847,9 +872,9 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
           <button
             type="button"
             className="btn"
-            disabled={busy || !known || runtime === undefined}
+            disabled={busy || !known || runtime === undefined || runWhy !== null}
             data-testid="runtime-card-run"
-            title="Put the runtime in RUN, every program it runs. From STOP or FAULT that is a warm restart."
+            title={runWhy !== null ? sentenceOf(runWhy) : 'Put the runtime in RUN, every program it runs. From STOP or FAULT that is a warm restart.'}
             onClick={() => {
               if (
                 window.confirm(
@@ -866,10 +891,16 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
             type="button"
             className="btn"
             // Stop is the safe direction: neither a request unanswered nor a reading that failed
-            // takes it away, and it is not asked about.
-            disabled={runtime === undefined}
+            // takes it away, nor whose runtime it is not being known, and it is not asked about.
+            disabled={listedHere === undefined || stopWhy !== null}
             data-testid="runtime-card-stop"
-            title="Put the runtime in STOP, every program it runs. Their outputs are written their safe values."
+            title={
+              stopWhy !== null
+                ? sentenceOf(stopWhy)
+                : attribution === 'unknown'
+                  ? `Put the runtime in STOP, every program it runs. Their outputs are written their safe values. ${stopNotKnown(id)}`
+                  : 'Put the runtime in STOP, every program it runs. Their outputs are written their safe values.'
+            }
             onClick={() => void command(id, false)}
           >
             <CircleStop size={13} aria-hidden /> Stop
@@ -877,15 +908,11 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
           <button
             type="button"
             className="btn btn--flat"
-            disabled={busy || !known || runtime === undefined}
+            disabled={busy || !known || listedHere === undefined}
             data-testid="runtime-card-unload"
             title="Take the runtime out of the project's runtimes. The outputs of its programs are written their safe values."
             onClick={() => {
-              if (
-                window.confirm(
-                  `Take runtime ${id} out of the project's runtimes? It stops running ${listed}, and their outputs go to their safe values. Its configuration in the logic module is kept.`
-                )
-              ) {
+              if (window.confirm(unloadQuestion)) {
                 void unload(id);
               }
             }}
