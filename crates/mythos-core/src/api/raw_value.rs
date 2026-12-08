@@ -29,6 +29,11 @@
 //! inside `Option`, which would run the handler with no body and have its answer replaced; a
 //! test in `updates.rs` reads the API's sources for that). A route that never reads its body is
 //! not refused: nobody read the key.
+//!
+//! JSON that reaches a reader without being a request body is checked where it is read, with
+//! [`refuse_in_file`]: the files of a slice upload (base64 in its body, which the door does not
+//! look into), a project's `io.json` and `runtimes.json` and a retain file on disk, a module
+//! package's `module.json` and `checksums.json`, a device catalog manifest.
 
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -59,6 +64,21 @@ pub fn refusal_words() -> String {
 /// [`Scanner`] finds it.
 pub fn holds_raw_value_key(bytes: &[u8]) -> bool {
     Scanner::new().feed(bytes)
+}
+
+/// The check of JSON that reaches a reader without being a request body: a project's file on
+/// disk or in a slice, a module package's `module.json`. `Err` with words naming `file` and the
+/// key when `text`, the file's whole content, holds [`RAW_VALUE_KEY`] as an object's key (the
+/// [`Scanner`] fed it whole): such a file is refused where it is read, before it is parsed,
+/// since what a reader of a `serde_json::Value` would make of it is not the file's text.
+pub fn refuse_in_file(file: &str, text: &[u8]) -> Result<(), String> {
+    if holds_raw_value_key(text) {
+        return Err(format!(
+            "{file} holds the key '{RAW_VALUE_KEY}', which is not taken: a JSON reader may read \
+             its object as another value, so what would be read is not the file's text"
+        ));
+    }
+    Ok(())
 }
 
 /// Finds [`RAW_VALUE_KEY`] as an object's key in a body given to it chunk by chunk, however the
@@ -503,6 +523,39 @@ mod tests {
             // it too (not first in its object, so kept as an ordinary key).
             assert!(read.get(RAW_VALUE_KEY).is_some(), "{read}");
             assert!(holds_raw_value_key(holds.as_bytes()), "{holds}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_the_key_is_refused_naming_it_and_an_ordinary_file_is_not() {
+        let why = "which is not taken: a JSON reader may read its object as another value, so \
+                   what would be read is not the file's text";
+        for (file, text) in [
+            (
+                "io.json",
+                r#"{"connections": [{"config": {"$serde_json::private::RawValue": "{}"}}]}"#,
+            ),
+            (
+                "runtimes.json",
+                r#"{"instances": [{"safe": {"\u0024serde_json::private::RawValue": "1"}}]}"#,
+            ),
+        ] {
+            assert_eq!(
+                refuse_in_file(file, text.as_bytes()),
+                Err(format!("{file} holds the key '{RAW_VALUE_KEY}', {why}")),
+            );
+        }
+        for ordinary in [
+            r#"{"connections": [{"config": {"host": "10.0.0.1"}}]}"#,
+            r#"{"note": "$serde_json::private::RawValue"}"#,
+            "",
+            "(* a program *)",
+        ] {
+            assert_eq!(
+                refuse_in_file("f.json", ordinary.as_bytes()),
+                Ok(()),
+                "{ordinary}"
+            );
         }
     }
 

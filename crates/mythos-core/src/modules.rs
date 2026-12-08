@@ -326,18 +326,19 @@ pub fn unpack(package: &[u8]) -> Result<Unpacked, ModuleError> {
         files.insert(name, bytes);
     }
 
-    let manifest: ModuleManifest = serde_json::from_slice(
-        files
-            .get("module.json")
-            .ok_or_else(|| bad("it has no module.json".into()))?,
-    )
-    .map_err(|e| bad(format!("module.json is not a module manifest: {e}")))?;
-    let sums: BTreeMap<String, String> = serde_json::from_slice(
-        files
-            .get("checksums.json")
-            .ok_or_else(|| bad("it has no checksums.json".into()))?,
-    )
-    .map_err(|e| {
+    // The JSON this reads of the package, refused when it holds serde_json's own key: a
+    // manifest's `config_schema` and `profile` are `serde_json::Value`s (`crate::api::raw_value`).
+    let manifest_text = files
+        .get("module.json")
+        .ok_or_else(|| bad("it has no module.json".into()))?;
+    crate::api::raw_value::refuse_in_file("module.json", manifest_text).map_err(bad)?;
+    let manifest: ModuleManifest = serde_json::from_slice(manifest_text)
+        .map_err(|e| bad(format!("module.json is not a module manifest: {e}")))?;
+    let sums_text = files
+        .get("checksums.json")
+        .ok_or_else(|| bad("it has no checksums.json".into()))?;
+    crate::api::raw_value::refuse_in_file("checksums.json", sums_text).map_err(bad)?;
+    let sums: BTreeMap<String, String> = serde_json::from_slice(sums_text).map_err(|e| {
         bad(format!(
             "checksums.json is not a map of file to SHA-256: {e}"
         ))
@@ -404,6 +405,8 @@ pub fn unpack(package: &[u8]) -> Result<Unpacked, ModuleError> {
 pub fn pack(dir: &Path) -> Result<Vec<u8>, ModuleError> {
     let manifest_text = std::fs::read(dir.join("module.json"))
         .map_err(|e| ModuleError::BadPackage(format!("module.json: {e}")))?;
+    crate::api::raw_value::refuse_in_file("module.json", &manifest_text)
+        .map_err(ModuleError::BadPackage)?;
     serde_json::from_slice::<ModuleManifest>(&manifest_text).map_err(|e| {
         ModuleError::BadPackage(format!("module.json is not a module manifest: {e}"))
     })?;
