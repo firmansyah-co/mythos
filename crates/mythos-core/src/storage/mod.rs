@@ -587,13 +587,14 @@ impl ControllerStorage {
         let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp_path = parent.join(format!(".{}_{}_{count}.tmp", filename, std::process::id()));
 
+        // `create_new`: a file of that name (left by a process of the same id before a
+        // restart) is never written into and never removed; the write fails and says so.
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        // From here the temporary file is this call's own, so a failure removes it.
         let written = (|| -> std::io::Result<()> {
-            // `create_new`: a file of that name (left by a process of the same id before a
-            // restart) is never written into; the write fails and says so.
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
             file.write_all(content)?;
             file.sync_all()?;
             drop(file);

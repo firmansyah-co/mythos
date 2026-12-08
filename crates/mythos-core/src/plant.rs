@@ -1068,4 +1068,33 @@ mod tests {
             list
         );
     }
+
+    /// A device added to the plant after an install is still in the plant once the project
+    /// kept from before the install is put back: the restore carries the list as it is now.
+    #[test]
+    fn a_restore_keeps_a_device_added_to_the_plant_since_the_install() {
+        let (_src, source) = a_plant();
+        let slice = pack(&source, "plant_a").unwrap();
+        let (dir, storage) = a_plant();
+        set_device(&storage, "plant_a", Some("me"), "edge1", "Edge 1", None).unwrap();
+
+        let previous = install(&storage, "plant_a", &slice).unwrap();
+        set_device(&storage, "plant_a", Some("me"), "edge2", "Edge 2", None).unwrap();
+        let list = std::fs::read(dir.path().join("plant_a").join(PLANT_FILE)).unwrap();
+
+        restore(&storage, "plant_a", &previous).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("plant_a").join(PLANT_FILE)).unwrap(),
+            list,
+            "the list of the restored project is the one of now, not the one kept"
+        );
+        let (plant, implicit) = read(&storage, "plant_a", Some("me")).unwrap();
+        assert!(!implicit);
+        assert!(
+            plant.devices.iter().any(|d| d.id == "edge2"),
+            "{:?}",
+            plant.devices
+        );
+        assert_eq!(plant.devices.len(), 3);
+    }
 }
