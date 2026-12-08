@@ -27,6 +27,14 @@ MythOS establishes an **Open, Transparent, and Robust Storage Architecture**:
 - **Atomic Debounced Autosave with WAL Protection**: Client modifications commit immediately to an append-only Write-Ahead Log (`project.wal`), followed by debounced atomic file replacement using temporary files and POSIX `rename`. This guarantees zero data loss and prevents partial file corruption.
 - **Bidirectional Client Synchronization & 1-Click Export**: Engineering laptops can operate in offline mode and perform differential Git-style synchronizations (`push`/`pull`) or export/import self-contained, encrypted `.mythos-pkg` archives.
 
+**Upgrade note (links).** An entry under the storage root that is a link, a junction or a file is
+not a project since this rule: it is not listed, and every project route answers 404 with words
+saying so. An installation that linked ONE project directory to another disk loses that project
+from the list, and if it is the active one, field I/O and every runtime stop at the next start
+with "the active project could not be resolved". Move the directory under the storage root, or
+make the storage root itself a link (that works, and is tested). Whether a Windows junction is
+told from a directory the same way is not executed; CI builds Windows but makes no junction.
+
 ### 1.1 Evidence: the holes left after the id rule (2026-12-09)
 
 Each was found LATENT in the review of the id rule (#213), shown by a test that failed on

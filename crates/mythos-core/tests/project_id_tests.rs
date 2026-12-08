@@ -763,7 +763,9 @@ fn the_device_names_are_the_ones_the_logic_module_refuses() {
 fn not_a_directory(name: &str) -> String {
     format!(
         "'{name}' is stored under the storage root as a link, a junction or a file, not as a \
-         directory: it is not a project, and nothing is served or made under that name"
+         directory: it is not a project, and nothing is served or made under that name. To keep a \
+         project on another disk, move its directory under the storage root or make the storage \
+         root itself a link: a link in place of one project is not followed"
     )
 }
 

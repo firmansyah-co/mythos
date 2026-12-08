@@ -82,7 +82,9 @@ pub enum StorageError {
     /// resolved, not followed, and no project is made over it.
     #[error(
         "'{0}' is stored under the storage root as a link, a junction or a file, not as a \
-         directory: it is not a project, and nothing is served or made under that name"
+         directory: it is not a project, and nothing is served or made under that name. To keep a \
+         project on another disk, move its directory under the storage root or make the storage \
+         root itself a link: a link in place of one project is not followed"
     )]
     NotAProjectDirectory(String),
 
