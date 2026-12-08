@@ -220,13 +220,39 @@ pub fn manifest() -> ModuleManifest {
 }
 
 /// Write through a temporary file and rename, so a crash never leaves a half-written file.
+///
+/// The temporary file is this one write's own: `.<file>.<process id>.<count>.tmp`, opened so
+/// that a file of that name already there is never written into. Two processes of this module
+/// (the old and the new one during a hot swap) therefore never share one and rename each
+/// other's half-written bytes into place. It is removed when the write fails, only if this
+/// write made it. The `.tmp` ending keeps it out of a device's plant slice.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    use std::io::Write;
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other(format!("{} names no file", path.display())))?
+        .to_string_lossy();
+    let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.{}.{count}.tmp", std::process::id()));
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let written = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    written
 }
 
 /// Before the HMI was a module, the core kept its files in the project directory itself
@@ -604,6 +630,59 @@ impl Service for Hmi {
 
 #[cfg(test)]
 mod tests {
+    /// Something of the fixed name the writer used before (`<file>.json.tmp`) is in no
+    /// write's way; a temporary file of the name a write would take, left by another, is
+    /// neither written into nor removed; and no write leaves one behind.
+    #[test]
+    fn a_write_has_a_temporary_file_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("screens.json");
+        std::fs::create_dir(dir.path().join("screens.json.tmp")).unwrap();
+        super::write_atomic(&target, b"[1]").unwrap();
+        super::write_atomic(&target, b"[2]").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"[2]");
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["screens.json", "screens.json.tmp"]);
+
+        // The count in the name is this process's own; this test binary makes far fewer writes.
+        let held = dir.path().join("held");
+        std::fs::create_dir(&held).unwrap();
+        let taken: Vec<_> = (0..4096)
+            .map(|count| held.join(format!(".value.json.{}.{count}.tmp", std::process::id())))
+            .collect();
+        for name in &taken {
+            std::fs::write(name, b"left by another").unwrap();
+        }
+        let err = super::write_atomic(&held.join("value.json"), b"new").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "{err}");
+        assert!(!held.join("value.json").exists());
+        for name in &taken {
+            assert_eq!(std::fs::read(name).unwrap(), b"left by another");
+        }
+    }
+
+    /// A write that fails after its temporary file was made leaves none behind.
+    #[test]
+    fn a_write_that_fails_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // The target is a directory holding a file: no rename can take its place.
+        let target = dir.path().join("screens.json");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("held"), b"x").unwrap();
+        assert!(super::write_atomic(&target, b"[1]").is_err());
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["screens.json"]);
+    }
+
     use super::*;
 
     #[test]

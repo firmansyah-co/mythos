@@ -844,12 +844,7 @@ fn validate_instance_bindings(
 
 /// Write through a temporary file and rename, so a crash never leaves a half-written store.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FaceplateError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    crate::write_atomic(path, bytes)?;
     Ok(())
 }
 
@@ -884,6 +879,17 @@ mod tests {
             enum_constants: Vec::new(),
             base_type: None,
         }
+    }
+
+    /// A faceplate type is stored through the module's one writer: something of the fixed
+    /// name the store wrote through before (`types.json.tmp`) is in no save's way.
+    #[test]
+    fn a_save_goes_through_a_temporary_file_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("faceplates/draft/types.json.tmp")).unwrap();
+        let store = FaceplateStore::new(dir.path());
+        store.save_draft(motor_type("motor")).unwrap();
+        assert_eq!(store.draft_types().unwrap().len(), 1);
     }
 
     fn motor_type(id: &str) -> FaceplateType {

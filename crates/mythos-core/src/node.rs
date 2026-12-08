@@ -255,7 +255,10 @@ impl Node {
 
     /// Change what `change` names; nothing is written unless all of it is valid.
     pub fn update(&self, change: NodeChange) -> Result<NodeIdentity, NodeError> {
-        let mut next = self.identity();
+        // Held from the read to the write: two changes made at once are made one after the
+        // other, the second on what the first wrote, so neither undoes the other's fields.
+        let mut current = self.identity.write().unwrap();
+        let mut next = current.clone();
         if let Some(name) = change.name {
             valid_name(&name)?;
             next.name = name.trim().to_string();
@@ -280,7 +283,6 @@ impl Node {
         if let Some(http_on_network) = change.http_on_network {
             next.http_on_network = http_on_network;
         }
-        let mut current = self.identity.write().unwrap();
         write(&self.path, &next)?;
         *current = next.clone();
         Ok(next)
@@ -377,6 +379,52 @@ fn write(path: &Path, identity: &NodeIdentity) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two changes of different fields made at once: neither undoes the other.
+    #[test]
+    fn two_changes_at_once_are_both_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = std::sync::Arc::new(Node::open(dir.path(), NodeRole::Edge).unwrap());
+        let change = || NodeChange {
+            name: None,
+            site: None,
+            role: None,
+            field_io: None,
+            announce: None,
+            http_on_network: None,
+        };
+        for round in 0..400 {
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let name = format!("node-{round}");
+            let site = format!("site-{round}");
+            let a = {
+                let (node, start, name) = (node.clone(), start.clone(), name.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    node.update(NodeChange {
+                        name: Some(name),
+                        ..change()
+                    })
+                    .unwrap();
+                })
+            };
+            let b = {
+                let (node, start, site) = (node.clone(), start.clone(), site.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    node.update(NodeChange {
+                        site: Some(site),
+                        ..change()
+                    })
+                    .unwrap();
+                })
+            };
+            a.join().unwrap();
+            b.join().unwrap();
+            let now = node.identity();
+            assert_eq!((now.name, now.site), (name, site), "round {round}");
+        }
+    }
 
     #[test]
     fn the_identity_is_made_once_and_kept() {
