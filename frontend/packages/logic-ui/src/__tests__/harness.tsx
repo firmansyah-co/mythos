@@ -177,7 +177,7 @@ export interface Backend {
    * What a watch of a runtime's variables answers; `'fails'`, or left out, answers 502;
    * `'hangs'` never answers, as a request left hanging.
    */
-  watch?: ((variables: string[]) => WatchAnswer) | 'fails' | 'hangs';
+  watch?: ((variables: string[], runtime: string) => WatchAnswer) | 'fails' | 'hangs';
   /** Answer a call before the fake does, to make one fail: a response, or one that comes later. */
   intercept?: (call: Call) => Response | Promise<Response> | undefined;
   /** The project's library by stem: each source's text, or `{ unreadable }`, a file that is not UTF-8. */
@@ -807,10 +807,14 @@ export function server(backend: Backend): Call[] {
       if (/\/api\/v1\/runtimes\/[^/]+\/(force|release)$/.test(path)) {
         return Response.json({ id: path.split('/').at(-2), state: { mode: 'run', forced: [] } });
       }
-      if (/\/api\/v1\/runtimes\/[^/]+\/watch$/.test(path)) {
+      const watched = /\/api\/v1\/runtimes\/([^/]+)\/watch$/.exec(path);
+      if (watched) {
         if (backend.watch === 'hangs') return new Promise<Response>(() => undefined);
+        // The runtime asked, from the path as the core takes it: a fake that answered any runtime
+        // could not tell a watch sent to the wrong one.
+        const runtime = decodeURIComponent(watched[1] ?? '');
         return typeof backend.watch === 'function'
-          ? Response.json(backend.watch((body as { variables: string[] }).variables))
+          ? Response.json(backend.watch((body as { variables: string[] }).variables, runtime))
           : new Response('{"error":"the runtime\'s module does not answer"}', { status: 502, statusText: 'Bad Gateway' });
       }
       const coreRuntimes = /\/projects\/[^/]+\/runtimes(?:\?(.*))?$/.exec(path);
@@ -1097,7 +1101,7 @@ export const CURRENCY_CASES: Array<{ label: string; ages: Ages; current: boolean
   { label: 'nor how long its longest scan took', ages: { max_scan_us: undefined }, current: false, why: 'longest scan' },
 ];
 
-/** Change what a watch of `name` answers, and read it now with what was asked last. */
+/** Change what a watch of runtime `name` answers, and read it now with the list asked last. */
 export async function answerNext(backend: Backend, calls: Call[], name: string, watch: Backend['watch']): Promise<void> {
   backend.watch = watch;
   const asked = calls.filter((call) => call.path.endsWith(`/runtimes/${name}/watch`)).at(-1);

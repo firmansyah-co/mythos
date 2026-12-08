@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type WatchAnswer } from '../bridge';
-import { currencyOf, usePrograms, WATCH_POLL_MS } from '../programs';
+import { currencyOf, usePrograms, WATCH_POLL_MS, watchKey } from '../programs';
 import { runtimeOf, watchOf, type Ages } from './harness';
 
 const runtime = runtimeOf('Tank', { interval_ms: 100 });
@@ -71,7 +71,7 @@ describe('whether watched values are current', () => {
 
 describe('what the editor keeps of a watch', () => {
   let clock = 1_000_000;
-  const held = () => usePrograms.getState().watches.Tank;
+  const held = () => usePrograms.getState().watches[watchKey('Tank', ['x'])];
   const valueOf = (value: number, ages: Ages = {}) => watchOf({ x: { type: 'INT', value } }, 'run', { age_ms: 0, ...ages })(['x']);
   /** Each next call of `api.watch` answers when the returned function is called with an answer, or an error. */
   const pending = () => {
@@ -114,6 +114,7 @@ describe('what the editor keeps of a watch', () => {
   it('applies only the newest answer: one asked earlier that comes back later is dropped, and so is one after a drop', async () => {
     const answers = pending();
     const read = usePrograms.getState().readWatch;
+    const release = usePrograms.getState().holdWatch('Tank', ['x']);
     const first = read('Tank', ['x']);
     clock += 100;
     const second = read('Tank', ['x']);
@@ -135,7 +136,7 @@ describe('what the editor keeps of a watch', () => {
 
     // Nothing asked before a drop is shown after it.
     const fifth = read('Tank', ['x']);
-    usePrograms.getState().dropWatch('Tank');
+    release();
     answers[4]?.(valueOf(5));
     await fifth;
     expect(held()).toBeUndefined();

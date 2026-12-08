@@ -115,6 +115,13 @@ export interface WatchView {
 export const WATCH_POLL_MS = 500;
 
 /**
+ * The key of a watch in the store: the runtime asked and the exact list of names sent, in their
+ * order and spelling, as the core keys a watch. Two lists of one runtime are two entries, so no
+ * view is shown the values another view asked for.
+ */
+export const watchKey = (runtime: string, names: readonly string[]): string => JSON.stringify([runtime, names]);
+
+/**
  * The clock every age the editor judges is measured on: monotonic, so that setting the wall
  * clock (back an hour, or forward) neither keeps old values current nor puts off judging them.
  */
@@ -204,7 +211,7 @@ export interface ProgramsState {
    */
   refusedProblems: { error: string; problems: ConfigProblem[] } | null;
   runtimes: RuntimesView;
-  /** By program name. */
+  /** By watchKey(runtime, names): a list as the core keys it. */
   watches: Record<string, WatchView>;
 
   load: (projectId: string) => Promise<void>;
@@ -243,10 +250,13 @@ export interface ProgramsState {
   /** Release one forced variable of the running program, or every one with `null`. */
   release: (name: string, variable: string | null) => Promise<boolean>;
   readRuntimes: () => Promise<void>;
-  /** Read these variables of the runtime that runs the program. */
-  readWatch: (name: string, variables: string[]) => Promise<void>;
-  /** Stop showing the program's values: nothing reads them any more. */
-  dropWatch: (name: string) => void;
+  /** Read this list of names of a runtime, kept under `watchKey(runtime, names)`. */
+  readWatch: (runtime: string, names: string[]) => Promise<void>;
+  /**
+   * Hold the list's values while a view shows them; the returned function lets go. The values
+   * are dropped when the last holder of the list lets go, never while another still holds it.
+   */
+  holdWatch: (runtime: string, names: string[]) => () => void;
 }
 
 /** A value as text with every object's keys in one fixed order (the module sorts them). */
@@ -497,8 +507,10 @@ const EMPTY = {
  * last applied, or than a drop or a reset, is not applied. Numbers grow across every program.
  */
 let asked = 0;
-/** The newest request applied (or dropped) for each program's watch, by program name. */
+/** The newest request applied (or dropped) for each list's watch, by `watchKey`. */
 const watchApplied = new Map<string, number>();
+/** How many views hold each list's values, by `watchKey`. */
+const watchHolders = new Map<string, number>();
 /** The newest runtimes request asked, and the newest applied. */
 let runtimesAsked = 0;
 let runtimesApplied = 0;
@@ -958,32 +970,46 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       }
     },
 
-    readWatch: async (name, variables) => {
+    readWatch: async (runtime, names) => {
+      const key = watchKey(runtime, names);
       const number = ++asked;
       const sentAtMs = monotonicNow();
       const newest = () => {
-        if (number <= Math.max(watchApplied.get(name) ?? 0, floor)) return false;
-        watchApplied.set(name, number);
+        if (number <= Math.max(watchApplied.get(key) ?? 0, floor)) return false;
+        watchApplied.set(key, number);
         return true;
       };
       try {
-        const answer = await api.watch(name, variables);
+        const answer = await api.watch(runtime, names);
         if (!newest()) return;
-        set((state) => ({ watches: { ...state.watches, [name]: { answer, error: null, sentAtMs } } }));
+        set((state) => ({ watches: { ...state.watches, [key]: { answer, error: null, sentAtMs } } }));
       } catch (cause) {
         if (!newest()) return;
         // The values read before are dropped: shown on, they would read as the program's now.
-        set((state) => ({ watches: { ...state.watches, [name]: { answer: null, error: message(cause), sentAtMs: null } } }));
+        set((state) => ({ watches: { ...state.watches, [key]: { answer: null, error: message(cause), sentAtMs: null } } }));
       }
     },
 
-    dropWatch: (name) => {
-      // An answer to a request asked before the drop is not shown after it.
-      watchApplied.set(name, asked);
-      set((state) => {
-        const { [name]: _dropped, ...watches } = state.watches;
-        return { watches };
-      });
+    holdWatch: (runtime, names) => {
+      const key = watchKey(runtime, names);
+      watchHolders.set(key, (watchHolders.get(key) ?? 0) + 1);
+      let held = true;
+      return () => {
+        // Letting go twice is letting go once: another view's hold is not taken with it.
+        if (!held) return;
+        held = false;
+        const left = (watchHolders.get(key) ?? 1) - 1;
+        watchHolders.set(key, left);
+        // The values stay while another view holds the list.
+        if (left > 0) return;
+        watchHolders.delete(key);
+        // An answer to a request asked before the last holder let go is not shown after it.
+        watchApplied.set(key, asked);
+        set((state) => {
+          const { [key]: _dropped, ...watches } = state.watches;
+          return { watches };
+        });
+      };
     },
   };
 });

@@ -576,7 +576,7 @@ describe('the live state of a running Sequential Function Chart', () => {
   it('draws UNKNOWN, never a state, where a value cannot be read; every state UNKNOWN when none can', async () => {
     const { 'Reject.X': _x, 'Convey.T': _t, __SFC_9_EN: _en, __SFC_8: _held, capper: _q, ...without } = RUNNING;
     const backend = bottling({ watch: watchOf(without) });
-    const { container } = await opened(backend);
+    const { calls, container } = await opened(backend);
     await live(container);
     // A step whose flag cannot be read is UNKNOWN, not inactive.
     expect(step(container, 10)).toEqual({ state: 'unknown', time: null, status: 'UNKNOWN', forced: null });
@@ -588,8 +588,8 @@ describe('the live state of a running Sequential Function Chart', () => {
     expect(condition(container, 8)).toEqual({ state: 'unknown', text: 'UNKNOWN' });
     expect(action(container, 25)).toEqual({ state: 'unknown', text: 'UNKNOWN', forced: null });
 
-    backend.watch = 'fails';
-    await doing(() => usePrograms.getState().readWatch('Bottling', ['Idle.X']));
+    // The list the editor asked, read again: the store keeps each list apart.
+    await answerNext(backend, calls, 'Bottling', 'fails');
     expect(liveness(container)).toBe('unknown');
     for (const id of Object.keys(STEPS)) expect(step(container, Number(id)).state).toBe('unknown');
     for (const id of TRANSITIONS) expect(condition(container, id).state).toBe('unknown');

@@ -80,6 +80,7 @@ import {
   staleCause,
   usePrograms,
   WATCH_POLL_MS,
+  watchKey,
   type Currency,
   type ProgramDoc,
   type RunState,
@@ -738,9 +739,19 @@ function saveOpen(open: boolean): void {
  * The program's interface above its body, as TIA's block interface: its variables, each with its
  * value and its bindings to tags. Folded away, it says how many there are.
  */
-function VariablesPanel({ doc, readOnly, state }: { doc: ProgramDoc; readOnly: boolean; state: RunState }) {
+function VariablesPanel({
+  doc,
+  readOnly,
+  state,
+  watching,
+}: {
+  doc: ProgramDoc;
+  readOnly: boolean;
+  state: RunState;
+  watching: string;
+}) {
   const [open, setOpen] = useState(readOpen);
-  const watch = usePrograms((s) => s.watches[doc.entry.name]);
+  const watch = usePrograms((s) => s.watches[watching]);
   const currency = useCurrency(state, watch);
   const busy = usePrograms((s) => s.busy !== null);
   const forced = forcedOf(state);
@@ -1211,6 +1222,7 @@ function SfcPanel({
   doc,
   sfc,
   state,
+  watching,
   may,
   editor,
   text,
@@ -1218,6 +1230,7 @@ function SfcPanel({
   doc: ProgramDoc;
   sfc: Sfc;
   state: RunState;
+  watching: string;
   may: boolean;
   editor: Ref<SourceEditorHandle>;
   text: Ref<HTMLDetailsElement>;
@@ -1233,7 +1246,7 @@ function SfcPanel({
     const timer = setTimeout(() => void checkNow(name, true), LD_CHECK_AFTER_MS);
     return () => clearTimeout(timer);
   }, [may, current, doc.source, name, checkNow]);
-  const watch = usePrograms((s) => s.watches[doc.entry.name]);
+  const watch = usePrograms((s) => s.watches[watching]);
   const { live, why } = liveOf(doc, state, watch, useCurrency(state, watch));
   const check = checkIsCurrent(doc) ? doc.check : null;
   const diagnostics = drawnOf(check);
@@ -1310,7 +1323,19 @@ export function outputTypesOf(check: CheckResult | null): Map<string, string> {
  * agent saves it over the API (`save_logic_source`), and the editor follows a source saved
  * elsewhere.
  */
-function FbdPanel({ doc, fbd, state, may }: { doc: ProgramDoc; fbd: Fbd; state: RunState; may: boolean }) {
+function FbdPanel({
+  doc,
+  fbd,
+  state,
+  watching,
+  may,
+}: {
+  doc: ProgramDoc;
+  fbd: Fbd;
+  state: RunState;
+  watching: string;
+  may: boolean;
+}) {
   const name = doc.entry.name;
   const setSource = usePrograms((s) => s.setSource);
   const save = usePrograms((s) => s.save);
@@ -1322,7 +1347,7 @@ function FbdPanel({ doc, fbd, state, may }: { doc: ProgramDoc; fbd: Fbd; state: 
     const timer = setTimeout(() => void checkNow(name, true), LD_CHECK_AFTER_MS);
     return () => clearTimeout(timer);
   }, [may, current, doc.source, name, checkNow]);
-  const watch = usePrograms((s) => s.watches[doc.entry.name]);
+  const watch = usePrograms((s) => s.watches[watching]);
   const { live, why } = liveOf(doc, state, watch, useCurrency(state, watch));
   const check = current ? doc.check : null;
   const diagnostics = drawnOf(check);
@@ -1364,7 +1389,19 @@ const LD_CHECK_AFTER_MS = 700;
  * The Ladder Diagram of the program with its live state: the editor for an engineer, read-only
  * for everyone else (L3b-2b).
  */
-function LadderPanel({ doc, ladder, state, may }: { doc: ProgramDoc; ladder: Ladder; state: RunState; may: boolean }) {
+function LadderPanel({
+  doc,
+  ladder,
+  state,
+  watching,
+  may,
+}: {
+  doc: ProgramDoc;
+  ladder: Ladder;
+  state: RunState;
+  watching: string;
+  may: boolean;
+}) {
   const name = doc.entry.name;
   const setSource = usePrograms((s) => s.setSource);
   const save = usePrograms((s) => s.save);
@@ -1376,7 +1413,7 @@ function LadderPanel({ doc, ladder, state, may }: { doc: ProgramDoc; ladder: Lad
     const timer = setTimeout(() => void checkNow(name, true), LD_CHECK_AFTER_MS);
     return () => clearTimeout(timer);
   }, [may, current, doc.source, name, checkNow]);
-  const watch = usePrograms((s) => s.watches[doc.entry.name]);
+  const watch = usePrograms((s) => s.watches[watching]);
   const shown = liveOf(doc, state, watch, useCurrency(state, watch));
   const live: LadderLive | null = shown.live === null ? null : { values: shown.live.values, power: shown.live.probes };
   const why = shown.why;
@@ -1617,10 +1654,11 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   }, [readRuntimes]);
 
   // The running program's variables are read while its editor is shown and a runtime runs it.
-  // Asked by name: a variable the running version does not have says so.
-  const runtimeKnown = usePrograms((s) => {
+  // Asked by name: a variable the running version does not have says so. `null`: no runtime is
+  // known to run it now.
+  const watchRuntime = usePrograms((s) => {
     const view = runState(name, s.runtimes);
-    return view.kind === 'loaded' && !view.stale;
+    return view.kind === 'loaded' && !view.stale ? view.runtime.id : null;
   });
   // A Ladder Diagram also asks for what its elements name that is not a variable of its own
   // (an element of an array), each once.
@@ -1637,17 +1675,23 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   });
   const watched = [...declared, ...extra].join('\n');
   const readWatch = usePrograms((s) => s.readWatch);
-  const dropWatch = usePrograms((s) => s.dropWatch);
+  const holdWatch = usePrograms((s) => s.holdWatch);
   useEffect(() => {
-    if (!runtimeKnown || watched === '') {
-      dropWatch(name);
-      return undefined;
-    }
-    const variables = watched.split('\n');
-    void readWatch(name, variables);
-    const timer = setInterval(() => void readWatch(name, variables), WATCH_POLL_MS);
-    return () => clearInterval(timer);
-  }, [runtimeKnown, watched, name, readWatch, dropWatch]);
+    if (watchRuntime === null || watched === '') return undefined;
+    const runtime = watchRuntime;
+    const names = watched.split('\n');
+    // Held while this list is asked: a list changed by a check is a new hold, and this one is let
+    // go, so no value of the old list is shown under the new one.
+    const release = holdWatch(runtime, names);
+    void readWatch(runtime, names);
+    const timer = setInterval(() => void readWatch(runtime, names), WATCH_POLL_MS);
+    return () => {
+      clearInterval(timer);
+      release();
+    };
+  }, [watchRuntime, watched, readWatch, holdWatch]);
+  // What the views read their values by: the list this editor asks, of the runtime it asks.
+  const watching = watchKey(watchRuntime ?? name, watched === '' ? [] : watched.split('\n'));
 
   // What goes into the workbench's panes, while the program is there to show.
   const ready = doc !== undefined && doc.source !== null;
@@ -1881,14 +1925,14 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
         </div>
       )}
       <div className="logic-editor">
-        <VariablesPanel doc={doc} readOnly={!may} state={state} />
+        <VariablesPanel doc={doc} readOnly={!may} state={state} watching={watching} />
         <div className="logic-editor__source">
           {isLadder && ladder !== null ? (
-            <LadderPanel doc={doc} ladder={ladder} state={state} may={may} />
+            <LadderPanel doc={doc} ladder={ladder} state={state} watching={watching} may={may} />
           ) : isFbd && fbd !== null ? (
-            <FbdPanel doc={doc} fbd={fbd} state={state} may={may} />
+            <FbdPanel doc={doc} fbd={fbd} state={state} watching={watching} may={may} />
           ) : isSfc && sfc !== null ? (
-            <SfcPanel doc={doc} sfc={sfc} state={state} may={may} editor={editor} text={sfcText} />
+            <SfcPanel doc={doc} sfc={sfc} state={state} watching={watching} may={may} editor={editor} text={sfcText} />
           ) : (
             <SourceEditor
               ref={editor}
