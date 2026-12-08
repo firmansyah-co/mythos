@@ -400,7 +400,7 @@ describe('the live state of a running Function Block Diagram', () => {
   it('draws UNKNOWN, never a value, when one value or all values cannot be read', async () => {
     const { __FBD_10: _kept, __FBD_11_ENO: _ran, ...without } = RUNNING;
     const backend = main({ watch: watchOf(without) });
-    const { container } = await opened(backend);
+    const { calls, container } = await opened(backend);
     await live(container);
     expect(value(container, 10, '')).toEqual({ state: 'unknown', text: 'UNKNOWN', forced: null });
     expect(line(container, 10, 11)).toBe('unknown');
@@ -408,8 +408,8 @@ describe('the live state of a running Function Block Diagram', () => {
     expect(value(container, 11, 'OUT')).toEqual({ state: 'unknown', text: 'UNKNOWN', forced: null });
     expect(line(container, 1, 3)).toBe('on');
 
-    backend.watch = 'fails';
-    await doing(() => usePrograms.getState().readWatch('Main', ['a']));
+    // The list the editor asked, read again: the store keeps each list apart.
+    await answerNext(backend, calls, 'Main', 'fails');
     expect(byTestId(container, 'fbd-live')?.getAttribute('data-live')).toBe('unknown');
     for (const [from, to] of [
       [1, 3],

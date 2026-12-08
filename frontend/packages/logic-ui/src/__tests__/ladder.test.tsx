@@ -10,7 +10,6 @@ import type { CheckResult, PowerProbe, Variable } from '../bridge';
 import { readLadder, networks } from '../ladder';
 import { ProgramEditor } from '../ProgramEditor';
 import { ProgramsTree } from '../ProgramsTree';
-import { usePrograms } from '../programs';
 import {
   answerNext,
   byLabel,
@@ -483,11 +482,11 @@ describe('the live state of a running Ladder Diagram', () => {
 
   it('draws UNKNOWN, never a state, when the values cannot be read', async () => {
     const backend = main();
-    const { container } = await opened(backend);
+    const { calls, container } = await opened(backend);
     expect(stateOf(container, 10)).toBe('on');
 
-    backend.watch = 'fails';
-    await doing(() => usePrograms.getState().readWatch('Main', ['a']));
+    // The list the editor asked, read again: the store keeps each list apart.
+    await answerNext(backend, calls, 'Main', 'fails');
     expect(byTestId(container, 'ld-live')?.getAttribute('data-live')).toBe('unknown');
     for (const id of [10, 11, 12, 13, 41, 42]) {
       expect(stateOf(container, id)).toBe('unknown');

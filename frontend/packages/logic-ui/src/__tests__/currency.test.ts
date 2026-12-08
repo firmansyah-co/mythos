@@ -3,8 +3,8 @@
 // The views' own tests (ladder, fbd, sfc, programs) prove each draws what this decides.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type WatchAnswer } from '../bridge';
-import { currencyOf, usePrograms, WATCH_POLL_MS } from '../programs';
+import { api, type TaskState, type WatchAnswer } from '../bridge';
+import { currencyOf, taskCurrencyOf, usePrograms, WATCH_POLL_MS, watchKey } from '../programs';
 import { runtimeOf, watchOf, type Ages } from './harness';
 
 const runtime = runtimeOf('Tank', { interval_ms: 100 });
@@ -69,9 +69,93 @@ describe('whether watched values are current', () => {
   });
 });
 
+describe('whether the values of a program in a runtime with tasks are current (R9)', () => {
+  /** Tank in task `fast`, Pump in task `slow`; each its own figures. */
+  const task = (over: Partial<TaskState> = {}): TaskState => ({
+    name: 'fast',
+    kind: { type: 'cyclic', interval_ms: 10, phase_ms: 0 },
+    priority: 1,
+    programs: ['Tank'],
+    watchdog_ms: 100,
+    runs: 5,
+    overruns: 0,
+    preemptions: 0,
+    last_run_us: 5,
+    longest_run_us: 9,
+    run_age_us: 3000,
+    ...over,
+  });
+  const withTasks = (tasks: TaskState[], mode = 'run', ages: Ages = {}): WatchAnswer => {
+    const a = watchOf({}, mode, { scan_age_us: undefined, ...ages })(['Tank.x']);
+    // A runtime of two tasks sends no `scan_age_us`: only each task's own.
+    return { ...a, state: { ...a.state, tasks } };
+  };
+  const judge = (tasks: TaskState[], program = 'Tank', mode = 'run', ages: Ages = {}) => {
+    const verdict = taskCurrencyOf(withTasks(tasks, mode, ages), program, 0, 0);
+    return verdict.current ? 'current' : verdict.why;
+  };
+  const slow = task({ name: 'slow', programs: ['Pump'], run_age_us: 9_000_000 });
+
+  it('judges the program by its own task, found without case, not by another task', () => {
+    expect(judge([task(), slow])).toBe('current');
+    expect(judge([task(), slow], 'tank')).toBe('current');
+    expect(judge([task(), slow], 'Pump')).toContain('When read, task slow had ended no run for 9000 ms');
+  });
+
+  it('no such task: the runtime does not say which of its tasks runs the program', () => {
+    expect(judge([slow])).toBe('The runtime does not say which of its tasks runs Tank.');
+    expect(judge([])).toBe('The runtime does not say which of its tasks runs Tank.');
+  });
+
+  it('run_age_us absent: the task has not ended a run since the runtime was put in RUN', () => {
+    expect(judge([task({ run_age_us: undefined })])).toBe('Task fast has not ended a run since the runtime was put in RUN.');
+    expect(judge([task({ run_age_us: null })])).toBe('Task fast has not ended a run since the runtime was put in RUN.');
+  });
+
+  it("longest_run_us absent: the runtime does not say how long the task's longest run took", () => {
+    expect(judge([task({ longest_run_us: undefined })])).toBe("The runtime does not say how long task fast's longest run took.");
+  });
+
+  it('cyclic: not running on time past two intervals and its longest run, and not a microsecond sooner', () => {
+    expect(judge([task({ run_age_us: 20_009 })])).toBe('current');
+    expect(judge([task({ run_age_us: 20_010 })])).toBe(
+      'When read, task fast had ended no run for 20.01 ms, past the 20.009 ms within which a task run every 10 ms ends one (two intervals and its longest run): it is not running on time.'
+    );
+  });
+
+  it('cycle: not running on time past its watchdog and its longest run', () => {
+    const cycle = (age: number) => task({ kind: { type: 'cycle', min_cycle_ms: 0 }, watchdog_ms: 50, run_age_us: age });
+    expect(judge([cycle(50_009)])).toBe('current');
+    expect(judge([cycle(50_010)])).toBe(
+      'When read, task fast had ended no run for 50.01 ms, past the 50.009 ms within which a cycle task under a watchdog of 50 ms ends one (its watchdog and its longest run): it is not running on time.'
+    );
+  });
+
+  it('startup and event: no bound is invented; current while the read is recent, with the last run said', () => {
+    const startup = task({ name: 'init', kind: { type: 'startup' }, run_age_us: 3_600_000_000 });
+    const verdict = taskCurrencyOf(withTasks([startup]), 'Tank', 0, 0);
+    expect(verdict).toEqual({
+      current: true,
+      untilMs: 1488,
+      note: 'Task init last ended a run 3600000 ms before the read; it runs startup, once when the runtime starts.',
+    });
+    const event = task({ name: 'onDoor', kind: { type: 'event', tag: 'external.Plant.door' }, run_age_us: 2_000 });
+    const said = taskCurrencyOf(withTasks([event]), 'Tank', 0, 0);
+    expect(said.current && said.note).toBe('Task onDoor last ended a run 2 ms before the read; it runs event, at each rising edge of external.Plant.door.');
+    // The read's age still counts.
+    expect(judge([event], 'Tank', 'run', { age_ms: 1501 })).toContain('no newer answer has come');
+    // A kind it does not know is not judged current.
+    expect(judge([task({ kind: { type: 'sometimes' } })])).toBe('The runtime does not say what kind of task fast is.');
+  });
+
+  it('STOP is judged by the read alone, as for a program alone', () => {
+    expect(judge([], 'Tank', 'stop')).toBe('current');
+  });
+});
+
 describe('what the editor keeps of a watch', () => {
   let clock = 1_000_000;
-  const held = () => usePrograms.getState().watches.Tank;
+  const held = () => usePrograms.getState().watches[watchKey('Tank', ['x'])];
   const valueOf = (value: number, ages: Ages = {}) => watchOf({ x: { type: 'INT', value } }, 'run', { age_ms: 0, ...ages })(['x']);
   /** Each next call of `api.watch` answers when the returned function is called with an answer, or an error. */
   const pending = () => {
@@ -114,6 +198,7 @@ describe('what the editor keeps of a watch', () => {
   it('applies only the newest answer: one asked earlier that comes back later is dropped, and so is one after a drop', async () => {
     const answers = pending();
     const read = usePrograms.getState().readWatch;
+    const release = usePrograms.getState().holdWatch('Tank', ['x']);
     const first = read('Tank', ['x']);
     clock += 100;
     const second = read('Tank', ['x']);
@@ -135,7 +220,7 @@ describe('what the editor keeps of a watch', () => {
 
     // Nothing asked before a drop is shown after it.
     const fifth = read('Tank', ['x']);
-    usePrograms.getState().dropWatch('Tank');
+    release();
     answers[4]?.(valueOf(5));
     await fifth;
     expect(held()).toBeUndefined();

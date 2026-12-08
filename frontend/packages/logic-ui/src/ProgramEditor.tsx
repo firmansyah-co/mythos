@@ -45,7 +45,6 @@ import {
   type ChartProbe,
   type CheckResult,
   type Diagnostic,
-  type ForcedValue,
   type ProgramEntry,
   type Variable,
   type ValueProbe,
@@ -68,6 +67,7 @@ import { SFC_KIT } from './SfcInstructions';
 import { SfcView } from './SfcView';
 import { describeKind, RUNTIME_EDITOR, type TaskConfig } from './runtimes';
 import {
+  answeredVersion,
   assignmentOf,
   checkIsCurrent,
   currencyOf,
@@ -76,10 +76,16 @@ import {
   isDirty,
   loadOf,
   monotonicNow,
+  pathIn,
+  prefixOf,
+  runningVersion,
   runState,
+  runtimeName,
   staleCause,
+  taskCurrencyOf,
   usePrograms,
   WATCH_POLL_MS,
+  watchKey,
   type Currency,
   type ProgramDoc,
   type RunState,
@@ -92,9 +98,10 @@ import { SourceEditor, type SourceEditorHandle } from './SourceEditor';
 /** How often the controller's runtimes are read while an editor is open. */
 export const RUNTIMES_POLL_MS = 1000;
 /**
- * Whether the program's watched values are current (`currencyOf`), judged again when they stop
- * being so: an answer held while asking gets none newer ages here, with nothing else to redraw.
- * `null` while there is no answer of a loaded runtime to judge.
+ * Whether the program's watched values are current (`currencyOf`; in a configured runtime
+ * `taskCurrencyOf`, by the task that runs it), judged again when they stop being so: an answer
+ * held while asking gets none newer ages here, with nothing else to redraw. `null` while there is
+ * no answer of a loaded runtime to judge.
  */
 function useCurrency(state: RunState, watch: WatchView | undefined): Currency | null {
   const [turn, judgeAgain] = useReducer((n: number) => n + 1, 0);
@@ -102,7 +109,9 @@ function useCurrency(state: RunState, watch: WatchView | undefined): Currency | 
   const sentAtMs = watch?.sentAtMs ?? null;
   const currency =
     state.kind === 'loaded' && answer !== null && sentAtMs !== null
-      ? currencyOf(answer, sentAtMs, state.runtime, monotonicNow())
+      ? state.owner === undefined
+        ? currencyOf(answer, sentAtMs, state.runtime, monotonicNow())
+        : taskCurrencyOf(answer, state.owner.program, sentAtMs, monotonicNow())
       : null;
   const untilMs = currency?.current ? currency.untilMs : null;
   useEffect(() => {
@@ -116,19 +125,39 @@ function useCurrency(state: RunState, watch: WatchView | undefined): Currency | 
 
 const MODE_TONE: Record<string, string> = { run: 'good', stop: 'neutral', fault: 'bad', unreachable: 'bad' };
 
-/** What the controller's runtime of this program is doing, or that it is not known. */
-/** The variables the runtime says are forced, by name as the program compares them. */
-function forcedOf(state: RunState): Map<string, ForcedValue> | null {
-  if (state.kind !== 'loaded' || state.stale) return null;
-  const forced = state.runtime.forced;
-  if (!Array.isArray(forced)) return null;
-  return new Map(forced.map((f) => [f.variable.replace(/\s+/g, '').toLowerCase(), f]));
+/** A variable of this program the runtime says is forced: its path here, and its value. */
+interface OwnForced {
+  variable: string;
+  value: unknown;
 }
 
-/** What is forced, as the controller last said: UNKNOWN when it did not say. */
-function ForcedFacts({ state }: { state: RunState & { kind: 'loaded' } }) {
+/**
+ * The variables of this program the runtime says are forced, as it said them: in a runtime of
+ * several programs only those named by this program's PROGRAM, each by its path after it (the
+ * other programs' are theirs). `null` when the runtime does not say.
+ */
+function ownForced(state: RunState & { kind: 'loaded' }): OwnForced[] | null {
   const forced = state.runtime.forced;
-  if (!Array.isArray(forced)) {
+  if (!Array.isArray(forced)) return null;
+  const prefix = prefixOf(state);
+  return forced.flatMap((f) => {
+    const path = pathIn(prefix, f.variable);
+    return path === null ? [] : [{ variable: path, value: f.value }];
+  });
+}
+
+/** The variables of this program the runtime says are forced, by path as the program compares them. */
+function forcedOf(state: RunState): Map<string, OwnForced> | null {
+  if (state.kind !== 'loaded' || state.stale) return null;
+  const own = ownForced(state);
+  if (own === null) return null;
+  return new Map(own.map((f) => [f.variable.replace(/\s+/g, '').toLowerCase(), f]));
+}
+
+/** What is forced of this program, as the controller last said: UNKNOWN when it did not say. */
+function ForcedFacts({ state }: { state: RunState & { kind: 'loaded' } }) {
+  const forced = ownForced(state);
+  if (forced === null) {
     return (
       <dd className="mono" data-testid="runtime-forced" data-missing="true">
         UNKNOWN
@@ -156,13 +185,53 @@ function ForcedFacts({ state }: { state: RunState & { kind: 'loaded' } }) {
 function RuntimePanel({ name, state, busy }: { name: string; state: RunState; busy: boolean }) {
   const command = usePrograms((s) => s.command);
   const release = usePrograms((s) => s.release);
+  const readRuntimes = usePrograms((s) => s.readRuntimes);
   const unload = usePrograms((s) => s.unload);
   const project = useProject((s) => s.project);
   const active = useController((s) => s.activeProjectId);
   const may = mayEngineer();
   const elsewhere = project && active !== undefined && active !== project.id;
-  // Disabled below by `state.kind`; this says why.
-  const held = inOtherRuntime(state);
+  // Disabled below by `state.kind`, or by the runtime being another's; this says why.
+  const held = inOtherRuntime(state, name);
+  const owner = state.kind === 'loaded' ? state.owner : undefined;
+  const mine = state.kind === 'loaded' ? ownForced(state) : null;
+  /**
+   * Release all of a program in a configured runtime: its own forces, one by one, since a release
+   * of every force of the runtime would release its other programs' too. The first refusal stops
+   * it, and what was released and what is still forced are said.
+   */
+  const releaseMine = async (runtime: string, forced: OwnForced[]) => {
+    const released: string[] = [];
+    let refused = -1;
+    for (const [at, f] of forced.entries()) {
+      if (!(await release(name, f.variable))) {
+        refused = at;
+        break;
+      }
+      released.push(f.variable);
+    }
+    if (refused < 0) return;
+    const said = (usePrograms.getState().error ?? `${forced[refused]?.variable ?? ''} of ${name} was not released`).trim();
+    const unasked = forced.slice(refused + 1).map((f) => f.variable);
+    // What is forced now is what the runtime lists when read again, never what was asked: a
+    // refused release may be of a force already gone (released elsewhere, or the runtime left RUN).
+    await readRuntimes();
+    const now = usePrograms.getState();
+    const doc = now.programs.find((d) => d.entry.name === name);
+    const read = runState(name, now.runtimes, doc?.variablesProgram ?? null, doc?.variablesVersion ?? null);
+    const listed = read.kind === 'loaded' && !read.stale && read.owner?.other === null ? ownForced(read) : null;
+    const holds =
+      listed === null
+        ? `what runtime ${runtime} holds forced now is UNKNOWN: it could not be read again`
+        : listed.length === 0
+          ? `runtime ${runtime} now lists no variable of ${name} as forced`
+          : `runtime ${runtime} now lists as forced: ${listed.map((f) => f.variable).join(', ')}`;
+    usePrograms.setState({
+      error: `${/[.!?]$/.test(said) ? said : `${said}.`} Released: ${released.length === 0 ? 'none' : released.join(', ')}${
+        unasked.length === 0 ? '' : `; not asked: ${unasked.join(', ')}`
+      }; ${holds}.`,
+    });
+  };
 
   return (
     <section className="logic-panel" data-testid="program-runtime" aria-label="Runtime">
@@ -212,19 +281,38 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
                 LAST KNOWN
               </span>
             )}{' '}
-            {Array.isArray(state.runtime.forced) && state.runtime.forced.length > 0 && (
+            {mine !== null && mine.length > 0 && (
               <span
                 className="badge badge--warn"
                 data-testid="runtime-forced-badge"
                 title="An engineer holds variables of this program at a value: they are not what the program computes."
               >
-                FORCED {state.runtime.forced.length}
+                FORCED {mine.length}
               </span>
             )}{' '}
             <span className="mono" data-testid="runtime-version">
               {state.runtime.program} · version {state.runtime.version}
             </span>
+            {owner !== undefined && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="btn btn--flat"
+                  data-testid="runtime-open"
+                  title={`Runtime ${owner.id} is shown, built and loaded in its own editor.`}
+                  onClick={() => host().openEditor(RUNTIME_EDITOR, owner.id)}
+                >
+                  Open runtime {owner.id}
+                </button>
+              </>
+            )}
           </p>
+          {(owner !== undefined && owner.other !== null) && (
+            <p className="muted" data-testid="runtime-other-build">
+              {owner.other}.
+            </p>
+          )}
           {state.stale && (
             <p className="form__error" role="alert" data-testid="runtime-stale-why">
               The runtimes can no longer be read, so this is what was last known, not what is.
@@ -283,7 +371,7 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
         <button
           type="button"
           className="btn"
-          disabled={!may || busy || state.kind !== 'loaded' || state.stale}
+          disabled={!may || busy || state.kind !== 'loaded' || state.stale || held !== null}
           title={held ?? 'Put the program in RUN. From STOP or FAULT that is a warm restart: its RETAIN variables keep their values, the others take their initial values.'}
           onClick={() => {
             // Run starts writing to the plant: it is asked, as on Settings → Runtimes.
@@ -304,7 +392,7 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
           className="btn"
           // Stop is the safe direction: neither a request still unanswered nor a state that is
           // no longer known takes it away. If the controller cannot be reached, it says so.
-          disabled={!may || state.kind !== 'loaded'}
+          disabled={!may || state.kind !== 'loaded' || held !== null}
           title={held ?? 'Put the program in STOP. Its outputs are written their safe values.'}
           onClick={() => void command(name, false)}
           data-testid="runtime-stop"
@@ -314,7 +402,7 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
         <button
           type="button"
           className="btn btn--flat"
-          disabled={!may || busy || state.kind === 'unknown'}
+          disabled={!may || busy || state.kind === 'unknown' || held !== null}
           onClick={() => void unload(name)}
           title={held ?? "Take the program out of the project's runtimes. Its outputs are written their safe values."}
           data-testid="runtime-unload"
@@ -324,16 +412,26 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
         <button
           type="button"
           className="btn btn--flat"
-          disabled={
-            !may ||
-            busy ||
-            state.kind !== 'loaded' ||
-            state.stale ||
-            !Array.isArray(state.runtime.forced) ||
-            state.runtime.forced.length === 0
+          disabled={!may || busy || state.kind !== 'loaded' || state.stale || mine === null || mine.length === 0 || (owner?.other ?? null) !== null}
+          title={
+            (owner !== undefined && owner.other !== null)
+              ? `Not released from here: ${owner.other}.`
+              : owner !== undefined
+              ? `Release every forced variable of ${name}, one by one: the forces of runtime ${owner.id}'s other programs are kept.`
+              : (held ?? 'Release every forced variable: the program decides their values again from its next scan.')
           }
-          title={held ?? 'Release every forced variable: the program decides their values again from its next scan.'}
           onClick={() => {
+            if (owner !== undefined) {
+              if (mine === null || mine.length === 0) return;
+              if (
+                window.confirm(
+                  `Release the ${mine.length} forced variables of ${name} in runtime ${owner.id}? The program decides their values again from its next scan, so an output bound to one may change at once. The forces of the runtime's other programs are kept.`
+                )
+              ) {
+                void releaseMine(owner.id, mine);
+              }
+              return;
+            }
             if (
               window.confirm(
                 `Release every forced variable of ${name}? The program decides their values again from its next scan, so an output bound to one may change at once.`
@@ -599,6 +697,8 @@ function VariableValue({
   );
   if (!hasOneValue(variable.type)) return cell('none', '—', 'It has no single value to show.');
   if (state.kind !== 'loaded') return cell('none', '—', 'No runtime runs this program.');
+  // What its runtime runs as its PROGRAM is not known to be this program's build: not its values.
+  if (state.owner !== undefined && state.owner.other !== null) return cell('none', '—', `Not this program's values: ${state.owner.other}.`);
   // What the runtime last said is no longer known to be so: neither are its values.
   if (state.stale) return cell('unknown', 'UNKNOWN', 'The runtimes can no longer be read.');
   if (!watch) return cell('none', '—', 'Not read yet.');
@@ -607,9 +707,9 @@ function VariableValue({
   if (currency === null || !currency.current) {
     return cell('unknown', 'UNKNOWN', `The values are not current. ${currency?.why ?? 'When they were read is not known.'}`);
   }
-  const found: WatchedValue | undefined = watch.answer.values.find(
-    (value) => value.variable.toLowerCase() === variable.path.toLowerCase()
-  );
+  // Asked by the name the runtime takes: in a runtime of several programs, with its PROGRAM first.
+  const asked = runtimeName(prefixOf(state), variable.path).toLowerCase();
+  const found: WatchedValue | undefined = watch.answer.values.find((value) => value.variable.toLowerCase() === asked);
   if (!found) return cell('none', '—', 'Not read yet.');
   if (found.error !== null || found.type === null) {
     return found.error?.startsWith('the program has no variable')
@@ -654,13 +754,15 @@ function ForceControl({
   name: string;
   variable: Variable;
   state: RunState;
-  forced: Map<string, ForcedValue> | null;
+  forced: Map<string, OwnForced> | null;
   busy: boolean;
 }) {
   const force = usePrograms((s) => s.force);
   const release = usePrograms((s) => s.release);
   if (!mayEngineer() || !forceable(variable.type)) return null;
   if (state.kind !== 'loaded' || state.stale || state.runtime.mode !== 'run' || forced === null) return null;
+  // Not offered on another build of its PROGRAM: the force would hold that build's variable.
+  if (state.owner !== undefined && state.owner.other !== null) return null;
   const held = forced.get(variable.path.replace(/\s+/g, '').toLowerCase());
   if (held) {
     return (
@@ -738,9 +840,19 @@ function saveOpen(open: boolean): void {
  * The program's interface above its body, as TIA's block interface: its variables, each with its
  * value and its bindings to tags. Folded away, it says how many there are.
  */
-function VariablesPanel({ doc, readOnly, state }: { doc: ProgramDoc; readOnly: boolean; state: RunState }) {
+function VariablesPanel({
+  doc,
+  readOnly,
+  state,
+  watching,
+}: {
+  doc: ProgramDoc;
+  readOnly: boolean;
+  state: RunState;
+  watching: string;
+}) {
   const [open, setOpen] = useState(readOpen);
-  const watch = usePrograms((s) => s.watches[doc.entry.name]);
+  const watch = usePrograms((s) => s.watches[watching]);
   const currency = useCurrency(state, watch);
   const busy = usePrograms((s) => s.busy !== null);
   const forced = forcedOf(state);
@@ -1167,11 +1279,21 @@ function liveOf(
   if (state.stale) {
     return { live: { values: null, probes: power, chart }, why: 'The runtimes can no longer be read: every state is UNKNOWN.' };
   }
-  if (check.version === undefined || check.version !== state.runtime.version) {
+  // Of a runtime of several programs, the version of this one, never the joined list.
+  const running = runningVersion(state);
+  if (check.version === undefined || check.version !== running) {
+    const { owner } = state;
     return {
       live: null,
-      why: `No live state is drawn: the runtime runs version ${state.runtime.version}, and this text builds version ${check.version ?? 'UNKNOWN'}. Load it to see it live.`,
+      why:
+        owner === undefined
+          ? `No live state is drawn: the runtime runs version ${state.runtime.version}, and this text builds version ${check.version ?? 'UNKNOWN'}. Load it to see it live.`
+          : `No live state is drawn: runtime ${owner.id} runs version ${running ?? 'UNKNOWN'} of ${owner.program}, and this text builds version ${check.version ?? 'UNKNOWN'}. Load runtime ${owner.id} to see it live.`,
     };
+  }
+  // The same version, yet not known to be this program's build: drawn from nothing it runs.
+  if (state.owner !== undefined && state.owner.other !== null) {
+    return { live: null, why: `No live state is drawn: ${state.owner.other}.` };
   }
   if (state.runtime.mode !== 'run') {
     const nothing = fbd ? 'nothing is computed' : sfc ? 'the chart is not scanned' : 'no power flows';
@@ -1181,7 +1303,7 @@ function liveOf(
   if (watch.answer === null) {
     return { live: { values: null, probes: power, chart }, why: `The values cannot be read: every state is UNKNOWN. ${watch.error ?? ''}`.trim() };
   }
-  if (watch.answer.state.mode !== 'run' || watch.answer.state.version !== check.version) {
+  if (watch.answer.state.mode !== 'run' || answeredVersion(state, watch.answer) !== check.version) {
     return { live: null, why: 'No live state is drawn: the values read are not of this version in RUN.' };
   }
   // Values older than the program's cycle or the route's freshness are not drawn as its state.
@@ -1189,15 +1311,20 @@ function liveOf(
     const why = currency?.why ?? 'When these values were read is not known.';
     return { live: { values: null, probes: power, chart }, why: `The values are not current: every state is UNKNOWN. ${why}` };
   }
-  const values = new Map(watch.answer.values.map((value) => [value.variable.toLowerCase(), value]));
-  return {
-    live: { values, probes: power, chart },
-    why: fbd
-      ? 'Live, as the last scan left it: the value each line carried when its network ran; a network the scan did not run is drawn as not executed, a function that did not run as not computed.'
-      : sfc
-        ? 'Live, as the last scan left it: each active step with its time; a transition’s condition where the transition was enabled and its condition evaluated, not evaluated where it was not; each action’s state.'
-        : 'Live, as the last scan left it: the power each element and link had when its rung ran; a rung the scan did not run is drawn as not executed.',
-  };
+  // By path, as the diagram names them: a name of a runtime of several programs without its PROGRAM.
+  const prefix = prefixOf(state);
+  const values = new Map(
+    watch.answer.values.flatMap((value) => {
+      const path = pathIn(prefix, value.variable);
+      return path === null ? [] : [[path.toLowerCase(), value] as const];
+    })
+  );
+  const said = fbd
+    ? 'Live, as the last scan left it: the value each line carried when its network ran; a network the scan did not run is drawn as not executed, a function that did not run as not computed.'
+    : sfc
+      ? 'Live, as the last scan left it: each active step with its time; a transition’s condition where the transition was enabled and its condition evaluated, not evaluated where it was not; each action’s state.'
+      : 'Live, as the last scan left it: the power each element and link had when its rung ran; a rung the scan did not run is drawn as not executed.';
+  return { live: { values, probes: power, chart }, why: currency.note === undefined ? said : `${said} ${currency.note}` };
 }
 
 /**
@@ -1211,6 +1338,7 @@ function SfcPanel({
   doc,
   sfc,
   state,
+  watching,
   may,
   editor,
   text,
@@ -1218,6 +1346,7 @@ function SfcPanel({
   doc: ProgramDoc;
   sfc: Sfc;
   state: RunState;
+  watching: string;
   may: boolean;
   editor: Ref<SourceEditorHandle>;
   text: Ref<HTMLDetailsElement>;
@@ -1233,7 +1362,7 @@ function SfcPanel({
     const timer = setTimeout(() => void checkNow(name, true), LD_CHECK_AFTER_MS);
     return () => clearTimeout(timer);
   }, [may, current, doc.source, name, checkNow]);
-  const watch = usePrograms((s) => s.watches[doc.entry.name]);
+  const watch = usePrograms((s) => s.watches[watching]);
   const { live, why } = liveOf(doc, state, watch, useCurrency(state, watch));
   const check = checkIsCurrent(doc) ? doc.check : null;
   const diagnostics = drawnOf(check);
@@ -1310,7 +1439,19 @@ export function outputTypesOf(check: CheckResult | null): Map<string, string> {
  * agent saves it over the API (`save_logic_source`), and the editor follows a source saved
  * elsewhere.
  */
-function FbdPanel({ doc, fbd, state, may }: { doc: ProgramDoc; fbd: Fbd; state: RunState; may: boolean }) {
+function FbdPanel({
+  doc,
+  fbd,
+  state,
+  watching,
+  may,
+}: {
+  doc: ProgramDoc;
+  fbd: Fbd;
+  state: RunState;
+  watching: string;
+  may: boolean;
+}) {
   const name = doc.entry.name;
   const setSource = usePrograms((s) => s.setSource);
   const save = usePrograms((s) => s.save);
@@ -1322,7 +1463,7 @@ function FbdPanel({ doc, fbd, state, may }: { doc: ProgramDoc; fbd: Fbd; state: 
     const timer = setTimeout(() => void checkNow(name, true), LD_CHECK_AFTER_MS);
     return () => clearTimeout(timer);
   }, [may, current, doc.source, name, checkNow]);
-  const watch = usePrograms((s) => s.watches[doc.entry.name]);
+  const watch = usePrograms((s) => s.watches[watching]);
   const { live, why } = liveOf(doc, state, watch, useCurrency(state, watch));
   const check = current ? doc.check : null;
   const diagnostics = drawnOf(check);
@@ -1364,7 +1505,19 @@ const LD_CHECK_AFTER_MS = 700;
  * The Ladder Diagram of the program with its live state: the editor for an engineer, read-only
  * for everyone else (L3b-2b).
  */
-function LadderPanel({ doc, ladder, state, may }: { doc: ProgramDoc; ladder: Ladder; state: RunState; may: boolean }) {
+function LadderPanel({
+  doc,
+  ladder,
+  state,
+  watching,
+  may,
+}: {
+  doc: ProgramDoc;
+  ladder: Ladder;
+  state: RunState;
+  watching: string;
+  may: boolean;
+}) {
   const name = doc.entry.name;
   const setSource = usePrograms((s) => s.setSource);
   const save = usePrograms((s) => s.save);
@@ -1376,7 +1529,7 @@ function LadderPanel({ doc, ladder, state, may }: { doc: ProgramDoc; ladder: Lad
     const timer = setTimeout(() => void checkNow(name, true), LD_CHECK_AFTER_MS);
     return () => clearTimeout(timer);
   }, [may, current, doc.source, name, checkNow]);
-  const watch = usePrograms((s) => s.watches[doc.entry.name]);
+  const watch = usePrograms((s) => s.watches[watching]);
   const shown = liveOf(doc, state, watch, useCurrency(state, watch));
   const live: LadderLive | null = shown.live === null ? null : { values: shown.live.values, power: shown.live.probes };
   const why = shown.why;
@@ -1489,8 +1642,10 @@ const LANGUAGE: Record<string, string> = {
 /** The "Runtime" task card: what the controller's runtime does with the program, and its commands. */
 function RuntimeCard({ name }: { name: string }) {
   const runtimes = usePrograms((s) => s.runtimes);
+  const program = usePrograms((s) => s.programs.find((d) => d.entry.name === name)?.variablesProgram ?? null);
+  const version = usePrograms((s) => s.programs.find((d) => d.entry.name === name)?.variablesVersion ?? null);
   const busy = usePrograms((s) => s.busy !== null);
-  return <RuntimePanel name={name} state={runState(name, runtimes)} busy={busy} />;
+  return <RuntimePanel name={name} state={runState(name, runtimes, program, version)} busy={busy} />;
 }
 
 /** The program's properties in the inspector: what it is, its task, and removing it. */
@@ -1617,11 +1772,17 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   }, [readRuntimes]);
 
   // The running program's variables are read while its editor is shown and a runtime runs it.
-  // Asked by name: a variable the running version does not have says so.
-  const runtimeKnown = usePrograms((s) => {
-    const view = runState(name, s.runtimes);
-    return view.kind === 'loaded' && !view.stale;
+  // Asked by name: a variable the running version does not have says so. `null`: no runtime is
+  // known to run it now. In a runtime of several programs each name starts with its PROGRAM
+  // (`watchPrefix`), the one the last good check declared.
+  const variablesProgram = doc?.variablesProgram ?? null;
+  const variablesVersion = doc?.variablesVersion ?? null;
+  const watchRuntime = usePrograms((s) => {
+    const view = runState(name, s.runtimes, variablesProgram, variablesVersion);
+    // Another build of its PROGRAM is not watched as this program's.
+    return view.kind === 'loaded' && !view.stale && (view.owner?.other ?? null) === null ? view.runtime.id : null;
   });
+  const watchPrefix = usePrograms((s) => prefixOf(runState(name, s.runtimes, variablesProgram, variablesVersion)));
   // A Ladder Diagram also asks for what its elements name that is not a variable of its own
   // (an element of an array), each once.
   const declared = (doc?.variables ?? []).filter((variable) => hasOneValue(variable.type)).map((variable) => variable.path);
@@ -1635,19 +1796,25 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
     known.add(path.toLowerCase());
     return fresh;
   });
-  const watched = [...declared, ...extra].join('\n');
+  const watched = [...declared, ...extra].map((path) => runtimeName(watchPrefix, path)).join('\n');
   const readWatch = usePrograms((s) => s.readWatch);
-  const dropWatch = usePrograms((s) => s.dropWatch);
+  const holdWatch = usePrograms((s) => s.holdWatch);
   useEffect(() => {
-    if (!runtimeKnown || watched === '') {
-      dropWatch(name);
-      return undefined;
-    }
-    const variables = watched.split('\n');
-    void readWatch(name, variables);
-    const timer = setInterval(() => void readWatch(name, variables), WATCH_POLL_MS);
-    return () => clearInterval(timer);
-  }, [runtimeKnown, watched, name, readWatch, dropWatch]);
+    if (watchRuntime === null || watched === '') return undefined;
+    const runtime = watchRuntime;
+    const names = watched.split('\n');
+    // Held while this list is asked: a list changed by a check is a new hold, and this one is let
+    // go, so no value of the old list is shown under the new one.
+    const release = holdWatch(runtime, names);
+    void readWatch(runtime, names);
+    const timer = setInterval(() => void readWatch(runtime, names), WATCH_POLL_MS);
+    return () => {
+      clearInterval(timer);
+      release();
+    };
+  }, [watchRuntime, watched, readWatch, holdWatch]);
+  // What the views read their values by: the list this editor asks, of the runtime it asks.
+  const watching = watchKey(watchRuntime ?? name, watched === '' ? [] : watched.split('\n'));
 
   // What goes into the workbench's panes, while the program is there to show.
   const ready = doc !== undefined && doc.source !== null;
@@ -1734,14 +1901,14 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   const may = mayEngineer();
   const dirty = isDirty(doc);
   const working = busy !== null;
-  const state = runState(name, runtimes);
+  const state = runState(name, runtimes, doc.variablesProgram, doc.variablesVersion);
   // Load replaces the instance named like the program: not offered for one that runs in a
   // runtime of another id, where it would report a load it did not make.
-  const held = inOtherRuntime(state);
+  const held = inOtherRuntime(state, name);
   const diagnostics = drawnOf(checkIsCurrent(doc) ? doc.check : null);
   // What runs is another version than the last one built here: said, since the text may differ.
   const differs =
-    state.kind === 'loaded' && doc.built !== null && doc.built.version !== state.runtime.version;
+    state.kind === 'loaded' && doc.built !== null && doc.built.version !== runningVersion(state);
   // What the compiler said is brought forward after a Check the engineer asked for, as TIA opens
   // its compile results, and after a Load only when the compiler refused it (a load that went
   // through says so in the work area). A check made by itself while editing moves no pane.
@@ -1865,7 +2032,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
               {differs && (
                 <span data-testid="program-version-differs">
                   {' '}
-                  The runtime runs another version ({state.kind === 'loaded' ? state.runtime.version : ''}).
+                  The runtime runs another version ({state.kind === 'loaded' ? runningVersion(state) : ''}).
                 </span>
               )}
             </p>
@@ -1881,14 +2048,14 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
         </div>
       )}
       <div className="logic-editor">
-        <VariablesPanel doc={doc} readOnly={!may} state={state} />
+        <VariablesPanel doc={doc} readOnly={!may} state={state} watching={watching} />
         <div className="logic-editor__source">
           {isLadder && ladder !== null ? (
-            <LadderPanel doc={doc} ladder={ladder} state={state} may={may} />
+            <LadderPanel doc={doc} ladder={ladder} state={state} watching={watching} may={may} />
           ) : isFbd && fbd !== null ? (
-            <FbdPanel doc={doc} fbd={fbd} state={state} may={may} />
+            <FbdPanel doc={doc} fbd={fbd} state={state} watching={watching} may={may} />
           ) : isSfc && sfc !== null ? (
-            <SfcPanel doc={doc} sfc={sfc} state={state} may={may} editor={editor} text={sfcText} />
+            <SfcPanel doc={doc} sfc={sfc} state={state} watching={watching} may={may} editor={editor} text={sfcText} />
           ) : (
             <SourceEditor
               ref={editor}

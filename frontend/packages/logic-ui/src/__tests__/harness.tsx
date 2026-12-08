@@ -12,7 +12,7 @@ import { vi } from 'vitest';
 import { activate, MODULE_ID } from '../entry';
 import { useLdPalette } from '../LdInstructions';
 import { usePrograms } from '../programs';
-import type { CheckResult, ConfigProblem, Diagnostic, ProgramEntry, RuntimeLoad, RuntimesAnswer, RuntimeStatus, WatchAnswer, WatchedValue } from '../bridge';
+import type { CheckResult, ConfigProblem, Diagnostic, ForcedValue, ProgramEntry, RuntimeLoad, RuntimesAnswer, RuntimeStatus, WatchAnswer, WatchedValue } from '../bridge';
 import type { LibraryCheck } from '../library';
 import type { ProgramCheck, RuntimeEntry, TaskConfig } from '../runtimes';
 import { createHost } from '../../../ui-shell/src/modules/host';
@@ -177,7 +177,12 @@ export interface Backend {
    * What a watch of a runtime's variables answers; `'fails'`, or left out, answers 502;
    * `'hangs'` never answers, as a request left hanging.
    */
-  watch?: ((variables: string[]) => WatchAnswer) | 'fails' | 'hangs';
+  watch?: ((variables: string[], runtime: string) => WatchAnswer) | 'fails' | 'hangs';
+  /**
+   * Every force and release asked, in order: the runtime of the path and the variable of the body
+   * (`null`: release every force). Filled by the fake; a test may set it to `[]` to start.
+   */
+  forcing?: Array<{ what: 'force' | 'release'; runtime: string; variable: string | null }>;
   /** Answer a call before the fake does, to make one fail: a response, or one that comes later. */
   intercept?: (call: Call) => Response | Promise<Response> | undefined;
   /** The project's library by stem: each source's text, or `{ unreadable }`, a file that is not UTF-8. */
@@ -774,6 +779,52 @@ function runtimesRoute(backend: Backend, projectId: string, method: string, id: 
   return refusal(404, `the logic module has no route ${method} /runtimes/:runtime${action ? `/${action}` : ''}`);
 }
 
+/** The PROGRAM names a listed runtime runs: its `programs`, else its joined `program`. */
+const programsListed = (runtime: RuntimeStatus): string[] =>
+  Array.isArray(runtime.programs) && runtime.programs.length > 0 ? runtime.programs.map((p) => p.name) : runtime.program.split(', ');
+
+/**
+ * How the VM splits a variable's name in a runtime of `programs` (`Layout::split`,
+ * plugins/runtime-vm/src/tasks.rs), its refusals word for word: with one program the name is the
+ * path; with several it is `<program>.<path>`, split at the first `.`, the program compared
+ * without case and trimmed.
+ */
+export function vmSplit(programs: string[], name: string): { program: string; path: string } | { refused: string } {
+  if (programs.length <= 1) return { program: programs[0] ?? '', path: name };
+  const dot = name.indexOf('.');
+  if (dot < 0) return { refused: `name the program first, as in ${programs[0]}.${name.trim()} (this runtime runs ${programs.join(', ')})` };
+  const wanted = name.slice(0, dot).trim();
+  const program = programs.find((p) => p.toLowerCase() === wanted.toLowerCase());
+  if (program === undefined) return { refused: `the runtime has no program ${wanted}; it runs ${programs.join(', ')}` };
+  return { program, path: name.slice(dot + 1) };
+}
+
+/** The most variables one program may have forced (`FORCE_LIMIT`, plugins/runtime-vm/src/lib.rs). */
+export const FORCE_LIMIT = 64;
+
+/**
+ * Whether a forced value fits the declared type as the VM's `to_vm` takes it, as far as the fake
+ * knows: a BOOL takes a boolean, an integer type a whole number, a REAL any number. Ranges are not
+ * checked.
+ */
+function fitsType(ty: string, value: unknown): boolean {
+  const upper = ty.toUpperCase();
+  if (upper === 'BOOL') return typeof value === 'boolean';
+  if (typeof value !== 'number') return false;
+  return upper.includes('REAL') || Number.isInteger(value);
+}
+
+/** Which variable of which program a name is, as the VM compares it: case and spaces do not count. */
+const forceKey = (split: { program: string; path: string }) => `${split.program.toLowerCase()}\u0000${split.path.replace(/\s+/g, '').toLowerCase()}`;
+
+/**
+ * A runtime with its tasks written out (it lists `programs` or `tasks`): the fake keeps its forces
+ * as the VM does, by program and path, each under the name it was last forced by, and the core's
+ * list reports them. A runtime of a program alone keeps the fake's older answer (nothing kept).
+ */
+const keepsForces = (runtime: RuntimeStatus | undefined): runtime is RuntimeStatus =>
+  runtime !== undefined && (Array.isArray(runtime.programs) || Array.isArray(runtime.tasks));
+
 /** A controller with `backend`'s programs. Returns the calls made to it, in order. */
 export function server(backend: Backend): Call[] {
   const calls: Call[] = [];
@@ -802,16 +853,105 @@ export function server(backend: Backend): Call[] {
         const id = decodeURIComponent(commanded[1] ?? '');
         const listed = typeof backend.runtimes !== 'object' || backend.runtimes.runtimes.some((r) => r.id === id);
         if (!listed) return refusal(404, `no runtime '${id}' is loaded on this node`);
+        // Leaving RUN releases every force (the VM's `stop`): none outlives the run it was set in.
+        if (commanded[2] === 'stop' && typeof backend.runtimes === 'object') {
+          const runtime = backend.runtimes.runtimes.find((r) => r.id === id);
+          if (runtime !== undefined && Array.isArray(runtime.forced)) runtime.forced = [];
+        }
         return Response.json({ id, asked: commanded[2] });
       }
-      if (/\/api\/v1\/runtimes\/[^/]+\/(force|release)$/.test(path)) {
-        return Response.json({ id: path.split('/').at(-2), state: { mode: 'run', forced: [] } });
+      const forcing = /\/api\/v1\/runtimes\/([^/]+)\/(force|release)$/.exec(path);
+      if (forcing) {
+        const id = decodeURIComponent(forcing[1] ?? '');
+        const what = forcing[2] as 'force' | 'release';
+        const asked = (body ?? {}) as { variable?: string; value?: unknown };
+        (backend.forcing ??= []).push({ what, runtime: id, variable: asked.variable ?? null });
+        const listed = typeof backend.runtimes === 'object' ? backend.runtimes.runtimes.find((r) => r.id === id) : undefined;
+        // The core (`force`/`forcing`, crates/mythos-core/src/api/runtimes.rs): a runtime it does
+        // not list is 404; a value neither a number nor a boolean is 422; a module that does not
+        // answer is 502.
+        if (typeof backend.runtimes === 'object' && listed === undefined) return refusal(404, `no runtime '${id}' is loaded on this node`);
+        if (what === 'force' && typeof asked.value !== 'number' && typeof asked.value !== 'boolean') {
+          return refusal(422, 'nothing was forced: the value must be a number or a boolean');
+        }
+        if (listed?.mode === 'unreachable') return refusal(502, `the runtime's module does not answer: ${listed.reason ?? ''}`);
+        if (!keepsForces(listed)) return Response.json({ id: path.split('/').at(-2), state: { mode: 'run', forced: [] } });
+        // As the VM (`force`/`unforce`, plugins/runtime-vm/src/lib.rs) and the core's 409 for its
+        // refusals. Outside RUN it holds no force: leaving RUN released them.
+        const kept: ForcedValue[] = Array.isArray(listed.forced) && listed.mode === 'run' ? [...listed.forced] : [];
+        const programs = programsListed(listed);
+        if (what === 'force' && listed.mode !== 'run') {
+          return refusal(409, 'the program is not running: a variable is forced only while it runs, and stopping it releases every force');
+        }
+        if (asked.variable === undefined) {
+          kept.length = 0;
+        } else {
+          const split = vmSplit(programs, asked.variable);
+          if ('refused' in split) return refusal(409, split.refused);
+          // The variable as the program declares it (`locate`), from what a watch of it answers.
+          const declared = typeof backend.watch === 'function' ? backend.watch([asked.variable], id).values[0] : undefined;
+          // A fake with no watch knows no variable of the program: it declares none.
+          if (declared === undefined || declared.error?.startsWith('the program has no variable') === true) {
+            return refusal(409, `the program has no variable ${split.path.trim()}`);
+          }
+          const key = forceKey(split);
+          const at = kept.findIndex((f) => {
+            const other = vmSplit(programs, f.variable);
+            return !('refused' in other) && forceKey(other) === key;
+          });
+          if (what === 'force') {
+            const ty = declared?.type ?? null;
+            if (ty !== null && (ty === 'TIME' || /STRING/i.test(ty))) {
+              return refusal(409, `${asked.variable} is a ${ty}; only a BOOL or a number can be forced`);
+            }
+            if (ty !== null && !fitsType(ty, asked.value)) {
+              return refusal(409, `${String(asked.value)} is not a value of ${asked.variable}, a ${ty}: nothing was forced`);
+            }
+            const ofProgram = kept.filter((f) => {
+              const other = vmSplit(programs, f.variable);
+              return !('refused' in other) && other.program.toLowerCase() === split.program.toLowerCase();
+            }).length;
+            if (at < 0 && ofProgram >= FORCE_LIMIT) {
+              return refusal(409, `${FORCE_LIMIT} variables are forced already, the most one program may have`);
+            }
+            if (at >= 0) kept[at] = { variable: asked.variable, value: asked.value };
+            else kept.push({ variable: asked.variable, value: asked.value });
+          } else {
+            if (at < 0) return refusal(409, `${asked.variable} is not forced`);
+            kept.splice(at, 1);
+          }
+        }
+        listed.forced = kept;
+        return Response.json({ id, state: { mode: listed.mode, forced: kept } });
       }
-      if (/\/api\/v1\/runtimes\/[^/]+\/watch$/.test(path)) {
+      const watched = /\/api\/v1\/runtimes\/([^/]+)\/watch$/.exec(path);
+      if (watched) {
         if (backend.watch === 'hangs') return new Promise<Response>(() => undefined);
-        return typeof backend.watch === 'function'
-          ? Response.json(backend.watch((body as { variables: string[] }).variables))
-          : new Response('{"error":"the runtime\'s module does not answer"}', { status: 502, statusText: 'Bad Gateway' });
+        // The runtime asked, from the path as the core takes it: a fake that answered any runtime
+        // could not tell a watch sent to the wrong one.
+        const runtime = decodeURIComponent(watched[1] ?? '');
+        if (typeof backend.watch !== 'function') {
+          return new Response('{"error":"the runtime\'s module does not answer"}', { status: 502, statusText: 'Bad Gateway' });
+        }
+        const answer = backend.watch((body as { variables: string[] }).variables, runtime);
+        const listed = typeof backend.runtimes === 'object' ? backend.runtimes.runtimes.find((r) => r.id === runtime) : undefined;
+        if (!keepsForces(listed)) return Response.json(answer);
+        // A runtime with its tasks written out answers each name as the VM splits it, and marks
+        // forced what it keeps forced.
+        const programs = programsListed(listed);
+        const kept = (Array.isArray(listed.forced) ? listed.forced : []).flatMap((f) => {
+          const split = vmSplit(programs, f.variable);
+          return 'refused' in split ? [] : [forceKey(split)];
+        });
+        const values = answer.values.map((value): WatchedValue => {
+          const split = vmSplit(programs, value.variable);
+          if ('refused' in split) return { variable: value.variable, type: null, value: null, error: split.refused, forced: false };
+          if (value.error !== null && value.error.startsWith('the program has no variable')) {
+            return { ...value, error: `the program has no variable ${split.path.trim()}`, forced: false };
+          }
+          return { ...value, forced: value.error === null && kept.includes(forceKey(split)) };
+        });
+        return Response.json({ ...answer, values });
       }
       const coreRuntimes = /\/projects\/[^/]+\/runtimes(?:\?(.*))?$/.exec(path);
       if (coreRuntimes) {
@@ -1097,7 +1237,7 @@ export const CURRENCY_CASES: Array<{ label: string; ages: Ages; current: boolean
   { label: 'nor how long its longest scan took', ages: { max_scan_us: undefined }, current: false, why: 'longest scan' },
 ];
 
-/** Change what a watch of `name` answers, and read it now with what was asked last. */
+/** Change what a watch of runtime `name` answers, and read it now with the list asked last. */
 export async function answerNext(backend: Backend, calls: Call[], name: string, watch: Backend['watch']): Promise<void> {
   backend.watch = watch;
   const asked = calls.filter((call) => call.path.endsWith(`/runtimes/${name}/watch`)).at(-1);

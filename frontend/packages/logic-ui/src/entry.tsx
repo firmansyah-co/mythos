@@ -94,6 +94,18 @@ export function activate(host: WorkbenchHost): Dispose {
     })
   );
 
+  // The same, for the programs: a program's version in a configured runtime depends on its task,
+  // so each program read is checked again, and a program does not say "another version" after its
+  // runtime's Load until checked by hand.
+  stops.push(
+    host.events.subscribe(RUNTIMES_CHANGED_EVENT, (data) => {
+      const programs = usePrograms.getState();
+      if (programs.projectId === null || projectOf(data) !== programs.projectId) return;
+      if (runtimesEventOf(data) === null) return;
+      programs.runtimesChanged();
+    })
+  );
+
   // A library source was saved or deleted (here, by another engineer, by an agent over MCP): the
   // list is read again, and an open editor follows it unless it has changes.
   stops.push(
