@@ -323,8 +323,14 @@ async fn two_node_changes_at_once_leave_field_io_as_the_node_says() {
             .with_node(node),
     );
 
-    // Eight changes released together by a barrier: without the lock this was red within ten
-    // rounds in every run, in both directions (the node says off while devices are read too).
+    // Eight changes released together by a barrier. What this shows and what it does not:
+    // while the handler applied the difference between before and after, it was red within
+    // ten rounds without the lock, in both directions (the node says off while devices are
+    // read too). Since the handler tells the I/O manager what the node says now, the unlocked
+    // order goes wrong only when one change's comparison falls between another's write and its
+    // setting, a few synchronous instructions: 4 of 4 runs without the lock were green. The
+    // lock is still what makes the order certain; this test guards the handler's result, not
+    // the lock by itself.
     const AT_ONCE: usize = 8;
     for round in 0..500 {
         let barrier = Arc::new(tokio::sync::Barrier::new(AT_ONCE));
