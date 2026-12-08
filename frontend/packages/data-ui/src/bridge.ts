@@ -248,7 +248,7 @@ export const api = {
       `/api/v1/projects/${encodeURIComponent(projectId)}/runtimes`
     ),
   /** The runtimes the controller has loaded, whichever project they are of (`GET /api/v1/runtimes`). */
-  loaded: () => host().api<{ runtimes: LoadedRuntime[] }>('/api/v1/runtimes'),
+  loaded: (signal?: AbortSignal) => host().api<{ runtimes: LoadedRuntime[] }>('/api/v1/runtimes', signal ? { signal } : undefined),
   /** The values of `variables` in loaded runtime `runtime`, as its last completed runs left them. Writes nothing. */
   watch: (runtime: string, variables: string[]) =>
     host().api<LiveAnswer>(`/api/v1/runtimes/${name(runtime)}/watch`, json('POST', { variables })),

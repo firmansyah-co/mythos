@@ -10,6 +10,7 @@ import { ACTIVE_NOT_KNOWN, BlockEditor, LIVE_HEADING, LIVE_NOTE } from '../Block
 import { useController } from '../../../ui-shell/src/data/controller';
 import type { LiveAnswer, LoadedMember, LoadedRuntime } from '../bridge';
 import { BLOCK_EDITOR } from '../entry';
+import { useData } from '../store';
 import {
   allByTestId,
   byTestId,
@@ -260,6 +261,110 @@ describe('what a runtime that can no longer be read shows (R3)', () => {
       expect(shown(container, m)).toEqual({ text: 'UNKNOWN', state: 'unknown', title: 'The runtimes can no longer be read.' });
     }
     expect(byTestId(container, 'live-stale')?.textContent).toBe('The runtimes can no longer be read. What follows is the last known.');
+  });
+});
+
+describe('one read of the runtimes for every open editor (R3)', () => {
+  /** The plant, its runtimes answered `delayMs` after each is asked; `inFlight.most` the most ever out at once. */
+  const slow = (delayMs: number) => {
+    const inFlight = { now: 0, most: 0 };
+    const backend = plant({
+      intercept: (call) => {
+        if (call.path !== '/api/v1/runtimes' || call.method !== 'GET') return undefined;
+        inFlight.now += 1;
+        inFlight.most = Math.max(inFlight.most, inFlight.now);
+        return new Promise<Response>((resolve) =>
+          setTimeout(() => {
+            inFlight.now -= 1;
+            resolve(Response.json({ runtimes: [line1(), tank], modules: [], problem: null }));
+          }, delayMs)
+        );
+      },
+    });
+    return { backend, inFlight };
+  };
+  const another = () => render(<BlockEditor name="Line" onRemoved={() => undefined} />);
+
+  for (const delayMs of [400, 600]) {
+    it(`three editors opened 333 ms apart, each read answered after ${delayMs} ms: the answers are applied and none goes LAST KNOWN`, async () => {
+      const { backend, inFlight } = slow(delayMs);
+      const { container } = await opened(backend);
+      const containers = [container];
+      for (let k = 0; k < 2; k += 1) {
+        await pass(333);
+        containers.push(another());
+      }
+      let lastKnown = 0;
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        await pass(50);
+        for (const c of containers) if (byTestId(c, 'live-stale') !== null) lastKnown += 1;
+      }
+      expect(lastKnown).toBe(0);
+      for (const c of containers) {
+        expect(shown(c, 'n')).toMatchObject({ text: '7', state: 'live' });
+        expect(table(c)?.querySelector('[data-testid="live-caption"]')?.textContent).toBe('Runtime line1, RUN');
+      }
+      expect(inFlight.most).toBe(1);
+    });
+  }
+
+  it('reads the runtimes about once a second with three editors open, and never once all are closed', async () => {
+    const { calls } = await opened(plant());
+    for (let k = 0; k < 2; k += 1) {
+      await pass(333);
+      another();
+    }
+    await pass(300);
+    const from = loadedCalls(calls).length;
+    await pass(3000);
+    const inThree = loadedCalls(calls).length - from;
+    expect(inThree).toBeGreaterThanOrEqual(2);
+    expect(inThree).toBeLessThanOrEqual(4);
+    unmountAll();
+    const after = loadedCalls(calls).length;
+    await pass(1300);
+    expect(loadedCalls(calls).length).toBe(after);
+  });
+
+  it('applies an answer no later read has overtaken yet, and none older than one applied', async () => {
+    const holds = [held(), held(), held()];
+    let reads = 0;
+    server(
+      plant({
+        intercept: (call) => {
+          if (call.path !== '/api/v1/runtimes') return undefined;
+          reads += 1;
+          // Reads 1 to 3 are answered when the test says; every one after at once, by the fake.
+          return holds[reads - 1]?.response;
+        },
+      })
+    );
+    useShell.setState({ project: project('plant'), view: 'project' });
+    await settle();
+    expect(useData.getState().projectId).toBe('plant');
+    const listing = (mode: string) => Response.json({ runtimes: [line1({ mode })], modules: [], problem: null });
+    const modes = () => useData.getState().loaded?.map((r) => `${r.id} ${r.mode}`) ?? null;
+    const { readLoaded } = useData.getState();
+
+    // Read 1 answers while read 2, sent after it, is still out: nothing newer is shown, so it is.
+    const one = readLoaded();
+    const two = readLoaded();
+    holds[0]!.release(listing('stop'));
+    await act(() => one);
+    expect(modes()).toEqual(['line1 stop']);
+    holds[1]!.release(listing('run'));
+    await act(() => two);
+    expect(modes()).toEqual(['line1 run']);
+
+    // Read 3 comes back after read 4 was applied: it is older than what is shown, and not applied.
+    const three = readLoaded();
+    await act(() => readLoaded());
+    expect(modes()).toEqual(['line1 run', 'tank run']);
+    holds[2]!.release(listing('fault'));
+    await act(() => three);
+    expect(reads).toBe(4);
+    expect(modes()).toEqual(['line1 run', 'tank run']);
   });
 });
 

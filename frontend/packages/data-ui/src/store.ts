@@ -89,7 +89,7 @@ export interface LiveWatch {
 /** The key of a watch: the runtime and the exact list of names sent, as the core keys a watch. */
 export const liveKey = (runtime: string, names: readonly string[]): string => JSON.stringify([runtime, names]);
 
-/** How often the controller's loaded runtimes are read while a block editor is open. */
+/** How often the controller's loaded runtimes are read while a block editor is open, however many are. */
 export const LOADED_POLL_MS = 1000;
 /** How long the loaded runtimes may go without a good read before what was read is the last known. */
 export const LOADED_STALE_AFTER_MS = 3000;
@@ -130,8 +130,16 @@ export interface DataState {
   readTypes(): Promise<void>;
   readBlocks(): Promise<void>;
   readRuntimes(): Promise<void>;
-  /** Read the controller's loaded runtimes. */
-  readLoaded(): Promise<void>;
+  /**
+   * Read the controller's loaded runtimes once. Applied only when no read sent after it was
+   * applied, and only for the project it was sent for. `signal`: what abandons it.
+   */
+  readLoaded(signal?: AbortSignal): Promise<void>;
+  /**
+   * Hold the one poll of the loaded runtimes while a view shows them: it starts with the first
+   * hold and stops with the last; returns what lets this hold go.
+   */
+  holdLoaded(): () => void;
   /** Ask runtime `runtime` for `names`; applied only while held, and only if no newer ask was applied. */
   readLive(runtime: string, names: string[]): Promise<void>;
   /** Hold a list while a view shows it; returns what lets it go, after which no answer to it is shown. */
@@ -227,6 +235,17 @@ let typesRead = 0;
 let blocksRead = 0;
 let runtimesRead = 0;
 let loadedRead = 0;
+// The one poll of the loaded runtimes, whatever number of editors show them: how many hold it,
+// its timer, the read in flight (never two at once), and the newest read applied.
+let loadedApplied = 0;
+let loadedHolds = 0;
+let loadedTimer: ReturnType<typeof setInterval> | null = null;
+let loadedInFlight: { sentAtMs: number; abort: AbortController } | null = null;
+/** Abandon the read in flight, if any: its answer, should it come, is still judged by its number. */
+function abandonLoaded(): void {
+  loadedInFlight?.abort.abort();
+  loadedInFlight = null;
+}
 // Watches: every ask numbered; per list, the number of the last answer applied (or of the last
 // ask when the list was let go), and how many views hold it. An ask of an earlier opening is
 // below `liveFloor`.
@@ -413,8 +432,9 @@ export const useData = create<DataState>((set, get) => {
         live: {},
         blockDocs: {},
       });
-      // Nothing asked in the project before is shown in this one.
+      // Nothing asked in the project before is shown in this one, nor waited for.
       liveFloor = liveAsked;
+      abandonLoaded();
       await Promise.all([get().readTypes(), get().readBlocks(), get().readRuntimes()]);
     },
 
@@ -439,8 +459,9 @@ export const useData = create<DataState>((set, get) => {
         live: {},
         blockDocs: {},
       });
-      // Nothing asked in the project before is shown in this one.
+      // Nothing asked in the project before is shown in this one, nor waited for.
       liveFloor = liveAsked;
+      abandonLoaded();
     },
 
     readTypes: async () => {
@@ -487,14 +508,21 @@ export const useData = create<DataState>((set, get) => {
       }
     },
 
-    readLoaded: async () => {
+    readLoaded: async (signal) => {
       const projectId = get().projectId;
       if (projectId === null) return;
       const seq = (loadedRead += 1);
       const sentAtMs = monotonicNow();
+      // An answer is applied unless one sent after it already was: an answer that comes late is
+      // older than the one shown, and one superseded only by a read still out is still news.
+      const newest = () => {
+        if (get().projectId !== projectId || seq <= loadedApplied) return false;
+        loadedApplied = seq;
+        return true;
+      };
       try {
-        const answer = await api.loaded();
-        if (seq !== loadedRead || get().projectId !== projectId) return;
+        const answer = await api.loaded(signal);
+        if (!newest()) return;
         const runtimes = Array.isArray(answer?.runtimes) ? answer.runtimes : null;
         if (runtimes === null) {
           set({ loadedError: 'the controller answered no list of runtimes' });
@@ -502,10 +530,46 @@ export const useData = create<DataState>((set, get) => {
         }
         set({ loaded: runtimes, loadedError: null, loadedAtMs: sentAtMs });
       } catch (cause) {
-        if (seq !== loadedRead || get().projectId !== projectId) return;
+        // Abandoned here, not refused by the controller: nothing to say of the runtimes.
+        if (signal?.aborted) return;
+        if (!newest()) return;
         // What was read before stays, as the last known: its age says when it stops being current.
         set({ loadedError: refusalOf(cause).error });
       }
+    },
+
+    holdLoaded: () => {
+      const tick = () => {
+        if (get().projectId === null) return;
+        if (loadedInFlight !== null) {
+          // One read at a time; one out past the time after which the page says LAST KNOWN is
+          // given up, so a request the controller never answers cannot stop the reading.
+          if (monotonicNow() - loadedInFlight.sentAtMs < LOADED_STALE_AFTER_MS) return;
+          abandonLoaded();
+        }
+        const flight = { sentAtMs: monotonicNow(), abort: new AbortController() };
+        loadedInFlight = flight;
+        void get()
+          .readLoaded(flight.abort.signal)
+          .finally(() => {
+            if (loadedInFlight === flight) loadedInFlight = null;
+          });
+      };
+      loadedHolds += 1;
+      if (loadedHolds === 1) {
+        tick();
+        loadedTimer = setInterval(tick, LOADED_POLL_MS);
+      }
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        loadedHolds -= 1;
+        if (loadedHolds > 0) return;
+        if (loadedTimer !== null) clearInterval(loadedTimer);
+        loadedTimer = null;
+        abandonLoaded();
+      };
     },
 
     readLive: async (runtime, names) => {

@@ -44,7 +44,6 @@ import {
   chosen,
   isBlockDirty,
   liveKey,
-  LOADED_POLL_MS,
   LOADED_STALE_AFTER_MS,
   savedBlock,
   useData,
@@ -513,15 +512,11 @@ function LiveValues({ name, saved }: { name: string; saved: BlockAnswer | null }
   const loaded = useData((state) => state.loaded);
   const loadedError = useData((state) => state.loadedError);
   const loadedAtMs = useData((state) => state.loadedAtMs);
-  const readLoaded = useData((state) => state.readLoaded);
+  const holdLoaded = useData((state) => state.holdLoaded);
   const active = useActive((state) => state.activeProjectId);
 
-  useEffect(() => {
-    if (projectId === null) return undefined;
-    void readLoaded();
-    const timer = setInterval(() => void readLoaded(), LOADED_POLL_MS);
-    return () => clearInterval(timer);
-  }, [projectId, readLoaded]);
+  // One poll of the loaded runtimes for every open editor: each holds it while shown.
+  useEffect(() => (projectId === null ? undefined : holdLoaded()), [projectId, holdLoaded]);
 
   const staleAtMs = loadedAtMs === null ? null : loadedAtMs + LOADED_STALE_AFTER_MS;
   const stale = loaded !== null && (staleAtMs === null || monotonicNow() > staleAtMs);
