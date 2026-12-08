@@ -1242,14 +1242,30 @@ impl RuntimeStates {
     /// its replacement's (generations only grow, so the larger one is the newer driver).
     /// Without this the driver before would be the one listed again, and its stop would then
     /// forget the instance while its replacement runs.
+    ///
+    /// A replacement started for another project than the driver before is another project's
+    /// runtime that has the same id: what was asked of the one before (run or stop, a cold start,
+    /// watches, forces and releases still waiting) was asked of that project's, and is dropped,
+    /// a waiting force or release answered as unloaded. Of the same project it is kept, as
+    /// before.
     fn report(&self, generation: u64, status: RuntimeStatus) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        if inner
-            .statuses
-            .get(&status.id)
-            .is_some_and(|(newer, _)| *newer > generation)
-        {
-            return;
+        let mut other_project = false;
+        if let Some((known, before)) = inner.statuses.get(&status.id) {
+            if *known > generation {
+                return;
+            }
+            other_project = *known != generation && before.project != status.project;
+        }
+        if other_project {
+            let id = status.id.as_str();
+            inner.wanted.remove(id);
+            inner.cold.remove(id);
+            inner.watches.remove(id);
+            for pending in inner.forcing.remove(id).unwrap_or_default() {
+                let _ = pending.reply.send(Err(ForceRefusal::Unloaded));
+            }
+            inner.answered.notify_waiters();
         }
         inner
             .statuses
@@ -2941,6 +2957,41 @@ mod tests {
             ))
         );
         assert_eq!(states.command("t", true, Some("plant_b")), Ok(()));
+    }
+
+    /// What was asked of a runtime is not carried over to another project's runtime of the same
+    /// id that replaces it; of the same project's, it is, as before.
+    #[tokio::test]
+    async fn what_was_asked_of_a_runtime_is_dropped_when_another_projects_replaces_it() {
+        let states = RuntimeStates::default();
+        let ask_everything = |states: &RuntimeStates| {
+            states.cold_start("t", None).unwrap();
+            states.watch("t", &["a".to_string()], None).unwrap();
+            states
+                .force("t", ForceAsk::Release { variable: None }, None)
+                .unwrap()
+        };
+        loaded_for(&states, "t", 1, Some("plant_a"));
+        let waiting_a = ask_everything(&states);
+        loaded_for(&states, "t", 2, Some("plant_a"));
+        assert_eq!(
+            recorded(&states),
+            vec!["wanted", "cold", "watch", "forcing"],
+            "a new build of the same project's runtime keeps what was asked"
+        );
+        loaded_for(&states, "t", 2, Some("plant_a"));
+        assert_eq!(recorded(&states).len(), 4, "a driver reporting again too");
+
+        loaded_for(&states, "t", 3, Some("plant_b"));
+        assert_eq!(recorded(&states), Vec::<&str>::new());
+        assert_eq!(states.wanted("t"), None);
+        assert_eq!(waiting_a.await.unwrap(), Err(ForceRefusal::Unloaded));
+
+        // A runtime of no known project and one of a project are two projects' too.
+        let waiting = ask_everything(&states);
+        loaded_for(&states, "t", 4, None);
+        assert_eq!(recorded(&states), Vec::<&str>::new());
+        assert_eq!(waiting.await.unwrap(), Err(ForceRefusal::Unloaded));
     }
 
     /// Every runtime says the project it was started for, and says it has none known with a

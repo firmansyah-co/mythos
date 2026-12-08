@@ -781,6 +781,61 @@ async fn a_runtime_started_for_a_project_lists_it_after_another_is_activated() {
     rig.speed_is("stopped", SAFE_SPEED).await;
 }
 
+/// A Run asked of a project's runtime is that project's: after another project is activated,
+/// that project's runtime of the same id, loaded in STOP, stays in STOP.
+#[tokio::test]
+async fn a_run_asked_of_a_projects_runtime_does_not_run_another_projects_runtime_of_its_id() {
+    let rig = rig().await;
+    rig.storage
+        .create_project(&ProjectConfig::new("other", "Other"))
+        .unwrap();
+    let mut stopped = runtimes("level");
+    stopped["instances"][0]["run"] = json!(false);
+    for (path, body) in [
+        ("/api/v1/projects/plant/io", rig.io_config()),
+        ("/api/v1/projects/plant/runtimes", runtimes("level")),
+        ("/api/v1/projects/other/io", rig.io_config()),
+        ("/api/v1/projects/other/runtimes", stopped),
+    ] {
+        let (status, answer) = rig.send(&rig.engineer, "PUT", path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+    rig.speed_is("plant's program commands 300", 300).await;
+    let (status, answer) = rig
+        .send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/runtimes/tank/run?project_id=plant",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let (status, answer) = rig
+        .send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/projects/other/activate",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    rig.tank_when("other's runtime has had an exchange", |t| {
+        t["project"] == "other" && !t["scans"].is_null()
+    })
+    .await;
+    // A mode change asked at an exchange is reported at that exchange; a few more go by.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let tank = rig.tank().await;
+    assert_eq!(
+        (tank["project"].clone(), tank["mode"].clone()),
+        (json!("other"), json!("stop")),
+        "other's runtime is configured in STOP and nobody asked it to run: {tank}"
+    );
+    rig.speed_is("other's runtime in STOP writes the safe value", SAFE_SPEED)
+        .await;
+}
+
 #[tokio::test]
 async fn two_watchers_of_one_runtime_each_read_their_own_list_through_the_server() {
     let rig = rig().await;
