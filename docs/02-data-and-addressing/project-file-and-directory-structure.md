@@ -49,9 +49,24 @@ Each was found LATENT in the review of the id rule (#213), shown by a test that 
 | A link under the root served as a project | `project_id_tests.rs`: `a_link_under_the_root_is_not_a_project_and_is_left_as_it_is` (Unix), `a_file_named_like_a_project_is_not_one` | with the error variant only: listed `["outside","plant_a","plant_b"]` |
 | A save while field I/O is off answered applied | `node_field_io_tests.rs`: `a_server_reads_no_field_devices_unless_told_to_and_says_why` | on `dev`: `applied: true`; the runtimes half with its arm turned back into success |
 
-Not tested: the id problem passed through from a paired node's answer (the tests have no
-paired node); the behaviour on a Windows filesystem itself (Linux only here; the Windows
-build was linted with clippy for `x86_64-pc-windows-gnu`).
+Found in the review of the six above, shown by a test that failed on the stacked base
+(`storage2-base`, #219) or, where named, with the fix's line taken out:
+
+| Hole | Test | Seen red |
+| :--- | :--- | :--- |
+| A download to this node that put nothing in force answered `done` (LIVE) | `node_field_io_tests.rs`: `a_download_nothing_of_which_runs_says_so_and_why_and_is_not_done` | on the base: `state: "done"` with field I/O off |
+| A slice install not under the project's edit lock, and `plant.json` moved aside by it | `plant.rs` unit tests: `an_edit_of_the_project_waits_for_an_install_and_nothing_is_left_aside` (install and restore), `a_slice_installed_over_a_plant_keeps_the_plants_device_list` | on the base: `DirectoryNotEmpty`, 10 of 10 runs; `plant.json` not found after the install |
+| Two writes of one file shared a temporary file; the I/O save had no lock | `storage` unit tests: `of_many_writes_of_one_file_at_once_one_whole_version_is_left_and_no_temporary_file`, `a_write_that_fails_leaves_no_temporary_file`; `plant.rs`: `a_save_of_a_project_file_waits_for_an_install`; `io_config_api_tests.rs`: `a_save_waits_for_whoever_edits_the_project` | on the base: 7 of 8 writes failed, 5 of 5 runs; the temporary file left; with the lock taken out: the save made in the gap, each save written while the project was edited |
+| An unknown node id answered as `""`, and equal to an empty one | `project_api_tests.rs`: `an_unknown_node_id_is_null_and_never_equals_an_empty_one` | on the base: `{"id":"","this":true}`; an assignment to node `""` accepted |
+| The id problem of a paired node's answer not tested | `project_api_tests.rs`: `what_a_paired_node_says_of_a_download_is_relayed_in_its_words` (two nodes in one process, over the call-home connection) | with the relay replaced by `None`: `id_problem` null |
+
+Not tested: ~~the id problem passed through from a paired node's answer~~ (tested since, last
+row above); the behaviour on a Windows filesystem itself (Linux only here; the Windows
+build was linted with clippy for `x86_64-pc-windows-gnu`), including whether a rename over a
+file another write is renaming at that moment fails there. A project file written by a writer
+that does not take the edit lock (the data-type registry, which also makes the directory again;
+a module's own files, such as the HMI's screens) can still land in the gap of an install of that
+project.
 
 ---
 
