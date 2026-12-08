@@ -177,6 +177,10 @@ pub enum FaceplateError {
 
     #[error("faceplate JSON error: {0}")]
     Serialization(#[from] serde_json::Error),
+
+    /// A stored file refused before it is parsed, in words naming it.
+    #[error("{0}")]
+    Unreadable(String),
 }
 
 const TYPES_FILE: &str = "types.json";
@@ -184,7 +188,11 @@ const INSTANCES_FILE: &str = "instances.json";
 
 fn read_list<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>, FaceplateError> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => {
+            mythos_module::raw_value::refuse_in_file(&path.display().to_string(), &bytes)
+                .map_err(FaceplateError::Unreadable)?;
+            Ok(serde_json::from_slice(&bytes)?)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(FaceplateError::Io(e)),
     }
@@ -948,5 +956,52 @@ mod tests {
         let duplicate = def.views[0].bindings[0].clone();
         def.views[0].bindings.push(duplicate);
         assert!(store.save_draft(def).is_err());
+    }
+
+    /// A faceplate file holding serde_json's own key (`mythos_module::raw_value`) is refused
+    /// with words naming it, the draft types and the instances alike; the same file without the
+    /// key reads.
+    #[test]
+    fn a_faceplate_file_holding_serde_json_s_own_key_is_refused_naming_it() {
+        let key = mythos_module::raw_value::RAW_VALUE_KEY;
+        let dir = tempfile::tempdir().unwrap();
+        let store = FaceplateStore::new(dir.path());
+        let types = serde_json::to_string(&vec![motor_type("fp_motor")]).unwrap();
+        assert!(types.contains(r#""name":"Motor""#), "{types}");
+        let keyed = types.replace(
+            r#""name":"Motor""#,
+            &format!(r#""name":{{"{key}":"\"Motor\""}}"#),
+        );
+        let instances =
+            r#"[{"id":"i1","name":"P-101","typeId":"fp_motor","typeVersion":null,"bindings":[]}]"#;
+        let keyed_instances = instances.replace(
+            r#""name":"P-101""#,
+            &format!(r#""name":{{"{key}":"\"P-101\""}}"#),
+        );
+        let draft = store.draft_path();
+        let listed = store.instances_path();
+        std::fs::create_dir_all(draft.parent().unwrap()).unwrap();
+        for (path, text) in [(&draft, &keyed), (&listed, &keyed_instances)] {
+            std::fs::write(path, text).unwrap();
+        }
+        let words = |path: &Path| {
+            format!(
+                "{} holds the key '{key}', which is not taken: a JSON reader may read its object \
+                 as another value, so what would be read is not the file's text",
+                path.display()
+            )
+        };
+        match store.draft_types() {
+            Err(FaceplateError::Unreadable(said)) => assert_eq!(said, words(&draft)),
+            other => panic!("read otherwise: {other:?}"),
+        }
+        match store.instances() {
+            Err(FaceplateError::Unreadable(said)) => assert_eq!(said, words(&listed)),
+            other => panic!("read otherwise: {other:?}"),
+        }
+        std::fs::write(&draft, &types).unwrap();
+        std::fs::write(&listed, instances).unwrap();
+        assert_eq!(store.draft_types().unwrap()[0].name, "Motor");
+        assert_eq!(store.instances().unwrap()[0].name, "P-101");
     }
 }

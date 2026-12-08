@@ -94,7 +94,11 @@ fn unreadable(why: impl std::fmt::Display) -> Refusal {
 /// ever built from an id or a version that did not pass.
 pub(crate) fn load(data: &Path) -> Result<PackagesFile, Refusal> {
     let file: PackagesFile = match std::fs::read(data.join(PACKAGES_FILE)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(unreadable)?,
+        Ok(bytes) => {
+            mythos_module::raw_value::refuse_in_file(&format!("logic/{PACKAGES_FILE}"), &bytes)
+                .map_err(|why| error(500, why))?;
+            serde_json::from_slice(&bytes).map_err(unreadable)?
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PackagesFile::default()),
         Err(e) => return Err(unreadable(e)),
     };

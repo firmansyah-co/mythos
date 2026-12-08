@@ -1922,6 +1922,64 @@ async fn the_library_is_written_read_checked_and_deleted_through_the_server() {
     rig.close().await;
 }
 
+/// `programs.json` with an output's safe value as serde_json's own key's object
+/// (`mythos_module::raw_value`). This build has serde_json's `raw_value` on, as every server and
+/// release module build does, so a reader of a `Value` reads that object as the value its string
+/// holds: an engineer who reads the file sees an object, and the plant would be given 3. The
+/// logic module, a process of its own, refuses the file with words naming it, through the
+/// server, and every route that reads it answers so; the same file with the value written
+/// plainly is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_programs_file_holding_serde_json_s_own_key_is_refused_by_the_module_naming_it() {
+    let key = "$serde_json::private::RawValue";
+    let smuggled: Value =
+        serde_json::from_str(&format!(r#"{{"safe": {{"{key}": "3"}}}}"#)).unwrap();
+    assert_eq!(
+        smuggled["safe"], 3,
+        "the feature is on in this build: {smuggled}"
+    );
+
+    let rig = rig().await;
+    let tank = format!("{PROGRAMS}/Tank");
+    rig.eng("POST", PROGRAMS, Some(json!({"name": "Tank"})), 201)
+        .await;
+    rig.eng(
+        "PUT",
+        &format!("{tank}/source"),
+        Some(json!({"source": TANK})),
+        200,
+    )
+    .await;
+    rig.eng("PUT", &format!("{tank}/settings"), Some(settings()), 200)
+        .await;
+    let file = rig.project.join("logic").join("programs.json");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let plain = r#""safe": 7"#;
+    assert_eq!(saved.matches(plain).count(), 1, "{saved}");
+    std::fs::write(
+        &file,
+        saved.replace(plain, &format!(r#""safe": {{"{key}": "3"}}"#)),
+    )
+    .unwrap();
+    let words = format!(
+        "{} holds the key '{key}', which is not taken: a JSON reader may read its object as \
+         another value, so what would be read is not the file's text",
+        file.display()
+    );
+    for (method, uri) in [
+        ("GET", PROGRAMS.to_string()),
+        ("GET", tank.clone()),
+        ("POST", format!("{tank}/build")),
+    ] {
+        let answer = rig.eng(method, &uri, None, 500).await;
+        assert_eq!(answer, json!({ "error": words }), "{method} {uri}");
+    }
+    std::fs::write(&file, &saved).unwrap();
+    let read = rig.eng("GET", &tank, None, 200).await;
+    assert_eq!(read["program"]["outputs"][0]["safe"], 7, "{read}");
+    rig.close().await;
+}
+
 const RUNTIMES: &str = "/api/v1/projects/plant/logic/runtimes";
 
 /// A runtime of two tasks over the server: Writer fast, Reader slow.

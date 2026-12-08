@@ -2249,3 +2249,36 @@ async fn the_library_check_answers_blocks_in_the_order_and_sources_its_tool_desc
         .collect();
     assert_eq!(names, ["Twice", "Valve"]);
 }
+
+/// A `packages.json` holding serde_json's own key (`mythos_module::raw_value`) is a 500 naming
+/// the file, as one that does not read; the same list with the id written plainly is read.
+#[tokio::test]
+async fn a_packages_json_holding_serde_json_s_own_key_is_a_500_naming_it() {
+    let logic = Logic::default();
+    let p = project();
+    let key = mythos_module::raw_value::RAW_VALUE_KEY;
+    let list = |id: &str| {
+        format!(
+            r#"{{"packages": [{{"id": {id}, "version": "1.0.0", "sha256": "{}",
+                "origin": {{"kind": "file"}}}}]}}"#,
+            sha(b"x")
+        )
+    };
+    std::fs::write(
+        p.list_file(),
+        list(&format!(r#"{{"{key}": "\"org.example.base\""}}"#)),
+    )
+    .unwrap();
+    let a = send(&logic, &p, "GET", "/packages", &[], None).await;
+    assert_eq!(a.status, 500, "{}", a.body);
+    assert_eq!(
+        words(&a),
+        format!(
+            "logic/packages.json holds the key '{key}', which is not taken: a JSON reader may \
+             read its object as another value, so what would be read is not the file's text"
+        )
+    );
+    std::fs::write(p.list_file(), list(r#""org.example.base""#)).unwrap();
+    let a = send(&logic, &p, "GET", "/packages", &[], None).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+}

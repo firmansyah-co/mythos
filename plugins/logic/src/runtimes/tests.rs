@@ -2304,3 +2304,41 @@ fn the_tools_say_that_a_runtime_a_program_left_still_runs_it_until_it_is_taken_o
         "{list}"
     );
 }
+
+/// A `tasks.json` holding serde_json's own key (`mythos_module::raw_value`) is refused by every
+/// route that reads it, with words naming the file, and nothing is written; the same file with
+/// the task's name written plainly is read.
+#[tokio::test]
+async fn a_task_configuration_holding_serde_json_s_own_key_is_refused_naming_the_file() {
+    let key = mythos_module::raw_value::RAW_VALUE_KEY;
+    let file = |name: &str| {
+        format!(
+            r#"{{"runtimes": [{{"id": "R", "module": "vm", "target": "pc", "run": true,
+                "tasks": [{{"name": {name}, "kind": {{"type": "startup"}}, "priority": 3,
+                "programs": ["A"]}}]}}]}}"#
+        )
+    };
+    let (logic, p) = (Logic::default(), project());
+    program(&logic, &p, "A", 20).await;
+    std::fs::write(p.tasks_file(), file(&format!(r#"{{"{key}": "\"t\""}}"#))).unwrap();
+    let before = p.files();
+    let r = [("runtime", "R")];
+    for (method, route, params) in [
+        ("GET", "/runtimes", &[][..]),
+        ("GET", "/runtimes/:runtime", &r[..]),
+        ("DELETE", "/runtimes/:runtime", &r[..]),
+    ] {
+        refused(
+            &send(&logic, &p, method, route, params, None).await,
+            500,
+            &format!(
+                "logic/tasks.json holds the key '{key}', which is not taken: a JSON reader may \
+                 read its object as another value, so what would be read is not the file's text"
+            ),
+        );
+    }
+    assert_eq!(p.files(), before, "nothing written");
+    std::fs::write(p.tasks_file(), file(r#""t""#)).unwrap();
+    let read = ok(&send(&logic, &p, "GET", "/runtimes/:runtime", &r, None).await).clone();
+    assert_eq!(read["runtime"]["tasks"][0]["name"], "t", "{read}");
+}
