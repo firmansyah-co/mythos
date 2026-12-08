@@ -2,7 +2,7 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckResult, Variable } from '../bridge';
 import { EDITOR } from '../entry';
-import { PANES, ProgramEditor } from '../ProgramEditor';
+import { ACTIVE_NOT_KNOWN, PANES, ProgramEditor } from '../ProgramEditor';
 import { useModuleUi } from '../../../ui-shell/src/modules/registry';
 import { ProgramsTree } from '../ProgramsTree';
 import { isDirty, runState, usePrograms } from '../programs';
@@ -1108,6 +1108,47 @@ describe('the values of the running program', () => {
       // A STRING as ST writes it.
       "live:'it$'s 5'",
     ]);
+  });
+
+  it('shows no value and asks none while the project the controller runs is not known, or is another', async () => {
+    const backend = tank({ runtimes: runtimesOf(runtimeOf('Tank')), watch: watchOf(RUNNING) });
+    const calls = server(backend);
+    useShell.setState({ project: project('plant'), view: 'project' });
+    // The workbench has not yet heard from the controller which project it runs.
+    useController.setState({ activeProjectId: undefined, io: ioStatus([connection('plc1', [LEVEL, SPEED])]) });
+    await settle();
+    const container = render(<ProgramEditor name="Tank" />);
+    const watches = () => calls.filter((call) => call.path.endsWith('/watch')).length;
+    const live = () => values(container).filter((v) => v.startsWith('live:'));
+    await until('the runtimes read and the variables known', () => state().runtimes.runtimes !== null && values(container).length > 0);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1300));
+    });
+    expect(state().runtimes.runtimes?.map((r) => r.id)).toEqual(['Tank']);
+    expect(live()).toEqual([]);
+    expect(watches()).toBe(0);
+    expect(byTestId(container, 'runtime-active-unknown')?.textContent).toBe(ACTIVE_NOT_KNOWN);
+    expect(ACTIVE_NOT_KNOWN).toBe('The project the controller runs is not known: no value of this program is shown.');
+
+    // Known to run this project: the values are asked and shown.
+    await doing(() => useController.setState({ activeProjectId: 'plant' }));
+    await until('level live', () => values(container)[0] === 'live:20');
+    expect(byTestId(container, 'runtime-active-unknown')).toBeNull();
+
+    // The workbench's poll of the controller fails: no value is live from then on.
+    await doing(() => useController.getState().refresh());
+    expect(useController.getState().activeProjectId).toBeUndefined();
+    expect(live()).toEqual([]);
+
+    // Known to run another project: its runtime of this name is not this program's.
+    await doing(() => useController.setState({ activeProjectId: 'other' }));
+    const before = watches();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1300));
+    });
+    expect(live()).toEqual([]);
+    expect(watches()).toBe(before);
+    expect(byTestId(container, 'runtime-elsewhere')?.textContent).toContain('No value of this program is shown.');
   });
 
   it('marks the values of a program that is not running as what it stopped with', async () => {
