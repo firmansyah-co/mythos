@@ -7,8 +7,8 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
   bytes of a package file and gives a value, or refuses the file with words that name what was
   wrong. Nothing uses the crate yet: no route, no MCP tool, no event, no storage and no user
   interface was added, and a project cannot hold a package until P1b. P1b (stored list, routes,
-  tools, event) and P1c (compiled with the project, users of a package, build answer) are not
-  built.
+  tools, event) and P1c (compiled with the project, users of a package, build answer) were not
+  built when this was written; both are built now (the two items below).
 
   **The crate.** `crates/mythos-logic-package` is a platform crate (std; dependencies `zip` 0.6
   with deflate only, `sha2`, `hex`, `serde`, `serde_json`; all already in
@@ -177,7 +177,8 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
   a streaming reader, was not run.
 
   **Left out, with its class.**
-  - P1b and P1c: not built (LATENT: nothing uses the crate).
+  - P1b and P1c: not built when this was written (LATENT then: nothing used the crate); both are
+    built now.
   - NOT VERIFIED by a test: bytes between two entries and an entry comment (the review ran both
     and saw the refusals); a JSON key twice inside `checksums.json`.
   - NOT VERIFIED: that Windows and macOS give the same answers; that a second reader sees only
@@ -271,10 +272,9 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
 - **Library packages P1b** (a project holds packages: the stored file and packages.json, five
   routes with their MCP tools, an event; ADR-015 step 1, second of three slices, 2026-11-24).
   The logic module keeps a package file in the project, lists it, reads it again and removes it.
-  **No program is compiled with a package yet.** A package is kept and listed; programs are not
-  compiled with it. `read_project`, `given`, `POST /library/check` and both builds are unchanged,
-  so a program that calls a package's block does not compile with it until P1c, which does that
-  and is not built.
+  **P1b compiled no program with a package.** It kept and listed a package and left
+  `read_project`, `given`, `POST /library/check` and both builds as they were. P1c (below) compiles
+  every program with the project's packages.
 
   **The stored form.** The file is kept whole, as given, at
   `<project>/logic/packages/<id>/<version>.zip`, with `<id>` and `<version>` the manifest's, both
@@ -304,8 +304,8 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
   | `POST /packages` | engineer | `add_logic_package` |
   | `DELETE /packages/:package` | engineer | `remove_logic_package` |
 
-  Each description says what the tool reads or writes and ends "A package is kept and listed;
-  programs are not compiled with it yet." The two POST descriptions state the bounds, built from
+  Each description says what the tool reads or writes; in P1b each ended with a sentence saying
+  that programs did not use the package yet, which P1c replaced. The two POST descriptions state the bounds, built from
   the crate's constants: base64 (standard alphabet, padded) of at most 1398104 characters,
   1048576 bytes, 1024 entries, 2097152 bytes unpacked; the add states the 1024 library source
   bound. The body of both POSTs is `{"file": "<base64>", "file_name": "<optional>"}`, `file`
@@ -394,7 +394,8 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
     `the_add_writes_the_file_before_the_list`, `the_remove_writes_the_list_before_it_removes_the_file`,
     `ids_that_differ_only_in_case_are_one_id_and_one_directory`.
   - `the_manifest_declares_the_five_package_routes_each_a_tool_that_says_programs_are_not_compiled_with_it`:
-    method, path, tool, role, the "not compiled" sentence, the bounds from the constants.
+    method, path, tool, role, the "not compiled" sentence, the bounds from the constants (renamed
+    and turned round by P1c).
   - Added by the fixes: `a_package_whose_dependencys_file_is_lost_is_removed_and_then_the_dependency`,
     `two_listed_packages_whose_files_are_missing_can_each_be_removed`,
     `a_dependency_cycle_made_by_hand_is_removed_one_package_at_a_time`,
@@ -467,7 +468,7 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
 
   **Left out, with its class.**
   - P1c (R21 to R26: packages compiled with the project, users of a package, `built_with`): not
-    built. LATENT: a package is stored and listed and no program uses it.
+    built in P1b; built by P1c (below).
   - No user interface: the workbench does not list packages or follow `LOGIC_PACKAGES_CHANGED`
     (P3). LATENT.
   - The body limit of a module route is the web framework's default, 2_097_152 bytes (`axum-core`
@@ -533,3 +534,121 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
   - **Not run by the orchestrator:** the full gate (`./scripts/check.sh`), the frontend gate (the
     slice changes one version line of the frontend and nothing else), `cargo test --workspace`,
     macOS. No green full gate of this commit exists from this machine; CI is the gate.
+
+- **Library packages P1c** (packages compiled with the project, the programs named when a package is
+  added or removed, built_with in the build answers; ADR-015 step 1, last of three slices,
+  2026-12-08). Every program is compiled with every package the project holds. No route, tool or
+  event is added. The logic module and its UI are 0.14.0.
+
+  **Compiled with the project.** The compiler is given the data module's types, then the packages'
+  sources (by lowercase id, then path, named `logic/packages/<id>/<version>/<path>`), then the
+  project's library. A duplicate is reported at the later declaration, so a library source that
+  clashes with a package is told at the library source. A package no program uses changes no
+  program's version. `POST /library/check` checks with the packages; a package's block carries
+  `"package": "<id>"`, the project's own carry no such key.
+
+  **A stored package that cannot be compiled** refuses every program, both builds and the library
+  check; it is never left out. Each file is read again at every compile and compared with its
+  recorded SHA-256. The words are "package '<id>' <version> cannot be compiled with the project's
+  programs: <why>", where `<why>` says the file is missing, changed ("does not have the SHA-256
+  logic/packages.json records"), unreadable, no longer a package or holds another package, or that
+  it depends on a package `logic/packages.json` no longer lists. An unreadable `packages.json`, and
+  a TYPE or PROGRAM in a stored package source, refuse likewise.
+
+  **built_with.** Both build answers carry it at the top level, never inside `instance` (the core's
+  `RuntimeInstance` refuses unknown keys, `RuntimeProgram` drops them):
+
+  ```json
+  "built_with": { "module": "org.mythos.logic", "module_version": "0.14.0",
+    "packages": [ { "id": "org.example.base", "version": "1.0.0", "sha256": "<64 hex>" } ] }
+  ```
+
+  `packages` are those whose blocks the compiled unit holds, directly or through another block
+  (`Compiled::pous`, new), with the SHA-256 of the file compiled; `[]` when none. A runtime build
+  gives each `programs[i]` its `packages` and `built_with.packages` their union.
+
+  **The add** gains a last refusal, 409 with nothing written, when a program that lowers today
+  would not lower with the package: "<id> <version> would stop program(s) <names> from compiling;
+  nothing was added: ...", with `programs: [{program, diagnostics}]`; the check answers the same.
+
+  **The remove**, after the dependents refusal, is refused 409, nothing written:
+  - programs: "package '<id>' is used by program(s) <names and blocks>; take them out of the
+    programs first", with `users: [{program, blocks}]`;
+  - library sources (the library checks with the package and not without it): "package '<id>' is
+    used by library source(s) <names and blocks>; every program is compiled with the whole library,
+    so none would compile without it; take them out of the library first", with `library_users`.
+    When no diagnostic names a library source, the source named is `logic/library`;
+  - both: "... take them out of the programs and of the library first".
+
+  What cannot be told does not refuse and is answered in `unknown`: a program that does not
+  compile, an unreadable `programs.json` or library directory (`program: null`), a library that
+  does not check (`library`). So a used package can be removed while another package's file does
+  not read; each program's `why` says so.
+
+  **Tests** (`packages/tests.rs` unless said):
+  - `a_compiled_program_names_the_pous_compiled_in_library_ones_it_uses_and_not_the_others`
+    (compiler, `tests/library_pous.rs`): `pous`.
+  - Compiling: `a_stored_package_changed_after_it_was_added_refuses_every_program_naming_it`,
+    `a_packages_json_that_cannot_be_read_refuses_every_program_naming_it`,
+    `a_dependency_the_list_no_longer_names_refuses_every_program_naming_both_packages`,
+    `a_project_with_packages_and_no_library_compiles_a_program_that_uses_one`,
+    `adding_a_package_no_program_uses_changes_no_programs_version`,
+    `a_library_source_that_clashes_with_a_package_is_told_at_the_library_source`.
+  - Library check: `the_library_check_answers_a_packages_blocks_with_its_id_and_the_projects_own_without`,
+    `the_library_check_answers_blocks_in_the_order_and_sources_its_tool_description_states`; in
+    logic-ui, `libraryblocks.test.ts` shows the palette reads an entry with `package` as before.
+  - Add: `a_package_that_would_stop_a_program_from_compiling_is_refused_naming_the_program`.
+  - Remove: `removing_a_package_a_program_uses_is_refused_naming_the_program_and_the_blocks`,
+    `removing_a_package_only_a_library_source_uses_is_refused_naming_the_source_and_the_blocks`,
+    `a_program_that_does_not_compile_does_not_refuse_the_remove_and_is_answered_unknown`,
+    `a_programs_list_that_cannot_be_read_neither_refuses_the_remove_nor_is_taken_as_no_program`,
+    `a_library_that_does_not_check_today_does_not_refuse_the_remove_and_is_answered_unknown`,
+    `a_remove_while_the_library_directory_cannot_be_listed_goes_through_and_says_what_is_not_known`,
+    `a_used_package_is_removed_while_another_packages_file_does_not_read_and_each_program_says_why`.
+  - Builds: `a_build_answers_the_logic_modules_version_and_the_packages_the_program_used_and_not_the_others`,
+    `the_instance_of_a_build_with_a_package_has_exactly_the_keys_it_had`.
+  - Real server (`logic_module.rs`): `a_program_that_uses_a_package_block_compiles_and_runs` (a
+    Modbus register follows it), `a_build_with_a_package_is_saved_by_the_core_with_built_with_beside_its_instance`.
+
+  **Existing tests changed.** `built_with` with `packages: []` is added to the pinned keys of
+  `a_project_of_today_checks_and_builds_with_exactly_todays_keys`,
+  `a_project_without_runtimes_builds_every_program_exactly_as_before`,
+  `a_runtime_of_several_programs_is_built_with_its_tasks_in_order` (also `programs[i].packages: []`)
+  and `a_project_of_today_builds_with_exactly_todays_keys_and_writes_no_task_configuration`.
+  `each_role_does_what_it_may_and_what_is_wrong_is_refused_and_not_saved` gains the remove's
+  `unknown` (`program: null`). `an_agent_adds_lists_reads_and_removes_a_package_over_mcp` and the
+  manifest test (renamed `..._that_says_programs_are_compiled_with_it`) require the new wording. The
+  stage 1 test `a_project_with_packages_and_no_library_...` now expects the remove's 409.
+
+  **Departures and decisions.** The SHA-256 comparison stays in P1b's `read_stored`, not repeated
+  in `read_project`. The add and the remove lower programs for no target and do not compile them.
+  An unreadable `programs.json` does not refuse an add: no program compiles then. The blocks named
+  for a library source are matched by word, so a variable of a block's name is named too; the
+  refusal itself comes from the compiler. Only project library sources count as library users.
+  Nothing is cached. The tool descriptions of the builds and the library check, and the module's,
+  are rewritten as well as the five package tools'.
+
+  **Reviews and fixes.** Stages: `98c3ab5`, `a14a64d`. Both reviews returned, with seven findings.
+  Fixed in `f9c0ce3`: (high, LIVE) a package only a library source used was removed and every
+  program stopped compiling; (low) the remove answered 500 for an unlistable library directory; a
+  missing dependency was not named; `check_logic_library` stated a wrong order and too few sources.
+  Ruled not a defect: the remove while another package does not read (above). Not fixed: two,
+  below. No separate agent reviewed the fix commit; the orchestrator read `f9c0ce3` line by line
+  and added in `6a3891a` the `logic/library` refusal above, which has no test of its own. There was
+  no second fix.
+
+  **Run and not run.** Stage 2, before its commit: `cargo test -p mythos-logic-compiler` 325 passed,
+  `-p mythos-logic` 120 passed, `-p mythos-module-tests` 0 failed, clippy and fmt clean. A test run
+  of `f9c0ce3` or `6a3891a` was not given to this text's author: NOT VERIFIED here. The full gate,
+  the Windows lint and a mutation check are run after this text. Nothing was run on Windows or
+  macOS by the agents. The cost of reading every package again at each request is NOT MEASURED.
+
+  **Left out, with its class.**
+  - No user interface (P3).
+  - LATENT: no `LOGIC_LIBRARY_CHANGED` is sent for a package, so after an add or remove the
+    workbench's palette and checks stay as they were until the page is loaded again.
+  - `built_with` is not kept with the running build (H10, Q7). Dependency versions are not compared
+    (H16). The body limit is the web framework's (H2).
+  - Not fixed, LATENT: a data block named like a package's block is not in the add's clash list
+    (only the program refusal catches it, without naming the package); a program's POU or a data
+    type named like a package's block is reported at the package's source.
