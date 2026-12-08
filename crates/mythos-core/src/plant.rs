@@ -969,6 +969,49 @@ mod tests {
             .is_file());
     }
 
+    /// The saves of the I/O and runtimes configurations write through
+    /// [`ControllerStorage::write_project_file`]: one in the gap of an install waits for it and
+    /// lands in the installed project, never in a directory made again for it.
+    #[test]
+    fn a_save_of_a_project_file_waits_for_an_install() {
+        let (_src, source) = a_plant();
+        let slice = pack(&source, "plant_a").unwrap();
+        let (dir, storage) = a_plant();
+        let storage = Arc::new(storage);
+        let saved = {
+            let storage = Arc::clone(&storage);
+            let (tx, rx) = std::sync::mpsc::channel();
+            IN_THE_GAP.with(|gap| {
+                *gap.borrow_mut() = Some(Box::new(move || {
+                    let (done_tx, done_rx) = std::sync::mpsc::channel();
+                    let writer = std::thread::spawn(move || {
+                        let saved = storage
+                            .write_project_file("plant_a", "io.json", br#"{"connections":[]}"#)
+                            .map_err(|e| e.to_string());
+                        let _ = done_tx.send(());
+                        saved
+                    });
+                    let _ = done_rx.recv_timeout(std::time::Duration::from_millis(500));
+                    let _ = tx.send(writer);
+                }));
+            });
+            rx
+        };
+        let installed = install(&storage, "plant_a", &slice);
+        let saved = saved.recv().unwrap().join().unwrap();
+        assert!(installed.is_ok(), "{:?}", installed.err());
+        assert_eq!(
+            saved,
+            Ok(dir.path().join("plant_a").join("io.json")),
+            "the save waited for the install and was made in the project"
+        );
+        assert!(dir
+            .path()
+            .join("plant_a")
+            .join("project.active.json")
+            .is_file());
+    }
+
     #[test]
     fn a_slice_installed_over_a_plant_keeps_the_plants_device_list() {
         let (_src, source) = a_plant();
