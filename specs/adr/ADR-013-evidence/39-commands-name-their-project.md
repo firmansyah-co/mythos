@@ -134,5 +134,7 @@ green on both.
 
 **Run (this branch, both entries above and evidence 40's).** From `frontend/`: `pnpm lint` exit
 0; `pnpm test` exit 0, 69 files, 1056 tests passed; `pnpm build` exit 0. `cargo metadata
---locked` exit 0 after the version bumps. Not run: the Rust suites (nothing Rust changed but two
+--locked` exit 0 after the version bumps. `scripts/e2e.sh` on ports 18441/15441: exit 0, `VERDICT: PASS`,
+395 checks, none failed (no new check: the e2e loads no runtime listed with `null`, nor a
+retain file that is not read). Not run: the Rust suites (nothing Rust changed but two
 versions and the data module's pinned version test).
