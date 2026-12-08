@@ -2727,3 +2727,88 @@ async fn an_online_change_carries_a_block_through_the_core() {
     );
     rig.io.shutdown().await;
 }
+
+// -----------------------------------------------------------------------------
+// A runtime is the project's it was made for, at every start of it
+// -----------------------------------------------------------------------------
+
+/// Stop the process `pid` without ending it, so it answers nothing: as a module that hangs.
+#[cfg(unix)]
+fn freeze(pid: u64, freeze: bool) {
+    let signal = if freeze { "-STOP" } else { "-CONT" };
+    let done = std::process::Command::new("kill")
+        .args([signal, &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(done.success(), "kill {signal} {pid}");
+}
+
+/// The I/O runtime starts a runtime's driver again in place after a write that timed out. The
+/// marker names another project by then, as between an activation's marker and its reload, or
+/// for good after a reload whose runtime could not start and kept the running one: the runtime
+/// started again is still the project's it was made for.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runtime_started_again_in_place_is_still_its_projects_whatever_the_marker_names() {
+    let rig = rig().await;
+    rig.storage
+        .create_project(&ProjectConfig::new("other", "Other"))
+        .unwrap();
+    for (path, body) in [
+        ("/api/v1/projects/plant/io", rig.io_config()),
+        ("/api/v1/projects/plant/runtimes", runtimes("level")),
+    ] {
+        let (status, answer) = rig.send(&rig.engineer, "PUT", path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+    rig.speed_is("the program commands 300", 300).await;
+    rig.storage.switch_active_project("other").unwrap();
+    let before = rig
+        .tank_when("it exchanges", |t| {
+            t["scans"].as_u64().is_some_and(|n| n > 3)
+        })
+        .await;
+    assert_eq!(before["project"], "plant", "{before}");
+    let pid = before["pid"].as_u64().unwrap();
+
+    // A write to its setpoint while its module hangs times out, and the driver is started again
+    // in place, with a new process.
+    freeze(pid, true);
+    let (status, answer) = rig
+        .send(
+            &rig.operator,
+            "PUT",
+            &format!("/api/v1/tags/{T_SETPOINT}/value"),
+            Some(json!({"value": 30})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+    let after = rig
+        .tank_when("a new process has exchanged", |t| {
+            t["pid"].as_u64().is_some_and(|p| p != pid) && !t["scans"].is_null()
+        })
+        .await;
+    let (stop, refused) = rig
+        .send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/runtimes/tank/stop?project_id=other",
+            None,
+        )
+        .await;
+    let (watch, watched) = rig
+        .send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/runtimes/tank/watch?project_id=plant",
+            Some(json!({"variables": ["speed"]})),
+        )
+        .await;
+    assert_eq!(
+        (after["project"].clone(), stop, watch),
+        (json!("plant"), StatusCode::CONFLICT, StatusCode::OK),
+        "started again in place, it is plant's: listed {after}; stop naming other {refused}; watch naming plant {watched}"
+    );
+    assert_eq!(rig.tank().await["mode"], "run");
+    rig.io.shutdown().await;
+}

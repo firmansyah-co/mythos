@@ -8,7 +8,8 @@
 use driver_modbus::sim::ModbusSimServer;
 use mythos_core::io::{DriverRegistry, IoConfig, IoRuntime, IoStatusHandle, WriteError};
 use mythos_core::runtimes::{
-    BusTags, ForceAsk, Refused, RuntimeEnv, RuntimeStates, RuntimeStatus, RuntimesConfig, TagSource,
+    BusTags, ForceAsk, Refused, RetainStore, RuntimeEnv, RuntimeStates, RuntimeStatus,
+    RuntimesConfig, TagSource,
 };
 use mythos_core::tag::TagCatalog;
 use mythos_logic_compiler::{
@@ -1271,7 +1272,7 @@ async fn the_status_of_a_runtime_of_today_has_exactly_todays_keys() {
     assert_eq!(
         status["project"],
         Value::Null,
-        "started with no retain store, it knows no project, and says so with null: {status}"
+        "made from a connection that names no project, it knows none, and says so with null: {status}"
     );
     assert_eq!(status["interval_ms"], json!(20), "a number, as today");
     assert_eq!(
@@ -1749,4 +1750,202 @@ async fn an_older_module_is_refused_data_blocks_and_says_why() {
         "no stubborn runtime runs"
     );
     p.runtime.shutdown().await;
+}
+
+// -----------------------------------------------------------------------------
+// A driver alone, started again in place as the I/O runtime does
+// -----------------------------------------------------------------------------
+
+/// A program with one RETAIN variable, `total`, that counts its scans.
+const COUNTER: &str = "
+PROGRAM Counter
+VAR RETAIN total : DINT; END_VAR
+  total := total + 1;
+END_PROGRAM
+";
+
+/// What each project's retain file of the counter holds before the driver starts: far apart, so
+/// a total says which file it went on from.
+const KEPT_A: i64 = 5;
+const KEPT_B: i64 = 1_000_000;
+
+/// The counter, loaded in RUN or in STOP.
+fn counting(run: bool) -> RuntimesConfig {
+    let compiled = compile(COUNTER, &TargetProfile::pc()).unwrap_or_else(|d| panic!("{d:?}"));
+    serde_json::from_value(json!({"instances": [{
+        "id": "counter", "module": "vm", "run": run,
+        "program": {
+            "name": compiled.name, "version": "v1", "interval_ms": 20,
+            "code": hex::encode(&compiled.bytecode), "symbols": compiled.symbols,
+        }
+    }]}))
+    .unwrap()
+}
+
+/// No tags: the counter reads none.
+struct NoTags;
+
+#[mythos_plugin_sdk::async_trait]
+impl TagSource for NoTags {
+    async fn read(&self, _tags: &[String]) -> Vec<mythos_module::protocol::WireInput> {
+        Vec::new()
+    }
+}
+
+/// One runtime's driver, made for project `plant_a` by the registry as a reload makes it, with
+/// the server's RETAIN store; projects `plant_a` and `plant_b` exist, `plant_a` active, and each
+/// has a retain file of the counter ([`KEPT_A`], [`KEPT_B`]).
+struct Alone {
+    driver: Box<dyn mythos_plugin_sdk::ProtocolDriver>,
+    ctx: mythos_plugin_sdk::PluginContext,
+    config: Value,
+    states: RuntimeStates,
+    storage: Arc<mythos_core::storage::ControllerStorage>,
+    retain: RetainStore,
+    _root: tempfile::TempDir,
+    _modules: tempfile::TempDir,
+}
+
+async fn alone(runtimes: RuntimesConfig) -> Alone {
+    use mythos_core::storage::{ControllerStorage, ProjectConfig};
+    let root = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
+    for project in ["plant_a", "plant_b"] {
+        storage
+            .create_project(&ProjectConfig::new(project, project))
+            .unwrap();
+    }
+    storage.switch_active_project("plant_a").unwrap();
+    let retain = RetainStore::new(Arc::clone(&storage));
+    for (project, total) in [("plant_a", KEPT_A), ("plant_b", KEPT_B)] {
+        let path = retain.file_in(project, "counter");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = hex::encode((total as i32).to_le_bytes());
+        std::fs::write(
+            &path,
+            json!({"programs": [{"name": "Counter", "values": [
+                {"path": "total", "type": "DINT", "bytes": bytes}
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    let modules = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        UNDER_TEST,
+        modules.path().join(format!(
+            "mythos-module-runtime-vm{}",
+            std::env::consts::EXE_SUFFIX
+        )),
+    )
+    .unwrap();
+    let states = RuntimeStates::default();
+    let mut registry = DriverRegistry::discover(&[modules.path().to_path_buf()]).await;
+    registry.set_runtime_env(RuntimeEnv {
+        tags: Arc::new(NoTags),
+        io: IoStatusHandle::default(),
+        states: states.clone(),
+        retain: Some(retain.clone()),
+    });
+    let connection = runtimes.connections_of("plant_a").remove(0);
+    let mut driver = registry.create_for(&connection).expect("vm is a runtime");
+    let ctx = mythos_plugin_sdk::PluginContext::new(
+        format!("io.{}", connection.id),
+        std::collections::HashSet::new(),
+        String::new(),
+    );
+    driver.init(&ctx).await.unwrap();
+    driver.start(&ctx, &connection.config).await.unwrap();
+    Alone {
+        driver,
+        ctx,
+        config: connection.config,
+        states,
+        storage,
+        retain,
+        _root: root,
+        _modules: modules,
+    }
+}
+
+impl Alone {
+    fn counter(&self) -> RuntimeStatus {
+        self.states
+            .snapshot()
+            .into_iter()
+            .find(|s| s.id == "counter")
+            .expect("the runtime 'counter' reports")
+    }
+
+    /// Exchange with it, as the I/O runtime's poll cycle does, until `holds` says it is so.
+    async fn exchange_until(&mut self, what: &str, holds: impl Fn(&RuntimeStatus) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let _ = self.driver.poll_cycle(&self.ctx).await;
+            let counter = self.counter();
+            if holds(&counter) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "never: {what}; {counter:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Stopped, then started again with the same configuration, as the I/O runtime does after a
+    /// cycle it cancelled (an overrun, a write that timed out).
+    async fn start_again_in_place(&mut self) {
+        self.driver.stop(&self.ctx).await.unwrap();
+        self.driver.start(&self.ctx, &self.config).await.unwrap();
+    }
+
+    /// The total `project`'s retain file of the counter holds, and its bytes.
+    fn kept(&self, project: &str) -> (i64, String) {
+        let text = std::fs::read_to_string(self.retain.file_in(project, "counter")).unwrap();
+        let kept: Value = serde_json::from_str(&text).unwrap();
+        let bytes =
+            hex::decode(kept["programs"][0]["values"][0]["bytes"].as_str().unwrap()).unwrap();
+        let total = i64::from(i32::from_le_bytes(bytes.try_into().unwrap()));
+        (total, text)
+    }
+}
+
+/// A driver's project, and so its retain file, are decided when it is made for a project's
+/// runtime. Started again in place while the active-project marker names another project (an
+/// activation writes the marker before its reload; a reload whose runtime could not start keeps
+/// the running one for good), it is the same project's runtime, given and keeping the values of
+/// the same file.
+#[tokio::test]
+async fn a_driver_started_again_in_place_keeps_its_project_and_retain_file_whatever_the_marker_names(
+) {
+    let mut a = alone(counting(true)).await;
+    a.exchange_until("it counts", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    let (_, b_before) = a.kept("plant_b");
+    a.storage.switch_active_project("plant_b").unwrap();
+
+    a.start_again_in_place().await;
+    let (stopped_at, _) = a.kept("plant_a");
+    assert!(
+        (KEPT_A..KEPT_B).contains(&stopped_at),
+        "its stop kept plant_a's total: {stopped_at}"
+    );
+    a.exchange_until("it counts again", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    assert_eq!(a.counter().project.as_deref(), Some("plant_a"));
+    a.driver.stop(&a.ctx).await.unwrap();
+    let (total, _) = a.kept("plant_a");
+    assert!(
+        total > stopped_at && total < KEPT_B,
+        "it went on from plant_a's {stopped_at}, not plant_b's {KEPT_B}: {total}"
+    );
+    assert_eq!(
+        a.kept("plant_b").1,
+        b_before,
+        "plant_b's file is not touched"
+    );
 }

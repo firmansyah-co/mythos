@@ -5,6 +5,7 @@
 //! server. A driver can also be registered in-process, which tests and embedders use to supply
 //! one without building an executable.
 
+use super::config::ConnectionConfig;
 use mythos_module::{Discovery, ModuleBinary, ModuleKind, ModuleProblem, ProcessDriver};
 use mythos_plugin_sdk::ProtocolDriver;
 use serde::Serialize;
@@ -173,13 +174,26 @@ impl DriverRegistry {
             .insert(name.into(), DriverSource::InProcess(factory));
     }
 
+    /// A driver named `name`, to check a configuration with: a runtime's is of no project.
+    /// The driver of a connection that runs is made by [`Self::create_for`].
     pub fn create(&self, name: &str) -> Option<Box<dyn ProtocolDriver>> {
+        self.create_of(name, None)
+    }
+
+    /// The driver of `connection`: a runtime's is made for the connection's project, and stays
+    /// that project's for as long as it runs (ADR-013).
+    pub fn create_for(&self, connection: &ConnectionConfig) -> Option<Box<dyn ProtocolDriver>> {
+        self.create_of(&connection.driver, connection.project.clone())
+    }
+
+    fn create_of(&self, name: &str, project: Option<String>) -> Option<Box<dyn ProtocolDriver>> {
         if let Some(provides) = runtime_name(name) {
             let module = self.runtimes.get(provides)?;
             let env = self.runtime_env.clone()?;
             return Some(Box::new(crate::runtimes::RuntimeDriver::new(
                 Arc::clone(module),
                 env,
+                project,
             )));
         }
         self.drivers.get(name).map(|source| match source {

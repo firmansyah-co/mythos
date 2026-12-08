@@ -1013,7 +1013,7 @@ async fn prepare(
     connection: &ConnectionConfig,
     registry: &DriverRegistry,
 ) -> Result<Prepared, String> {
-    let mut driver = registry.create(&connection.driver).ok_or_else(|| {
+    let mut driver = registry.create_for(connection).ok_or_else(|| {
         format!(
             "unknown driver '{}' (available: {})",
             connection.driver,

@@ -1258,7 +1258,9 @@ impl RuntimeStates {
     /// runtime that has the same id: what was asked of the one before (run or stop, a cold start,
     /// watches, forces and releases still waiting) was asked of that project's, and is dropped,
     /// a waiting force or release answered as unloaded. Of the same project it is kept, as
-    /// before.
+    /// before. Projects are compared only when the generation changes: a driver's project is
+    /// given when it is made and never changes ([`RuntimeDriver::new`]), so one generation is
+    /// one project, its starts again in place included.
     fn report(&self, generation: u64, status: RuntimeStatus) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
         let mut other_project = false;
@@ -1334,17 +1336,9 @@ impl RetainStore {
         Self { storage }
     }
 
-    /// The file of the active project's runtime `id`; `None` when no project is active.
-    pub fn file(&self, id: &str) -> Option<PathBuf> {
-        Some(self.file_in(&self.project()?, id))
-    }
-
-    /// The active project; `None` when none is, or it cannot be read.
-    pub fn project(&self) -> Option<String> {
-        self.storage.get_active_project().ok().flatten()
-    }
-
-    /// The file of runtime `id` of `project`.
+    /// The file of runtime `id` of `project`. A driver asks it once, for the project it was
+    /// made for ([`RuntimeDriver::new`]); the active-project marker is never asked: an
+    /// activation changes it before the runtimes of the project before have stopped.
     pub fn file_in(&self, project: &str, id: &str) -> PathBuf {
         self.storage
             .system_dir()
@@ -1646,11 +1640,14 @@ pub struct RuntimeDriver {
     safe: BTreeSet<String>,
     errors: HashMap<String, String>,
     last: Option<RuntimeState>,
-    /// The project it was started for, when one was active: what it runs is named in that
-    /// project, and a build of another project never carries on from its variables.
+    /// The project it was made for, by the reload that loads that project's runtimes: what it
+    /// runs is named in that project, and a build of another project never carries on from its
+    /// variables. Given when the driver is made and never changed: a start again in place is
+    /// the same project's, whatever project is active by then.
     project: Option<String>,
-    /// Where its RETAIN values are kept, and what was kept last, in its module's own form:
-    /// `None` when the next answer is to be written whatever it is.
+    /// Where its RETAIN values are kept: its project's file of its instance, decided at its
+    /// first start and kept by a start again in place. And what was kept last, in its module's
+    /// own form: `None` when the next answer is to be written whatever it is.
     retain_file: Option<PathBuf>,
     kept: Option<Vec<RetainedValue>>,
     retain_due: Instant,
@@ -1661,7 +1658,11 @@ pub struct RuntimeDriver {
 }
 
 impl RuntimeDriver {
-    pub fn new(module: Arc<ModuleBinary>, env: RuntimeEnv) -> Self {
+    /// A driver of a runtime of `project` (`None`: of no project known, so its RETAIN values are
+    /// not kept). The project is the connection's ([`crate::io::ConnectionConfig::project`]),
+    /// never read from the active-project marker, which an activation changes before the reload
+    /// that replaces the runtimes.
+    pub fn new(module: Arc<ModuleBinary>, env: RuntimeEnv, project: Option<String>) -> Self {
         Self {
             module: module.manifest.provides.clone(),
             module_version: module.manifest.version.clone(),
@@ -1677,7 +1678,7 @@ impl RuntimeDriver {
             safe: BTreeSet::new(),
             errors: HashMap::new(),
             last: None,
-            project: None,
+            project,
             retain_file: None,
             kept: None,
             retain_due: Instant::now(),
@@ -2293,9 +2294,10 @@ impl MythosPlugin for RuntimeDriver {
     async fn start(&mut self, ctx: &PluginContext, config: &Value) -> Result<(), PluginError> {
         let instance = Self::parse(config)?;
         self.check_support(&instance)?;
-        // The project active now, once: the retain file is of it, and an online change only
-        // from a build of it.
-        let project = self.env.retain.as_ref().and_then(RetainStore::project);
+        // The project it was made for: the retain file is of it, and an online change only
+        // from a build of it. Never the marker's: started again in place while an activation
+        // is under way, or after one whose runtime could not start, it is still this project's.
+        let project = self.project.clone();
         let retain_file = match (&self.env.retain, &project) {
             (Some(store), Some(project)) => Some(store.file_in(project, &instance.id)),
             _ => None,
@@ -2366,7 +2368,6 @@ impl MythosPlugin for RuntimeDriver {
                 Ok(_) => self.what_it_carried(&instance.id).await,
             }
         };
-        self.project = project;
         self.retain_file = retain_file;
         // After a cold load nothing is taken as kept, so its first exchange keeps its values in
         // place of those of the build it replaced. The same after a start that read a file of
@@ -4717,7 +4718,7 @@ mod tests {
             states: states.clone(),
             retain: None,
         };
-        let mut driver = RuntimeDriver::new(module, env);
+        let mut driver = RuntimeDriver::new(module, env, None);
         driver.instance = Some(parsed(instance("t")));
         driver
     }
