@@ -847,3 +847,111 @@ async fn an_unknown_node_id_is_null_and_never_equals_an_empty_one() {
     assert_ne!(status, StatusCode::OK, "{download}");
     assert_eq!(download["state"], "refused", "{download}");
 }
+
+// ---- What a paired node answers for a download is relayed ----
+
+/// Two nodes in one process: the engineering node `a`, and `b`, paired with it and reached over
+/// the call-home connection (ADR-012 §2.6): `b`'s polls are answered by `b`'s own router, as a
+/// node calling home runs each request it is given. What `b` says of the slice it installed
+/// (`id_problem`, `in_force`) is in `a`'s report of the download, in `b`'s words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_paired_node_says_of_a_download_is_relayed_in_its_words() {
+    use mythos_core::callhome::JobAnswer;
+    use mythos_core::pairing::{Pairings, Peer};
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let storage_a = Arc::new(ControllerStorage::new(dir_a.path()).unwrap());
+    storage_a
+        .create_project(&ProjectConfig::new("plant_x", "Plant X"))
+        .unwrap();
+    let device = mythos_core::plant::set_device(
+        &storage_a,
+        "plant_x",
+        None,
+        "edge1",
+        "Edge 1",
+        Some("node-b".into()),
+    )
+    .unwrap();
+    assert_eq!(device.project, "plant_x--edge1");
+    // The device's project file says another id, as a copied folder does.
+    let file = dir_a
+        .path()
+        .join("plant_x--edge1")
+        .join("project.active.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    config["id"] = json!("plant_q");
+    std::fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+
+    let pairings = Arc::new(Pairings::open(&storage_a.system_dir()).unwrap());
+    pairings
+        .keep(Peer {
+            id: "node-b".into(),
+            name: "Node B".into(),
+            role: "edge".into(),
+            address: None,
+            fingerprint: "ab".repeat(32),
+            granted: mythos_core::auth::Role::Engineer,
+            token_to_it: "token-to-b".into(),
+            token_from_it_sha256: "cd".repeat(32),
+            paired_unix_s: 0,
+            last_seen_unix_s: None,
+            call_home: false,
+        })
+        .unwrap();
+    let state_a = ApiState::<mythos_pal::MemoryShm>::new(
+        Arc::clone(&storage_a),
+        Arc::new(RwLock::new(TagCatalog::new())),
+        None,
+    )
+    .with_pairings(pairings);
+    let call_home = Arc::clone(state_a.call_home.as_ref().unwrap());
+    let a = create_router(state_a);
+    let (_dir_b, _storage_b, b) = server(&[]);
+
+    // b calls home: each request it is given is run on its own router, and answered.
+    let calling = Arc::clone(&call_home);
+    let poller = tokio::spawn(async move {
+        let mut answer = None;
+        loop {
+            if let Some(job) = calling.poll("node-b", answer.take()).await {
+                let (status, body) = send_json(&b, &job.method, &job.path, job.body).await;
+                answer = Some(JobAnswer {
+                    id: job.id,
+                    status: status.as_u16(),
+                    body,
+                });
+            }
+        }
+    });
+    for _ in 0..100 {
+        if call_home.is_live("node-b") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(call_home.is_live("node-b"), "b calls home");
+
+    let (_, report) = send_json(
+        &a,
+        "POST",
+        "/api/v1/projects/plant_x/plant/devices/edge1/download",
+        Some(json!({ "confirm": true })),
+    )
+    .await;
+    poller.abort();
+    assert_eq!(report["node"], "Node B", "{report}");
+    assert_eq!(
+        report["id_problem"],
+        "the project file says id 'plant_q', but the project is stored as 'plant_x--edge1' and \
+         is addressed by that",
+        "{report}"
+    );
+    // b runs no field I/O manager: installed and active there, nothing of it in force.
+    assert_eq!(report["state"], "not_in_force", "{report}");
+    assert_eq!(
+        report["why_not_in_force"],
+        "this server has no field I/O manager, so nothing of the project is put in force",
+        "{report}"
+    );
+}
