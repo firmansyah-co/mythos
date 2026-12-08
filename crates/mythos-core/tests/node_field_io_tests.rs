@@ -167,6 +167,20 @@ async fn a_server_reads_no_field_devices_unless_told_to_and_says_why() {
     assert_eq!(node["field_io"], json!({"on": false, "from_role": true}));
     assert_eq!(connection_state(&app).await.0, None);
 
+    // Switched off by its own setting while already off by its role: the status names the
+    // cause that holds now, not the earlier one.
+    let (_, node) = send(
+        &app,
+        "PUT",
+        "/api/v1/node",
+        Some(json!({"field_io": false})),
+    )
+    .await;
+    assert_eq!(node["field_io"], json!({"on": false, "from_role": false}));
+    let note = connection_state(&app).await.1.unwrap_or_default();
+    assert!(note.contains("switched off on this node"), "{note}");
+    assert!(!note.contains("its role is"), "{note}");
+
     io.shutdown().await;
 }
 
@@ -270,5 +284,179 @@ async fn a_download_nothing_of_which_runs_says_so_and_why_and_is_not_done() {
     assert_eq!(body["in_force"], true, "{body}");
     assert!(body.get("why_not_in_force").is_none(), "{body}");
 
+    io.shutdown().await;
+}
+
+/// Two changes of the node made at once, one turning field I/O off and one turning it on: what
+/// the I/O manager does afterwards is what the node says, whichever was made last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn two_node_changes_at_once_leave_field_io_as_the_node_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    storage
+        .create_project(&ProjectConfig::new("plant", "Plant"))
+        .unwrap();
+    std::fs::write(
+        dir.path().join("plant").join("io.json"),
+        json!({"connections": []}).to_string(),
+    )
+    .unwrap();
+    storage.activate_project("plant").unwrap();
+    let guard = Segment(format!(
+        "mythos_node_io_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = DefaultShm::unlink(&guard.0);
+    let catalog = Arc::new(RwLock::new(TagCatalog::new()));
+    let io = IoManager::<DefaultShm>::new(
+        Arc::clone(&storage),
+        Arc::clone(&catalog),
+        guard.0.clone(),
+        64,
+        DriverRegistry::empty(),
+    );
+    let node = Arc::new(Node::open(&storage.system_dir(), NodeRole::Edge).unwrap());
+    let app = create_router(
+        ApiState::<DefaultShm>::new(Arc::clone(&storage), catalog, None)
+            .with_io_manager(Arc::clone(&io))
+            .with_node(node),
+    );
+
+    // Eight changes released together by a barrier, with the processors oversubscribed by
+    // spinning threads so that a worker is taken off its processor inside the handler's few
+    // synchronous steps. Without the lock the order then goes wrong within some tens of
+    // rounds, in both directions (the node says off while devices are read too); without the
+    // spinning threads it did not show.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let processors = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let spinners: Vec<_> = (0..processors * 3)
+        .map(|_| {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            })
+        })
+        .collect();
+    let mut wrong = None;
+    const AT_ONCE: usize = 8;
+    for round in 0..500 {
+        let barrier = Arc::new(tokio::sync::Barrier::new(AT_ONCE));
+        let tasks: Vec<_> = (0..AT_ONCE)
+            .map(|i| {
+                let (app, barrier) = (app.clone(), Arc::clone(&barrier));
+                let on = (i + round) % 2 == 0;
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    send(&app, "PUT", "/api/v1/node", Some(json!({"field_io": on}))).await
+                })
+            })
+            .collect();
+        for task in tasks {
+            assert_eq!(task.await.unwrap().0, StatusCode::OK);
+        }
+
+        let (_, node) = send(&app, "GET", "/api/v1/node", None).await;
+        let says_on = node["field_io"]["on"].as_bool().unwrap();
+        let (_, status) = send(&app, "GET", "/api/v1/io/status", None).await;
+        let note = status["note"].as_str().unwrap_or_default().to_string();
+        let io_off = note.contains("field I/O is switched off on this node");
+        if io_off == says_on {
+            wrong = Some(format!(
+                "round {round}: the node says field I/O is {}, the I/O status says {note:?}",
+                if says_on { "on" } else { "off" }
+            ));
+            break;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for spinner in spinners {
+        spinner.join().unwrap();
+    }
+    io.shutdown().await;
+    assert_eq!(wrong, None);
+}
+
+/// A change whose caller goes away while the I/O manager is busy with another reload is still
+/// put in force: the node never says one thing while the I/O manager does another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_whose_caller_goes_away_is_still_put_in_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    storage
+        .create_project(&ProjectConfig::new("plant", "Plant"))
+        .unwrap();
+    std::fs::write(
+        dir.path().join("plant").join("io.json"),
+        json!({"connections": []}).to_string(),
+    )
+    .unwrap();
+    storage.activate_project("plant").unwrap();
+    let guard = Segment(format!(
+        "mythos_node_io_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = DefaultShm::unlink(&guard.0);
+    let catalog = Arc::new(RwLock::new(TagCatalog::new()));
+    let io = IoManager::<DefaultShm>::new(
+        Arc::clone(&storage),
+        Arc::clone(&catalog),
+        guard.0.clone(),
+        64,
+        DriverRegistry::empty(),
+    );
+    let node = Arc::new(Node::open(&storage.system_dir(), NodeRole::Edge).unwrap());
+    let app = create_router(
+        ApiState::<DefaultShm>::new(Arc::clone(&storage), catalog, None)
+            .with_io_manager(Arc::clone(&io))
+            .with_node(node),
+    );
+    // What the node says against what the I/O status says, when they disagree.
+    let disagreement = |app: Router| async move {
+        let (_, node) = send(&app, "GET", "/api/v1/node", None).await;
+        let says_on = node["field_io"]["on"].as_bool().unwrap();
+        let (_, status) = send(&app, "GET", "/api/v1/io/status", None).await;
+        let note = status["note"].as_str().unwrap_or_default().to_string();
+        let io_off = note.contains("field I/O is switched off on this node");
+        (io_off == says_on).then(|| format!("the node says on={says_on}, the I/O status {note:?}"))
+    };
+
+    let mut gone_away = 0;
+    for round in 0..150usize {
+        let other = {
+            let io = Arc::clone(&io);
+            tokio::spawn(async move {
+                io.reload().await;
+            })
+        };
+        tokio::task::yield_now().await;
+        let put = send(
+            &app,
+            "PUT",
+            "/api/v1/node",
+            Some(json!({"field_io": round % 2 == 1})),
+        );
+        if tokio::time::timeout(Duration::ZERO, put).await.is_err() {
+            gone_away += 1;
+        }
+        other.await.unwrap();
+        // The change finishes by itself; one left not in force never would.
+        let mut seen = disagreement(app.clone()).await;
+        for _ in 0..200 {
+            if seen.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            seen = disagreement(app.clone()).await;
+        }
+        assert_eq!(seen, None, "round {round}");
+    }
+    assert!(
+        gone_away > 0,
+        "no caller went away: the test showed nothing"
+    );
     io.shutdown().await;
 }

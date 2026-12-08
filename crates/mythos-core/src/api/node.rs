@@ -61,6 +61,9 @@ pub async fn get<S: PlatformShm + 'static>(State(state): State<ApiState<S>>) -> 
     }
 }
 
+/// Held by [`update`] across the node's change and what follows from it.
+static NODE_CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// `PUT /api/v1/node`: `{"name"?, "site"?, "role"?}`
 pub async fn update<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
@@ -69,30 +72,55 @@ pub async fn update<S: PlatformShm + 'static>(
     let Some(node) = node_of(&state) else {
         return no_node();
     };
-    let before = node.identity().field_io();
-    match node.update(change) {
-        Ok(after) => {
-            // Field I/O follows at once: no restart is needed to stop or start reading devices.
-            if after.field_io() != before {
+    // One change at a time, from the change itself to putting it in force: of two changes made
+    // at once, each is applied after the other's, so what the I/O manager does is what the
+    // node's file says last. (Unlocked, one turning field I/O off could be put in force after
+    // one turning it on was written: devices read while the node says they are not.) The lock
+    // covers the write AND the setting of the I/O manager: released between the two, a change
+    // written first could still be applied last: that narrower window is a few synchronous
+    // steps and no test shows it, so do not shorten the lock's reach.
+    //
+    // In a task of its own, so a caller that goes away (a closed connection, a cancelled MCP
+    // call) does not leave the change written and not put in force.
+    let made = tokio::spawn(async move {
+        let _one_at_a_time = NODE_CHANGES.lock().await;
+        match node.update(change) {
+            Ok(after) => {
+                // Field I/O follows at once: no restart is needed to stop or start reading
+                // devices. What the I/O manager was told is compared with what the node says
+                // now, reason included: the status then never names an earlier cause.
                 if let Some(io) = &state.io_manager {
-                    io.set_field_io_off(after.field_io_off_reason());
-                    io.reload().await;
+                    let says = after.field_io_off_reason();
+                    if io.field_io_off() != says {
+                        io.set_field_io_off(says);
+                        io.reload().await;
+                    }
                 }
+                // The service modules learn the change (the discovery module announces the new
+                // name).
+                if let Some(services) = &state.services {
+                    services.node_changed().await;
+                }
+                Json(view(&node)).into_response()
             }
-            // The service modules learn the change (the discovery module announces the new name).
-            if let Some(services) = &state.services {
-                services.node_changed().await;
-            }
-            Json(view(&node)).into_response()
+            Err(NodeError::Invalid(message)) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": message })),
+            )
+                .into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response(),
         }
-        Err(NodeError::Invalid(message)) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "error": message })),
-        )
-            .into_response(),
+    })
+    .await;
+    match made {
+        Ok(response) => response,
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+            Json(json!({ "error": format!("the change of the node did not finish: {e}") })),
         )
             .into_response(),
     }
