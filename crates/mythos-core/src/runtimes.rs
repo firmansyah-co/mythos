@@ -914,10 +914,18 @@ impl Watching {
 struct StatesInner {
     /// By instance id, with the generation of the driver that reports it.
     statuses: BTreeMap<String, (u64, RuntimeStatus)>,
-    /// What an engineer asked of an instance since it was loaded: run or stop.
-    wanted: HashMap<String, bool>,
-    /// Instances an engineer asked to start cold, not yet told.
-    cold: HashSet<String>,
+    /// What an engineer asked of an instance since it was loaded: run or stop, with the number
+    /// of the ask ([`StatesInner::asks`]).
+    wanted: HashMap<String, (bool, u64)>,
+    /// Instances an engineer asked to start cold, not yet told, with the number of the ask.
+    cold: HashMap<String, u64>,
+    /// How many runs, stops and cold starts were asked: the next ask's number. A save that
+    /// starts or replaces a runtime takes this as its mark, and what was asked before it (a
+    /// smaller number) is dropped when its build takes over ([`RuntimeStates::stated`]).
+    asks: u64,
+    /// The configuration each driver of an instance was started with, by instance id and
+    /// driver generation, from its start to its stop.
+    configs: HashMap<String, BTreeMap<u64, Value>>,
     /// Why the project's runtimes are not as configured, when they are not.
     problem: Option<String>,
     /// What is being watched, by instance id: each list of names is a watch of its own.
@@ -932,6 +940,22 @@ struct StatesInner {
     loads: Vec<RuntimeLoad>,
     /// Woken whenever a watch is answered.
     answered: Arc<Notify>,
+}
+
+/// A run or stop and a cold start asked of an instance, with the numbers of their asks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    wanted: Option<(bool, u64)>,
+    cold: Option<u64>,
+}
+
+impl StatesInner {
+    /// The number of an ask of a run, a stop or a cold start, now made.
+    fn next_ask(&mut self) -> u64 {
+        let ask = self.asks;
+        self.asks += 1;
+        ask
+    }
 }
 
 /// Shared view of the runtimes of this server, and the way to command them.
@@ -964,7 +988,8 @@ impl RuntimeStates {
     pub fn command(&self, id: &str, run: bool, project: Option<&str>) -> Result<(), Refused> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
         may_ask(&inner, id, project, if run { "run" } else { "stop" })?;
-        inner.wanted.insert(id.to_string(), run);
+        let ask = inner.next_ask();
+        inner.wanted.insert(id.to_string(), (run, ask));
         Ok(())
     }
 
@@ -974,13 +999,14 @@ impl RuntimeStates {
     pub fn cold_start(&self, id: &str, project: Option<&str>) -> Result<(), Refused> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
         may_ask(&inner, id, project, "cold start")?;
-        inner.wanted.insert(id.to_string(), true);
-        inner.cold.insert(id.to_string());
+        let ask = inner.next_ask();
+        inner.wanted.insert(id.to_string(), (true, ask));
+        inner.cold.insert(id.to_string(), ask);
         Ok(())
     }
 
-    /// Whether a cold start was asked of the instance, and not yet taken.
-    fn take_cold(&self, id: &str) -> bool {
+    /// The cold start asked of the instance and not yet taken, by the number of its ask.
+    fn take_cold(&self, id: &str) -> Option<u64> {
         self.0
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -988,10 +1014,80 @@ impl RuntimeStates {
             .remove(id)
     }
 
-    fn put_back_cold(&self, id: &str) {
+    /// A cold start taken and not carried out, asked again as it was.
+    fn put_back_cold(&self, id: &str, ask: u64) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
         if inner.statuses.contains_key(id) {
-            inner.cold.insert(id.to_string());
+            inner.cold.insert(id.to_string(), ask);
+        }
+    }
+
+    /// A driver of instance `id` has started with `config`, as generation `generation`: kept
+    /// until its stop. Whether it is a new statement of what the instance is to do: `Some`
+    /// with the mark of the asks before it ([`StatesInner::asks`]) when its configuration is
+    /// not the one of the driver that reports for the instance now (a save that loads or
+    /// replaces it, whose `run` says whether it runs), `None` when it is the same (a new build
+    /// of the same module put in its place, which nobody saved). Asked by the driver before it
+    /// first reports, so the driver reporting now is the one it replaces.
+    fn started(&self, id: &str, generation: u64, config: &Value) -> Option<u64> {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let running = inner.statuses.get(id).map(|(g, _)| *g);
+        let configs = inner.configs.entry(id.to_string()).or_default();
+        let same = running.is_some_and(|g| configs.get(&g) == Some(config));
+        configs.insert(generation, config.clone());
+        (!same).then_some(inner.asks)
+    }
+
+    /// What was asked of instance `id` (a run or stop, a cold start), taken by its driver
+    /// `generation` as it stops, if it is the one that reports for it: a start of it again in
+    /// place puts them back ([`Self::put_back_asks`]), and they go with it otherwise. Nothing
+    /// is taken by a driver a newer one has replaced: what is asked is the newer one's.
+    fn take_asks(&self, id: &str, generation: u64) -> Asked {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if !inner
+            .statuses
+            .get(id)
+            .is_some_and(|(g, _)| *g == generation)
+        {
+            return Asked::default();
+        }
+        Asked {
+            wanted: inner.wanted.remove(id),
+            cold: inner.cold.remove(id),
+        }
+    }
+
+    /// What its driver took as it stopped, asked again as it was, as its start again in place
+    /// reports: a start in place is no new statement of whether it runs. An ask made since,
+    /// newer, stays.
+    fn put_back_asks(&self, id: &str, asked: Asked) {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if !inner.statuses.contains_key(id) {
+            return;
+        }
+        if let Some((run, ask)) = asked.wanted {
+            if inner.wanted.get(id).is_none_or(|(_, newer)| *newer < ask) {
+                inner.wanted.insert(id.to_string(), (run, ask));
+            }
+        }
+        if let Some(ask) = asked.cold {
+            if inner.cold.get(id).is_none_or(|newer| *newer < ask) {
+                inner.cold.insert(id.to_string(), ask);
+            }
+        }
+    }
+
+    /// The build a save started or replaced has taken the instance over (its first exchange):
+    /// what that save said of RUN, its `run`, is newer than a run, a stop or a cold start asked
+    /// before it (`mark`, from [`Self::started`]) and replaces it. What was asked since stays,
+    /// and so do watches, forces and releases: they say nothing of RUN.
+    fn stated(&self, id: &str, mark: u64) {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.wanted.get(id).is_some_and(|(_, ask)| *ask < mark) {
+            inner.wanted.remove(id);
+        }
+        if inner.cold.get(id).is_some_and(|ask| *ask < mark) {
+            inner.cold.remove(id);
         }
     }
 
@@ -1247,7 +1343,7 @@ impl RuntimeStates {
 
     fn wanted(&self, id: &str) -> Option<bool> {
         let inner = self.0.read().unwrap_or_else(|e| e.into_inner());
-        inner.wanted.get(id).copied()
+        inner.wanted.get(id).map(|(run, _)| *run)
     }
 
     /// What a driver says of its instance. A driver that has been replaced goes on reporting
@@ -1259,8 +1355,9 @@ impl RuntimeStates {
     /// A replacement started for another project than the driver before is another project's
     /// runtime that has the same id: what was asked of the one before (run or stop, a cold start,
     /// watches, forces and releases still waiting) was asked of that project's, and is dropped,
-    /// a waiting force or release answered as unloaded. Of the same project it is kept, as
-    /// before. Projects are compared only when the generation changes: a driver's project is
+    /// a waiting force or release answered as unloaded. Of the same project it is kept here; a
+    /// replacement a save started then drops a run, a stop or a cold start asked before that
+    /// save at its first exchange ([`Self::stated`]). Projects are compared only when the generation changes: a driver's project is
     /// given when it is made and never changes ([`RuntimeDriver::new`]), so one generation is
     /// one project, its starts again in place included.
     fn report(&self, generation: u64, status: RuntimeStatus) {
@@ -1290,6 +1387,13 @@ impl RuntimeStates {
     /// Forget an instance, unless a newer driver has since reported for it (its replacement).
     fn forget(&self, id: &str, generation: u64) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        // Its configuration goes with it, whatever reports now.
+        if let Some(configs) = inner.configs.get_mut(id) {
+            configs.remove(&generation);
+            if configs.is_empty() {
+                inner.configs.remove(id);
+            }
+        }
         if inner
             .statuses
             .get(id)
@@ -1657,6 +1761,12 @@ pub struct RuntimeDriver {
     retain_unsupported: bool,
     /// The configuration its module was started with, the kept values in it.
     sent: Option<Value>,
+    /// Started by a save that says whether it runs: the mark of the asks before that save,
+    /// until its first exchange drops them ([`RuntimeStates::stated`]).
+    statement: Option<u64>,
+    /// The run or stop and the cold start asked of it, taken at its stop for a start again in
+    /// place.
+    asked: Asked,
 }
 
 impl RuntimeDriver {
@@ -1686,6 +1796,8 @@ impl RuntimeDriver {
             retain_due: Instant::now(),
             retain_unsupported: false,
             sent: None,
+            statement: None,
+            asked: Asked::default(),
         }
     }
 
@@ -2321,6 +2433,8 @@ impl MythosPlugin for RuntimeDriver {
     async fn start(&mut self, ctx: &PluginContext, config: &Value) -> Result<(), PluginError> {
         let instance = Self::parse(config)?;
         self.check_support(&instance)?;
+        // Its first start; a later one is a start again in place, of the same build.
+        let first_start = self.instance.is_none();
         // The project it was made for: the retain file is of it, and an online change only
         // from a build of it. Never the marker's: started again in place while an activation
         // is under way, or after one whose runtime could not start, it is still this project's.
@@ -2424,8 +2538,23 @@ impl MythosPlugin for RuntimeDriver {
         reads.sort();
         reads.dedup();
         self.reads = reads;
+        // Before it first reports, so it is compared with the driver it replaces. A start again
+        // in place is no new statement: a run or stop asked of it stays, as after its process
+        // is started again when it died.
+        let statement = self
+            .env
+            .states
+            .started(&instance.id, self.generation, config);
+        if first_start {
+            self.statement = statement;
+        }
+        let id = instance.id.clone();
         self.instance = Some(instance);
         self.report("stop", Some("loaded; no exchange yet".to_string()));
+        // Started again in place: what was asked of it before its stop stands.
+        self.env
+            .states
+            .put_back_asks(&id, std::mem::take(&mut self.asked));
         self.env.states.record_load(load);
         Ok(())
     }
@@ -2447,6 +2576,11 @@ impl MythosPlugin for RuntimeDriver {
             self.env.io.release(claim);
         }
         if let Some(instance) = &self.instance {
+            // A run or stop asked of it is kept for a start again in place, which the I/O
+            // runtime makes after a cycle it cancelled: without it a program an engineer stopped
+            // would run again from its configuration at that start, and one put in RUN by hand
+            // would stop. Unloaded, it goes with the driver.
+            self.asked = self.env.states.take_asks(&instance.id, self.generation);
             self.env.states.forget(&instance.id, self.generation);
         }
         // What the process said ends with it. The I/O runtime starts this driver again in place
@@ -2482,6 +2616,11 @@ impl ProtocolDriver for RuntimeDriver {
                 "no program is loaded".to_string(),
             ));
         };
+        // Its first exchange, so it has replaced the build before: if a save started it, what
+        // that save said of RUN replaces a run, a stop or a cold start asked before the save.
+        if let Some(mark) = self.statement.take() {
+            self.env.states.stated(&id, mark);
+        }
         let inputs = self.env.tags.read(&self.reads).await;
         let answer = match tokio::time::timeout(
             EXCHANGE_DEADLINE,
@@ -2540,7 +2679,12 @@ impl ProtocolDriver for RuntimeDriver {
         // by the next exchange.
         let mut changed = false;
         if let Some(run) = wanted {
-            let cold = run && self.env.states.take_cold(&id);
+            let asked_cold = if run {
+                self.env.states.take_cold(&id)
+            } else {
+                None
+            };
+            let cold = asked_cold.is_some();
             if cold || run != (reply.state.mode == RuntimeMode::Run) {
                 changed = true;
                 match self
@@ -2555,8 +2699,8 @@ impl ProtocolDriver for RuntimeDriver {
                     Ok(state) => self.take(state),
                     Err(e) => {
                         tracing::warn!("{}: mode change not taken: {e}", Self::owner(&id));
-                        if cold {
-                            self.env.states.put_back_cold(&id);
+                        if let Some(ask) = asked_cold {
+                            self.env.states.put_back_cold(&id, ask);
                         }
                     }
                 }
@@ -2871,7 +3015,7 @@ mod tests {
         if inner.wanted.contains_key("t") {
             what.push("wanted");
         }
-        if inner.cold.contains("t") {
+        if inner.cold.contains_key("t") {
             what.push("cold");
         }
         if inner.watches.get("t").is_some_and(|w| !w.lists.is_empty()) {
@@ -2993,7 +3137,9 @@ mod tests {
     }
 
     /// What was asked of a runtime is not carried over to another project's runtime of the same
-    /// id that replaces it; of the same project's, it is, as before.
+    /// id that replaces it. A replacement of the same project reporting keeps it all: a run, a
+    /// stop or a cold start asked before a save goes only when that save's build takes over
+    /// (the next test).
     #[tokio::test]
     async fn what_was_asked_of_a_runtime_is_dropped_when_another_projects_replaces_it() {
         let states = RuntimeStates::default();
@@ -3010,7 +3156,7 @@ mod tests {
         assert_eq!(
             recorded(&states),
             vec!["wanted", "cold", "watch", "forcing"],
-            "a new build of the same project's runtime keeps what was asked"
+            "a build of the same project reporting keeps what was asked"
         );
         loaded_for(&states, "t", 2, Some("plant_a"));
         assert_eq!(recorded(&states).len(), 4, "a driver reporting again too");
@@ -3025,6 +3171,62 @@ mod tests {
         loaded_for(&states, "t", 4, None);
         assert_eq!(recorded(&states), Vec::<&str>::new());
         assert_eq!(waiting.await.unwrap(), Err(ForceRefusal::Unloaded));
+    }
+
+    /// A save that starts or replaces a runtime says whether it runs (`run`): that is newer than
+    /// a run, a stop or a cold start asked before it, and replaces it once its build takes the
+    /// runtime over (its first exchange). What was asked since the save stays, and so do
+    /// watches, forces and releases, which say nothing of RUN. A build started with the
+    /// configuration of the one it replaces (a new build of its module put in its place) is no
+    /// save's, and what was asked stays.
+    #[test]
+    fn a_save_that_replaces_a_runtime_replaces_a_run_stop_or_cold_start_asked_before_it() {
+        let states = RuntimeStates::default();
+        let (saved, other) = (json!({"run": true}), json!({"run": false}));
+        assert!(states.started("t", 1, &saved).is_some(), "a first load");
+        loaded_for(&states, "t", 1, Some("plant_a"));
+        states.cold_start("t", None).unwrap();
+        states.watch("t", &["a".to_string()], None).unwrap();
+        let _waiting = states
+            .force("t", ForceAsk::Release { variable: None }, None)
+            .unwrap();
+        let everything = vec!["wanted", "cold", "watch", "forcing"];
+
+        assert_eq!(
+            states.started("t", 2, &saved),
+            None,
+            "the same configuration"
+        );
+        loaded_for(&states, "t", 2, Some("plant_a"));
+        states.forget("t", 1);
+        assert_eq!(recorded(&states), everything);
+
+        let mark = states.started("t", 3, &other).expect("a save's statement");
+        loaded_for(&states, "t", 3, Some("plant_a"));
+        assert_eq!(recorded(&states), everything, "the build before still runs");
+        states.stated("t", mark);
+        assert_eq!(recorded(&states), vec!["watch", "forcing"]);
+        assert_eq!(states.wanted("t"), None);
+
+        // Asked after the save, before its build took over: newer than the save, and kept.
+        let mark = states.started("t", 4, &saved).expect("a save's statement");
+        states.command("t", false, None).unwrap();
+        loaded_for(&states, "t", 4, Some("plant_a"));
+        states.stated("t", mark);
+        assert_eq!(states.wanted("t"), Some(false));
+        let mark = states.started("t", 5, &other).expect("a save's statement");
+        states.cold_start("t", None).unwrap();
+        loaded_for(&states, "t", 5, Some("plant_a"));
+        states.stated("t", mark);
+        assert_eq!(recorded(&states), everything);
+
+        // A cold start taken and put back is the ask it was: older than a save after it.
+        let ask = states.take_cold("t").unwrap();
+        let mark = states.started("t", 6, &saved).expect("a save's statement");
+        states.put_back_cold("t", ask);
+        loaded_for(&states, "t", 6, Some("plant_a"));
+        states.stated("t", mark);
+        assert_eq!(recorded(&states), vec!["watch", "forcing"]);
     }
 
     /// Every runtime says the project it was started for, and says it has none known with a

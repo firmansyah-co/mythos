@@ -1949,3 +1949,45 @@ async fn a_driver_started_again_in_place_keeps_its_project_and_retain_file_whate
         "plant_b's file is not touched"
     );
 }
+
+/// A Run asked of a runtime loaded in STOP is not undone by a start again in place (after a
+/// cycle the I/O runtime cancelled): the runtime is put in RUN again at its first exchange, as
+/// after its process died and was started again. Only a save says anew whether it runs.
+#[tokio::test]
+async fn a_run_asked_survives_a_start_again_in_place() {
+    let mut a = alone(counting(false)).await;
+    a.exchange_until("loaded in STOP, it has exchanged", |s| {
+        s.mode == "stop" && s.scans.is_some()
+    })
+    .await;
+    a.states.command("counter", true, None).unwrap();
+    a.exchange_until("put in RUN", |s| s.mode == "run").await;
+    a.start_again_in_place().await;
+    a.exchange_until("in RUN again after its start in place", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    a.driver.stop(&a.ctx).await.unwrap();
+}
+
+/// The mirror: a Stop asked of a runtime loaded in RUN holds through a start again in place. Its
+/// new process is started with the configuration, which says run, and it is put back in STOP
+/// at its first exchange without writing.
+#[tokio::test]
+async fn a_stop_asked_survives_a_start_again_in_place() {
+    let mut a = alone(counting(true)).await;
+    a.exchange_until("it counts", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    a.states.command("counter", false, None).unwrap();
+    a.exchange_until("stopped", |s| s.mode == "stop").await;
+    a.start_again_in_place().await;
+    a.exchange_until("its new process has exchanged", |s| s.scans.is_some())
+        .await;
+    for _ in 0..5 {
+        a.exchange_until("an exchange more", |_| true).await;
+    }
+    assert_eq!(a.counter().mode, "stop", "{:?}", a.counter());
+    a.driver.stop(&a.ctx).await.unwrap();
+}

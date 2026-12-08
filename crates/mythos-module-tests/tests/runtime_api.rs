@@ -2865,3 +2865,143 @@ async fn a_runtime_another_projects_replaces_keeps_its_newest_retain_values_in_i
         rig.io.shutdown().await;
     }
 }
+
+// -----------------------------------------------------------------------------
+// A save states whether its runtime runs
+// -----------------------------------------------------------------------------
+
+/// The plant's runtime once saved again as `saved`, after `asked` (`run` or `stop`) was asked
+/// of it, if anything: its mode once it has exchanged, and the speed register then.
+async fn saved_after_asking(asked: Option<&str>, saved: Value) -> (Value, Value) {
+    let rig = rig().await;
+    for (path, body) in [
+        ("/api/v1/projects/plant/io", rig.io_config()),
+        ("/api/v1/projects/plant/runtimes", runtimes("level")),
+    ] {
+        let (status, answer) = rig.send(&rig.engineer, "PUT", path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+    rig.speed_is("the program commands 300", 300).await;
+    if let Some(asked) = asked {
+        let (status, answer) = rig
+            .send(
+                &rig.engineer,
+                "POST",
+                &format!("/api/v1/runtimes/tank/{asked}?project_id=plant"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let mode = if asked == "run" { "run" } else { "stop" };
+        rig.tank_when("it does what was asked", |t| t["mode"] == mode)
+            .await;
+    }
+    let pid = rig.tank().await["pid"].clone();
+    let (status, answer) = rig
+        .send(
+            &rig.engineer,
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(saved),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer["changes"]["swapped"],
+        json!(["runtime:tank"]),
+        "{answer}"
+    );
+    // A mode change is asked at an exchange and answered at it; a few more go by.
+    rig.tank_when("the new build has exchanged", |t| {
+        t["pid"] != pid && !t["scans"].is_null()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let tank = rig.tank().await;
+    let speed = rig.sim.holding(1).await;
+    rig.io.shutdown().await;
+    (tank["mode"].clone(), json!(speed))
+}
+
+/// A save that replaces a runtime says whether it runs, and that is newer than a Run or a Stop
+/// asked before it: a Run asked earlier does not run a build saved to load in STOP.
+#[tokio::test]
+async fn a_save_with_run_false_loads_in_stop_whatever_run_was_asked_before() {
+    let mut stopped = runtimes("level");
+    stopped["instances"][0]["run"] = json!(false);
+    for asked in [None, Some("run")] {
+        assert_eq!(
+            saved_after_asking(asked, stopped.clone()).await,
+            (json!("stop"), json!(SAFE_SPEED)),
+            "asked {asked:?} before the save with run false"
+        );
+    }
+}
+
+/// The mirror: a Stop asked earlier does not hold a new build saved to run in STOP.
+#[tokio::test]
+async fn a_save_with_run_true_runs_whatever_stop_was_asked_before() {
+    let mut v2 = runtimes("level");
+    v2["instances"][0]["program"]["version"] = json!("v2");
+    for asked in [None, Some("stop")] {
+        assert_eq!(
+            saved_after_asking(asked, v2.clone()).await,
+            (json!("run"), json!(300)),
+            "asked {asked:?} before the save of v2 with run true"
+        );
+    }
+}
+
+/// A Run asked of a runtime configured to load in STOP is not a statement a restart makes: it
+/// still runs after its module process dies and is started again, and after a save that leaves
+/// the runtime as it is.
+#[tokio::test]
+async fn a_run_asked_survives_a_module_restart_and_a_save_that_keeps_the_runtime() {
+    let rig = rig().await;
+    let mut stopped = runtimes("level");
+    stopped["instances"][0]["run"] = json!(false);
+    for (path, body) in [
+        ("/api/v1/projects/plant/io", rig.io_config()),
+        ("/api/v1/projects/plant/runtimes", stopped.clone()),
+    ] {
+        let (status, answer) = rig.send(&rig.engineer, "PUT", path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+    rig.speed_is("loaded in STOP, the safe value", SAFE_SPEED)
+        .await;
+    let (status, answer) = rig
+        .send(&rig.engineer, "POST", "/api/v1/runtimes/tank/run", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    rig.speed_is("put in RUN, the program commands 300", 300)
+        .await;
+
+    let pid = rig.tank().await["pid"].as_u64().unwrap();
+    kill(pid as u32);
+    rig.tank_when("a new process", |t| {
+        t["pid"].as_u64().is_some_and(|p| p != pid) && t["mode"] == "run"
+    })
+    .await;
+    rig.speed_is("still in RUN after its process was started again", 300)
+        .await;
+
+    let (status, answer) = rig
+        .send(
+            &rig.engineer,
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(stopped),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer["changes"]["kept"],
+        json!(["plc", "runtime:tank"]),
+        "{answer}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.tank().await["mode"], "run");
+    rig.speed_is("a save that keeps it changes nothing", 300)
+        .await;
+    rig.io.shutdown().await;
+}
