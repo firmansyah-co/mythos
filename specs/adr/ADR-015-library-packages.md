@@ -1,6 +1,6 @@
 # ADR-015: Library Packages
 
-- **Status**: PROPOSED (design; P1a, the package file, and P1b, the stored list, five routes and an event, are built with evidence 35; P1c is not built: §7)
+- **Status**: PROPOSED (design; step 1 in the logic module, P1, is built with evidence 35; P2 and P3 are not: §7)
 - **Date**: 2026-11-24
 - **Requested by**: Adrian (2026-11-23 and 2026-11-24, in Indonesian; the words quoted below are
   translated into English)
@@ -203,9 +203,11 @@ The manifest's fields (the author's; the names are proposals, the meanings are t
 - `packages.json` pins each package by exact version and SHA-256 (A6). "Newest" is never
   resolved at build time; an update is an action a person confirms, shown with the difference of
   the sources (A5).
-- The answer of a build will carry the logic module's version and the SHA-256 of each package
-  the program used, so a build can be repeated. They do not enter the program's version hash
-  (§1.2), which would change every program's version at every module release.
+- The answer of a build carries the logic module's version and the SHA-256 of each package
+  the program used (P1c: `built_with`, beside `instance` and never inside it), so a build can be
+  repeated. They do not enter the program's version hash (§1.2), which would change every
+  program's version at every module release. `built_with` is not kept with the running build yet,
+  so only whoever kept the answer can repeat it.
 - Whether the compiler's output for one source is the same on Linux, Windows and macOS is NOT
   VERIFIED; a repeated build is only as exact as that.
 
@@ -377,7 +379,7 @@ UI piece. Each slice has its own evidence file.
 
 | Slice | Step | What | Needs first |
 |-------|------|------|-------------|
-| P1 | 1 | P1a (the package file, crate `mythos-logic-package`) and P1b (the stored file, `packages.json`, five routes and tools, the event; programs are not compiled with packages yet) are built: evidence 35; P1c is not built. Logic module: the package file (zip, manifest with `form` and `languages`, checksums), `packages.json`, the step-1 routes and event, packages compiled with the project, clashes and removals refused, origin and SHA-256 recorded, logic module version and package hashes in the build answer | §5 questions 2, 3 |
+| P1 | 1 | Built (P1a, P1b, P1c): evidence 35. Logic module: the package file (zip, manifest with `form` and `languages`, checksums), `packages.json`, the step-1 routes and event, packages compiled with the project, clashes and removals refused, origin and SHA-256 recorded, logic module version and package hashes in the build answer | §5 questions 2, 3 |
 | P2 | 1 | CLI: pack a directory into a package, as `mythos module pack` does for modules | P1; the command's word (§5 question 7) |
 | P3 | 1 | logic-ui: a Packages node in the Library section; add from a file, details, remove with the users named on refusal | P1 |
 | P4 | 2 | Logic module and data module: types in a package; the data module reads them as a contract; a data block typed by one | P1 |
@@ -443,7 +445,7 @@ recommendation.
 
 ## 7. Status
 
-P1a (the package file, read by the crate `mythos-logic-package`) and P1b (a project keeps a package whole at `logic/packages/<id>/<version>.zip`, lists it in `logic/packages.json` with its SHA-256 and origin, reads it again at every read, and removes it; five routes, each an MCP tool; the event `LOGIC_PACKAGES_CHANGED`) are built, with evidence 35 in ADR-013's evidence directory. Programs are not compiled with packages yet: P1c does that and is not built, and nothing else of this ADR is. The project's own library (ADR-014 D4c) is built and unchanged by
+Step 1 of §4's order is built in the logic module (P1): P1a (the package file, read by the crate `mythos-logic-package`), P1b (a project keeps a package whole at `logic/packages/<id>/<version>.zip`, lists it in `logic/packages.json` with its SHA-256 and origin, reads it again at every read, and removes it; five routes, each an MCP tool; the event `LOGIC_PACKAGES_CHANGED`) and P1c (every program is compiled with the project's packages; the add and the remove name the programs; both build answers carry `built_with`), with evidence 35 in ADR-013's evidence directory. P2 (the command line) and P3 (the user interface) are not built, and nothing else of this ADR is. The project's own library (ADR-014 D4c) is built and unchanged by
 it. The routes, tools, fields and module named here are a plan. The store does not exist.
 
 ## 8. Public concepts referred to
