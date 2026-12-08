@@ -20,9 +20,6 @@ pub enum CatalogError {
     #[error("I/O error reading catalog: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("JSON deserialization error: {0}")]
-    Json(#[from] serde_json::Error),
-
     #[error("Invalid manifest at {path}: {reason}")]
     InvalidManifest { path: PathBuf, reason: String },
 
@@ -70,13 +67,6 @@ impl DeviceCatalog {
     /// Returns true if catalog is empty.
     pub fn is_empty(&self) -> bool {
         self.manifests.is_empty()
-    }
-
-    /// Parse a manifest from a JSON string.
-    pub fn from_json_str(json_str: &str) -> Result<DeviceManifest, CatalogError> {
-        let manifest: DeviceManifest = serde_json::from_str(json_str)?;
-        Self::validate_manifest(&manifest)?;
-        Ok(manifest)
     }
 
     /// Load a manifest from a JSON file.
