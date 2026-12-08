@@ -297,6 +297,8 @@ async fn check_slice<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     slice: &Slice,
 ) -> Result<Vec<crate::io::ConfigProblem>, String> {
+    // Whether or not this node runs field I/O: a file is refused before any of it is read.
+    plant::refuse_raw_value_keys(slice).map_err(|e| e.to_string())?;
     let Some(io) = &state.io_manager else {
         return Ok(Vec::new());
     };
