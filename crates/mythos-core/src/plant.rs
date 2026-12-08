@@ -107,8 +107,12 @@ pub fn read(
     }
 }
 
+/// Write a plant's `plant.json` into its project: one that is stored. A project that does not
+/// exist is [`StorageError::ProjectNotFound`]; no directory is made for it.
 pub fn write(storage: &ControllerStorage, project: &str, plant: &Plant) -> Result<(), PlantError> {
-    let dir = storage.project_dir(project)?;
+    let dir = storage
+        .root_dir()
+        .join(storage.resolve_project_id(project)?);
     let bytes = serde_json::to_vec_pretty(plant).map_err(|e| PlantError::Invalid(e.to_string()))?;
     storage.atomic_write_file(&dir.join(PLANT_FILE), &bytes)?;
     Ok(())
@@ -389,11 +393,16 @@ pub fn file_in(slice: &Slice, path: &str) -> Result<Option<Vec<u8>>, PlantError>
 
 /// Install `slice` as `project` on this node: checked and written beside the project first,
 /// then put in its place, the project it replaces kept to return to ([`restore`]).
+///
+/// Under [`ControllerStorage::creating_projects`] from resolving `project` to the slice being
+/// in place: a slice that makes a new project cannot race a create of the same id, or of one
+/// differing only in case.
 pub fn install(
     storage: &ControllerStorage,
     project: &str,
     slice: &Slice,
 ) -> Result<Previous, PlantError> {
+    let _creating = storage.creating_projects();
     let target = storage.project_dir(project)?;
     let engine = base64::engine::general_purpose::STANDARD;
     let mut files = Vec::with_capacity(slice.files.len());
@@ -463,6 +472,7 @@ pub fn restore(
     project: &str,
     previous: &Previous,
 ) -> Result<(), PlantError> {
+    let _creating = storage.creating_projects();
     let target = storage.project_dir(project)?;
     if target.exists() {
         std::fs::remove_dir_all(&target)?;

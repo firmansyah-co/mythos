@@ -131,6 +131,10 @@ fn is_reserved_in_some_case(id: &str) -> bool {
 
 pub struct ControllerStorage {
     root_dir: PathBuf,
+    /// Held by everything that makes a project directory, from the check that no project of
+    /// that id (in any letter case) exists to the directory being there: without it two creates
+    /// at once both pass the check ([`Self::create_project`], [`Self::creating_projects`]).
+    creating: std::sync::Mutex<()>,
 }
 
 impl ControllerStorage {
@@ -138,7 +142,10 @@ impl ControllerStorage {
     pub fn new<P: AsRef<Path>>(root_dir: P) -> Result<Self, StorageError> {
         let path = root_dir.as_ref().to_path_buf();
         fs::create_dir_all(&path)?;
-        Ok(Self { root_dir: path })
+        Ok(Self {
+            root_dir: path,
+            creating: std::sync::Mutex::new(()),
+        })
     }
 
     /// Controller storage in this platform's default place (see [`default_projects_dir`]).
@@ -262,10 +269,15 @@ impl ControllerStorage {
     /// Refused when a project of that id exists, or one whose id differs from it only in ASCII
     /// letter case ([`StorageError::ProjectIdDiffersInCase`]): on every operating system, not
     /// only where the filesystem would refuse the second directory.
+    ///
+    /// The check and the making of the directory are one step for this storage
+    /// ([`Self::creating_projects`]): of two creates at once of one id, or of two ids differing
+    /// only in case, one succeeds.
     pub fn create_project(&self, config: &ProjectConfig) -> Result<PathBuf, StorageError> {
         if !is_valid_new_project_id(&config.id) {
             return Err(StorageError::InvalidProjectId(config.id.clone()));
         }
+        let _creating = self.creating_projects();
         let names = self.project_dir_names()?;
         if names.contains(&config.id) {
             return Err(StorageError::ProjectAlreadyExists(config.id.clone()));
@@ -291,6 +303,16 @@ impl ControllerStorage {
         self.atomic_write_file(&pdir.join("project.draft.json"), json_data.as_bytes())?;
 
         Ok(pdir)
+    }
+
+    /// Held while a project directory may be made: by [`Self::create_project`], and by whatever
+    /// else puts a directory under the root (a slice installed, `crate::plant::install`) from
+    /// resolving the id to the directory being in place. One lock for every such path, so a
+    /// check that no project of the id exists still holds when the directory is made.
+    pub fn creating_projects(&self) -> std::sync::MutexGuard<'_, ()> {
+        // A panic while holding it leaves nothing half-checked behind that a later caller
+        // relies on: each caller checks the root again under the lock.
+        self.creating.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// List all project IDs available in the repository.

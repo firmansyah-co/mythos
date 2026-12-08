@@ -276,3 +276,28 @@ async fn a_plant_asked_in_another_case_of_the_active_project_compares_as_running
     .await;
     assert_eq!(body["state"], "not_running", "{body}");
 }
+
+#[tokio::test]
+async fn a_plant_change_to_a_project_that_does_not_exist_makes_no_directory() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/ghost/plant/devices/this",
+        Some(json!({ "name": "Renamed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = send_json(
+        &router,
+        "DELETE",
+        "/api/v1/projects/ghost/plant/devices/this",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        !dir.path().join("ghost").exists(),
+        "a plant file was written into a project that does not exist"
+    );
+}

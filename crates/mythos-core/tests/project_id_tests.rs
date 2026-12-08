@@ -588,3 +588,54 @@ fn a_directory_where_the_marker_belongs_is_reported_and_left_as_it_is() {
         "never deleted"
     );
 }
+
+/// Two creates at once, released together by a barrier: how many succeeded, and what the root
+/// holds after.
+fn race_creates(a: &str, b: &str) -> (usize, BTreeSet<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let handles: Vec<_> = [a.to_string(), b.to_string()]
+        .into_iter()
+        .map(|id| {
+            let storage = Arc::clone(&storage);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                storage.create_project(&ProjectConfig::new(id, "x")).is_ok()
+            })
+        })
+        .collect();
+    let succeeded = handles
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .filter(|ok| *ok)
+        .count();
+    (succeeded, entries(dir.path()))
+}
+
+#[test]
+fn of_two_creates_at_once_differing_only_in_case_exactly_one_succeeds() {
+    let probe = tempfile::tempdir().unwrap();
+    if !keeps_case_twins_apart(probe.path()) {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so it refuses the second directory \
+             itself and the race cannot leave two"
+        );
+        return;
+    }
+    for round in 0..200 {
+        let (succeeded, root) = race_creates("Plant", "plant");
+        assert_eq!(succeeded, 1, "round {round}: {root:?}");
+        assert_eq!(root.len(), 1, "round {round}: {root:?}");
+    }
+}
+
+#[test]
+fn of_two_creates_at_once_of_one_id_exactly_one_succeeds() {
+    for round in 0..200 {
+        let (succeeded, root) = race_creates("plant", "plant");
+        assert_eq!(succeeded, 1, "round {round}: {root:?}");
+        assert_eq!(root, BTreeSet::from(["plant".to_string()]), "round {round}");
+    }
+}
