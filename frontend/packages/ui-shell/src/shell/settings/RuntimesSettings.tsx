@@ -620,16 +620,21 @@ export function RuntimesSettings() {
     };
   }, [read]);
 
-  const command = async (id: string, verb: Verb) => {
+  /**
+   * Ask runtime `id` to `verb`. Here a command acts on whatever the node runs: it names `project`
+   * only when the controller listed the runtime's project, so the core refuses it (409, its
+   * words) if the runtime was replaced by another project's since that read.
+   */
+  const command = async (id: string, verb: Verb, project: string | null) => {
     const sequence = ++commands.current;
     setAsking({ id, verb });
     setCommanded(null);
     let result: Commanded;
     try {
       if (verb === 'release') {
-        result = { id, verb, released: (await api.releaseRuntimeForces(id)) as { state?: { forced?: unknown } } };
+        result = { id, verb, released: (await api.releaseRuntimeForces(id, project)) as { state?: { forced?: unknown } } };
       } else {
-        result = { id, verb, answer: await (verb === 'run' ? api.runRuntime(id) : api.stopRuntime(id)) };
+        result = { id, verb, answer: await (verb === 'run' ? api.runRuntime(id, project) : api.stopRuntime(id, project)) };
       }
     } catch (cause) {
       result = { id, verb, error: describeError(cause) };
@@ -746,6 +751,7 @@ export function RuntimesSettings() {
                 {list.runtimes.map((runtime, index) => {
                   const id: unknown = runtime.id;
                   const named = isText(id);
+                  const project = isText(runtime.project) ? runtime.project : null;
                   return (
                     <Fragment key={`${index}:${named ? id : ''}`}>
                       <tr data-testid="runtime-row" data-stale={stale ? 'true' : 'false'}>
@@ -760,6 +766,9 @@ export function RuntimesSettings() {
                           )}
                           <div className="muted">
                             in <Name value={runtime.module} testId="runtime-module-of" mono />
+                          </div>
+                          <div className="muted">
+                            project <Name value={runtime.project} testId="runtime-project" mono />
                           </div>
                           <div className="muted">
                             process{' '}
@@ -816,7 +825,7 @@ export function RuntimesSettings() {
                                     `Put ${id} in RUN? From STOP or FAULT that is a warm restart: its RETAIN variables keep the values they had, the others take their initial values, and the program writes its outputs.`
                                   )
                                 ) {
-                                  void command(id, 'run');
+                                  void command(id, 'run', project);
                                 }
                               }}
                             >
@@ -828,7 +837,7 @@ export function RuntimesSettings() {
                               disabled={!mayCommand || !named}
                               aria-label={`Stop ${named ? id : UNKNOWN}`}
                               title="Put the program in STOP. Its outputs are written their safe values."
-                              onClick={() => named && void command(id, 'stop')}
+                              onClick={() => named && void command(id, 'stop', project)}
                             >
                               <Square size={13} aria-hidden /> Stop
                             </button>
@@ -846,7 +855,7 @@ export function RuntimesSettings() {
                                       `Release every forced variable of ${id}? The program decides their values again from its next scan, so an output bound to one may change at once.`
                                     )
                                   ) {
-                                    void command(id, 'release');
+                                    void command(id, 'release', project);
                                   }
                                 }}
                               >

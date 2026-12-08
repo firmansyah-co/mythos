@@ -627,6 +627,44 @@ describe('Settings → Runtimes: run and stop', () => {
   });
 });
 
+describe("Settings → Runtimes: each runtime's project", () => {
+  it('shows the project the controller lists each runtime as started for, and names it on every command', async () => {
+    const forced = { ...RUNNING, project: 'plant', forced: [{ variable: 'speed', value: 9 }] };
+    const { server, view } = await shown({ body: list([forced]) });
+    expect(text(view, 'runtime-project')).toBe('plant');
+    vi.stubGlobal('confirm', () => true);
+    act(() => button(view, 'Stop tank').click());
+    await settle();
+    act(() => button(view, 'Run tank').click());
+    await settle();
+    act(() => button(view, 'Release the forces of tank').click());
+    await settle();
+    expect(server.calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual([
+      '/api/v1/runtimes/tank/stop?project_id=plant',
+      '/api/v1/runtimes/tank/run?project_id=plant',
+      '/api/v1/runtimes/tank/release?project_id=plant',
+    ]);
+  });
+
+  it('a runtime whose project the controller does not know shows UNKNOWN, and a command to it names no project', async () => {
+    const { server, view } = await shown({ body: list([{ ...RUNNING, project: null }]) });
+    expect(text(view, 'runtime-project')).toBe('UNKNOWN');
+    expect(one(view, 'runtime-project').getAttribute('data-missing')).toBe('true');
+    act(() => button(view, 'Stop tank').click());
+    await settle();
+    expect(server.calls.filter((c) => c.method === 'POST').map((c) => c.path)).toEqual(['/api/v1/runtimes/tank/stop']);
+  });
+
+  it("a command the core refuses because the runtime runs another project now is shown in the core's words", async () => {
+    const { server, view } = await shown({ body: list([{ ...RUNNING, project: 'plant' }]) });
+    const words = "runtime 'tank' runs project 'other', not 'plant', so it was not asked to stop: nothing changed";
+    server.command = () => answer({ error: words }, 409);
+    act(() => button(view, 'Stop tank').click());
+    await settle();
+    expect(text(view, 'runtime-command-error')).toBe(`Stop was not taken for tank: 409 Error: ${words}`);
+  });
+});
+
 describe('Settings → Runtimes: forced variables', () => {
   const FORCED: RuntimeStatus = {
     ...RUNNING,

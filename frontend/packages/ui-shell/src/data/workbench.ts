@@ -2,7 +2,7 @@
 // selected. None of it is process data.
 
 import { create } from 'zustand';
-import type { ProjectConfig } from '../api/client';
+import { addressOf, type ProjectConfig } from '../api/client';
 
 /** The workbench's own editors. */
 export type CoreEditorKind =
@@ -97,7 +97,8 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   openProject: (project) =>
     set({
       view: 'project',
-      project,
+      // Addressed by the directory it is stored as, which every route takes (`project_id`).
+      project: addressOf(project),
       editors: [{ id: editorId('overview'), kind: 'overview' }],
       activeEditorId: editorId('overview'),
       selection: { kind: 'project' },
