@@ -18,6 +18,7 @@
 use super::ApiState;
 use crate::pairing::Peer;
 use crate::plant::{self, Device, PlantError, Slice};
+use crate::storage::StorageError;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -31,13 +32,30 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
 }
 
 fn failed(e: PlantError) -> Response {
-    let status = match e {
+    let status = match &e {
         PlantError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
         PlantError::NotFound(_) => StatusCode::NOT_FOUND,
+        PlantError::Storage(StorageError::InvalidProjectId(_)) => StatusCode::BAD_REQUEST,
+        PlantError::Storage(StorageError::ProjectIdAmbiguous { .. }) => StatusCode::CONFLICT,
         PlantError::Storage(_) => StatusCode::NOT_FOUND,
         PlantError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     error(status, e.to_string())
+}
+
+/// The plant's project, resolved once at the door ([`super::project_at_door`]): every path,
+/// stored value and answer of the route uses it. `Err` is the answer to give.
+fn door<S: PlatformShm + 'static>(state: &ApiState<S>, id: &str) -> Result<String, super::Refused> {
+    super::project_at_door(&state.storage, id)
+}
+
+/// [`door`] for a route that may be given a project not stored here
+/// ([`super::project_at_door_or_new`]).
+fn door_or_new<S: PlatformShm + 'static>(
+    state: &ApiState<S>,
+    id: &str,
+) -> Result<String, super::Refused> {
+    super::project_at_door_or_new(&state.storage, id)
 }
 
 fn own_id<S: PlatformShm + 'static>(state: &ApiState<S>) -> String {
@@ -67,10 +85,16 @@ pub async fn get<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
 ) -> Response {
+    let project = match door_or_new(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused.into_response(),
+    };
     match plant::read(&state.storage, &project, &own_id(&state)) {
         Ok((plant, implicit)) => Json(json!({
             "implicit": implicit,
             "devices": plant.devices.iter().map(|d| shown(&state, d)).collect::<Vec<_>>(),
+            // Reported, never repaired here: nothing is renamed or deleted.
+            "problems": plant::problems(&state.storage, &plant),
         }))
         .into_response(),
         Err(e) => failed(e),
@@ -91,6 +115,10 @@ pub async fn set_device<S: PlatformShm + 'static>(
     Path((project, device)): Path<(String, String)>,
     Json(change): Json<DeviceChange>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused.into_response(),
+    };
     let own = own_id(&state);
     // A device is assigned to this node or a paired one, never to a node merely heard of.
     if let Some(node) = change.node.as_deref() {
@@ -125,6 +153,10 @@ pub async fn remove_device<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path((project, device)): Path<(String, String)>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused.into_response(),
+    };
     match plant::remove_device(&state.storage, &project, &own_id(&state), &device) {
         Ok(device) => {
             Json(json!({ "removed": device.id, "project_kept": device.project })).into_response()
@@ -207,8 +239,10 @@ async fn compare_one<S: PlatformShm + 'static>(
         // This node runs its own project files: the same by definition, but say whether it runs
         // this project at all.
         Target::Here => {
-            let active = state.storage.get_active_project().ok().flatten();
-            let runs = active.as_deref() == Some(device.project.as_str());
+            let runs = state
+                .storage
+                .is_active_project(&device.project)
+                .unwrap_or(false);
             json!({ "device": device.id, "state": if runs { "same" } else { "not_running" }, "project_hash": local, "node_hash": local })
         }
         Target::Peer(peer) => match ask(
@@ -250,6 +284,10 @@ pub async fn compare<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path((project, device)): Path<(String, String)>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused.into_response(),
+    };
     match find_device(&state, &project, &device) {
         Ok(device) => Json(compare_one(&state, &project, &device).await).into_response(),
         Err(e) => failed(e),
@@ -336,6 +374,15 @@ async fn download_one<S: PlatformShm + 'static>(
     plant_id: &str,
     device: &Device,
 ) -> Value {
+    // Two devices of one project would run one program on two controllers.
+    match plant::read(&state.storage, plant_id, "") {
+        Ok((plant, _)) => {
+            if let Some(why) = plant::shares_a_project(&state.storage, &plant, &device.id) {
+                return json!({ "device": device.id, "state": "refused", "error": why });
+            }
+        }
+        Err(e) => return json!({ "device": device.id, "state": "refused", "error": e.to_string() }),
+    }
     let target = match target_of(state, device) {
         Ok(target) => target,
         Err(e) => return json!({ "device": device.id, "state": "refused", "error": e }),
@@ -360,7 +407,9 @@ async fn download_one<S: PlatformShm + 'static>(
                 }
                 Err(e) => {
                     // What ran before runs again.
-                    if let Some(active) = was_active.filter(|a| *a != device.project) {
+                    if let Some(active) =
+                        was_active.filter(|a| !state.storage.same_project(a, &device.project))
+                    {
                         let _ = run_here(state, &active).await;
                     }
                     json!({ "device": device.id, "state": "refused", "error": e })
@@ -403,6 +452,10 @@ pub async fn download<S: PlatformShm + 'static>(
     Path((project, device)): Path<(String, String)>,
     Json(confirm): Json<Confirm>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused.into_response(),
+    };
     if !confirm.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
@@ -425,6 +478,10 @@ pub async fn download_all<S: PlatformShm + 'static>(
     Path(project): Path<String>,
     Json(confirm): Json<Confirm>,
 ) -> Response {
+    let project = match door(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused.into_response(),
+    };
     if !confirm.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
@@ -462,6 +519,10 @@ pub async fn put_slice<S: PlatformShm + 'static>(
     Path(project): Path<String>,
     Json(upload): Json<SliceUpload>,
 ) -> Response {
+    let project = match door_or_new(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused.into_response(),
+    };
     if !upload.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
@@ -501,6 +562,8 @@ pub async fn put_slice<S: PlatformShm + 'static>(
         Ok(previous) => previous,
         Err(e) => return failed(e),
     };
+    // The directory it was installed as: the name resolved again under the storage's lock.
+    let project = previous.project.clone();
     if let Err(e) = run_here(&state, &project).await {
         // Back to what ran before, as it ran.
         let _ = plant::restore(&state.storage, &project, &previous);
@@ -530,10 +593,14 @@ pub async fn get_slice<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
 ) -> Response {
+    let project = match door_or_new(&state, &project) {
+        Ok(project) => project,
+        Err(refused) => return refused.into_response(),
+    };
     match plant::hash_here(&state.storage, &project) {
         Ok(Some(hash)) => {
-            let active = state.storage.get_active_project().ok().flatten();
-            Json(json!({ "project": project, "hash": hash, "active": active.as_deref() == Some(project.as_str()) })).into_response()
+            let active = state.storage.is_active_project(&project).unwrap_or(false);
+            Json(json!({ "project": project, "hash": hash, "active": active })).into_response()
         }
         Ok(None) => error(
             StatusCode::NOT_FOUND,

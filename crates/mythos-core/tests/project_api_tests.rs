@@ -2,7 +2,7 @@
 
 use axum::{
     body::Body,
-    http::{Request, StatusCode},
+    http::{header, Request, StatusCode},
     Router,
 };
 use mythos_core::{
@@ -62,4 +62,555 @@ async fn the_active_project_is_null_until_one_is_activated_and_then_names_it() {
     let (status, body) = get_json(&router, "/api/v1/projects/plant_a").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["name"], "Plant A");
+}
+
+fn server(projects: &[(&str, &str)]) -> (tempfile::TempDir, Arc<ControllerStorage>, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    for (id, name) in projects {
+        storage
+            .create_project(&ProjectConfig::new(*id, *name))
+            .unwrap();
+    }
+    let state = ApiState::<mythos_pal::MemoryShm>::new(
+        Arc::clone(&storage),
+        Arc::new(RwLock::new(TagCatalog::new())),
+        None,
+    );
+    (dir, storage, create_router(state))
+}
+
+async fn send_json(
+    router: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(path);
+    let body = match body {
+        Some(json) => {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            Body::from(serde_json::to_vec(&json).unwrap())
+        }
+        None => Body::empty(),
+    };
+    let response = router
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn a_project_answers_the_directory_it_is_stored_as_however_it_is_asked() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    let stored = std::fs::read(dir.path().join("plant_a").join("project.active.json")).unwrap();
+
+    for asked in ["plant_a", "Plant_A", "PLANT_A"] {
+        let (status, body) = get_json(&router, &format!("/api/v1/projects/{asked}")).await;
+        assert_eq!(status, StatusCode::OK, "{asked}: {body}");
+        assert_eq!(body["project_id"], "plant_a", "{asked}: {body}");
+        assert_eq!(
+            body["id"], "plant_a",
+            "the stored config, unchanged: {body}"
+        );
+        assert_eq!(body["name"], "Plant A");
+        assert!(body.get("id_problem").is_none(), "{body}");
+    }
+    let (status, _) = get_json(&router, "/api/v1/projects/plant_b").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        std::fs::read(dir.path().join("plant_a").join("project.active.json")).unwrap(),
+        stored
+    );
+}
+
+#[tokio::test]
+async fn a_copied_folder_is_reported_by_its_directory_and_never_renamed_or_rewritten() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    // A copy of plant_a's folder: its file still says id plant_a.
+    let copy = dir.path().join("plant_copy");
+    std::fs::create_dir(&copy).unwrap();
+    let file = std::fs::read(dir.path().join("plant_a").join("project.active.json")).unwrap();
+    std::fs::write(copy.join("project.active.json"), &file).unwrap();
+
+    let (status, body) = get_json(&router, "/api/v1/projects/plant_copy").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project_id"], "plant_copy", "{body}");
+    assert_eq!(body["id"], "plant_a", "the file's words, as stored: {body}");
+    assert_eq!(
+        body["id_problem"],
+        "the project file says id 'plant_a', but the project is stored as 'plant_copy' and is \
+         addressed by that"
+    );
+    assert_eq!(
+        std::fs::read(copy.join("project.active.json")).unwrap(),
+        file,
+        "never rewritten"
+    );
+    let (_, list) = get_json(&router, "/api/v1/projects").await;
+    assert_eq!(list, json!(["plant_a", "plant_copy"]), "never renamed");
+
+    // It is addressed by its directory: activating it names the directory.
+    let (status, body) = send_json(
+        &router,
+        "POST",
+        "/api/v1/projects/plant_copy/activate",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project_id"], "plant_copy");
+}
+
+#[tokio::test]
+async fn activation_in_another_case_writes_and_answers_the_directory_name() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A"), ("plant_b", "Plant B")]);
+
+    let (status, body) =
+        send_json(&router, "POST", "/api/v1/projects/PLANT_B/activate", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"status": "activated", "project_id": "plant_b"})
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("active")).unwrap(),
+        "plant_b"
+    );
+    let (_, body) = get_json(&router, "/api/v1/projects/active").await;
+    assert_eq!(body, json!({ "project_id": "plant_b" }));
+
+    // A marker an earlier version wrote as spelled is answered by the directory name.
+    std::fs::write(dir.path().join("active"), "Plant_A").unwrap();
+    let (_, body) = get_json(&router, "/api/v1/projects/active").await;
+    assert_eq!(body, json!({ "project_id": "plant_a" }));
+
+    let (status, body) =
+        send_json(&router, "POST", "/api/v1/projects/plant_c/activate", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn an_io_save_not_put_in_force_says_why() {
+    let (_dir, storage, router) = server(&[("plant_a", "Plant A"), ("plant_b", "Plant B")]);
+    let config = json!({"connections": []});
+
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/io",
+        Some(config.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], false);
+    assert_eq!(
+        body["why_not_applied"],
+        "no project is active on this controller, so what was saved is not put in force until \
+         'plant_a' is activated"
+    );
+
+    storage.activate_project("plant_a").unwrap();
+    let (_, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/Plant_B/io",
+        Some(config.clone()),
+    )
+    .await;
+    assert_eq!(body["applied"], false);
+    assert_eq!(
+        body["why_not_applied"],
+        "the controller runs project 'plant_a', not 'plant_b', so what was saved is not put in \
+         force until 'plant_b' is activated"
+    );
+
+    // The active project in another case is the active project: what stops it here is only
+    // that this server has no field I/O manager.
+    let (_, body) = send_json(&router, "PUT", "/api/v1/projects/PLANT_A/io", Some(config)).await;
+    assert_eq!(body["applied"], false);
+    assert_eq!(
+        body["why_not_applied"],
+        "this server has no field I/O manager, so what was saved is not put in force"
+    );
+}
+
+#[tokio::test]
+async fn a_slice_asked_in_another_case_of_the_active_project_says_it_is_active() {
+    let (_dir, storage, router) = server(&[("plant_a", "Plant A"), ("plant_b", "Plant B")]);
+    storage.activate_project("plant_a").unwrap();
+
+    let (status, body) = get_json(&router, "/api/v1/slices/PLANT_A").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["active"], true, "{body}");
+    let (status, body) = get_json(&router, "/api/v1/slices/plant_b").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["active"], false, "{body}");
+}
+
+#[tokio::test]
+async fn a_plant_asked_in_another_case_of_the_active_project_compares_as_running_here() {
+    let (_dir, storage, router) = server(&[("plant_a", "Plant A"), ("plant_b", "Plant B")]);
+    storage.activate_project("plant_a").unwrap();
+
+    let (status, body) = get_json(
+        &router,
+        "/api/v1/projects/PLANT_A/plant/devices/this/compare",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "same", "{body}");
+    let (_, body) = get_json(
+        &router,
+        "/api/v1/projects/plant_b/plant/devices/this/compare",
+    )
+    .await;
+    assert_eq!(body["state"], "not_running", "{body}");
+}
+
+#[tokio::test]
+async fn a_plant_change_to_a_project_that_does_not_exist_makes_no_directory() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/ghost/plant/devices/this",
+        Some(json!({ "name": "Renamed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = send_json(
+        &router,
+        "DELETE",
+        "/api/v1/projects/ghost/plant/devices/this",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        !dir.path().join("ghost").exists(),
+        "a plant file was written into a project that does not exist"
+    );
+}
+
+/// Every entry directly under `dir`, by name.
+fn root_entries(dir: &std::path::Path) -> std::collections::BTreeSet<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_device_whose_id_differs_only_in_case_from_one_of_the_plant_is_refused() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/plant/devices/edge1",
+        Some(json!({ "name": "Edge 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let before = root_entries(dir.path());
+    let plant_file = std::fs::read(dir.path().join("plant_a/plant.json")).unwrap();
+
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/plant/devices/EDGE1",
+        Some(json!({ "name": "Edge 1 again" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"],
+        "'EDGE1' differs only in letter case from device 'edge1' of this plant: device ids \
+         that differ only in case are one id, so this device is not added"
+    );
+    assert_eq!(root_entries(dir.path()), before);
+    assert_eq!(
+        std::fs::read(dir.path().join("plant_a/plant.json")).unwrap(),
+        plant_file,
+        "the plant is unchanged"
+    );
+}
+
+/// A plant file as written by hand (or by an earlier version).
+fn plant_file(dir: &std::path::Path, plant: &str, devices: Value) {
+    std::fs::write(
+        dir.join(plant).join("plant.json"),
+        serde_json::to_vec(&json!({ "devices": devices })).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_device_whose_project_is_another_devices_project_is_refused() {
+    let (dir, _storage, router) =
+        server(&[("plant_a", "Plant A"), ("plant_a--bar", "Plant A — Foo")]);
+    plant_file(
+        dir.path(),
+        "plant_a",
+        json!([{ "id": "foo", "name": "Foo", "project": "plant_a--bar", "node": null }]),
+    );
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/plant/devices/bar",
+        Some(json!({ "name": "Bar" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"],
+        "device 'bar' would hold project 'plant_a--bar', which is the project of device 'foo' \
+         of this plant: two devices with one project would download one program to two \
+         controllers, so this device is not added"
+    );
+}
+
+#[tokio::test]
+async fn a_plant_already_holding_two_devices_of_one_project_reports_them_and_downloads_neither() {
+    let (dir, _storage, router) = server(&[
+        ("plant_a", "Plant A"),
+        ("plant_a--edge1", "Plant A — Edge 1"),
+    ]);
+    // Two devices whose projects differ only in case: one directory.
+    let devices = json!([
+        { "id": "edge1", "name": "Edge 1", "project": "plant_a--edge1", "node": null },
+        { "id": "EDGE1", "name": "Edge 1 twin", "project": "plant_a--EDGE1", "node": null },
+    ]);
+    plant_file(dir.path(), "plant_a", devices);
+    let stored = std::fs::read(dir.path().join("plant_a/plant.json")).unwrap();
+    let before = root_entries(dir.path());
+
+    let (status, body) = get_json(&router, "/api/v1/projects/plant_a/plant").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let words = "devices 'edge1' and 'EDGE1' of this plant hold one project, 'plant_a--edge1': \
+                 they would download one program to two controllers, so neither is downloaded \
+                 until one of them is removed from the plant (nothing was renamed or deleted)";
+    assert_eq!(body["problems"], json!([words]), "{body}");
+    assert_eq!(body["devices"].as_array().unwrap().len(), 2, "{body}");
+
+    for device in ["edge1", "EDGE1"] {
+        let (status, body) = send_json(
+            &router,
+            "POST",
+            &format!("/api/v1/projects/plant_a/plant/devices/{device}/download"),
+            Some(json!({ "confirm": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{device}: {body}");
+        assert_eq!(body["state"], "refused", "{device}: {body}");
+        assert_eq!(body["error"], words, "{device}: {body}");
+    }
+    assert_eq!(
+        std::fs::read(dir.path().join("plant_a/plant.json")).unwrap(),
+        stored,
+        "nothing rewritten"
+    );
+    assert_eq!(
+        root_entries(dir.path()),
+        before,
+        "nothing renamed or deleted"
+    );
+}
+
+#[tokio::test]
+async fn plant_and_slice_routes_store_and_answer_the_directory_name_not_the_requests_spelling() {
+    let (dir, storage, router) = server(&[("plant_a", "Plant A")]);
+
+    let (status, body) = get_json(&router, "/api/v1/projects/PLANT_A/plant").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["devices"][0]["project"], "plant_a", "{body}");
+
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/PLANT_A/plant/devices/edge1",
+        Some(json!({ "name": "Edge 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"], "plant_a--edge1", "{body}");
+    assert_eq!(
+        root_entries(dir.path()),
+        ["plant_a", "plant_a--edge1"]
+            .map(str::to_string)
+            .into_iter()
+            .collect(),
+        "no directory spelled as the request"
+    );
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("plant_a/plant.json")).unwrap())
+            .unwrap();
+    let projects: Vec<&str> = stored["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["project"].as_str().unwrap())
+        .collect();
+    assert_eq!(projects, ["plant_a", "plant_a--edge1"], "{stored}");
+
+    let (status, body) = get_json(&router, "/api/v1/slices/PLANT_A--EDGE1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"], "plant_a--edge1", "{body}");
+
+    // A slice put by another spelling is installed as, run as and answered by the directory.
+    let slice = mythos_core::plant::pack(&storage, "plant_a").unwrap();
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/slices/PLANT_A",
+        Some(json!({ "slice": slice, "confirm": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"], "plant_a", "{body}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("active")).unwrap(),
+        "plant_a"
+    );
+}
+
+/// Two directories differing only in case, made by hand as on Linux before the rule; `None`
+/// where the filesystem folds case and cannot hold them.
+fn twins() -> Option<(tempfile::TempDir, Arc<ControllerStorage>, Router)> {
+    let (dir, storage, router) = server(&[]);
+    let probe = dir.path().join("case_probe");
+    std::fs::create_dir(&probe).unwrap();
+    let folds = dir.path().join("CASE_PROBE").exists();
+    std::fs::remove_dir(&probe).unwrap();
+    if folds {
+        return None;
+    }
+    for name in ["Plant", "plant"] {
+        let pdir = dir.path().join(name);
+        std::fs::create_dir(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("project.active.json"),
+            serde_json::to_vec(&ProjectConfig::new(name, name)).unwrap(),
+        )
+        .unwrap();
+    }
+    Some((dir, storage, router))
+}
+
+#[tokio::test]
+async fn an_ambiguous_id_is_one_answer_on_every_project_route() {
+    let Some((dir, _storage, router)) = twins() else {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so two directories differing only in \
+             case cannot exist here"
+        );
+        return;
+    };
+    let before = root_entries(dir.path());
+    let words = "no project is stored as 'PLANT' exactly, and 2 are stored under it in other \
+                 letter case: 'Plant', 'plant'; project ids that differ only in case are one id, \
+                 so name one of these exactly";
+    let config = json!({ "connections": [] });
+    for (method, uri, body) in [
+        ("GET", "/api/v1/projects/PLANT", None),
+        ("POST", "/api/v1/projects/PLANT/activate", None),
+        ("GET", "/api/v1/projects/PLANT/io", None),
+        ("PUT", "/api/v1/projects/PLANT/io", Some(config)),
+        ("GET", "/api/v1/projects/PLANT/runtimes", None),
+        ("GET", "/api/v1/projects/PLANT/datatypes", None),
+        ("GET", "/api/v1/projects/PLANT/hmi/screens", None),
+        ("GET", "/api/v1/projects/PLANT/plant", None),
+        (
+            "PUT",
+            "/api/v1/projects/PLANT/plant/devices/edge1",
+            Some(json!({ "name": "Edge 1" })),
+        ),
+        ("DELETE", "/api/v1/projects/PLANT/plant/devices/this", None),
+        (
+            "GET",
+            "/api/v1/projects/PLANT/plant/devices/this/compare",
+            None,
+        ),
+        (
+            "POST",
+            "/api/v1/projects/PLANT/plant/devices/this/download",
+            Some(json!({ "confirm": true })),
+        ),
+        (
+            "POST",
+            "/api/v1/projects/PLANT/plant/download",
+            Some(json!({ "confirm": true })),
+        ),
+        ("GET", "/api/v1/slices/PLANT", None),
+        (
+            "PUT",
+            "/api/v1/slices/PLANT",
+            Some(json!({ "slice": { "files": [], "hash": "" }, "confirm": true })),
+        ),
+    ] {
+        let (status, answer) = send_json(&router, method, uri, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}: {answer}");
+        assert_eq!(answer["error"], words, "{method} {uri}");
+    }
+    assert_eq!(root_entries(dir.path()), before, "nothing made or renamed");
+}
+
+#[tokio::test]
+async fn a_save_says_no_project_runs_when_the_marker_names_one_not_stored() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    std::fs::write(dir.path().join("active"), "gone").unwrap();
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/io",
+        Some(json!({ "connections": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], false);
+    assert_eq!(
+        body["why_not_applied"],
+        "the active-project marker names project 'gone', which is not stored on this \
+         controller, so no project runs; what was saved is not put in force until 'plant_a' \
+         is activated"
+    );
+}
+
+#[tokio::test]
+async fn a_save_says_the_marker_is_ambiguous_when_it_matches_two_projects_only_by_case() {
+    let Some((dir, storage, router)) = twins() else {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so two directories differing only in \
+             case cannot exist here"
+        );
+        return;
+    };
+    storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+    std::fs::write(dir.path().join("active"), "PLANT").unwrap();
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/io",
+        Some(json!({ "connections": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], false);
+    assert_eq!(
+        body["why_not_applied"],
+        "the active-project marker names 'PLANT', which matches 'Plant', 'plant' only by letter \
+         case, so no project runs; what was saved is not put in force until 'plant_a' is \
+         activated"
+    );
 }

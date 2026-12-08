@@ -17,7 +17,11 @@ fn failure(status: StatusCode, message: impl ToString) -> ApiError {
 }
 
 /// The path of an existing project's `io.json`.
+///
+/// The id is resolved at the door ([`super::project_at_door`]): the path is the directory's,
+/// however the request spelled it.
 fn config_path<S: PlatformShm>(state: &ApiState<S>, project: &str) -> Result<PathBuf, ApiError> {
+    let project = &super::project_at_door(&state.storage, project)?;
     let dir = state
         .storage
         .project_dir(project)
@@ -103,7 +107,9 @@ pub async fn get_config<S: PlatformShm + 'static>(
 ///
 /// A configuration with any problem is refused whole and nothing is written: a file that the
 /// runtime would reject at start is not something to store. On success `applied` says whether
-/// the running field I/O was replaced, which happens only when the project is the active one.
+/// the running field I/O was replaced, which happens only when the project is the active one
+/// (by the one rule for ids, [`crate::storage::ControllerStorage::same_project`]); when it was
+/// not, `why_not_applied` says why.
 pub async fn put_config<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
@@ -139,16 +145,25 @@ pub async fn put_config<S: PlatformShm + 'static>(
         .atomic_write_file(&path, &bytes)
         .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let is_active = matches!(
-        state.storage.get_active_project(),
-        Ok(Some(active)) if active == project
-    );
-    let (applied, changes) = match (&state.io_manager, is_active) {
-        (Some(io), true) => (true, io.reload().await),
+    let why_not = match (
+        &state.io_manager,
+        super::not_active_because(&state.storage, &project),
+    ) {
+        (_, Some(why)) => Some(why),
+        (None, None) => Some(
+            "this server has no field I/O manager, so what was saved is not put in force"
+                .to_string(),
+        ),
+        (Some(_), None) => None,
+    };
+    let (applied, changes) = match (&state.io_manager, &why_not) {
+        (Some(io), None) => (true, io.reload().await),
         _ => (false, None),
     };
 
-    Ok(Json(
-        json!({ "config": config, "applied": applied, "changes": changes }),
-    ))
+    let mut answer = json!({ "config": config, "applied": applied, "changes": changes });
+    if let Some(why) = why_not {
+        answer["why_not_applied"] = json!(why);
+    }
+    Ok(Json(answer))
 }

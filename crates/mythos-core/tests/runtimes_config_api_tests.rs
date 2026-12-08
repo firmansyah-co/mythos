@@ -434,3 +434,27 @@ async fn two_saves_of_one_revision_at_the_same_time_one_is_saved_the_other_is_re
     );
     rig.io.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_save_into_the_active_project_in_another_case_is_applied_and_one_not_applied_says_why() {
+    let rig = rig().await;
+    // plant_a is active: asked as PLANT_A it is the same project on every operating system.
+    let (status, body) = rig.save("PLANT_A", "", none()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], true, "{body}");
+    assert!(body.get("why_not_applied").is_none(), "{body}");
+    assert!(
+        rig.stored("plant_a").is_some(),
+        "written into the directory plant_a"
+    );
+
+    let (status, body) = rig.save("plant_b", "", none()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], false, "{body}");
+    assert_eq!(
+        body["why_not_applied"],
+        "the controller runs project 'plant_a', not 'plant_b', so what was saved is not put in \
+         force until 'plant_b' is activated"
+    );
+    rig.io.shutdown().await;
+}

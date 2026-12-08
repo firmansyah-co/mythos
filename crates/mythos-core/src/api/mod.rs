@@ -426,15 +426,148 @@ async fn create_project_handler<S: PlatformShm + 'static>(
     Ok((StatusCode::CREATED, Json(config)))
 }
 
+/// Why a configuration just saved into `project` was not put in force: `None` when `project` is
+/// the active one (by [`crate::storage::ControllerStorage::same_project`], the one rule for
+/// ids), else words saying which project runs instead, that none does (none is active, the
+/// marker names a project not stored, or it matches two only by letter case), or that the marker
+/// could not be read. A save answering `applied: false` carries these as `why_not_applied`.
+pub(crate) fn not_active_because(
+    storage: &crate::storage::ControllerStorage,
+    project: &str,
+) -> Option<String> {
+    let project = storage
+        .resolve_project_id(project)
+        .unwrap_or_else(|_| project.to_string());
+    match storage.get_active_project() {
+        Ok(Some(active)) if storage.same_project(&active, &project) => None,
+        // A marker naming a project no longer stored: the I/O manager finds nothing to run.
+        Ok(Some(active))
+            if matches!(
+                storage.resolve_project_id(&active),
+                Err(StorageError::ProjectNotFound(_))
+            ) =>
+        {
+            Some(format!(
+                "the active-project marker names project '{active}', which is not stored on \
+                 this controller, so no project runs; what was saved is not put in force until \
+                 '{project}' is activated"
+            ))
+        }
+        Ok(Some(active)) => Some(format!(
+            "the controller runs project '{active}', not '{project}', so what was saved is not \
+             put in force until '{project}' is activated"
+        )),
+        Ok(None) => Some(format!(
+            "no project is active on this controller, so what was saved is not put in force \
+             until '{project}' is activated"
+        )),
+        // The marker was read; it names two projects only by folding case, so neither runs.
+        Err(StorageError::ProjectIdAmbiguous { id, matches }) => Some(format!(
+            "the active-project marker names '{id}', which matches {} only by letter case, so \
+             no project runs; what was saved is not put in force until '{project}' is activated",
+            matches
+                .iter()
+                .map(|m| format!("'{m}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        Err(e) => Some(format!(
+            "which project is active could not be read ({e}), so what was saved was not put \
+             in force"
+        )),
+    }
+}
+
+/// The status a project id that could not be resolved is answered with.
+pub(crate) fn unresolved_status(e: &StorageError) -> StatusCode {
+    match e {
+        StorageError::InvalidProjectId(_) => StatusCode::BAD_REQUEST,
+        StorageError::ProjectNotFound(_) => StatusCode::NOT_FOUND,
+        StorageError::ProjectIdAmbiguous { .. } => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// A project id refused at a route's door, as every project route answers it.
+pub(crate) type Refused = (StatusCode, Json<serde_json::Value>);
+
+fn refused(id: &str, e: StorageError) -> Refused {
+    let words = match &e {
+        StorageError::ProjectNotFound(_) => format!("there is no project '{id}'"),
+        _ => e.to_string(),
+    };
+    (unresolved_status(&e), Json(json!({ "error": words })))
+}
+
+/// The project a route's `:id` names, resolved once at the route's door by the one rule for ids
+/// ([`crate::storage::ControllerStorage::resolve_project_id`]): its directory name, which the
+/// route then uses for every path, every value it stores and every `project` it answers,
+/// however the request spelled it. Refused the same on every project route: 400 for an id that
+/// cannot be one, 404 for one naming no project, 409 for one matching two directories only by
+/// folding case (the words name both).
+pub(crate) fn project_at_door(
+    storage: &crate::storage::ControllerStorage,
+    id: &str,
+) -> Result<String, Refused> {
+    storage.resolve_project_id(id).map_err(|e| refused(id, e))
+}
+
+/// [`project_at_door`] for a route that may be given a project not stored here: a slice
+/// installed under a new name, the plant of a project that does not exist (answered as one
+/// device, as before). An id naming no project passes as it was asked; the other refusals are
+/// the same.
+pub(crate) fn project_at_door_or_new(
+    storage: &crate::storage::ControllerStorage,
+    id: &str,
+) -> Result<String, Refused> {
+    match storage.resolve_project_id(id) {
+        Ok(dir) => Ok(dir),
+        Err(StorageError::ProjectNotFound(_)) => Ok(id.to_string()),
+        Err(e) => Err(refused(id, e)),
+    }
+}
+
+/// `GET /api/v1/projects/:id` — the project's stored configuration, unchanged, plus
+/// `project_id`: the directory it is stored as, which is the id every other route addresses it
+/// by. When the file's own `id` says something else (a copied folder, a file edited by hand),
+/// `id_problem` says so. Nothing is renamed or rewritten, and no id is made up.
 async fn get_project_handler<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(id): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
-    let config = state.storage.get_project(&id).map_err(|e| match e {
-        StorageError::InvalidProjectId(_) => StatusCode::BAD_REQUEST,
-        _ => StatusCode::NOT_FOUND,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    let dir = project_at_door(&state.storage, &id)?;
+    let config = state.storage.get_project(&dir).map_err(|e| match e {
+        StorageError::ProjectNotFound(_) => {
+            (StatusCode::NOT_FOUND, Json(json!({"error": e.to_string()})))
+        }
+        e => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        ),
     })?;
-    Ok(Json(config))
+    let answer = project_answer(&config, &dir).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+    })?;
+    Ok(Json(answer))
+}
+
+/// A project's configuration as `GET /api/v1/projects/:id` answers it.
+fn project_answer(
+    config: &crate::storage::ProjectConfig,
+    dir: &str,
+) -> Result<serde_json::Value, serde_json::Error> {
+    let mut answer = serde_json::to_value(config)?;
+    answer["project_id"] = json!(dir);
+    if config.id != dir {
+        answer["id_problem"] = json!(format!(
+            "the project file says id '{}', but the project is stored as '{dir}' and is addressed by that",
+            config.id
+        ));
+    }
+    Ok(answer)
 }
 
 /// `GET /api/v1/projects/active` — which project the controller runs, or `null` when none is.
@@ -457,14 +590,12 @@ async fn activate_project_handler<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    state.storage.activate_project(&id).map_err(|e| {
-        let status = match e {
-            StorageError::InvalidProjectId(_) => StatusCode::BAD_REQUEST,
-            StorageError::ProjectNotFound(_) => StatusCode::NOT_FOUND,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        };
-        (status, Json(json!({"error": e.to_string()})))
-    })?;
+    // The marker holds the directory the id resolves to, and the answer names it.
+    let id = project_at_door(&state.storage, &id)?;
+    let id = state
+        .storage
+        .activate_project(&id)
+        .map_err(|e| (unresolved_status(&e), Json(json!({"error": e.to_string()}))))?;
 
     // The controller now runs a different project, so it runs that project's field I/O.
     if let Some(io) = &state.io_manager {

@@ -33,7 +33,9 @@ fn map_error(error: DataTypeError) -> ApiError {
     }
 }
 
+/// The project's data-type store. The id is resolved at the door ([`super::project_at_door`]).
 fn store<S: PlatformShm>(state: &ApiState<S>, project: &str) -> Result<DataTypeStore, ApiError> {
+    let project = &super::project_at_door(&state.storage, project)?;
     let dir = state
         .storage
         .project_dir(project)
