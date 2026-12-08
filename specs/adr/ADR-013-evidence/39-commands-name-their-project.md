@@ -41,6 +41,9 @@ machine was loaded.
   are one here too. Not executed against a loaded runtime.
 - The workbench sent no `project_id` (done by the callers slice, below).
 - Not run: Windows and macOS other than by CI; the workbench in a browser (it does not change).
+- Closed by [`41-retain-aside-and-asks.md`](41-retain-aside-and-asks.md): M1; a connection of
+  `io.json` whose driver is `runtime:<module>` (now refused); the old driver answering for one
+  exchange an ask admitted for the new project.
 
 ## The callers (S4, S5)
 

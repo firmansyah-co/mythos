@@ -783,8 +783,12 @@ pub struct RuntimeLoad {
     /// Why the values kept under its id were not read, in words naming the file: a retain file
     /// that cannot be read, is of no form known, or holds serde_json's own key. No value
     /// kept was given: at a warm start its RETAIN variables took their initial values; changed
-    /// online, they kept the values of the build that ran, like every other variable. `None`
-    /// when the file was read, there was none, or the start was cold.
+    /// online, they kept the values of the build that ran, like every other variable. The words
+    /// go on to say where the file was moved, as it was, before anything was written in its
+    /// place ([`RetainStore::set_aside`]), or that it could not be moved, and why, so nothing
+    /// is written over it and its RETAIN values are not kept on disk while the build runs. Said
+    /// at a cold start too, which gives no value kept in any case. `None` when the file was
+    /// read, or there was none.
     pub retain_unread: Option<String>,
 }
 
@@ -932,7 +936,7 @@ struct StatesInner {
     /// smaller number) is dropped when its build takes over ([`RuntimeStates::stated`]).
     asks: u64,
     /// The configuration each driver of an instance was started with, by instance id and
-    /// driver generation, from its start to its stop.
+    /// driver generation, from its start until the driver is dropped.
     configs: HashMap<String, BTreeMap<u64, Value>>,
     /// Why the project's runtimes are not as configured, when they are not.
     problem: Option<String>,
@@ -1031,19 +1035,40 @@ impl RuntimeStates {
     }
 
     /// A driver of instance `id` has started with `config`, as generation `generation`: kept
-    /// until its stop. Whether it is a new statement of what the instance is to do: `Some`
-    /// with the mark of the asks before it ([`StatesInner::asks`]) when its configuration is
-    /// not the one of the driver that reports for the instance now (a save that loads or
-    /// replaces it, whose `run` says whether it runs), `None` when it is the same (a new build
-    /// of the same module put in its place, which nobody saved). Asked by the driver before it
-    /// first reports, so the driver reporting now is the one it replaces.
+    /// until the driver is dropped ([`Self::dropped`]), not only until its stop, since the I/O
+    /// runtime stops a driver it still holds to start it again in place. Whether it is a new
+    /// statement of what the instance is to do: `Some` with the mark of the asks before it
+    /// ([`StatesInner::asks`]) when its configuration is not the one of the driver it replaces
+    /// (a save that loads or replaces it, whose `run` says whether it runs), `None` when it is
+    /// the same (a new build of the same module put in its place, which nobody saved).
+    ///
+    /// The driver it replaces is the newest one of the instance started before it and not yet
+    /// dropped: what the I/O runtime runs the instance with. Not the one that reports at that
+    /// instant: between the stop and the start of a start again in place none reports, and a
+    /// new build of the same configuration starting then was taken for a save, which dropped a
+    /// stop asked before it (evidence 41).
     fn started(&self, id: &str, generation: u64, config: &Value) -> Option<u64> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        let running = inner.statuses.get(id).map(|(g, _)| *g);
+        let asks = inner.asks;
         let configs = inner.configs.entry(id.to_string()).or_default();
-        let same = running.is_some_and(|g| configs.get(&g) == Some(config));
+        let same = configs
+            .range(..generation)
+            .next_back()
+            .is_some_and(|(_, replaced)| replaced == config);
         configs.insert(generation, config.clone());
-        (!same).then_some(inner.asks)
+        (!same).then_some(asks)
+    }
+
+    /// Driver `generation` of instance `id` is gone: the I/O runtime no longer holds it, and
+    /// its configuration is no longer the one a new driver replaces.
+    fn dropped(&self, id: &str, generation: u64) {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(configs) = inner.configs.get_mut(id) {
+            configs.remove(&generation);
+            if configs.is_empty() {
+                inner.configs.remove(id);
+            }
+        }
     }
 
     /// What was asked of instance `id` (a run or stop, a cold start), taken by its driver
@@ -1349,6 +1374,21 @@ impl RuntimeStates {
         inner.answered.notify_waiters();
     }
 
+    /// Whether a driver of `project` is the one to carry out what is asked of instance `id`: not
+    /// when another project's runtime of that id has started and reports for it. What is asked
+    /// then was admitted for that runtime ([`may_ask`] compares the project of the one that
+    /// reports), and the driver it replaces, which the I/O runtime still exchanges with until it
+    /// swaps them, answers none of it. A newer driver of the same project, or none reporting,
+    /// leaves it to this one, as before.
+    fn answers_for(&self, id: &str, project: Option<&str>) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .statuses
+            .get(id)
+            .is_none_or(|(_, status)| status.project.as_deref() == project)
+    }
+
     fn wanted(&self, id: &str) -> Option<bool> {
         let inner = self.0.read().unwrap_or_else(|e| e.into_inner());
         inner.wanted.get(id).map(|(run, _)| *run)
@@ -1395,13 +1435,8 @@ impl RuntimeStates {
     /// Forget an instance, unless a newer driver has since reported for it (its replacement).
     fn forget(&self, id: &str, generation: u64) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        // Its configuration goes with it, whatever reports now.
-        if let Some(configs) = inner.configs.get_mut(id) {
-            configs.remove(&generation);
-            if configs.is_empty() {
-                inner.configs.remove(id);
-            }
-        }
+        // Its configuration stays until the driver is dropped ([`Self::dropped`]): stopped, it may
+        // be started again in place.
         if inner
             .statuses
             .get(id)
@@ -1484,12 +1519,130 @@ impl RetainStore {
         Kept::parse(&text).unwrap_or_else(unread)
     }
 
+    /// Write `file` in `path`, never over what is there unless it is a retain file that reads:
+    /// a file that was not read ([`Kept::Unread`]) is moved aside at the load that found it
+    /// ([`Self::set_aside`]), and one still there (that move failed, or it was put there since)
+    /// is left as it is, and nothing is written.
     fn write(&self, path: &Path, file: &KeptFile) -> Result<(), String> {
+        if let Some(why) = Self::unreadable(path) {
+            return Err(format!(
+                "what is in its place was not read and is not written over: {why}"
+            ));
+        }
         let bytes = serde_json::to_vec_pretty(file).map_err(|e| e.to_string())?;
         self.storage
             .atomic_write_file(path, &bytes)
             .map_err(|e| e.to_string())
     }
+
+    /// Why what is at `path` does not read as a retain file; `None` when there is nothing or it
+    /// reads. [`Self::read`] without its log line.
+    fn unreadable(path: &Path) -> Option<String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Kept::parse(&text).err(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(format!("it cannot be read: {e}")),
+        }
+    }
+
+    /// Move a retain file that was not read out of the way of the writes that follow, in its own
+    /// directory, as `<file name>.unread-<UTC time of the move>` (`-<n>` added while that name is
+    /// taken): a name the store never reads, since it reads `<id>.json` alone. By a rename, so its
+    /// bytes are neither copied nor changed; never over anything, since a name that exists is
+    /// passed over. The time has no `:`, which a file name cannot hold on Windows. Whatever is
+    /// in the file's place goes, a directory too.
+    pub fn set_aside(path: &Path, at: std::time::SystemTime) -> Result<PathBuf, String> {
+        let Some(name) = path.file_name() else {
+            return Err(format!("{} names no file", path.display()));
+        };
+        let stamp = utc_stamp(at);
+        for n in 0..ASIDE_NAMES {
+            let mut aside = name.to_os_string();
+            aside.push(".unread-");
+            aside.push(&stamp);
+            if n > 0 {
+                aside.push(format!("-{n}"));
+            }
+            let aside = path.with_file_name(aside);
+            match std::fs::symlink_metadata(&aside) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{} cannot be looked at: {e}", aside.display())),
+            }
+            return std::fs::rename(path, &aside)
+                .map(|()| aside)
+                .map_err(|e| e.to_string());
+        }
+        Err(format!(
+            "the {ASIDE_NAMES} names tried beside it for that time are all taken"
+        ))
+    }
+
+    /// The words of a load that did not read `path` (`unread`, [`Kept::Unread`]'s), once the
+    /// file is moved aside at `at` ([`Self::set_aside`]): where it now is; or, when it could not
+    /// be moved, why, and that the runtime's RETAIN values are then not kept on disk, since
+    /// nothing is written over it. With the path the values are to be kept in from now on, and
+    /// `None` when they are not.
+    pub fn unread_set_aside(
+        path: &Path,
+        unread: &str,
+        at: std::time::SystemTime,
+    ) -> (String, Option<PathBuf>) {
+        match Self::set_aside(path, at) {
+            Ok(aside) => {
+                let words = format!(
+                    "{unread}; it was moved, as it was, to {}, and the values kept from now on \
+                     are written to a new file in its place",
+                    aside.display()
+                );
+                tracing::warn!("{words}");
+                (words, Some(path.to_path_buf()))
+            }
+            Err(e) => {
+                let words = format!(
+                    "{unread}; it could not be moved aside ({e}), so it is left as it was and \
+                     nothing is written over it: the values of its RETAIN variables are not kept \
+                     on disk while this build runs"
+                );
+                tracing::error!("{words}");
+                (words, None)
+            }
+        }
+    }
+}
+
+/// How many names [`RetainStore::set_aside`] tries for one time of a move.
+const ASIDE_NAMES: u32 = 100;
+
+/// `at` in UTC as `YYYYMMDDTHHMMSS.nnnnnnnnnZ` (ISO 8601 basic form, which has no `:`). A clock
+/// before 1970 gives 1970-01-01.
+fn utc_stamp(at: std::time::SystemTime) -> String {
+    let since = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let secs = since.as_secs();
+    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
+    let of_day = secs % 86_400;
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}.{:09}Z",
+        of_day / 3_600,
+        of_day % 3_600 / 60,
+        of_day % 60,
+        since.subsec_nanos()
+    )
+}
+
+/// The proleptic Gregorian date of a count of days since 1970-01-01 (H. Hinnant's
+/// `civil_from_days`).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// What `<id>.json` holds since this slice. A file of before is a bare array (`Kept::Legacy`).
@@ -1765,7 +1918,8 @@ pub struct RuntimeDriver {
     /// the same project's, whatever project is active by then.
     project: Option<String>,
     /// Where its RETAIN values are kept: its project's file of its instance, decided at its
-    /// first start and kept by a start again in place. And what was kept last, in its module's
+    /// first start and kept by a start again in place (`None` while a file it did not read could
+    /// not be moved aside: nothing is written over it). And what was kept last, in its module's
     /// own form: `None` when the next answer is to be written whatever it is.
     retain_file: Option<PathBuf>,
     kept: Option<Vec<RetainedValue>>,
@@ -2433,6 +2587,16 @@ fn mode_name(mode: RuntimeMode) -> &'static str {
     }
 }
 
+impl Drop for RuntimeDriver {
+    /// Its configuration is no longer the one the next driver of its instance replaces
+    /// ([`RuntimeStates::started`]).
+    fn drop(&mut self) {
+        if let Some(instance) = &self.instance {
+            self.env.states.dropped(&instance.id, self.generation);
+        }
+    }
+}
+
 #[async_trait]
 impl MythosPlugin for RuntimeDriver {
     fn metadata(&self) -> PluginMetadata {
@@ -2461,6 +2625,13 @@ impl MythosPlugin for RuntimeDriver {
         let cold = self.env.states.cold_load();
         let kept = match (&retain_file, cold) {
             (Some(path), false) => RetainStore::read(path),
+            // Cold: nothing kept is given, and the first keep replaces the file. One that does
+            // not read is not written over ([`RetainStore::write`]): it is said, and moved
+            // aside like at a warm start.
+            (Some(path), true) => match RetainStore::read(path) {
+                Kept::Unread(why) => Kept::Unread(why),
+                _ => Kept::Nothing,
+            },
             _ => Kept::Nothing,
         };
         // Each program is given only the values kept for it; what is not given is said, and so
@@ -2518,7 +2689,7 @@ impl MythosPlugin for RuntimeDriver {
         // A process started again after a crash is a warm restart: it is never given the
         // running build's values again, which would by then be old.
         self.process.restart_with(sent.clone());
-        let load = RuntimeLoad {
+        let mut load = RuntimeLoad {
             not_given,
             retain_unread,
             ..match carried {
@@ -2526,7 +2697,6 @@ impl MythosPlugin for RuntimeDriver {
                 Ok(_) => self.what_it_carried(&instance.id).await,
             }
         };
-        self.retain_file = retain_file;
         // After a cold load nothing is taken as kept, so its first exchange keeps its values in
         // place of those of the build it replaced. The same after a start that read a file of
         // before or did not give all it read: the file then holds only its own programs' values,
@@ -2550,6 +2720,18 @@ impl MythosPlugin for RuntimeDriver {
                 return Err(PluginError::StartFailed(why));
             }
         }
+        // Started: a retain file it did not read is moved aside now, before its first keep
+        // writes in its place, so what it held is not lost and the load says where it is. One
+        // that cannot be moved is not written over: its values are then not kept on disk.
+        self.retain_file = match (retain_file, &load.retain_unread) {
+            (Some(path), Some(unread)) => {
+                let (words, keep_in) =
+                    RetainStore::unread_set_aside(&path, unread, std::time::SystemTime::now());
+                load.retain_unread = Some(words);
+                keep_in
+            }
+            (path, _) => path,
+        };
         let mut reads: Vec<String> = instance
             .all_programs()
             .iter()
@@ -2641,6 +2823,9 @@ impl ProtocolDriver for RuntimeDriver {
         if let Some(mark) = self.statement.take() {
             self.env.states.stated(&id, mark);
         }
+        // Replaced by another project's runtime of this id, which reports for it now: what is
+        // asked of the id is that runtime's, and this one carries out none of it.
+        let answers = self.env.states.answers_for(&id, self.project.as_deref());
         let inputs = self.env.tags.read(&self.reads).await;
         let answer = match tokio::time::timeout(
             EXCHANGE_DEADLINE,
@@ -2668,26 +2853,32 @@ impl ProtocolDriver for RuntimeDriver {
                 self.last = None;
                 self.make_safe().await;
                 self.report("unreachable", Some(e.to_string()));
-                for pending in self.env.states.forcing_wanted(&id) {
-                    let _ = pending.reply.send(Err(ForceRefusal::Unreachable(format!(
-                        "the runtime's module does not answer: {e}"
-                    ))));
-                }
                 for pending in self.env.states.carrying_wanted(&id) {
                     let _ = pending.reply.send(Err(format!(
                         "the running build's module does not answer: {e}"
                     )));
                 }
-                self.env
-                    .states
-                    .watch_failed(&id, format!("the runtime's module does not answer: {e}"));
+                if answers {
+                    for pending in self.env.states.forcing_wanted(&id) {
+                        let _ = pending.reply.send(Err(ForceRefusal::Unreachable(format!(
+                            "the runtime's module does not answer: {e}"
+                        ))));
+                    }
+                    self.env
+                        .states
+                        .watch_failed(&id, format!("the runtime's module does not answer: {e}"));
+                }
                 return Err(e);
             }
         };
 
         // A program an engineer stopped does not get to write, even for the one exchange after
         // its module was restarted with a configuration that says run.
-        let wanted = self.env.states.wanted(&id);
+        let wanted = if answers {
+            self.env.states.wanted(&id)
+        } else {
+            None
+        };
         if reply.state.mode == RuntimeMode::Run && wanted != Some(false) {
             self.write_outputs(&reply).await;
         } else {
@@ -2737,7 +2928,12 @@ impl ProtocolDriver for RuntimeDriver {
 
         // What an engineer asked to force or release, in the order asked: after a mode change,
         // so a force asked after a stop is refused by a program that no longer runs.
-        for pending in self.env.states.forcing_wanted(&id) {
+        let forcing = if answers {
+            self.env.states.forcing_wanted(&id)
+        } else {
+            Vec::new()
+        };
+        for pending in forcing {
             let call = match pending.ask {
                 ForceAsk::Force { variable, value } => Call::Force { variable, value },
                 ForceAsk::Release { variable } => Call::Unforce { variable },
@@ -2763,7 +2959,7 @@ impl ProtocolDriver for RuntimeDriver {
         // The variables somebody watches, as this scan left them: one call for every list
         // watched, each list answered from it by its own names. Reading changes nothing in the
         // program, and a module that cannot be watched says so.
-        if let Some(union) = self.env.states.watch_wanted(&id) {
+        if let Some(union) = answers.then(|| self.env.states.watch_wanted(&id)).flatten() {
             let answer = self
                 .process
                 .call(
@@ -5141,5 +5337,241 @@ mod tests {
         assert!(t.forced_tags.is_empty());
         assert!(t.tasks.is_empty(), "no tasks of the process before");
         assert!(t.programs.is_empty());
+    }
+
+    /// The UTC time a file set aside is named with: ISO 8601's basic form, with no `:`, which a
+    /// file name cannot hold on Windows.
+    #[test]
+    fn the_time_of_a_move_aside_is_utc_with_no_colon() {
+        let at = |secs: u64, nanos: u32| {
+            std::time::UNIX_EPOCH + Duration::from_secs(secs) + Duration::from_nanos(nanos.into())
+        };
+        for (time, stamp) in [
+            (at(0, 0), "19700101T000000.000000000Z"),
+            (at(1_000_000_000, 5), "20010909T014640.000000005Z"),
+            (at(951_782_400, 0), "20000229T000000.000000000Z"),
+            (at(951_868_800, 0), "20000301T000000.000000000Z"),
+            (at(1_709_251_199, 999_999_999), "20240229T235959.999999999Z"),
+            (at(1_798_761_599, 0), "20261231T235959.000000000Z"),
+        ] {
+            assert_eq!(utc_stamp(time), stamp);
+            assert!(!stamp.contains(':'));
+        }
+    }
+
+    /// The bytes of the unread retain file of the tests below: serde_json's own key.
+    const UNREAD: &str = r#"{"$serde_json::private::RawValue": "[{\"path\":\"total\",\"type\":\"DINT\",\"bytes\":\"2a000000\"}]"}"#;
+
+    /// A store in a directory of its own, with the retain file of runtime `t` of `plant`.
+    fn store_of_t() -> (tempfile::TempDir, RetainStore, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
+        let store = RetainStore::new(storage);
+        let path = store.file_in("plant", "t");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        (root, store, path)
+    }
+
+    fn unread_words(path: &Path) -> String {
+        match RetainStore::read(path) {
+            Kept::Unread(words) => words,
+            other => panic!("{} was read: {other:?}", path.display()),
+        }
+    }
+
+    /// A retain file that was not read is moved aside, by rename, before anything is written in
+    /// its place: its bytes are intact there, under a name the store never reads, and the words
+    /// of the load say where. The next keep writes a new file in its place. A second file not
+    /// read never takes the place of the first one set aside, and a directory in the file's
+    /// place is moved aside the same way.
+    #[test]
+    fn a_retain_file_not_read_is_moved_aside_as_it_was_and_the_answer_says_where() {
+        let (_root, store, path) = store_of_t();
+        let dir = path.parent().unwrap().to_path_buf();
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let aside =
+            |suffix: &str| dir.join(format!("t.json.unread-20010909T014640.000000000Z{suffix}"));
+
+        std::fs::write(&path, UNREAD).unwrap();
+        let unread = unread_words(&path);
+        let (words, keep_in) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(
+            words,
+            format!(
+                "{unread}; it was moved, as it was, to {}, and the values kept from now on are \
+                 written to a new file in its place",
+                aside("").display()
+            )
+        );
+        assert_eq!(keep_in.as_deref(), Some(path.as_path()));
+        assert_eq!(std::fs::read_to_string(aside("")).unwrap(), UNREAD);
+        assert_eq!(
+            RetainStore::read(&path),
+            Kept::Nothing,
+            "the store reads <id>.json alone"
+        );
+
+        let file = KeptFile {
+            programs: vec![KeptProgram {
+                name: "P".into(),
+                built_from: None,
+                created: None,
+                values: vec![retained("total", "07000000")],
+            }],
+            data: Vec::new(),
+        };
+        store.write(&path, &file).unwrap();
+        assert_eq!(RetainStore::read(&path), Kept::Programs(file.clone()));
+        store.write(&path, &file).unwrap();
+        assert_eq!(
+            RetainStore::read(&path),
+            Kept::Programs(file),
+            "written again"
+        );
+
+        // A second file not read, at the same time: beside the first, never over it.
+        let second = "not json";
+        std::fs::write(&path, second).unwrap();
+        let unread = unread_words(&path);
+        let (words, _) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert!(
+            words.contains(&aside("-1").display().to_string()),
+            "{words}"
+        );
+        assert_eq!(std::fs::read_to_string(aside("")).unwrap(), UNREAD);
+        assert_eq!(std::fs::read_to_string(aside("-1")).unwrap(), second);
+
+        // A directory in its place cannot be read, and goes aside with what it holds.
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inside"), "kept").unwrap();
+        let unread = unread_words(&path);
+        let (_, keep_in) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(keep_in.as_deref(), Some(path.as_path()));
+        assert_eq!(
+            std::fs::read_to_string(aside("-2").join("inside")).unwrap(),
+            "kept"
+        );
+        assert!(!path.exists());
+    }
+
+    /// When a file not read cannot be moved aside (here every name it could take is taken),
+    /// it is left as it was, nothing is written over it, and the words say so and why. The
+    /// names that were taken are not touched either. A directory in its place is not written
+    /// over and panics nothing.
+    #[test]
+    fn a_retain_file_not_read_that_cannot_be_moved_aside_is_never_written_over() {
+        let (_root, store, path) = store_of_t();
+        let dir = path.parent().unwrap().to_path_buf();
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for n in 0..ASIDE_NAMES {
+            let suffix = if n == 0 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
+            std::fs::write(
+                dir.join(format!("t.json.unread-20010909T014640.000000000Z{suffix}")),
+                format!("taken {n}"),
+            )
+            .unwrap();
+        }
+        std::fs::write(&path, UNREAD).unwrap();
+        let unread = unread_words(&path);
+        let (words, keep_in) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(
+            words,
+            format!(
+                "{unread}; it could not be moved aside (the {ASIDE_NAMES} names tried beside it \
+                 for that time are all taken), so it is left as it was and nothing is written \
+                 over it: the values of its RETAIN variables are not kept on disk while this \
+                 build runs"
+            )
+        );
+        assert_eq!(keep_in, None, "no file to keep its values in");
+        let file = KeptFile {
+            programs: Vec::new(),
+            data: Vec::new(),
+        };
+        let refused = store.write(&path, &file).unwrap_err();
+        assert!(
+            refused.starts_with("what is in its place was not read and is not written over: "),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), UNREAD, "untouched");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("t.json.unread-20010909T014640.000000000Z-7"))
+                .unwrap(),
+            "taken 7"
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(store.write(&path, &file).is_err());
+        assert!(path.is_dir());
+    }
+
+    /// The race a reviewer reproduced (evidence 39, M1): a Stop asked; the driver running the
+    /// runtime is stopped to be started again in place; a new build of the same configuration
+    /// (a module update) starts while none reports; the driver before is started in place and
+    /// puts the Stop back; it is swapped out. The new build is no save: it replaces a driver of
+    /// the same configuration, which the I/O runtime still holds, so the Stop stands. Of another
+    /// configuration it is a save, and the Stop asked before it goes at its first exchange.
+    #[test]
+    fn a_new_build_of_the_same_configuration_started_inside_a_start_in_place_is_no_save() {
+        for (config, stop_stands) in [(json!({"run": true}), true), (json!({"run": false}), false)]
+        {
+            let states = RuntimeStates::default();
+            let running = json!({"run": true});
+            assert!(states.started("t", 1, &running).is_some(), "a first load");
+            loaded_for(&states, "t", 1, Some("plant_a"));
+            states.command("t", false, None).unwrap();
+
+            // Driver 1 stops, to be started again in place.
+            let asked = states.take_asks("t", 1);
+            states.forget("t", 1);
+            assert_eq!(states.snapshot().len(), 0, "none reports");
+            // Driver 2 starts and reports.
+            let statement = states.started("t", 2, &config);
+            assert_eq!(statement.is_none(), stop_stands, "{config}");
+            loaded_for(&states, "t", 2, Some("plant_a"));
+            // Driver 1 is started again in place, then swapped out and dropped.
+            states.started("t", 1, &running);
+            states.put_back_asks("t", asked);
+            assert_eq!(states.take_asks("t", 1), Asked::default());
+            states.forget("t", 1);
+            states.dropped("t", 1);
+            // Driver 2's first exchange.
+            if let Some(mark) = statement {
+                states.stated("t", mark);
+            }
+            let want = if stop_stands { Some(false) } else { None };
+            assert_eq!(states.wanted("t"), want, "{config}");
+        }
+
+        // A driver dropped is not replaced: the next one is a first load.
+        let states = RuntimeStates::default();
+        let config = json!({"run": true});
+        assert!(states.started("t", 1, &config).is_some());
+        states.dropped("t", 1);
+        assert!(states.started("t", 2, &config).is_some(), "nothing held");
+    }
+
+    /// Once another project's runtime of an id reports for it, the driver it replaces carries
+    /// out nothing asked of the id: that was admitted for the new runtime.
+    #[test]
+    fn a_driver_replaced_by_another_projects_runtime_answers_none_of_its_asks() {
+        let states = RuntimeStates::default();
+        assert!(states.answers_for("t", Some("plant_a")), "none reports");
+        loaded_for(&states, "t", 1, Some("plant_a"));
+        assert!(states.answers_for("t", Some("plant_a")));
+        loaded_for(&states, "t", 2, Some("plant_a"));
+        assert!(
+            states.answers_for("t", Some("plant_a")),
+            "a newer build of its project"
+        );
+        loaded_for(&states, "t", 3, Some("plant_b"));
+        assert!(!states.answers_for("t", Some("plant_a")));
+        assert!(!states.answers_for("t", None));
+        assert!(states.answers_for("t", Some("plant_b")));
     }
 }

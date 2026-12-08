@@ -1802,6 +1802,10 @@ struct Alone {
     states: RuntimeStates,
     storage: Arc<mythos_core::storage::ControllerStorage>,
     retain: RetainStore,
+    /// The registry the driver was made by, for another driver of the same runtime, and the
+    /// runtimes it was made from.
+    registry: DriverRegistry,
+    runtimes: RuntimesConfig,
     _root: tempfile::TempDir,
     _modules: tempfile::TempDir,
 }
@@ -1864,12 +1868,27 @@ async fn alone(runtimes: RuntimesConfig) -> Alone {
         states,
         storage,
         retain,
+        registry,
+        runtimes,
         _root: root,
         _modules: modules,
     }
 }
 
 impl Alone {
+    /// Another driver of the runtime, made by the same registry for `project`'s runtime, as a
+    /// reload makes the one that replaces it, and started: with its configuration.
+    async fn another(&self, project: &str) -> Box<dyn mythos_plugin_sdk::ProtocolDriver> {
+        let connection = self.runtimes.connections_of(project).remove(0);
+        let mut driver = self
+            .registry
+            .create_for(&connection)
+            .expect("vm is a runtime");
+        driver.init(&self.ctx).await.unwrap();
+        driver.start(&self.ctx, &connection.config).await.unwrap();
+        driver
+    }
+
     fn counter(&self) -> RuntimeStatus {
         self.states
             .snapshot()
@@ -1989,5 +2008,75 @@ async fn a_stop_asked_survives_a_start_again_in_place() {
         a.exchange_until("an exchange more", |_| true).await;
     }
     assert_eq!(a.counter().mode, "stop", "{:?}", a.counter());
+    a.driver.stop(&a.ctx).await.unwrap();
+}
+
+/// Evidence 39, M1, as the reviewer reproduced it: a Stop is asked; the driver is stopped to be
+/// started again in place; inside that window a module update starts a new driver of the same
+/// configuration, which finds none reporting; the driver before is started in place, then
+/// swapped out. The new build is no save, so the Stop holds: before evidence 41 it was taken
+/// for one, the Stop was dropped at its first exchange, and the program ran.
+#[tokio::test]
+async fn a_stop_holds_when_a_new_build_of_the_same_configuration_starts_inside_a_start_in_place() {
+    let mut a = alone(counting(true)).await;
+    a.exchange_until("it counts", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    a.states.command("counter", false, None).unwrap();
+    a.driver.stop(&a.ctx).await.unwrap();
+    let replacement = a.another("plant_a").await;
+    a.driver.start(&a.ctx, &a.config).await.unwrap();
+    // The swap: the driver before is stopped and dropped.
+    a.driver.stop(&a.ctx).await.unwrap();
+    a.driver = replacement;
+    a.exchange_until("the new build has exchanged", |s| s.scans.is_some())
+        .await;
+    for _ in 0..10 {
+        a.exchange_until("an exchange more", |_| true).await;
+    }
+    assert_eq!(a.counter().mode, "stop", "{:?}", a.counter());
+    a.driver.stop(&a.ctx).await.unwrap();
+}
+
+/// Evidence 39, LATENT: another project's runtime of the same id starts and reports before
+/// the I/O runtime swaps it in, so what is asked of the id from then on is admitted for it. The
+/// driver it replaces exchanges once more before the swap and carries out none of it: a release
+/// asked as `plant_b`'s is not answered by `plant_a`'s program. `plant_b`'s runtime then does
+/// it, and the Stop asked with it.
+#[tokio::test]
+async fn a_driver_replaced_by_another_projects_runtime_carries_out_none_of_what_is_asked_of_it() {
+    let mut a = alone(counting(true)).await;
+    a.exchange_until("it counts", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    let replacement = a.another("plant_b").await;
+    assert_eq!(a.counter().project.as_deref(), Some("plant_b"));
+    let mut release = a
+        .states
+        .force(
+            "counter",
+            ForceAsk::Release { variable: None },
+            Some("plant_b"),
+        )
+        .unwrap();
+    a.states.command("counter", false, Some("plant_b")).unwrap();
+
+    a.driver.poll_cycle(&a.ctx).await.unwrap();
+    assert_eq!(
+        release.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty),
+        "plant_a's driver answered a release asked of plant_b's runtime"
+    );
+
+    a.driver.stop(&a.ctx).await.unwrap();
+    a.driver = replacement;
+    a.exchange_until("plant_b's runtime is stopped", |s| s.mode == "stop")
+        .await;
+    assert!(
+        matches!(release.try_recv(), Ok(Ok(_))),
+        "plant_b's runtime answers the release"
+    );
     a.driver.stop(&a.ctx).await.unwrap();
 }

@@ -106,5 +106,6 @@ reviewed again.
 
 **Left from the review.** The first save after a retain file was not read overwrites it (LIVE,
 older than this slice): what it held is lost but for the one answer and a log line; moving it
-aside first is a follow-up.
+aside first is a follow-up. Closed by [`41-retain-aside-and-asks.md`](41-retain-aside-and-asks.md),
+together with the third item of "Left" above: the file is moved aside, and never written over.
 
