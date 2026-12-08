@@ -12,6 +12,7 @@ pub mod modules;
 mod node;
 mod pairing;
 mod plant;
+pub mod raw_value;
 pub mod remote;
 mod runtimes;
 mod services;
@@ -75,6 +76,9 @@ pub fn create_router<S: PlatformShm + 'static>(state: ApiState<S>) -> Router {
         ))
         // Web HMI Static Asset Serving & SPA Routing
         .merge(web::web_router::<S>().with_state(state))
+        // Every request body, of every route above and of what is forwarded to a module: one
+        // that holds the key serde_json keeps for itself is refused before a route reads it.
+        .layer(axum::middleware::from_fn(raw_value::refuse))
 }
 
 /// Every `/api/v1` route. Each one has an MCP tool or a stated reason not to (`crate::mcp`).
