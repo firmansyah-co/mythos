@@ -301,6 +301,40 @@ export function elsewhereOf(active: string | null | undefined, projectId: string
 }
 
 /**
+ * Whether the runtimes the controller lists are project `projectId`'s. They name no project: only
+ * the project the workbench last read as active says so. `unknown` before the workbench's first
+ * poll of the controller and after one failed; `elsewhere` while it runs another project or none.
+ */
+export type Attribution = 'mine' | 'elsewhere' | 'unknown';
+
+export function attributionOf(active: string | null | undefined, projectId: string | null): Attribution {
+  if (projectId === null || active === undefined) return 'unknown';
+  return active === projectId ? 'mine' : 'elsewhere';
+}
+
+/**
+ * Why nothing is sent to runtime `runtime` as project `projectId`'s (Run, a force, a release),
+ * after a colon; `null` when it is the project's. With `stop`, why Stop is not sent: only while the
+ * controller is known to run another project or none. While which one it runs is not known, a
+ * runtime of that id may be the project's, and Stop, the safe direction, is still sent.
+ */
+export function unattributedWhy(active: string | null | undefined, projectId: string | null, runtime: string, stop = false): string | null {
+  const attribution = attributionOf(active, projectId);
+  if (attribution === 'mine') return null;
+  if (attribution === 'unknown') {
+    return stop ? null : `the project the controller runs is not known, so a runtime ${runtime} it lists may be another project's`;
+  }
+  return `${elsewhereOf(active, projectId) ?? 'the controller runs another project'}, so a runtime ${runtime} it lists is not this project's`;
+}
+
+/** Said, as a sentence, on Stop while the project the controller runs is not known. */
+export const stopNotKnown = (runtime: string) =>
+  `The project the controller runs is not known, so this page cannot tell whether runtime ${runtime} is this project's or another's: Stop, the safe direction, is offered.`;
+
+/** A reason that follows a colon, as a sentence of its own. */
+export const sentenceOf = (why: string) => `${why.charAt(0).toUpperCase()}${why.slice(1)}.`;
+
+/**
  * The name the core lists program `entry` of `instance` under: the PROGRAM its source declares,
  * which the logic module names the instance's program by (`runtime_program`); the project name
  * when the instance does not say which project program each of its programs is a build of.

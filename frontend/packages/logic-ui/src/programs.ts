@@ -19,9 +19,10 @@ import {
   type RuntimeStatus,
   type Variable,
   type WatchAnswer,
+  useController,
 } from './bridge';
 import { monotonicNow } from '@mythos/workbench-sdk';
-import { type TaskConfig } from './runtimes';
+import { unattributedWhy, type TaskConfig } from './runtimes';
 
 export interface ProgramDoc {
   /** The settings being edited. */
@@ -690,6 +691,18 @@ export const usePrograms = create<ProgramsState>((set, get) => {
   };
 
   /**
+   * Whether a command, a force or a release addressed to runtime `runtime` is refused before it is
+   * sent, and said so: the runtimes the controller lists name no project, and it is not known to
+   * run the open one (Stop is refused only while it is known to run another project or none).
+   */
+  const refusedUnattributed = (runtime: string, what: string, stop = false): boolean => {
+    const why = unattributedWhy(useController.getState().activeProjectId, get().projectId, runtime, stop);
+    if (why === null) return false;
+    set({ error: `${what}: ${why}.` });
+    return true;
+  };
+
+  /**
    * Where a force or a release of program `name`'s variable goes, and by which name: the runtime
    * that runs it, the name prefixed by its PROGRAM in a runtime of several. Refused, and said so,
    * while the program is in a configured runtime that is not known to run it.
@@ -707,7 +720,9 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       return null;
     }
     const prefix = prefixOf(state);
-    return { runtime: owner?.id ?? name, prefix, configured: owner !== undefined };
+    const runtime = owner?.id ?? name;
+    if (refusedUnattributed(runtime, what)) return null;
+    return { runtime, prefix, configured: owner !== undefined };
   };
 
   /** Save what changed. Resolves with whether everything is saved. */
@@ -971,7 +986,8 @@ export const usePrograms = create<ProgramsState>((set, get) => {
     },
 
     command: async (name, run) => {
-      if (refusedElsewhere(name, `Runtime ${name} was not asked to ${run ? 'run' : 'stop'}`)) return;
+      const what = `Runtime ${name} was not asked to ${run ? 'run' : 'stop'}`;
+      if (refusedElsewhere(name, what) || refusedUnattributed(name, what, !run)) return;
       set({ busy: 'commanding', error: null });
       try {
         await (run ? api.run(name) : api.stop(name));

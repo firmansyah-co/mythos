@@ -67,7 +67,7 @@ import { readSfc, type Sfc } from './sfc';
 import { SfcEditor } from './SfcEditor';
 import { SFC_KIT } from './SfcInstructions';
 import { SfcView } from './SfcView';
-import { describeKind, RUNTIME_EDITOR, type TaskConfig } from './runtimes';
+import { attributionOf, describeKind, RUNTIME_EDITOR, sentenceOf, stopNotKnown, unattributedWhy, type TaskConfig } from './runtimes';
 import {
   answeredVersion,
   assignmentOf,
@@ -243,7 +243,15 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
   // Disabled below by `state.kind`, or by the runtime being another's; this says why.
   const held = inOtherRuntime(state, name);
   const owner = state.kind === 'loaded' ? state.owner : undefined;
-  const mine = state.kind === 'loaded' ? ownForced(state) : null;
+  // The runtimes the controller lists name no project: one named like this program is its own
+  // only while the controller is known to run this project. Until then nothing of it is shown as
+  // the program's, and nothing is sent to it but Stop, and Stop only while whose it is is not known.
+  const projectId = project?.id ?? null;
+  const attribution = attributionOf(active, projectId);
+  const runtimeId = owner?.id ?? name;
+  const runWhy = unattributedWhy(active, projectId, runtimeId);
+  const stopWhy = unattributedWhy(active, projectId, runtimeId, true);
+  const mine = state.kind === 'loaded' && attribution === 'mine' ? ownForced(state) : null;
   /**
    * Release all of a program in a configured runtime: its own forces, one by one, since a release
    * of every force of the runtime would release its other programs' too. The first refusal stops
@@ -316,7 +324,14 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
           <span className="muted">No runtime of the controller runs a program called {name}.</span>
         </p>
       )}
-      {state.kind === 'loaded' && (
+      {state.kind === 'loaded' && attribution !== 'mine' && (
+        <p>
+          <span className="badge badge--neutral" data-testid="runtime-mode">
+            {attribution === 'elsewhere' ? 'NOT LOADED' : 'UNKNOWN'}
+          </span>
+        </p>
+      )}
+      {state.kind === 'loaded' && attribution === 'mine' && (
         <>
           <p>
             <span
@@ -438,8 +453,8 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
         <button
           type="button"
           className="btn"
-          disabled={!may || busy || state.kind !== 'loaded' || state.stale || held !== null}
-          title={held ?? 'Put the program in RUN. From STOP or FAULT that is a warm restart: its RETAIN variables keep their values, the others take their initial values.'}
+          disabled={!may || busy || state.kind !== 'loaded' || state.stale || held !== null || runWhy !== null}
+          title={held ?? (runWhy !== null ? sentenceOf(runWhy) : 'Put the program in RUN. From STOP or FAULT that is a warm restart: its RETAIN variables keep their values, the others take their initial values.')}
           onClick={() => {
             // Run starts writing to the plant: it is asked, as on Settings → Runtimes.
             if (
@@ -458,9 +473,17 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
           type="button"
           className="btn"
           // Stop is the safe direction: neither a request still unanswered nor a state that is
-          // no longer known takes it away. If the controller cannot be reached, it says so.
-          disabled={!may || state.kind !== 'loaded' || held !== null}
-          title={held ?? 'Put the program in STOP. Its outputs are written their safe values.'}
+          // no longer known takes it away, nor whose runtime it is not being known. If the
+          // controller cannot be reached, it says so.
+          disabled={!may || state.kind !== 'loaded' || held !== null || stopWhy !== null}
+          title={
+            held ??
+            (stopWhy !== null
+              ? sentenceOf(stopWhy)
+              : attribution === 'unknown'
+                ? `Put the program in STOP. Its outputs are written their safe values. ${stopNotKnown(runtimeId)}`
+                : 'Put the program in STOP. Its outputs are written their safe values.')
+          }
           onClick={() => void command(name, false)}
           data-testid="runtime-stop"
         >
@@ -479,9 +502,11 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
         <button
           type="button"
           className="btn btn--flat"
-          disabled={!may || busy || state.kind !== 'loaded' || state.stale || mine === null || mine.length === 0 || (owner?.other ?? null) !== null}
+          disabled={!may || busy || state.kind !== 'loaded' || state.stale || mine === null || mine.length === 0 || (owner?.other ?? null) !== null || runWhy !== null}
           title={
-            (owner !== undefined && owner.other !== null)
+            runWhy !== null
+              ? sentenceOf(runWhy)
+              : (owner !== undefined && owner.other !== null)
               ? `Not released from here: ${owner.other}.`
               : owner !== undefined
               ? `Release every forced variable of ${name}, one by one: the forces of runtime ${owner.id}'s other programs are kept.`
@@ -817,16 +842,37 @@ function ForceControl({
   state,
   forced,
   busy,
+  unattributed,
 }: {
   name: string;
   variable: Variable;
   state: RunState;
   forced: Map<string, OwnForced> | null;
   busy: boolean;
+  /** Why the runtime named like the program is not known to be this project's; `null` when it is. */
+  unattributed: string | null;
 }) {
   const force = usePrograms((s) => s.force);
   const release = usePrograms((s) => s.release);
   if (!mayEngineer() || !forceable(variable.type)) return null;
+  // Not known to be this project's runtime: what it holds forced is not shown, so no Release.
+  if (unattributed !== null) {
+    return (
+      <>
+        {' '}
+        <button
+          type="button"
+          className="btn btn--flat"
+          disabled
+          aria-label={`Force ${variable.path}`}
+          title={sentenceOf(unattributed)}
+          data-testid="variable-force"
+        >
+          <Lock size={12} aria-hidden /> Force…
+        </button>
+      </>
+    );
+  }
   if (state.kind !== 'loaded' || state.stale || state.runtime.mode !== 'run' || forced === null) return null;
   // Not offered on another build of its PROGRAM: the force would hold that build's variable.
   if (state.owner !== undefined && state.owner.other !== null) return null;
@@ -912,11 +958,14 @@ function VariablesPanel({
   readOnly,
   state,
   watching,
+  unattributed,
 }: {
   doc: ProgramDoc;
   readOnly: boolean;
   state: RunState;
   watching: string;
+  /** Why the runtime named like the program is not known to be this project's; `null` when it is, or none is listed. */
+  unattributed: string | null;
 }) {
   const [open, setOpen] = useState(readOpen);
   const watch = usePrograms((s) => s.watches[watching]);
@@ -1014,6 +1063,7 @@ function VariablesPanel({
                           state={state}
                           forced={forced}
                           busy={busy}
+                          unattributed={unattributed}
                         />
                       </td>
                       <td className="grow">
@@ -1978,10 +2028,14 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   // Load replaces the instance named like the program: not offered for one that runs in a
   // runtime of another id, where it would report a load it did not make.
   const held = inOtherRuntime(state, name);
+  // A runtime listed under the program's name that is not known to be this project's: nothing of
+  // it (its version, its forces, its values) is shown as this program's, and no Force is offered.
+  const unattributed = state.kind === 'loaded' && !attributed ? unattributedWhy(active, projectId, state.owner?.id ?? name) : null;
+  const shown: RunState = unattributed === null ? state : { kind: 'unknown', why: unattributed };
   const diagnostics = drawnOf(checkIsCurrent(doc) ? doc.check : null);
   // What runs is another version than the last one built here: said, since the text may differ.
   const differs =
-    state.kind === 'loaded' && doc.built !== null && doc.built.version !== runningVersion(state);
+    shown.kind === 'loaded' && doc.built !== null && doc.built.version !== runningVersion(shown);
   // What the compiler said is brought forward after a Check the engineer asked for, as TIA opens
   // its compile results, and after a Load only when the compiler refused it (a load that went
   // through says so in the work area). A check made by itself while editing moves no pane.
@@ -2105,7 +2159,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
               {differs && (
                 <span data-testid="program-version-differs">
                   {' '}
-                  The runtime runs another version ({state.kind === 'loaded' ? runningVersion(state) : ''}).
+                  The runtime runs another version ({shown.kind === 'loaded' ? runningVersion(shown) : ''}).
                 </span>
               )}
             </p>
@@ -2121,14 +2175,14 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
         </div>
       )}
       <div className="logic-editor">
-        <VariablesPanel doc={doc} readOnly={!may} state={state} watching={watching} />
+        <VariablesPanel doc={doc} readOnly={!may} state={shown} watching={watching} unattributed={unattributed} />
         <div className="logic-editor__source">
           {isLadder && ladder !== null ? (
-            <LadderPanel doc={doc} ladder={ladder} state={state} watching={watching} may={may} />
+            <LadderPanel doc={doc} ladder={ladder} state={shown} watching={watching} may={may} />
           ) : isFbd && fbd !== null ? (
-            <FbdPanel doc={doc} fbd={fbd} state={state} watching={watching} may={may} />
+            <FbdPanel doc={doc} fbd={fbd} state={shown} watching={watching} may={may} />
           ) : isSfc && sfc !== null ? (
-            <SfcPanel doc={doc} sfc={sfc} state={state} watching={watching} may={may} editor={editor} text={sfcText} />
+            <SfcPanel doc={doc} sfc={sfc} state={shown} watching={watching} may={may} editor={editor} text={sfcText} />
           ) : (
             <SourceEditor
               ref={editor}

@@ -32,6 +32,7 @@ import {
   until,
   useShell,
   revisionOf,
+  useController,
   type Backend,
   type Call,
 } from './harness';
@@ -73,9 +74,14 @@ const plant = (over: Partial<Backend> = {}): Backend => ({
   ...over,
 });
 
-/** The workbench has `plant` open and an editor on runtime `id`. */
+/**
+ * The workbench has `plant` open and an editor on runtime `id`, and the controller is known to run
+ * `plant` unless `backend.active` says which project it runs: the runtimes it lists name no project,
+ * and one of this id is shown as this one only while it is known to run this project.
+ */
 async function opened(backend: Backend, id = 'Line') {
   const calls = server(backend);
+  if (backend.active === undefined) useController.setState({ activeProjectId: 'plant' });
   useShell.setState({ project: project('plant'), view: 'project' });
   await settle();
   useShell.getState().openEditor(RUNTIME_EDITOR, id);
@@ -729,10 +735,6 @@ describe('the runtime card', () => {
     await settle();
 
     expect(mode(container)).toBe('RUN');
-    // Which project the controller runs was never read here: said, not assumed.
-    expect(byTestId(card(container), 'runtime-status-project')?.textContent).toBe(
-      "Which project the controller runs is not known yet: what it lists is shown as this project's."
-    );
     const stop = byTestId(card(container), 'runtime-card-stop') as HTMLButtonElement | null;
     expect(stop?.disabled).toBe(false);
     calls.length = 0;
