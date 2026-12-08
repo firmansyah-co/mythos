@@ -191,18 +191,18 @@ describe('what runs a program of a configured runtime', () => {
   it('a program in a configured runtime that the controller lists is loaded in it', async () => {
     const listed = lineOf();
     // By the PROGRAM its check declared, matched without case.
-    expect(runState('Tank', viewOf([listed]), 'tank')).toEqual({
+    expect(runState('Tank', viewOf([listed]), 'tank', 'v-Tank')).toEqual({
       kind: 'loaded',
       runtime: listed,
       stale: false,
-      owner: { id: 'Line', program: 'Tank' },
+      owner: { id: 'Line', program: 'Tank', other: null },
     });
     // After a failed read, the last known, said to be so.
-    expect(runState('Tank', viewOf([listed], { error: 'the runtimes cannot be read' }), 'Tank')).toEqual({
+    expect(runState('Tank', viewOf([listed], { error: 'the runtimes cannot be read' }), 'Tank', 'v-Tank')).toEqual({
       kind: 'loaded',
       runtime: listed,
       stale: true,
-      owner: { id: 'Line', program: 'Tank' },
+      owner: { id: 'Line', program: 'Tank', other: null },
     });
 
     const { container } = await opened(line());
@@ -239,6 +239,126 @@ describe('what runs a program of a configured runtime', () => {
     );
     expect(watchedAt(calls, 'Line')).toEqual([]);
     expect(forceButtons(container)).toEqual([]);
+  });
+});
+
+describe('another build of the PROGRAM a configured program declares', () => {
+  const OTHER =
+    "runtime Line runs version v-Tank of PROGRAM Tank, and the last text of program Copy that compiled builds version v-Copy: what it runs is another build of Copy, or another program's of that PROGRAM name; load runtime Line to run this text";
+
+  it("a program declaring another project program's PROGRAM is not shown, watched nor forced on that program's running build", async () => {
+    // Copy is Tank's text with a comment, so it declares PROGRAM Tank; it is configured in Line in
+    // Tank's place and Line is not loaded again: Line still runs project program Tank's build.
+    const copy = `${stOf('Tank')}(* copy *)\n`;
+    const backend = line({
+      programs: [
+        { entry: entryOf('Pump'), source: stOf('Pump') },
+        { entry: entryOf('Tank'), source: stOf('Tank') },
+        { entry: entryOf('Copy'), source: copy },
+      ],
+      configured: [{ id: 'Line', programs: ['Pump', 'Copy'] }],
+      check: (source: string) => ({ ...checkOf()(source), version: source.includes('copy') ? 'v-Copy' : `v-${declared(source)}` }),
+      runtimes: runtimesOf(lineOf({ forced: [{ variable: 'Tank.level', value: 444 }] })),
+    });
+    const { calls, container } = await opened(backend, 'Copy');
+    const listed = state().runtimes.runtimes?.[0];
+    expect(runState('Copy', state().runtimes, 'Tank', 'v-Copy')).toEqual({ kind: 'loaded', runtime: listed, stale: false, owner: { id: 'Line', program: 'Tank', other: OTHER } });
+    // The runtime's state is still said; its values are not this program's.
+    expect(mode(container)).toBe('RUN');
+    expect(byTestId(container, 'runtime-other-build')?.textContent).toBe(`${OTHER}.`);
+    expect(watchedAt(calls, 'Line')).toEqual([]);
+    expect(values(container).some((v) => v.startsWith('live:'))).toBe(false);
+    expect(container.querySelector('[data-testid="variable-value"]')?.getAttribute('title')).toBe(`Not this program's values: ${OTHER}.`);
+    expect(forceButtons(container)).toEqual([]);
+    expect(byTestId(container, 'variable-release')).toBeNull();
+    expect((byTestId(container, 'runtime-release-all') as HTMLButtonElement).disabled).toBe(true);
+    // The store refuses a force and a release too, and nothing reaches the runtime.
+    backend.forcing = [];
+    expect(await state().force('Copy', 'level', 5)).toBe(false);
+    expect(state().error).toBe(`level of Copy was not forced: ${OTHER}.`);
+    expect(await state().release('Copy', 'level')).toBe(false);
+    expect(state().error).toBe(`level of Copy was not released: ${OTHER}.`);
+    expect(backend.forcing).toEqual([]);
+  });
+
+  it('an older build of a configured program shows no live values and offers no Force', async () => {
+    // Line runs Tank at v-Old; this text builds v-Tank.
+    const backend = line({
+      runtimes: runtimesOf(lineOf({ version: 'v-Pump, v-Old', programs: [{ name: 'Pump', version: 'v-Pump' }, { name: 'Tank', version: 'v-Old' }] })),
+      watch: watchLine(TANK_RUNNING, { versions: 'v-Pump, v-Old' }),
+    });
+    const { calls, container } = await opened(backend);
+    expect(byTestId(container, 'runtime-other-build')?.textContent).toBe(
+      "runtime Line runs version v-Old of PROGRAM Tank, and the last text of program Tank that compiled builds version v-Tank: what it runs is another build of Tank, or another program's of that PROGRAM name; load runtime Line to run this text."
+    );
+    expect(watchedAt(calls, 'Line')).toEqual([]);
+    expect(values(container).some((v) => v.startsWith('live:'))).toBe(false);
+    expect(forceButtons(container)).toEqual([]);
+    // Loaded with this text: its own build, watched and forced.
+    backend.runtimes = runtimesOf(lineOf());
+    backend.watch = watchLine(TANK_RUNNING);
+    await doing(() => state().readRuntimes());
+    await until('live', () => values(container).join() === 'live:20,live:TRUE');
+    expect(byTestId(container, 'runtime-other-build')).toBeNull();
+    expect(forceButtons(container)).toEqual(['Force level', 'Force run']);
+  });
+});
+
+describe('the fake controller forces and releases as the core and the VM do', () => {
+  const post = async (path: string, body: unknown) => {
+    const answer = await fetch(path, { method: 'POST', body: JSON.stringify(body) });
+    return `${answer.status} ${((await answer.json()) as { error?: string }).error ?? 'ok'}`;
+  };
+
+  it('refuses what the core and the VM refuse, in their words', async () => {
+    const backend = line({ watch: watchLine({ ...TANK_RUNNING, 'Tank.at': { type: 'TIME', value: 't#1s' } }) });
+    server(backend);
+    // The core: a runtime it does not list; a value neither a number nor a boolean.
+    expect(await post('/api/v1/runtimes/Nowhere/force', { variable: 'x', value: 1 })).toBe("404 no runtime 'Nowhere' is loaded on this node");
+    expect(await post('/api/v1/runtimes/Nowhere/release', { variable: 'x' })).toBe("404 no runtime 'Nowhere' is loaded on this node");
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.level', value: 'high' })).toBe('422 nothing was forced: the value must be a number or a boolean');
+    // The VM: a variable the program does not declare, a type it does not force, a value not of the type.
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.nosuch', value: 1 })).toBe('409 the program has no variable nosuch');
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.at', value: 1 })).toBe('409 Tank.at is a TIME; only a BOOL or a number can be forced');
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.run', value: 1 })).toBe('409 1 is not a value of Tank.run, a BOOL: nothing was forced');
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.level', value: 1.5 })).toBe('409 1.5 is not a value of Tank.level, a INT: nothing was forced');
+    expect(await post('/api/v1/runtimes/Line/release', { variable: 'Tank.level' })).toBe('409 Tank.level is not forced');
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.level', value: 4 })).toBe('200 ok');
+    expect(await post('/api/v1/runtimes/Line/release', { variable: 'Tank.level' })).toBe('200 ok');
+  });
+
+  it('holds no force outside RUN, releases them on Stop, and refuses past 64', async () => {
+    const backend = line({ watch: (variables, runtime) => ({ ...watchLine({})(variables, runtime), values: variables.map((v) => ({ variable: v, type: 'INT', value: 0, error: null })) }) });
+    server(backend);
+    const listed = () => (typeof backend.runtimes === 'object' ? backend.runtimes.runtimes[0] : undefined);
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.level', value: 4 })).toBe('200 ok');
+    // Stop releases every force.
+    expect((await fetch('/api/v1/runtimes/Line/stop', { method: 'POST' })).status).toBe(200);
+    expect(listed()?.forced).toEqual([]);
+    // In STOP: nothing is forced, a release is of what is not forced, a force is refused.
+    const stopped = listed();
+    if (stopped !== undefined) {
+      stopped.mode = 'stop';
+      stopped.forced = [{ variable: 'Tank.level', value: 4 }];
+    }
+    expect(await post('/api/v1/runtimes/Line/release', { variable: 'Tank.level' })).toBe('409 Tank.level is not forced');
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.level', value: 4 })).toBe(
+      '409 the program is not running: a variable is forced only while it runs, and stopping it releases every force'
+    );
+    // Unreachable: the core's 502.
+    if (stopped !== undefined) {
+      stopped.mode = 'unreachable';
+      stopped.reason = 'the module is gone';
+    }
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.level', value: 4 })).toBe("502 the runtime's module does not answer: the module is gone");
+    // 64 forces of one program; another program's are its own.
+    if (stopped !== undefined) {
+      stopped.mode = 'run';
+      stopped.forced = Array.from({ length: 64 }, (_, n) => ({ variable: `Tank.v${n}`, value: 1 }));
+    }
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.v64', value: 1 })).toBe('409 64 variables are forced already, the most one program may have');
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Tank.v3', value: 2 })).toBe('200 ok');
+    expect(await post('/api/v1/runtimes/Line/force', { variable: 'Pump.speed', value: 2 })).toBe('200 ok');
   });
 });
 
@@ -483,7 +603,53 @@ describe('forcing a variable of a configured program', () => {
     await until('refused', () => byTestId(second.container, 'program-error') !== null);
     expect(second.calls.filter((call) => call.path.endsWith('/release')).map((call) => call.body)).toEqual([{ variable: 'Tank.level' }]);
     expect(byTestId(second.container, 'program-error')?.textContent).toBe(
-      "level of Tank was not released: 504 Gateway Timeout: runtime 'Line' had no exchange within 2000 ms, so it was not asked and nothing changed Released: none; still forced: level, run."
+      "level of Tank was not released: 504 Gateway Timeout: runtime 'Line' had no exchange within 2000 ms, so it was not asked and nothing changed. Released: none; not asked: run; runtime Line now lists as forced: level, run."
+    );
+  });
+
+  it('Release all stops at the second of three refused, and says what the runtime then lists forced', async () => {
+    const forced = [
+      { variable: 'Tank.level', value: 444 },
+      { variable: 'Tank.run', value: false },
+      { variable: 'Pump.speed', value: 9 },
+      { variable: 'Tank.q', value: true },
+    ];
+    const backend = line({
+      runtimes: runtimesOf(lineOf({ forced })),
+      watch: watchLine({ ...TANK_RUNNING, 'Tank.q': { type: 'BOOL', value: true } }),
+    });
+    // Tank.run's force is gone before its release arrives (released elsewhere): the VM says so.
+    backend.intercept = (call) => {
+      if (!call.path.endsWith('/runtimes/Line/release') || (call.body as { variable?: string }).variable !== 'Tank.run') return undefined;
+      if (typeof backend.runtimes === 'object') {
+        const listed = backend.runtimes.runtimes[0];
+        if (listed !== undefined) listed.forced = (listed.forced ?? []).filter((f) => f.variable !== 'Tank.run');
+      }
+      return Response.json({ error: 'Tank.run is not forced' }, { status: 409, statusText: 'Conflict' });
+    };
+    const { calls, container } = await opened(backend);
+    vi.stubGlobal('confirm', () => true);
+    click(byTestId(container, 'runtime-release-all'));
+    await until('refused', () => byTestId(container, 'program-error') !== null);
+    await settle();
+    // The first released, the second refused, the third not asked.
+    expect(calls.filter((call) => call.path.endsWith('/release')).map((call) => call.body)).toEqual([{ variable: 'Tank.level' }, { variable: 'Tank.run' }]);
+    // What is forced is what the runtime lists when read again: never "run is still forced".
+    expect(byTestId(container, 'program-error')?.textContent).toBe(
+      'run of Tank was not released: 409 Conflict: Tank.run is not forced. Released: level; not asked: q; runtime Line now lists as forced: q.'
+    );
+  });
+
+  it('a whole-runtime release is never sent for a program of a configured runtime, even of one program', async () => {
+    // Listed with Tank alone: the runtime may have been loaded with a second program since.
+    const solo = runtimeOf('Solo', { program: 'Tank', version: 'v-Tank', programs: [{ name: 'Tank', version: 'v-Tank' }], tasks: [taskOf('fast', ['Tank'])], forced: [{ variable: 'level', value: 1 }] });
+    const backend = line({ runtimes: runtimesOf(solo), configured: [{ id: 'Solo', programs: ['Tank'] }] });
+    await opened(backend);
+    backend.forcing = [];
+    expect(await state().release('Tank', null)).toBe(false);
+    expect(backend.forcing).toEqual([]);
+    expect(state().error).toBe(
+      'The forces of Tank were not released: runtime Solo is a configured runtime, which may run other programs, and releasing every force would release theirs too. Release them one by one.'
     );
   });
 

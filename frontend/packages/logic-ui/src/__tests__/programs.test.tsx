@@ -900,8 +900,8 @@ describe('what the runtime is doing', () => {
   it('a program running in a runtime of several programs is loaded in it, and its runtime commands are that runtime\'s', async () => {
     const line = runtimeOf('Line', { program: 'Pump, Tank', version: 'bbbbbbbbbbbb, cccccccccccc', forced: [] });
     const backend = tank({
-      // Its source declares PROGRAM Tank, which runtime Line runs.
-      check: (source) => ({ ...check(source), program: 'Tank' }),
+      // Its source declares PROGRAM Tank, which runtime Line runs at the version this text builds.
+      check: (source) => ({ ...check(source), program: 'Tank', version: 'cccccccccccc' }),
       runtimes: runtimesOf(line),
       config: { instances: [{ id: 'Line' }] },
       configured: [{ id: 'Line', programs: ['Pump', 'Tank'] }],
@@ -946,7 +946,7 @@ describe('what the runtime is doing', () => {
     // Its source declares PROGRAM Other: the controller reports runtime R running 'Other'.
     const { container } = await opened(
       tank({
-        check: (source) => ({ ...check(source), program: 'Other' }),
+        check: (source) => ({ ...check(source), program: 'Other', version: 'aaaaaaaaaaaa' }),
         runtimes: runtimesOf(runtimeOf('R', { program: 'Other' })),
         configured: [{ id: 'R', programs: ['Tank'] }],
       })
@@ -963,11 +963,11 @@ describe('what the runtime is doing', () => {
       configured: { tank: 'R' },
       configuredError: null,
     };
-    expect(runState('Tank', view, 'Other')).toEqual({
+    expect(runState('Tank', view, 'Other', 'aaaaaaaaaaaa')).toEqual({
       kind: 'loaded',
       runtime: runtimeOf('R', { program: 'Other' }),
       stale: false,
-      owner: { id: 'R', program: 'Other' },
+      owner: { id: 'R', program: 'Other', other: null },
     });
     expect(runState('Tank', view)).toEqual({
       kind: 'unknown',

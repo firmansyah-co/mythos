@@ -56,6 +56,12 @@ export interface ProgramDoc {
    */
   variablesProgram: string | null;
   /**
+   * The version that check answered: for a program of a configured runtime, its version in that
+   * runtime. What a runtime must run for its PROGRAM `variablesProgram` to be this program's
+   * build: the controller does not say which project program a running build was made from.
+   */
+  variablesVersion: string | null;
+  /**
    * What changed since the check that gave the variables, other than the text: the library, the
    * project's types and data blocks, or both. `null` while they are of the library and types now.
    */
@@ -426,7 +432,21 @@ export function staleCause(doc: ProgramDoc): StaleCause | null {
 export type RunState =
   | { kind: 'unknown'; why: string; runtime?: string }
   | { kind: 'not-loaded' }
-  | { kind: 'loaded'; runtime: RuntimeStatus; stale: boolean; owner?: { id: string; program: string } };
+  | { kind: 'loaded'; runtime: RuntimeStatus; stale: boolean; owner?: Owner };
+
+/**
+ * The configured runtime that runs a program, and the PROGRAM it runs it as. `other`: why what
+ * that runtime runs as PROGRAM `program` is not known to be this program's build (its version is
+ * not the one of this program's last good check: an older build of it, or another project
+ * program's that declares the same PROGRAM); `null` when it is. Its values are not shown as this
+ * program's, and its variables are not forced nor released from this program's editor, unless
+ * `other` is `null`.
+ */
+export interface Owner {
+  id: string;
+  program: string;
+  other: string | null;
+}
 
 /** The PROGRAM names a runtime runs: its `programs`, else its joined `program`. */
 export function programsIn(runtime: RuntimeStatus): string[] {
@@ -500,9 +520,11 @@ const configuredOf = (name: string, view: RuntimesView): string | undefined => {
 
 /**
  * What runs program `name`. `program` is the PROGRAM name its last good check declared
- * (`variablesProgram`): which of a configured runtime's programs it is, matched without case.
+ * (`variablesProgram`): which of a configured runtime's programs it is, matched without case;
+ * `version` the version that check answered (`variablesVersion`), which the runtime must run as
+ * that PROGRAM for its build to be taken as this program's (`Owner.other`).
  */
-export function runState(name: string, view: RuntimesView, program: string | null = null): RunState {
+export function runState(name: string, view: RuntimesView, program: string | null = null, version: string | null = null): RunState {
   if (view.runtimes === null) {
     return { kind: 'unknown', why: view.error ?? 'the runtimes have not been read yet' };
   }
@@ -528,7 +550,15 @@ export function runState(name: string, view: RuntimesView, program: string | nul
     if (matched === undefined) {
       return unknown(`program ${name} runs in runtime ${owner}, which runs ${runs.join(', ')} and no PROGRAM ${program}: load runtime ${owner} to run this text`);
     }
-    return { kind: 'loaded', runtime: running, stale: view.error !== null, owner: { id: owner, program: matched } };
+    // The controller does not say which project program a running build was made from: two
+    // project programs may declare one PROGRAM, and a runtime keeps running the build it was
+    // loaded with after the configuration changes. Only the version tells this program's build.
+    const inRuntime = versionAmong(running.programs, running.program, running.version, matched);
+    const other =
+      version !== null && inRuntime === version
+        ? null
+        : `runtime ${owner} runs version ${inRuntime ?? 'UNKNOWN'} of PROGRAM ${matched}, and the last text of program ${name} that compiled builds version ${version ?? 'UNKNOWN'}: what it runs is another build of ${name}, or another program's of that PROGRAM name; load runtime ${owner} to run this text`;
+    return { kind: 'loaded', runtime: running, stale: view.error !== null, owner: { id: owner, program: matched, other } };
   }
   if (view.error !== null) {
     // What was read before the failure is not what is: it is shown only as the last known.
@@ -574,6 +604,7 @@ const docOf = (entry: ProgramEntry): ProgramDoc => ({
   variables: null,
   variablesSource: null,
   variablesProgram: null,
+  variablesVersion: null,
   variablesStale: null,
   built: null,
   loaded: null,
@@ -592,7 +623,7 @@ const checked = (doc: ProgramDoc, result: CheckResult, source: string): ProgramD
   libraryStale: false,
   dataStale: false,
   ...(result.ok && result.variables
-    ? { variables: result.variables, variablesSource: source, variablesProgram: result.program ?? null, variablesStale: null }
+    ? { variables: result.variables, variablesSource: source, variablesProgram: result.program ?? null, variablesVersion: result.version ?? null, variablesStale: null }
     : {}),
 });
 
@@ -787,7 +818,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
    * program (Load and Unload replace or drop that instance; Run, Stop and the forces address it),
    * so none would have the effect it reports.
    */
-  const stateOf = (name: string): RunState => runState(name, get().runtimes, find(name)?.variablesProgram ?? null);
+  const stateOf = (name: string): RunState => runState(name, get().runtimes, find(name)?.variablesProgram ?? null, find(name)?.variablesVersion ?? null);
   const refusedElsewhere = (name: string, what: string): boolean => {
     const why = inOtherRuntime(stateOf(name), name);
     if (why === null) return false;
@@ -800,15 +831,20 @@ export const usePrograms = create<ProgramsState>((set, get) => {
    * that runs it, the name prefixed by its PROGRAM in a runtime of several. Refused, and said so,
    * while the program is in a configured runtime that is not known to run it.
    */
-  const forceTarget = (name: string, what: string): { runtime: string; prefix: string | null } | null => {
+  const forceTarget = (name: string, what: string): { runtime: string; prefix: string | null; configured: boolean } | null => {
     const state = stateOf(name);
     if (state.kind === 'unknown' && state.runtime !== undefined) {
       set({ error: `${what}: ${state.why}.` });
       return null;
     }
     const owner = state.kind === 'loaded' ? state.owner : undefined;
+    // Another build of this PROGRAM: its variables are not this program's to force or release.
+    if (owner !== undefined && owner.other !== null) {
+      set({ error: `${what}: ${owner.other}.` });
+      return null;
+    }
     const prefix = prefixOf(state);
-    return { runtime: owner?.id ?? name, prefix };
+    return { runtime: owner?.id ?? name, prefix, configured: owner !== undefined };
   };
 
   /** Save what changed. Resolves with whether everything is saved. */
@@ -1104,9 +1140,13 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       const what = variable === null ? `The forces of ${name} were` : `${variable} of ${name} was`;
       const target = forceTarget(name, `${what} not released`);
       if (target === null) return false;
-      // Every force of a runtime of several programs is theirs too: released one by one instead.
-      if (variable === null && target.prefix !== null) {
-        set({ error: `${what} not released: runtime ${target.runtime} runs other programs too, and releasing every force would release theirs.` });
+      // Every force of a configured runtime may be its other programs' too: released one by one
+      // instead. Refused whatever the runtimes read last listed, since the runtime may have been
+      // loaded with more programs since that read.
+      if (variable === null && target.configured) {
+        set({
+          error: `${what} not released: runtime ${target.runtime} is a configured runtime, which may run other programs, and releasing every force would release theirs too. Release them one by one.`,
+        });
         return false;
       }
       set({ busy: 'forcing', error: null });

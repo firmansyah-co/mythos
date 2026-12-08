@@ -185,6 +185,7 @@ function ForcedFacts({ state }: { state: RunState & { kind: 'loaded' } }) {
 function RuntimePanel({ name, state, busy }: { name: string; state: RunState; busy: boolean }) {
   const command = usePrograms((s) => s.command);
   const release = usePrograms((s) => s.release);
+  const readRuntimes = usePrograms((s) => s.readRuntimes);
   const unload = usePrograms((s) => s.unload);
   const project = useProject((s) => s.project);
   const active = useController((s) => s.activeProjectId);
@@ -199,17 +200,37 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
    * of every force of the runtime would release its other programs' too. The first refusal stops
    * it, and what was released and what is still forced are said.
    */
-  const releaseMine = async (forced: OwnForced[]) => {
+  const releaseMine = async (runtime: string, forced: OwnForced[]) => {
     const released: string[] = [];
-    for (const f of forced) {
-      if (!(await release(name, f.variable))) break;
+    let refused = -1;
+    for (const [at, f] of forced.entries()) {
+      if (!(await release(name, f.variable))) {
+        refused = at;
+        break;
+      }
       released.push(f.variable);
     }
-    if (released.length === forced.length) return;
-    const kept = forced.slice(released.length).map((f) => f.variable);
-    usePrograms.setState((s) => ({
-      error: `${s.error ?? ''} Released: ${released.length === 0 ? 'none' : released.join(', ')}; still forced: ${kept.join(', ')}.`.trim(),
-    }));
+    if (refused < 0) return;
+    const said = (usePrograms.getState().error ?? `${forced[refused]?.variable ?? ''} of ${name} was not released`).trim();
+    const unasked = forced.slice(refused + 1).map((f) => f.variable);
+    // What is forced now is what the runtime lists when read again, never what was asked: a
+    // refused release may be of a force already gone (released elsewhere, or the runtime left RUN).
+    await readRuntimes();
+    const now = usePrograms.getState();
+    const doc = now.programs.find((d) => d.entry.name === name);
+    const read = runState(name, now.runtimes, doc?.variablesProgram ?? null, doc?.variablesVersion ?? null);
+    const listed = read.kind === 'loaded' && !read.stale && read.owner?.other === null ? ownForced(read) : null;
+    const holds =
+      listed === null
+        ? `what runtime ${runtime} holds forced now is UNKNOWN: it could not be read again`
+        : listed.length === 0
+          ? `runtime ${runtime} now lists no variable of ${name} as forced`
+          : `runtime ${runtime} now lists as forced: ${listed.map((f) => f.variable).join(', ')}`;
+    usePrograms.setState({
+      error: `${/[.!?]$/.test(said) ? said : `${said}.`} Released: ${released.length === 0 ? 'none' : released.join(', ')}${
+        unasked.length === 0 ? '' : `; not asked: ${unasked.join(', ')}`
+      }; ${holds}.`,
+    });
   };
 
   return (
@@ -287,6 +308,11 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
               </>
             )}
           </p>
+          {(owner !== undefined && owner.other !== null) && (
+            <p className="muted" data-testid="runtime-other-build">
+              {owner.other}.
+            </p>
+          )}
           {state.stale && (
             <p className="form__error" role="alert" data-testid="runtime-stale-why">
               The runtimes can no longer be read, so this is what was last known, not what is.
@@ -386,9 +412,11 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
         <button
           type="button"
           className="btn btn--flat"
-          disabled={!may || busy || state.kind !== 'loaded' || state.stale || mine === null || mine.length === 0}
+          disabled={!may || busy || state.kind !== 'loaded' || state.stale || mine === null || mine.length === 0 || (owner?.other ?? null) !== null}
           title={
-            owner !== undefined
+            (owner !== undefined && owner.other !== null)
+              ? `Not released from here: ${owner.other}.`
+              : owner !== undefined
               ? `Release every forced variable of ${name}, one by one: the forces of runtime ${owner.id}'s other programs are kept.`
               : (held ?? 'Release every forced variable: the program decides their values again from its next scan.')
           }
@@ -400,7 +428,7 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
                   `Release the ${mine.length} forced variables of ${name} in runtime ${owner.id}? The program decides their values again from its next scan, so an output bound to one may change at once. The forces of the runtime's other programs are kept.`
                 )
               ) {
-                void releaseMine(mine);
+                void releaseMine(owner.id, mine);
               }
               return;
             }
@@ -669,6 +697,8 @@ function VariableValue({
   );
   if (!hasOneValue(variable.type)) return cell('none', '—', 'It has no single value to show.');
   if (state.kind !== 'loaded') return cell('none', '—', 'No runtime runs this program.');
+  // What its runtime runs as its PROGRAM is not known to be this program's build: not its values.
+  if (state.owner !== undefined && state.owner.other !== null) return cell('none', '—', `Not this program's values: ${state.owner.other}.`);
   // What the runtime last said is no longer known to be so: neither are its values.
   if (state.stale) return cell('unknown', 'UNKNOWN', 'The runtimes can no longer be read.');
   if (!watch) return cell('none', '—', 'Not read yet.');
@@ -731,6 +761,8 @@ function ForceControl({
   const release = usePrograms((s) => s.release);
   if (!mayEngineer() || !forceable(variable.type)) return null;
   if (state.kind !== 'loaded' || state.stale || state.runtime.mode !== 'run' || forced === null) return null;
+  // Not offered on another build of its PROGRAM: the force would hold that build's variable.
+  if (state.owner !== undefined && state.owner.other !== null) return null;
   const held = forced.get(variable.path.replace(/\s+/g, '').toLowerCase());
   if (held) {
     return (
@@ -1259,6 +1291,10 @@ function liveOf(
           : `No live state is drawn: runtime ${owner.id} runs version ${running ?? 'UNKNOWN'} of ${owner.program}, and this text builds version ${check.version ?? 'UNKNOWN'}. Load runtime ${owner.id} to see it live.`,
     };
   }
+  // The same version, yet not known to be this program's build: drawn from nothing it runs.
+  if (state.owner !== undefined && state.owner.other !== null) {
+    return { live: null, why: `No live state is drawn: ${state.owner.other}.` };
+  }
   if (state.runtime.mode !== 'run') {
     const nothing = fbd ? 'nothing is computed' : sfc ? 'the chart is not scanned' : 'no power flows';
     return { live: null, why: `No live state is drawn: the program is in ${state.runtime.mode.toUpperCase()}, so ${nothing}.` };
@@ -1607,8 +1643,9 @@ const LANGUAGE: Record<string, string> = {
 function RuntimeCard({ name }: { name: string }) {
   const runtimes = usePrograms((s) => s.runtimes);
   const program = usePrograms((s) => s.programs.find((d) => d.entry.name === name)?.variablesProgram ?? null);
+  const version = usePrograms((s) => s.programs.find((d) => d.entry.name === name)?.variablesVersion ?? null);
   const busy = usePrograms((s) => s.busy !== null);
-  return <RuntimePanel name={name} state={runState(name, runtimes, program)} busy={busy} />;
+  return <RuntimePanel name={name} state={runState(name, runtimes, program, version)} busy={busy} />;
 }
 
 /** The program's properties in the inspector: what it is, its task, and removing it. */
@@ -1739,11 +1776,13 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   // known to run it now. In a runtime of several programs each name starts with its PROGRAM
   // (`watchPrefix`), the one the last good check declared.
   const variablesProgram = doc?.variablesProgram ?? null;
+  const variablesVersion = doc?.variablesVersion ?? null;
   const watchRuntime = usePrograms((s) => {
-    const view = runState(name, s.runtimes, variablesProgram);
-    return view.kind === 'loaded' && !view.stale ? view.runtime.id : null;
+    const view = runState(name, s.runtimes, variablesProgram, variablesVersion);
+    // Another build of its PROGRAM is not watched as this program's.
+    return view.kind === 'loaded' && !view.stale && (view.owner?.other ?? null) === null ? view.runtime.id : null;
   });
-  const watchPrefix = usePrograms((s) => prefixOf(runState(name, s.runtimes, variablesProgram)));
+  const watchPrefix = usePrograms((s) => prefixOf(runState(name, s.runtimes, variablesProgram, variablesVersion)));
   // A Ladder Diagram also asks for what its elements name that is not a variable of its own
   // (an element of an array), each once.
   const declared = (doc?.variables ?? []).filter((variable) => hasOneValue(variable.type)).map((variable) => variable.path);
@@ -1862,7 +1901,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   const may = mayEngineer();
   const dirty = isDirty(doc);
   const working = busy !== null;
-  const state = runState(name, runtimes, doc.variablesProgram);
+  const state = runState(name, runtimes, doc.variablesProgram, doc.variablesVersion);
   // Load replaces the instance named like the program: not offered for one that runs in a
   // runtime of another id, where it would report a load it did not make.
   const held = inOtherRuntime(state, name);
