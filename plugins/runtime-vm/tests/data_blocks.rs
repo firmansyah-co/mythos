@@ -634,6 +634,67 @@ fn a_retained_block_survives_a_warm_restart_and_not_a_cold_one() {
     assert_eq!(ints(&mut plain, &["A.S.v", "B.S.v"]), [5, 5]);
 }
 
+/// The master of block `S` (one DINT `v`) as the runtime keeps it.
+fn master_v(engine: &mut VmEngine) -> i64 {
+    let kept = kept_block(engine);
+    i64::from(i32::from_le_bytes(
+        hex::decode(&kept.bytes).unwrap().try_into().unwrap(),
+    ))
+}
+
+/// What the workbench shows as a member's live value (D4b) is its writer's copy, read by a
+/// watch: the core has no read of a block's master. This pins, in RUN, that the writer's copy
+/// of a member it writes is the master: read between two watches of the writer's copy, the
+/// master lies between them, and equals them when no run of the writer ended in between; a
+/// force on the writer is in both.
+#[test]
+fn the_writers_copy_of_a_member_it_writes_is_the_master_in_run() {
+    let _one = one_at_a_time();
+    let mut engine = start(json!({"run": true, "data": data(COUNTS, true),
+        "programs": [program(COUNTS, COUNTS_ON), program(COUNTS, SEES_V)],
+        "tasks": [cyclic("a", 20, 3, &["A"]), cyclic("b", 20, 4, &["B"])]}));
+    until(&mut engine, &["A.S.v"], 10, |v| v[0] >= 8);
+
+    let first = int(&mut engine, "A.S.v");
+    let mut agreed = 0;
+    let mut last = first;
+    for _ in 0..200 {
+        feed(&mut engine);
+        let before = int(&mut engine, "A.S.v");
+        let master = master_v(&mut engine);
+        let after = int(&mut engine, "A.S.v");
+        assert!(
+            before <= master && master <= after,
+            "the master {master} is not between the writer's copy read before ({before}) and after ({after})"
+        );
+        if before == after {
+            assert_eq!(
+                master, before,
+                "no run of the writer ended, and the master differs from its copy"
+            );
+            agreed += 1;
+        }
+        last = after;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(last > first, "the writer never ran: {first} .. {last}");
+    assert!(
+        agreed >= 20,
+        "only {agreed} of 200 reads saw no run end between them"
+    );
+
+    // A force on the writer's copy is what it hands over: the master holds it too, and so does
+    // the reader, a program of another task.
+    force(&mut engine, "A.S.v", 1000);
+    until(&mut engine, &["A.S.v", "B.got"], 10, |v| v == [1000, 1000]);
+    for _ in 0..20 {
+        feed(&mut engine);
+        assert_eq!(int(&mut engine, "A.S.v"), 1000);
+        assert_eq!(master_v(&mut engine), 1000);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn kept_value(layout: &str, bytes: &str) -> Value {
     json!({"path": "S", "type": "T", "bytes": bytes, "layout": layout})
 }
