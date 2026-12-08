@@ -209,7 +209,7 @@ const FAST_FACTS = {
   'task-last-run': '7 µs',
   'task-longest-run': '15 µs',
   'task-run-age': "1.5 ms before the controller's report",
-  'task-watchdog': '100 ms',
+  'task-state-watchdog': '100 ms',
 };
 const SLOW_FACTS = {
   'task-state-kind': 'cyclic, every 500 ms',
@@ -221,7 +221,7 @@ const SLOW_FACTS = {
   'task-last-run': '40 µs',
   'task-longest-run': '61 µs',
   'task-run-age': "250 ms before the controller's report",
-  'task-watchdog': '800 ms',
+  'task-state-watchdog': '800 ms',
 };
 
 describe("the Runtime panel of a program in a configured runtime", () => {
@@ -264,6 +264,51 @@ describe("the Runtime panel of a program in a configured runtime", () => {
     expect(byTestId(container, 'runtime-task-unknown')).toBeNull();
   });
 
+  it("a configured program whose runtime reports no tasks shows the runtime's own figures", async () => {
+    // A module that reports no tasks: figures for the whole runtime, and no task list.
+    const one = runtimeOf('Line', { program: 'Tank', version: 'v-Tank', scans: 77, last_scan_us: 7, max_scan_us: 19, overruns: 0, forced: [] });
+    delete one.tasks;
+    delete one.programs;
+    const { container } = await programOpened(plant({ runtimes: listing(one), configured: [{ id: 'Line', programs: ['Tank'] }] }));
+    expect(byTestId(container, 'runtime-mode')?.textContent).toBe('RUN');
+    expect(byTestId(container, 'runtime-scans')?.textContent).toBe('77');
+    expect(byTestId(container, 'runtime-scan-time')?.textContent).toBe('last 7 µs · longest 19 µs');
+    expect(byTestId(container, 'runtime-overruns')?.textContent).toBe('0');
+    expect(byTestId(container, 'runtime-no-tasks')?.textContent).toBe('Runtime Line reports no tasks, so these are the figures of the whole runtime.');
+    expect(byTestId(container, 'runtime-task-unknown')).toBeNull();
+    expect(byTestId(container, 'runtime-task')).toBeNull();
+    expect(byTestId(container, 'task-facts')).toBeNull();
+  });
+
+  it('a configured program none of whose runtime\'s tasks names it says so, and shows no figure', async () => {
+    const { container } = await programOpened(plant({ runtimes: listing(lineOf({}, [SLOW])) }));
+    expect(byTestId(container, 'runtime-task-unknown')?.textContent).toBe('The runtime does not say which of its tasks runs Tank.');
+    expect(byTestId(container, 'runtime-task')).toBeNull();
+    expect(byTestId(container, 'task-facts')).toBeNull();
+    expect(byTestId(container, 'runtime-no-tasks')).toBeNull();
+    for (const whole of ['runtime-scans', 'runtime-scan-time', 'runtime-overruns']) expect(byTestId(container, whole), whole).toBeNull();
+  });
+
+  it('a program is matched to its task ignoring case and surrounding spaces', async () => {
+    // The project names the program Tank; its source declares PROGRAM TankX; the task says " TANKX ".
+    const only = taskOf('only', [' TANKX '], { runs: 9 });
+    const line = runtimeOf('Line', {
+      program: 'TankX',
+      version: 'v-TankX',
+      scans: 9,
+      overruns: 0,
+      programs: [{ name: 'TankX', version: 'v-TankX' }],
+      tasks: [only],
+      forced: [],
+    });
+    const { container } = await programOpened(
+      plant({ programs: [{ entry: entryOf('Tank'), source: stOf('TankX') }], runtimes: listing(line), configured: [{ id: 'Line', programs: ['Tank'] }] })
+    );
+    expect(byTestId(container, 'runtime-task')?.getAttribute('data-task')).toBe('only');
+    expect(byTestId(container, 'task-runs')?.textContent).toBe('9');
+    expect(byTestId(container, 'runtime-task-unknown')).toBeNull();
+  });
+
   it("a configured program's task is last known when the runtimes can no longer be read", async () => {
     const backend = plant();
     const { container } = await programOpened(backend);
@@ -281,20 +326,46 @@ describe('the runtime card', () => {
     const { container } = await runtimeOpened(plant());
     const at = card(container);
     expect(byTestId(at, 'runtime-tasks')?.getAttribute('data-stale')).toBe('false');
-    const rows = [...at.querySelectorAll('[data-testid="runtime-task"]')];
+    const rows = [...at.querySelectorAll('[data-testid="runtime-task-state"]')];
     // In the runtime's order, slow before fast: never sorted here.
     expect(rows.map((row) => row.getAttribute('data-task'))).toEqual(['slow', 'fast']);
     expect(rows.map((row) => byTestId(row as HTMLElement, 'runtime-task-title')?.textContent)).toEqual(['Task slow', 'Task fast']);
     expect(facts(rows[0] ?? null)).toEqual(SLOW_FACTS);
     expect(facts(rows[1] ?? null)).toEqual(FAST_FACTS);
     expect(byTestId(at, 'runtime-tasks-unknown')).toBeNull();
+    // Named for assistive technology with its runtime; a rule between two tasks.
+    expect(byTestId(at, 'runtime-tasks')?.getAttribute('aria-label')).toBe('Tasks of runtime Line');
+    expect(rows.map((row) => row.className)).toEqual(['logic-runtime__task', 'logic-runtime__task']);
+  });
+
+  it("the card's task state and the form's task have ids of their own", async () => {
+    const { container } = await runtimeOpened(plant());
+    const tags = (id: string) => [...container.querySelectorAll(`[data-testid="${id}"]`)].map((e) => e.tagName);
+    // The form: a section and a watchdog input per task; the card: an item and a figure per task.
+    expect(tags('runtime-task')).toEqual(['SECTION', 'SECTION']);
+    expect(tags('task-watchdog')).toEqual(['INPUT', 'INPUT']);
+    expect(tags('runtime-task-state')).toEqual(['LI', 'LI']);
+    expect(tags('task-state-watchdog')).toEqual(['DD', 'DD']);
+    // No id of a task's figures is one of the form's.
+    const form = new Set([...container.querySelectorAll('[data-testid="runtime-task"] [data-testid]')].map((e) => e.getAttribute('data-testid')));
+    const figures = [...card(container).querySelectorAll('[data-testid="task-facts"] [data-testid]')].map((e) => e.getAttribute('data-testid'));
+    expect(figures.filter((id) => form.has(id))).toEqual([]);
   });
 
   it('a task that has not run shows no time, not 0', async () => {
-    const fresh = taskOf('fast', ['Tank'], { runs: 0, overruns: 0, preemptions: 0, last_run_us: null, longest_run_us: undefined, run_age_us: null });
+    // As the VM sends a runtime none of whose tasks has run yet: every program of the runtime is in
+    // a task, and its scans and overruns are the sums of its tasks' (plugins/runtime-vm/src/tasks.rs).
+    const notRun = { runs: 0, overruns: 0, preemptions: 0, last_run_us: null, run_age_us: null };
+    const slow = taskOf('slow', ['Pump'], { ...SLOW, ...notRun });
+    const fresh = taskOf('fast', ['Tank'], { ...FAST, ...notRun });
+    delete slow.longest_run_us;
     delete fresh.longest_run_us;
-    const { container } = await runtimeOpened(plant({ runtimes: listing(lineOf({ scans: 0, last_scan_us: null, max_scan_us: null }, [fresh])) }));
-    const row = card(container).querySelector('[data-testid="runtime-task"]');
+    const { container } = await runtimeOpened(
+      plant({ runtimes: listing(lineOf({ scans: 0, overruns: 0, last_scan_us: null, max_scan_us: null }, [slow, fresh])) })
+    );
+    const rows = card(container).querySelectorAll('[data-testid="runtime-task-state"]');
+    expect([...rows].map((row) => row.getAttribute('data-task'))).toEqual(['slow', 'fast']);
+    const row = rows[1] ?? null;
     expect(facts(row)).toMatchObject({
       'task-runs': '0',
       'task-last-run': 'NOT MEASURED (missing)',
@@ -318,7 +389,7 @@ describe('the runtime card', () => {
       'task-last-run': '5 µs',
       'task-longest-run': '9 µs',
       'task-run-age': "3 ms before the controller's report",
-      'task-watchdog': 'UNKNOWN (missing)',
+      'task-state-watchdog': 'UNKNOWN (missing)',
     });
   });
 
@@ -361,8 +432,8 @@ describe('the runtime card', () => {
     const reason = byTestId(at, 'runtime-status-reason');
     const tasks = byTestId(at, 'runtime-tasks');
     expect(reason !== null && tasks !== null && reason.compareDocumentPosition(tasks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect([...at.querySelectorAll('[data-testid="runtime-task"]')].map((row) => row.getAttribute('data-task'))).toEqual(['slow', 'fast']);
-    expect(facts(at.querySelectorAll('[data-testid="runtime-task"]')[1] ?? null)).toEqual(FAST_FACTS);
+    expect([...at.querySelectorAll('[data-testid="runtime-task-state"]')].map((row) => row.getAttribute('data-task'))).toEqual(['slow', 'fast']);
+    expect(facts(at.querySelectorAll('[data-testid="runtime-task-state"]')[1] ?? null)).toEqual(FAST_FACTS);
 
     // The program editor of a program it runs shows the fault, and its task as last reported.
     endTest();

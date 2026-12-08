@@ -186,19 +186,29 @@ function ForcedFacts({ state }: { state: RunState & { kind: 'loaded' } }) {
   );
 }
 
+/** The tasks a runtime lists, in its order; none when it lists none. */
+const listedTasks = (runtime: RuntimeStatus): TaskState[] => (Array.isArray(runtime.tasks) ? runtime.tasks : []);
+
+/**
+ * A runtime that answers and lists no task at all (a module that reports none): its own figures are
+ * the only ones there are, and are shown as for a program that runs alone.
+ */
+const reportsNoTasks = (runtime: RuntimeStatus) => listedTasks(runtime).length === 0 && runtime.scans !== null;
+
 /**
  * The task of a configured runtime that runs this program's PROGRAM, as the runtime last reported
  * it: its figures, not the whole runtime's. When the runtime runs another build of the PROGRAM
- * (`owner.other`), they are said to be of what the runtime runs, not of this text.
+ * (`owner.other`), they are said to be of what the runtime runs, not of this text. Not shown for a
+ * runtime that reports no tasks (`reportsNoTasks`).
  */
 function OwnTask({ runtime, owner, stale }: { runtime: RuntimeStatus; owner: Owner; stale: boolean }) {
-  const tasks: TaskState[] = Array.isArray(runtime.tasks) ? runtime.tasks : [];
+  const tasks = listedTasks(runtime);
   const wanted = owner.program.trim().toLowerCase();
   const task = tasks.find((t) => Array.isArray(t.programs) && t.programs.some((p) => p.trim().toLowerCase() === wanted));
   if (task === undefined) {
     return (
       <p className="muted" data-testid="runtime-task-unknown" data-stale={stale ? 'true' : 'false'}>
-        {tasks.length === 0 && runtime.scans === null ? TASKS_UNKNOWN : `The runtime does not say which of its tasks runs ${owner.program}.`}
+        {tasks.length === 0 ? TASKS_UNKNOWN : `The runtime does not say which of its tasks runs ${owner.program}.`}
       </p>
     );
   }
@@ -363,8 +373,9 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
             <dt>Module</dt>
             <dd className="mono">{state.runtime.module}</dd>
             {/* A program in a configured runtime is shown its own task's figures below: the
-                runtime's are the sums and the longest of all its tasks, not this program's. */}
-            {owner === undefined && (
+                runtime's are the sums and the longest of all its tasks, not this program's. A
+                runtime that reports no tasks has only its own figures, and they are shown. */}
+            {(owner === undefined || reportsNoTasks(state.runtime)) && (
               <>
                 <dt>Interval</dt>
                 <dd className="mono">{state.runtime.interval_ms === null ? 'none: it has no cyclic task' : `${state.runtime.interval_ms} ms`}</dd>
@@ -401,7 +412,12 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
             </dt>
             <ForcedFacts state={state} />
           </dl>
-          {owner !== undefined && <OwnTask runtime={state.runtime} owner={owner} stale={state.stale} />}
+          {owner !== undefined && reportsNoTasks(state.runtime) && (
+            <p className="muted" data-testid="runtime-no-tasks">
+              Runtime {owner.id} reports no tasks, so these are the figures of the whole runtime.
+            </p>
+          )}
+          {owner !== undefined && !reportsNoTasks(state.runtime) && <OwnTask runtime={state.runtime} owner={owner} stale={state.stale} />}
         </>
       )}
       {elsewhere && (

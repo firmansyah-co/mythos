@@ -752,9 +752,9 @@ function RuntimeTasks({ runtime, stale }: { runtime: RuntimeStatus; stale: boole
     ) : null;
   }
   return (
-    <ul className="logic-runtime__programs" aria-label="Its tasks" data-testid="runtime-tasks" data-stale={stale ? 'true' : 'false'}>
+    <ul className="logic-runtime__programs" aria-label={`Tasks of runtime ${runtime.id}`} data-testid="runtime-tasks" data-stale={stale ? 'true' : 'false'}>
       {tasks.map((task, at) => (
-        <li key={`${at}:${task.name}`} data-testid="runtime-task" data-task={task.name}>
+        <li key={`${at}:${task.name}`} className="logic-runtime__task" data-testid="runtime-task-state" data-task={task.name}>
           <p data-testid="runtime-task-title">
             Task <span className="mono">{task.name}</span>
             {stale ? ', as last known' : ''}

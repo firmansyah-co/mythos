@@ -48,7 +48,11 @@ function Fact({ testid, value, missing }: { testid: string; value: string | null
   );
 }
 
-/** Each figure of `task` as the runtime last reported it, in the order the runtime's answer gives them. */
+/**
+ * Each figure of `task` as the runtime last reported it, always in this order whatever the order of
+ * the runtime's answer: what the task is (kind, priority, programs), what it did (runs, overruns,
+ * preemptions, its last and longest run, how long ago its last run ended), then its watchdog.
+ */
 export function TaskFacts({ task }: { task: TaskState }) {
   const programs: unknown = task.programs;
   return (
@@ -82,7 +86,7 @@ export function TaskFacts({ task }: { task: TaskState }) {
         missing="NOT MEASURED"
       />
       <dt>Watchdog</dt>
-      <Fact testid="task-watchdog" value={isAmount(task.watchdog_ms) ? `${task.watchdog_ms} ms` : null} missing="UNKNOWN" />
+      <Fact testid="task-state-watchdog" value={isAmount(task.watchdog_ms) ? `${task.watchdog_ms} ms` : null} missing="UNKNOWN" />
     </dl>
   );
 }
