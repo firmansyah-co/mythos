@@ -461,14 +461,14 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         Ok(Some(report))
     }
 
-    /// Switch field I/O off on this node, saying why (`Some`), or on again (`None`). Takes
-    /// effect at the next [`Self::reload`]: off stops every connection; on starts the active
-    /// project's.
     /// Why field I/O is off on this node as this manager was last told, `None` when it is on.
     pub fn field_io_off(&self) -> Option<String> {
         self.field_io_off.read().unwrap().clone()
     }
 
+    /// Switch field I/O off on this node, saying why (`Some`), or on again (`None`). Takes
+    /// effect at the next [`Self::reload`]: off stops every connection; on starts the active
+    /// project's.
     pub fn set_field_io_off(&self, reason: Option<String>) {
         *self.field_io_off.write().unwrap() = reason;
     }

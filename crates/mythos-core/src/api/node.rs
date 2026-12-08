@@ -77,8 +77,8 @@ pub async fn update<S: PlatformShm + 'static>(
     // node's file says last. (Unlocked, one turning field I/O off could be put in force after
     // one turning it on was written: devices read while the node says they are not.) The lock
     // covers the write AND the setting of the I/O manager: released between the two, a change
-    // written first could still be applied last. No test can show that narrower window (the
-    // steps between are synchronous), so do not shorten the lock's reach.
+    // written first could still be applied last: that narrower window is a few synchronous
+    // steps and no test shows it, so do not shorten the lock's reach.
     //
     // In a task of its own, so a caller that goes away (a closed connection, a cancelled MCP
     // call) does not leave the change written and not put in force.
