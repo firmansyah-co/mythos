@@ -24,9 +24,11 @@
 //! chunk is scanned as the route reads it, with a few bytes of state kept between chunks and no
 //! copy of the body. When the key is found the body ends in an error instead of that chunk, so
 //! the route's extractor fails, its handler is not called, and its answer is replaced with this
-//! one. Every route of this server reads its whole body before its handler runs (an extractor of
-//! `Json`, `Bytes`, `String` or `Form`). A route that never reads its body is not refused:
-//! nobody read the key.
+//! one. That holds only while every route reads its whole body before its handler runs, with an
+//! extractor whose failure stops the handler (`Json`, `Bytes`, `String` or `Form`, never one
+//! inside `Option`, which would run the handler with no body and have its answer replaced; a
+//! test in `updates.rs` reads the API's sources for that). A route that never reads its body is
+//! not refused: nobody read the key.
 
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
