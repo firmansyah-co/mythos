@@ -102,7 +102,9 @@ impl IoConfig {
     }
 
     /// Check the parts of the configuration the host owns. Each driver validates its own
-    /// `config` object when its connection is started.
+    /// `config` object when its connection is started. For a project's `io.json` only: the
+    /// connections of its runtimes are added after this check by the reload, and would be
+    /// refused by it (their id and driver name a runtime).
     pub fn validate(&self) -> Result<(), IoConfigError> {
         let mut ids = HashSet::new();
         for connection in &self.connections {
@@ -116,6 +118,21 @@ impl IoConfig {
                     "connection id '{}' starts with '{}', which names a runtime",
                     connection.id,
                     crate::runtimes::CONNECTION_PREFIX
+                )));
+            }
+            // A runtime is a connection the core makes from the project's runtimes
+            // (`RuntimesConfig::connections_of`), with its project; one written here would run
+            // a program of no project, whose RETAIN values are not kept and which refuses every
+            // command naming a project. Those connections are added after this check, never
+            // checked by it.
+            if crate::runtimes::is_runtime_connection(&connection.driver) {
+                return Err(IoConfigError::Invalid(format!(
+                    "connection '{}': driver '{}' starts with '{}', which names a runtime module; \
+                     a runtime is configured in the project's {}, not here",
+                    connection.id,
+                    connection.driver,
+                    crate::runtimes::CONNECTION_PREFIX,
+                    crate::runtimes::RUNTIMES_FILE
                 )));
             }
             if !ids.insert(connection.id.as_str()) {
@@ -138,5 +155,56 @@ impl IoConfig {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn of(connections: serde_json::Value) -> IoConfig {
+        serde_json::from_value(json!({ "connections": connections })).unwrap()
+    }
+
+    /// A connection of `io.json` whose driver is a runtime module's would run a program of no
+    /// project: it is refused in words naming the connection, as one whose id names a runtime
+    /// is. A field connection passes, and so does the same connection under another driver.
+    #[test]
+    fn an_io_json_connection_whose_driver_is_a_runtime_module_is_refused_naming_it() {
+        let runtime = json!({
+            "id": "tank", "driver": "runtime:vm", "poll_interval_ms": 20,
+            "config": {"id": "tank", "module": "vm", "run": true}
+        });
+        assert_eq!(
+            of(json!([runtime])).validate().unwrap_err().to_string(),
+            "invalid I/O configuration: connection 'tank': driver 'runtime:vm' starts with \
+             'runtime:', which names a runtime module; a runtime is configured in the project's \
+             runtimes.json, not here"
+        );
+        let mut field = runtime.clone();
+        field["driver"] = json!("modbus");
+        assert!(of(json!([field])).validate().is_ok());
+    }
+
+    /// The same words when the file is loaded: a stored `io.json` that runs a runtime is not
+    /// started.
+    #[test]
+    fn a_stored_io_json_with_a_runtime_driver_is_refused_at_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(IO_CONFIG_FILE);
+        std::fs::write(
+            &path,
+            json!({"connections": [{
+                "id": "tank", "driver": "runtime:vm", "poll_interval_ms": 20, "config": {}
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        let refused = IoConfig::load(&path).unwrap_err().to_string();
+        assert!(
+            refused.contains("connection 'tank': driver 'runtime:vm'"),
+            "{refused}"
+        );
     }
 }

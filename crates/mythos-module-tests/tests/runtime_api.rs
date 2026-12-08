@@ -1622,11 +1622,8 @@ async fn a_retain_file_holding_serde_json_s_own_key_is_not_read_and_the_load_say
         .join("plant")
         .join("counter.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(
-        &file,
-        r#"{"$serde_json::private::RawValue": "[{\"path\":\"total\",\"type\":\"DINT\",\"bytes\":\"2a000000\"}]"}"#,
-    )
-    .unwrap();
+    let held = r#"{"$serde_json::private::RawValue": "[{\"path\":\"total\",\"type\":\"DINT\",\"bytes\":\"2a000000\"}]"}"#;
+    std::fs::write(&file, held).unwrap();
     let (status, body) = rig
         .send(
             &rig.engineer,
@@ -1639,14 +1636,28 @@ async fn a_retain_file_holding_serde_json_s_own_key_is_not_read_and_the_load_say
     let load = &body["changes"]["runtimes"][0];
     assert_eq!(load["runtime"], "counter", "{body}");
     assert_eq!(load["not_given"], json!([]), "{body}");
+    // Moved aside before anything was written in its place, as it was, and the answer says where.
+    let aside: Vec<std::path::PathBuf> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("counter.json.unread-"))
+        })
+        .collect();
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), held);
     assert_eq!(
         load["retain_unread"],
         format!(
             "the RETAIN values kept in {} were not read, so no value kept was given to it: \
              the retain file holds the key '$serde_json::private::RawValue', \
              which is not taken: a JSON reader may read its object as another value, so what \
-             would be read is not the file's text",
-            file.display()
+             would be read is not the file's text; it was moved, as it was, to {}, and the \
+             values kept from now on are written to a new file in its place",
+            file.display(),
+            aside[0].display()
         ),
         "{body}"
     );
@@ -1657,6 +1668,68 @@ async fn a_retain_file_holding_serde_json_s_own_key_is_not_read_and_the_load_say
         total, n,
         "the RETAIN counter started from its initial value with n: total {total}, n {n}"
     );
+    // Its values are kept in a new file in its place; the one set aside is as it was.
+    rig.kept_when("its counter is kept in a new file", |total| total > 0)
+        .await;
+    assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), held);
+    rig.io.shutdown().await;
+}
+
+/// At a cold load no value kept is given and the first keep replaces the retain file; one that
+/// does not read is not written over. It is said, moved aside as it was, and the runtime's values
+/// are kept in a new file in its place.
+#[tokio::test]
+async fn a_retain_file_not_read_at_a_cold_load_is_moved_aside_and_the_values_kept_anew() {
+    let rig = rig().await;
+    let dir = rig
+        ._root
+        .path()
+        .join("projects")
+        .join(".mythos-system")
+        .join("retain")
+        .join("plant");
+    let file = dir.join("counter.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&file, "not json").unwrap();
+    let (status, body) = rig
+        .send(
+            &rig.engineer,
+            "PUT",
+            "/api/v1/projects/plant/runtimes?start=cold",
+            Some(counter("v1")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let load = &body["changes"]["runtimes"][0];
+    assert_eq!(load["start"], "cold", "{body}");
+    let aside: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("counter.json.unread-"))
+        })
+        .collect();
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), "not json");
+    // A cold load gives no value kept whatever the file holds: the words say the file was not
+    // read and was moved aside, not that this is why no value was given.
+    let words = load["retain_unread"].as_str().unwrap_or_default();
+    assert!(
+        words.starts_with(&format!(
+            "the RETAIN values kept in {} were not read: ",
+            file.display()
+        )) && words.ends_with(&format!(
+            "; a cold load gives no value kept in any case; it was moved, as it was, to {}, and \
+             the values kept from now on are written to a new file in its place",
+            aside[0].display()
+        )) && !words.contains("so no value kept was given"),
+        "{body}"
+    );
+    rig.kept_when("its counter is kept in a new file", |total| total > 0)
+        .await;
+    assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), "not json");
     rig.io.shutdown().await;
 }
 
