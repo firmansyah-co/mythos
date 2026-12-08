@@ -309,7 +309,7 @@ async fn two_node_changes_at_once_leave_field_io_as_the_node_says() {
             .with_node(node),
     );
 
-    for round in 0..150 {
+    for round in 0..2000 {
         let put = |on: bool| {
             let app = app.clone();
             tokio::spawn(async move {
