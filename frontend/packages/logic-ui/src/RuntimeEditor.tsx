@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, CirclePlay, CircleStop, Download, Plus, Save, Trash2, Undo2, Upload } from 'lucide-react';
 import type { DiagnosticsPanel } from '@mythos/workbench-sdk';
-import { host, mayEngineer, useController, type Diagnostic, type NotCarried, type RuntimeLoad, type RuntimeStatus } from './bridge';
+import { host, mayEngineer, useController, type Diagnostic, type NotCarried, type RuntimeLoad, type RuntimeStatus, type TaskState } from './bridge';
 import { draw } from './draw';
 import { WITHHELD } from './library';
 import { describeStart, usePrograms } from './programs';
@@ -32,6 +32,7 @@ import {
   type TaskConfig,
   type TaskKind,
 } from './runtimes';
+import { TASKS_UNKNOWN, TaskFacts } from './TaskFacts';
 import { draftKey, hasChanges, useRuntimes, type RuntimeDoc, type Stopped, type VersionsHere } from './runtimestore';
 
 /** The owner of this editor's panel in the Diagnostics tab. */
@@ -736,9 +737,39 @@ function LoadResult({ loaded }: { loaded: LoadAnswer }) {
 }
 
 /**
+ * Each task of a listed runtime as it last reported it, in the runtime's order (the order of its
+ * answer, never sorted here). A runtime listed with no task while nothing is known of it (`scans`
+ * `null`: its module does not answer, or has not exchanged yet) says so; one known to have none
+ * shows nothing. Read before a reading failed, each task is said to be last known.
+ */
+function RuntimeTasks({ runtime, stale }: { runtime: RuntimeStatus; stale: boolean }) {
+  const tasks: TaskState[] = Array.isArray(runtime.tasks) ? runtime.tasks : [];
+  if (tasks.length === 0) {
+    return runtime.scans === null ? (
+      <p className="muted" data-testid="runtime-tasks-unknown">
+        {TASKS_UNKNOWN}
+      </p>
+    ) : null;
+  }
+  return (
+    <ul className="logic-runtime__programs" aria-label="Its tasks" data-testid="runtime-tasks" data-stale={stale ? 'true' : 'false'}>
+      {tasks.map((task, at) => (
+        <li key={`${at}:${task.name}`} data-testid="runtime-task" data-task={task.name}>
+          <p data-testid="runtime-task-title">
+            Task <span className="mono">{task.name}</span>
+            {stale ? ', as last known' : ''}
+          </p>
+          <TaskFacts task={task} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
  * The "Runtime" task card: what the controller says of this runtime, from the same reading of
  * its runtimes the program editor makes. NOT LOADED only after a reading that succeeded; what was
- * read before a reading failed is shown as last known; no task figure is shown here.
+ * read before a reading failed is shown as last known, each of its tasks too.
  */
 function StatusCard({ id, configured }: { id: string; configured: boolean }) {
   const view = usePrograms((s) => s.runtimes);
@@ -810,6 +841,7 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
           ))}
         </ul>
       )}
+      {runtime !== undefined && <RuntimeTasks runtime={runtime} stale={!known} />}
       {may && (
         <div className="logic-panel__actions">
           <button
