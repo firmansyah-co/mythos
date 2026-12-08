@@ -491,6 +491,21 @@ fn inside(path: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
+// A seam for the tests: run between the two renames of an install or a restore, where the
+// project's directory is not there. Test builds only.
+#[cfg(test)]
+thread_local! {
+    static IN_THE_GAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn in_the_gap() {
+    if let Some(run) = IN_THE_GAP.with(|gap| gap.borrow_mut().take()) {
+        run();
+    }
+}
+
 /// What a node keeps of the slice it ran before a download, to return to.
 pub struct Previous {
     pub dir: Option<PathBuf>,
@@ -538,10 +553,31 @@ pub fn refuse_raw_value_keys(slice: &Slice) -> Result<(), PlantError> {
 /// Install `slice` as `project` on this node: checked and written beside the project first,
 /// then put in its place, the project it replaces kept to return to ([`restore`]).
 ///
-/// Under [`ControllerStorage::creating_projects`] from resolving `project` to the slice being
-/// in place: a slice that makes a new project cannot race a create of the same id, or of one
-/// differing only in case.
+/// The project's own files that a slice never carries are kept across the install: only
+/// [`PLANT_FILE`], the plant's device list, which no slice is packed with ([`pack`]) and which
+/// belongs to the plant this node engineers, not to the device's configuration. A slice carrying
+/// one is refused. (A slice leaves out temporary files and `.deploy*` entries too; those are
+/// not kept: no writer of the project runs while it is installed, so a temporary file is one an
+/// interrupted write left behind.)
+///
+/// Under the project's edit lock ([`ControllerStorage::editing_project`]) and, inside it,
+/// [`ControllerStorage::creating_projects`], from resolving `project` to the slice being in
+/// place: a write of one of its files ([`set_device`]'s `plant.json`, the I/O and runtimes
+/// saves) cannot land between moving the project aside and moving the slice in, where it would
+/// make a directory holding only that file and leave the project aside; and a slice that makes a
+/// new project cannot race a create of the same id, or of one differing only in case. The edit
+/// lock is taken by the name as sent: it folds ASCII case as the lock does, and a name reaches
+/// only a directory equal to it ignoring ASCII case, so it is that directory's lock.
 pub fn install(
+    storage: &ControllerStorage,
+    project: &str,
+    slice: &Slice,
+) -> Result<Previous, PlantError> {
+    storage.editing_project(project, || install_locked(storage, project, slice))
+}
+
+/// [`install`], under the project's edit lock.
+fn install_locked(
     storage: &ControllerStorage,
     project: &str,
     slice: &Slice,
@@ -574,6 +610,12 @@ pub fn install(
             "the files do not have the hash sent with them; nothing was installed".into(),
         ));
     }
+    if files.iter().any(|(path, _, _)| path == PLANT_FILE) {
+        return Err(PlantError::Invalid(format!(
+            "a slice never carries {PLANT_FILE}: a plant's device list is the node's own, so \
+             nothing was installed"
+        )));
+    }
     if !files
         .iter()
         .any(|(path, _, _)| path == "project.active.json")
@@ -595,6 +637,9 @@ pub fn install(
         }
         std::fs::write(path, data)?;
     }
+    // What the slice does not carry and the install does not own: copied, so the project kept
+    // to return to stays as it was.
+    carry_plant_file(&target, &staging)?;
 
     let previous = if target.exists() {
         let keep = storage.system_dir().join(PREVIOUS_DIR).join(project);
@@ -607,6 +652,8 @@ pub fn install(
     } else {
         None
     };
+    #[cfg(test)]
+    in_the_gap();
     if let Err(e) = std::fs::rename(&staging, &target) {
         if let Some(keep) = &previous {
             let _ = std::fs::rename(keep, &target);
@@ -619,17 +666,47 @@ pub fn install(
     })
 }
 
-/// Put back what `project` was before [`install`].
+/// Copy `from`'s [`PLANT_FILE`] into `to`, when it holds one as a file. A link is not
+/// followed and not copied.
+fn carry_plant_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let file = from.join(PLANT_FILE);
+    match std::fs::symlink_metadata(&file) {
+        Ok(meta) if meta.is_file() => {
+            std::fs::copy(&file, to.join(PLANT_FILE))?;
+            Ok(())
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Put back what `project` was before [`install`], with the plant's device list as it is now
+/// (a change made to it since the install is kept). Under the same locks as [`install`].
 pub fn restore(
+    storage: &ControllerStorage,
+    project: &str,
+    previous: &Previous,
+) -> Result<(), PlantError> {
+    storage.editing_project(project, || restore_locked(storage, project, previous))
+}
+
+/// [`restore`], under the project's edit lock.
+fn restore_locked(
     storage: &ControllerStorage,
     project: &str,
     previous: &Previous,
 ) -> Result<(), PlantError> {
     let _creating = storage.creating_projects();
     let target = storage.project_dir(project)?;
+    if let Some(keep) = &previous.dir {
+        carry_plant_file(&target, keep)?;
+    }
     if target.exists() {
         std::fs::remove_dir_all(&target)?;
     }
+    #[cfg(test)]
+    in_the_gap();
     if let Some(keep) = &previous.dir {
         std::fs::rename(keep, &target)?;
     }
@@ -814,6 +891,132 @@ mod tests {
         assert_ne!(
             pack_device(&storage, "plant_a", &edge).unwrap().hash,
             slice.hash
+        );
+    }
+
+    /// A write of `plant_a`'s `plant.json` under the project's edit lock, made in the gap of an
+    /// install or a restore (between its two renames), the path resolved before the gap as a
+    /// writer resolves it before writing. Whether it finished within `wait`, and the thread.
+    fn edit_in_the_gap(
+        storage: &Arc<ControllerStorage>,
+        wait: std::time::Duration,
+    ) -> std::sync::mpsc::Receiver<std::thread::JoinHandle<bool>> {
+        let path = storage.project_dir("plant_a").unwrap().join(PLANT_FILE);
+        let storage = Arc::clone(storage);
+        let (tx, rx) = std::sync::mpsc::channel();
+        IN_THE_GAP.with(|gap| {
+            *gap.borrow_mut() = Some(Box::new(move || {
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                let writer = std::thread::spawn(move || {
+                    let wrote = storage.editing_project("plant_a", || {
+                        storage
+                            .atomic_write_file(&path, br#"{"devices":[]}"#)
+                            .is_ok()
+                    });
+                    let _ = done_tx.send(());
+                    wrote
+                });
+                // Without the lock the write lands now, in the gap; with it, it waits.
+                let _ = done_rx.recv_timeout(wait);
+                let _ = tx.send(writer);
+            }));
+        });
+        rx
+    }
+
+    use std::sync::Arc;
+
+    #[test]
+    fn an_edit_of_the_project_waits_for_an_install_and_nothing_is_left_aside() {
+        let (_src, source) = a_plant();
+        std::fs::write(
+            source.project_dir("plant_a").unwrap().join("io.json"),
+            r#"{"connections":[]}"#,
+        )
+        .unwrap();
+        let slice = pack(&source, "plant_a").unwrap();
+        let (dir, storage) = a_plant();
+        let storage = Arc::new(storage);
+
+        let writer = edit_in_the_gap(&storage, std::time::Duration::from_millis(500));
+        let installed = install(&storage, "plant_a", &slice);
+        let wrote = writer.recv().unwrap().join().unwrap();
+        assert!(installed.is_ok(), "{:?}", installed.err());
+        assert!(wrote, "the edit is made, after the install");
+        assert_eq!(
+            hash_here(&storage, "plant_a").unwrap().unwrap(),
+            slice.hash,
+            "the slice is in place, whole"
+        );
+        assert!(dir.path().join("plant_a").join("io.json").is_file());
+        assert!(dir.path().join("plant_a").join(PLANT_FILE).is_file());
+
+        // A restore, the same: what was before comes back whole, the edit after it.
+        let previous = installed.unwrap();
+        let writer = edit_in_the_gap(&storage, std::time::Duration::from_millis(500));
+        let restored = restore(&storage, "plant_a", &previous);
+        let wrote = writer.recv().unwrap().join().unwrap();
+        assert!(restored.is_ok(), "{:?}", restored.err());
+        assert!(wrote);
+        assert!(
+            !dir.path().join("plant_a").join("io.json").exists(),
+            "the project as it was before the install"
+        );
+        assert!(dir
+            .path()
+            .join("plant_a")
+            .join("project.active.json")
+            .is_file());
+    }
+
+    #[test]
+    fn a_slice_installed_over_a_plant_keeps_the_plants_device_list() {
+        let (_src, source) = a_plant();
+        let slice = pack(&source, "plant_a").unwrap();
+        let (dir, storage) = a_plant();
+        set_device(&storage, "plant_a", "me", "edge1", "Edge 1", None).unwrap();
+        let list = std::fs::read(dir.path().join("plant_a").join(PLANT_FILE)).unwrap();
+
+        let previous = install(&storage, "plant_a", &slice).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("plant_a").join(PLANT_FILE)).unwrap(),
+            list,
+            "the plant is still a plant of two devices"
+        );
+        let (plant, implicit) = read(&storage, "plant_a", "me").unwrap();
+        assert!(!implicit);
+        assert_eq!(plant.devices.len(), 2);
+        assert_eq!(hash_here(&storage, "plant_a").unwrap().unwrap(), slice.hash);
+
+        restore(&storage, "plant_a", &previous).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("plant_a").join(PLANT_FILE)).unwrap(),
+            list
+        );
+
+        // A slice carrying a plant's device list of its own is not one a node packs: refused.
+        let mut carrying = slice.clone();
+        carrying.files.push(SliceFile {
+            path: PLANT_FILE.into(),
+            data: base64::engine::general_purpose::STANDARD.encode(br#"{"devices":[]}"#),
+        });
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for f in &carrying.files {
+            files.push((
+                f.path.clone(),
+                base64::engine::general_purpose::STANDARD
+                    .decode(&f.data)
+                    .unwrap(),
+            ));
+        }
+        carrying.hash = hash_of(&files);
+        assert!(matches!(
+            install(&storage, "plant_a", &carrying),
+            Err(PlantError::Invalid(why)) if why.contains(PLANT_FILE)
+        ));
+        assert_eq!(
+            std::fs::read(dir.path().join("plant_a").join(PLANT_FILE)).unwrap(),
+            list
         );
     }
 }
