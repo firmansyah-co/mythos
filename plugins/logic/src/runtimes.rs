@@ -76,7 +76,11 @@ fn unreadable(e: impl std::fmt::Display) -> Refusal {
 /// The project's configured runtimes. A missing file is none; it is never made by a read.
 pub(crate) fn load(data: &Path) -> Result<TaskFile, Refusal> {
     match std::fs::read(data.join(TASKS_FILE)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(unreadable),
+        Ok(bytes) => {
+            mythos_module::raw_value::refuse_in_file(&format!("logic/{TASKS_FILE}"), &bytes)
+                .map_err(|why| error(500, why))?;
+            serde_json::from_slice(&bytes).map_err(unreadable)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TaskFile::default()),
         Err(e) => Err(unreadable(e)),
     }

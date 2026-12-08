@@ -1,0 +1,110 @@
+# 40. serde_json's raw-value key in the files a module reads; a retain file not read is said
+
+Branch `fix/raw-value-scanner-for-modules`, cut from `dev` at `ddcd1eb`; commits `ff254d1`,
+`3405342`, `592cb1e`, `f45aa57` and this note. It follows #208 (the door) and #211 (the core's
+files).
+
+**Why.** serde_json's `raw_value` feature is on in every server build and every release module
+build (cargo unifies it through axum). With it, `{"$serde_json::private::RawValue": "<json>"}`
+read into a `serde_json::Value`, or a field of that type, becomes the value its string holds.
+Request bodies pass the core's door and the core's own files are checked where they are read;
+the files a service module reads from disk were not.
+
+**What.**
+
+- The scanner (`Scanner`, `holds_raw_value_key`, `refusal_words`, `refuse_in_file`) and its
+  unit tests move unchanged to `mythos_module::raw_value`. The core keeps the body-stream
+  wrapper and the middleware and re-exports the rest; no caller's path changed. `mythos-module`
+  has no axum or tokio-stream dependency; its tests take `raw_value` as a dev-dependency.
+- Every project file a service module reads from disk is checked before it is parsed, and a
+  file holding the key is refused with words naming it, the way that reader already says that a
+  file does not read:
+
+  | Reader | File | Holds a `Value` | Now |
+  | :--- | :--- | :--- | :--- |
+  | `plugins/logic/src/lib.rs` `load` | `logic/programs.json` | yes, `OutputBinding.safe` | refused, 500 |
+  | `plugins/logic/src/lib.rs` `read_project` | `data/blocks.json` | no | a problem of the project |
+  | `plugins/logic/src/runtimes.rs` `load` | `logic/tasks.json` | no | refused, 500 |
+  | `plugins/logic/src/packages.rs` `load` | `logic/packages.json` | no | refused, 500 |
+  | `mythos-logic-package` `json_value` | a package's `manifest.json`, `checksums.json` | parsed as a `Value` | already refused by its `KeysOnce` walk; unchanged |
+  | `plugins/hmi/src/screens.rs` `read` | `screens/{draft,active}/screens.json` | yes, `canvasData` | refused, 500 |
+  | `plugins/hmi/src/faceplate.rs` `read_list` | `faceplates/{draft,active}/types.json`, `faceplates/instances.json` | no | refused, 500 (`FaceplateError::Unreadable`) |
+  | `plugins/data/src/lib.rs` `read_blocks` | `data/blocks.json` | no | refused, 500 |
+
+  The files that cannot hold a `Value` are checked anyway, so every project file a module reads
+  follows one rule. `plugins/hmi/src/udt.rs` reads no file (a `UdtDefinition` is read inside
+  the faceplate types). The data module's type files are Structured Text, not JSON. The other
+  `serde_json::from_*` calls in `plugins/` and `crates/mythos-module` read a request body that
+  the module's protocol reader already parsed (`from_value(call.body)`), a configuration the
+  core sent, or a protocol line between the core and a module; none of them reads a file.
+- A body sent to a module route reaches the module through `project_route`/`global_route`
+  (`crates/mythos-core/src/api/services.rs`), which read it as `Bytes` behind the
+  `raw_value::refuse` layer of `create_router`, so it has passed the door. No second door is
+  added.
+- A retain file that cannot be read, is of no form known or holds the key was logged while the
+  load answered a warm start. `RetainStore::read` now gives `Kept::Unread` with words naming
+  the file, and the runtime's entry in `changes.runtimes` carries them as `retain_unread`
+  (null otherwise). The wire change is one new field; `save_runtimes_config` says it.
+- `DeviceCatalog::from_json_str` had no caller, test or otherwise, and is removed with
+  `CatalogError::Json`, which only it made.
+- logic 0.15.3, data 0.3.2, hmi 0.1.1 (Cargo.toml, Cargo.lock, each UI's package.json, the
+  data module's pinned version test).
+
+**Tests.** One per guarded reader, each writing the key into that file, asserting the refusal
+names the file, and reading the same content without the key:
+`a_programs_file_holding_serde_json_s_own_key_is_refused_naming_it`,
+`a_blocks_file_holding_serde_json_s_own_key_is_a_problem_of_the_project_naming_it` (logic),
+`a_task_configuration_holding_serde_json_s_own_key_is_refused_naming_the_file`,
+`a_packages_json_holding_serde_json_s_own_key_is_a_500_naming_it`,
+`a_blocks_file_holding_serde_json_s_own_key_is_refused_naming_it` (data),
+`a_screens_file_holding_serde_json_s_own_key_is_refused_naming_it`,
+`a_faceplate_file_holding_serde_json_s_own_key_is_refused_naming_it`. They assert what the
+scanner finds, so they hold whether or not the test build has `raw_value`. End to end, in
+`mythos-module-tests` (which has the feature):
+`a_programs_file_holding_serde_json_s_own_key_is_refused_by_the_module_naming_it` (GET of the
+list, GET of the program and POST build each answer 500 naming the file) and
+`a_retain_file_holding_serde_json_s_own_key_is_not_read_and_the_load_says_so` (`retain_unread`
+names the file, and the RETAIN counter starts from 0, not from the 42 the string holds). In
+the existing `a_retain_file_of_today_is_given_as_before…`, `retain_unread` is null.
+
+**Seen red.** With `refuse_in_file` made to return `Ok` (`if false && …`), all seven module
+tests failed; the programs.json one failed at `unwrap_err` because the file was read. With
+the logic module's `load` guard taken out and `retain_unread` never set, both end-to-end tests
+failed; the logic module then answered `"outputs":[{"safe":3,…}]` for a file whose text shows
+an object, and the load answered `"retain_unread":null`. Every mutation was reverted, and the
+two end-to-end tests pass again.
+
+**Run by the author.** `cargo fmt --all --check`: exit 0. `cargo clippy -p mythos-module -p
+mythos-core -p mythos-logic -p mythos-hmi -p mythos-data -p mythos-module-tests --all-targets
+-- -D warnings`: exit 0. `cargo test -p mythos-module -p mythos-logic -p mythos-hmi -p
+mythos-data`: 34, 130, 9 and 23 passed. `cargo test -p mythos-core`: everything passed except
+two `pairing_tests` that need the module binaries; after `cargo build -p driver-modbus -p
+mythos-runtime-vm`, `pairing_tests` passed 6 of 6. The three module-tests named above passed.
+`win-clippy.sh`: GREEN, 21 crates. The rest of `mythos-module-tests` and the frontend were not
+run on this machine (loaded and throttled); CI is the wide gate.
+
+**Left.**
+
+- LIVE: the workbench does not show `retain_unread`. `programs.ts` still writes "Its RETAIN
+  variables start from the values kept for them" for a warm start that read none.
+- LATENT: the core reads a module's stdout (answers, events, `--manifest`) into `Value`s
+  without the scanner. A module of ours has no source for the key once what it reads is
+  checked, but a third-party module could.
+- The first keep after an unread retain file writes the module's values over it, as before.
+  The words in the answer and the log are all that is left of what the file held.
+
+**Review of `97f73db`: CHANGES NEEDED, one defect, fixed in the next commit.** The words of
+`retain_unread` said the RETAIN variables took their initial values; after an online change
+they did not (the reviewer's run: `"start":"online","carried":2`, the RETAIN `total` from 52 to
+55 beside words saying it was reset). The words now say only what is so in every start, "no
+value kept was given to it", and the tool's description says what that means warm and online.
+A retain path that cannot be read at all (a directory in its place) had no test (the
+reviewer's mutation of that branch stayed green); `a_retain_file_of_an_unknown_form_gives_nothing`
+now covers it. The reviewer's other mutations (a to e) went red by test name; the scanner was
+found byte-identical after the move and no core call site lost its guard. The fix was not
+reviewed again.
+
+**Left from the review.** The first save after a retain file was not read overwrites it (LIVE,
+older than this slice): what it held is lost but for the one answer and a log line; moving it
+aside first is a follow-up.
+

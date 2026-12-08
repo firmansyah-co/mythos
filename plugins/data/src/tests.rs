@@ -1106,7 +1106,7 @@ fn the_manifest_declares_eight_routes_each_a_tool_of_its_own() {
     let m = manifest();
     assert_eq!(m.id, MODULE_ID);
     assert_eq!(m.provides, PROVIDES);
-    assert_eq!(m.version, "0.3.1");
+    assert_eq!(m.version, "0.3.2");
     assert_eq!(m.kind, ModuleKind::Service);
     assert!(!m.always_on);
     let tools: Vec<(&str, &str, &str, Option<&str>)> = m
@@ -1456,4 +1456,35 @@ async fn an_exact_spelling_is_found_before_another() {
         listing(&types),
         BTreeSet::from(["RecipeData.st".to_string()])
     );
+}
+
+/// A `blocks.json` holding serde_json's own key (`mythos_module::raw_value`) is a 500 naming
+/// the file, as one that does not read, and nothing is written; the same file with the name
+/// written plainly is read.
+#[tokio::test]
+async fn a_blocks_file_holding_serde_json_s_own_key_is_refused_naming_it() {
+    let (data, p) = (Data::default(), project());
+    let key = mythos_module::raw_value::RAW_VALUE_KEY;
+    let path = p.data.join("blocks.json");
+    let file = |name: &str| {
+        format!(r#"{{"blocks": [{{"name": {name}, "type": "RecipeData", "retain": false}}]}}"#)
+    };
+    std::fs::write(&path, file(&format!(r#"{{"{key}": "\"Recipe\""}}"#))).unwrap();
+    let before = listing(p.dir.path());
+    let a = get_blocks(&data, &p).await;
+    assert_eq!(a.status, 500, "{}", a.body);
+    assert_eq!(
+        a.body["error"],
+        format!(
+            "{} holds the key '{key}', which is not taken: a JSON reader may read its object as \
+             another value, so what would be read is not the file's text",
+            path.display()
+        )
+    );
+    assert!(a.event.is_none());
+    assert_eq!(listing(p.dir.path()), before, "nothing written");
+    std::fs::write(&path, file(r#""Recipe""#)).unwrap();
+    let a = get_blocks(&data, &p).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(a.body["blocks"][0]["name"], "Recipe", "{}", a.body);
 }

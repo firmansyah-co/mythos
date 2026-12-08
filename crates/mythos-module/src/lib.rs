@@ -12,6 +12,8 @@
 //! - [`protocol`]: the messages, pinned on the wire.
 //! - [`serve`]: the module side. A driver crate turns its [`ProtocolDriver`] into a module
 //!   executable with [`run_driver_module`].
+//! - [`raw_value`]: the check every reader of JSON text runs before it parses it, for the key
+//!   serde_json keeps for itself.
 //! - [`host`]: the server side. [`discover`] finds module executables and reads their
 //!   manifests; [`ProcessDriver`] drives one as an ordinary [`ProtocolDriver`].
 //!
@@ -21,6 +23,8 @@ pub mod host;
 /// Tag URIs: the names the tag bus, drivers and service modules share.
 pub mod namespace;
 pub mod protocol;
+/// serde_json's own key in JSON text: found before a reader parses it.
+pub mod raw_value;
 pub mod serve;
 pub mod service;
 pub mod settle;

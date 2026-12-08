@@ -234,17 +234,21 @@ fn read_types(data: &Path) -> Result<TypeFiles, Refusal> {
 fn read_blocks(data: &Path) -> Result<Vec<BlockEntry>, Refusal> {
     let path = data.join(BLOCKS_FILE);
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<BlocksFile>(&bytes)
-            .map(|f| f.blocks)
-            .map_err(|e| {
-                error(
-                    500,
-                    format!(
-                        "{} cannot be read as the project's data blocks: {e}",
-                        path.display()
-                    ),
-                )
-            }),
+        Ok(bytes) => {
+            mythos_module::raw_value::refuse_in_file(&path.display().to_string(), &bytes)
+                .map_err(|why| error(500, why))?;
+            serde_json::from_slice::<BlocksFile>(&bytes)
+                .map(|f| f.blocks)
+                .map_err(|e| {
+                    error(
+                        500,
+                        format!(
+                            "{} cannot be read as the project's data blocks: {e}",
+                            path.display()
+                        ),
+                    )
+                })
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(error(500, format!("{}: {e}", path.display()))),
     }

@@ -45,6 +45,7 @@ use mythos_module::protocol::{
     HttpReply, InputBinding, InputOf, ModuleKind, ModuleManifest, OutputBinding, PublishedBinding,
     RouteDecl, RouteScope, RuntimeProgram, TaskConfig, PROTOCOL_VERSION,
 };
+use mythos_module::raw_value::refuse_in_file;
 use mythos_module::{Events, Service};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -195,15 +196,20 @@ fn valid_name(name: &str) -> bool {
 fn load(data: &Path) -> Result<Programs, Refusal> {
     let path = data.join(PROGRAMS_FILE);
     match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| {
-            error(
-                500,
-                format!(
-                    "{} cannot be read as the project's programs: {e}",
-                    path.display()
-                ),
-            )
-        }),
+        Ok(text) => {
+            // An output's `safe` is a `serde_json::Value` (`mythos_module::raw_value`).
+            refuse_in_file(&path.display().to_string(), text.as_bytes())
+                .map_err(|why| error(500, why))?;
+            serde_json::from_str(&text).map_err(|e| {
+                error(
+                    500,
+                    format!(
+                        "{} cannot be read as the project's programs: {e}",
+                        path.display()
+                    ),
+                )
+            })
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Programs::default()),
         Err(e) => Err(error(500, format!("{}: {e}", path.display()))),
     }
@@ -480,12 +486,18 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
     };
     let blocks = match blocks {
         BlocksRead::Missing => Vec::new(),
-        BlocksRead::Bytes(bytes) => match serde_json::from_slice::<BlocksFile>(&bytes) {
-            Ok(file) => file.blocks,
-            Err(e) => {
-                problems.push(unreadable_blocks(e.to_string()));
+        BlocksRead::Bytes(bytes) => match refuse_in_file("data/blocks.json", &bytes) {
+            Err(why) => {
+                problems.push(Diagnostic::whole(why));
                 Vec::new()
             }
+            Ok(()) => match serde_json::from_slice::<BlocksFile>(&bytes) {
+                Ok(file) => file.blocks,
+                Err(e) => {
+                    problems.push(unreadable_blocks(e.to_string()));
+                    Vec::new()
+                }
+            },
         },
         BlocksRead::Failed(why) => {
             problems.push(unreadable_blocks(why));
@@ -4314,5 +4326,68 @@ END_FUNCTION
         );
         assert_eq!(reply.body, json!({"deleted": "motors"}));
         assert!(logic.join("library").join("Motors.st").exists());
+    }
+
+    /// serde_json's own key and why a file holding it is not taken, as `refuse_in_file` says.
+    const RAW_VALUE_KEY: &str = mythos_module::raw_value::RAW_VALUE_KEY;
+    const NOT_TAKEN: &str = "which is not taken: a JSON reader may read its object as another \
+                             value, so what would be read is not the file's text";
+
+    /// `programs.json` whose output's safe value is the key's object, written with an escape:
+    /// where serde_json's `raw_value` is on (every release build) it is read as the value its
+    /// string holds. Refused, naming the file, whether or not this build has the feature; the
+    /// same file with that value written plainly reads.
+    #[test]
+    fn a_programs_file_holding_serde_json_s_own_key_is_refused_naming_it() {
+        let dir = project_dir();
+        let programs = |safe: &str| {
+            format!(
+                r#"{{"programs": [{{"name": "Tank", "interval_ms": 20, "runtime": "vm",
+                    "target": "pc", "run": true, "outputs": [{{"variable": "speed",
+                    "tag": "external.P.P1.speed", "safe": {safe}}}]}}]}}"#
+            )
+        };
+        dir.put(
+            &["logic", PROGRAMS_FILE],
+            &programs(r#"{"$serde_json::private::RawValue": "1"}"#),
+        );
+        let (status, body) = load(&dir.logic).unwrap_err();
+        assert_eq!(status, 500, "{body}");
+        assert_eq!(
+            body["error"],
+            format!(
+                "{} holds the key '{RAW_VALUE_KEY}', {NOT_TAKEN}",
+                dir.logic.join(PROGRAMS_FILE).display()
+            )
+        );
+        dir.put(&["logic", PROGRAMS_FILE], &programs("1"));
+        let read = load(&dir.logic).unwrap();
+        assert_eq!(read.programs[0].outputs[0].safe, json!(1));
+    }
+
+    /// The data module's `blocks.json` holding the key is a problem of the project naming the
+    /// file, like any other `blocks.json` that does not read: a program without blocks builds.
+    #[test]
+    fn a_blocks_file_holding_serde_json_s_own_key_is_a_problem_of_the_project_naming_it() {
+        let dir = project_dir();
+        dir.types(SHARED);
+        let blocks = |name: &str| {
+            format!(r#"{{"blocks": [{{"name": {name}, "type": "Shared", "retain": false}}]}}"#)
+        };
+        dir.put(
+            &["data", "blocks.json"],
+            &blocks(&format!(r#"{{"{RAW_VALUE_KEY}": "\"S\""}}"#)),
+        );
+        let problems = builds_as_today_with_problems(&dir.project());
+        assert_eq!(problems.as_array().unwrap().len(), 1, "{problems}");
+        assert_eq!(
+            problems[0]["message"],
+            format!("data/blocks.json holds the key '{RAW_VALUE_KEY}', {NOT_TAKEN}")
+        );
+        dir.put(&["data", "blocks.json"], &blocks(r#""S""#));
+        let project = dir.project();
+        assert!(project.problems.is_empty(), "{:?}", project.problems);
+        assert_eq!(project.blocks.len(), 1);
+        assert_eq!(project.blocks[0].name, "S");
     }
 }

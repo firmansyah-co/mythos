@@ -1564,6 +1564,11 @@ async fn a_retain_file_of_today_is_given_as_before_and_written_again_in_the_new_
     let load = &body["changes"]["runtimes"][0];
     assert_eq!(load["start"], "warm", "{body}");
     assert_eq!(load["not_given"], json!([]), "{body}");
+    assert_eq!(
+        load["retain_unread"],
+        Value::Null,
+        "the file was read: {body}"
+    );
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let kept: Option<Value> = std::fs::read_to_string(&file)
@@ -1595,6 +1600,62 @@ async fn a_retain_file_of_today_is_given_as_before_and_written_again_in_the_new_
         total - n,
         42,
         "the RETAIN counter went on from the 42 of the file of today, n from zero: total {total}, n {n}"
+    );
+    rig.io.shutdown().await;
+}
+
+/// A retain file holding serde_json's own key: the same values as above, as the key's object,
+/// which a reader of a `Value` would read as the array its string holds. The file is not read,
+/// the load answers why in `retain_unread`, naming the file, and the RETAIN counter starts from
+/// its initial value, not from the 42 the string holds.
+#[tokio::test]
+async fn a_retain_file_holding_serde_json_s_own_key_is_not_read_and_the_load_says_so() {
+    let rig = rig().await;
+    let file = rig
+        ._root
+        .path()
+        // Component by component: the server's words carry the path with the platform's own
+        // separator, and the words are compared whole.
+        .join("projects")
+        .join(".mythos-system")
+        .join("retain")
+        .join("plant")
+        .join("counter.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        r#"{"$serde_json::private::RawValue": "[{\"path\":\"total\",\"type\":\"DINT\",\"bytes\":\"2a000000\"}]"}"#,
+    )
+    .unwrap();
+    let (status, body) = rig
+        .send(
+            &rig.engineer,
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(counter("v1")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let load = &body["changes"]["runtimes"][0];
+    assert_eq!(load["runtime"], "counter", "{body}");
+    assert_eq!(load["not_given"], json!([]), "{body}");
+    assert_eq!(
+        load["retain_unread"],
+        format!(
+            "the RETAIN values kept in {} were not read, so no value kept was given to it: \
+             the retain file holds the key '$serde_json::private::RawValue', \
+             which is not taken: a JSON reader may read its object as another value, so what \
+             would be read is not the file's text",
+            file.display()
+        ),
+        "{body}"
+    );
+    let (total, n) = rig
+        .counted_when("it runs", |_, n, mode| mode == "run" && n > 0)
+        .await;
+    assert_eq!(
+        total, n,
+        "the RETAIN counter started from its initial value with n: total {total}, n {n}"
     );
     rig.io.shutdown().await;
 }

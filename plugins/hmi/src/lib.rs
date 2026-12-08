@@ -652,4 +652,43 @@ mod tests {
             );
         }
     }
+
+    /// A screens file holding serde_json's own key (`mythos_module::raw_value`) in a screen's
+    /// `canvasData`, a `serde_json::Value`, is refused with 500 and words naming the file; the
+    /// same file without the key reads. A faceplate file refused so is a 500 too.
+    #[test]
+    fn a_screens_file_holding_serde_json_s_own_key_is_refused_naming_it() {
+        let key = mythos_module::raw_value::RAW_VALUE_KEY;
+        let data = tempfile::tempdir().unwrap();
+        let file = |canvas: &str| {
+            format!(r#"[{{"id":"s1","name":"Boiler","is_root":true,"canvasData":{canvas}}}]"#)
+        };
+        for (stage, dir) in [
+            (screens::Stage::Draft, "draft"),
+            (screens::Stage::Active, "active"),
+        ] {
+            let path = data.path().join("screens").join(dir).join("screens.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                file(&format!(r#"{{"{key}":"{{\"components\":[]}}"}}"#)),
+            )
+            .unwrap();
+            let refused = screens::read(data.path(), stage).unwrap_err();
+            assert_eq!(refused.status, 500);
+            assert_eq!(
+                refused.message,
+                format!(
+                    "{} holds the key '{key}', which is not taken: a JSON reader may read its \
+                     object as another value, so what would be read is not the file's text",
+                    path.display()
+                )
+            );
+            std::fs::write(&path, file(r#"{"components":[]}"#)).unwrap();
+            let read = screens::read(data.path(), stage).unwrap();
+            assert_eq!(read[0].canvas_data, json!({"components": []}));
+        }
+        let (status, _) = faceplate_error(FaceplateError::Unreadable("x".into()));
+        assert_eq!(status, 500);
+    }
 }

@@ -71,13 +71,19 @@ fn file(data: &Path, stage: Stage) -> std::path::PathBuf {
 }
 
 pub fn read(data: &Path, stage: Stage) -> Result<Vec<Screen>, Refused> {
-    match std::fs::read(file(data, stage)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
-            refused(
-                500,
-                format!("the {} screens cannot be read: {e}", stage.dir()),
-            )
-        }),
+    let path = file(data, stage);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            // A screen's `canvasData` is a `serde_json::Value` (`mythos_module::raw_value`).
+            mythos_module::raw_value::refuse_in_file(&path.display().to_string(), &bytes)
+                .map_err(|why| refused(500, why))?;
+            serde_json::from_slice(&bytes).map_err(|e| {
+                refused(
+                    500,
+                    format!("the {} screens cannot be read: {e}", stage.dir()),
+                )
+            })
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(refused(500, e)),
     }
