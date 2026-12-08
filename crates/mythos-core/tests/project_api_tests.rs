@@ -737,13 +737,20 @@ fn race_devices(a: &str, b: &str, kept: &[&str]) -> (Vec<bool>, Vec<String>) {
             let barrier = Arc::clone(&barrier);
             std::thread::spawn(move || {
                 barrier.wait();
-                mythos_core::plant::set_device(&storage, "plant_a", "me", &device, "Edge", None)
-                    .is_ok()
+                mythos_core::plant::set_device(
+                    &storage,
+                    "plant_a",
+                    Some("me"),
+                    &device,
+                    "Edge",
+                    None,
+                )
+                .is_ok()
             })
         })
         .collect();
     let succeeded = handles.into_iter().map(|h| h.join().unwrap()).collect();
-    let (plant, implicit) = mythos_core::plant::read(&storage, "plant_a", "me").unwrap();
+    let (plant, implicit) = mythos_core::plant::read(&storage, "plant_a", Some("me")).unwrap();
     assert!(!implicit);
     (succeeded, plant.devices.into_iter().map(|d| d.id).collect())
 }
@@ -771,4 +778,72 @@ fn of_two_devices_added_at_once_differing_only_in_case_exactly_one_is_added() {
         );
         assert_eq!(devices.len(), 2, "round {round}: {devices:?}");
     }
+}
+
+// ---- A node whose id is not known ----
+
+/// A server with no node identity (a server built without one; in production a `node.json`
+/// holding an empty id): its own id is not known, so it is said as `null`, never as an empty
+/// string, and an empty node id never equals it: no device is assigned to this node by it.
+#[tokio::test]
+async fn an_unknown_node_id_is_null_and_never_equals_an_empty_one() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+
+    let (status, plant) = get_json(&router, "/api/v1/projects/plant_a/plant").await;
+    assert_eq!(status, StatusCode::OK, "{plant}");
+    assert_eq!(
+        plant["devices"][0]["node"],
+        json!({ "id": null, "name": null, "this": true }),
+        "{plant}"
+    );
+    // The implicit device is this controller whatever its id: downloaded here.
+    let (_, here) = send_json(
+        &router,
+        "POST",
+        "/api/v1/projects/plant_a/plant/devices/this/download",
+        Some(json!({ "confirm": true })),
+    )
+    .await;
+    assert_eq!(here["node"], "this", "{here}");
+    assert_eq!(here["state"], "not_in_force", "{here}");
+
+    // An empty node id is not this node's.
+    let (status, refused) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/plant/devices/edge1",
+        Some(json!({ "name": "Edge 1", "node": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(
+        !dir.path().join("plant_a").join("plant.json").exists(),
+        "nothing was added"
+    );
+
+    // A plant file naming an empty node: not this node, so not downloaded here or compared as
+    // running here.
+    plant_file(
+        dir.path(),
+        "plant_a",
+        json!([{ "id": "edge1", "name": "Edge 1", "project": "plant_a", "node": "" }]),
+    );
+    let (_, plant) = get_json(&router, "/api/v1/projects/plant_a/plant").await;
+    assert_eq!(plant["devices"][0]["node"]["this"], Value::Null, "{plant}");
+    assert_eq!(plant["devices"][0]["node"]["paired"], false, "{plant}");
+    let (_, compared) = get_json(
+        &router,
+        "/api/v1/projects/plant_a/plant/devices/edge1/compare",
+    )
+    .await;
+    assert_eq!(compared["state"], "not_assigned", "{compared}");
+    let (status, download) = send_json(
+        &router,
+        "POST",
+        "/api/v1/projects/plant_a/plant/devices/edge1/download",
+        Some(json!({ "confirm": true })),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{download}");
+    assert_eq!(download["state"], "refused", "{download}");
 }

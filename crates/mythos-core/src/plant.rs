@@ -63,13 +63,14 @@ pub enum PlantError {
     Io(#[from] std::io::Error),
 }
 
-/// The device a project without `plant.json` is: itself, on this node.
-pub fn this_controller(project: &str, own_node: &str) -> Device {
+/// The device a project without `plant.json` is: itself, on this node. Its `node` is this
+/// node's id, `None` when that is not known (never an empty id standing for one).
+pub fn this_controller(project: &str, own_node: Option<&str>) -> Device {
     Device {
         id: "this".into(),
         name: "This controller".into(),
         project: project.into(),
-        node: Some(own_node.into()),
+        node: own_node.map(str::to_string),
     }
 }
 
@@ -87,13 +88,15 @@ pub fn device_project(plant: &str, device: &str) -> String {
 }
 
 /// Read a plant: its `plant.json`, or the one device it is. Returns whether it was implicit.
+/// `own_node` is this node's id, `None` when not known: the implicit device is then on no node
+/// by id, though it is this controller.
 ///
 /// Only of a project that is stored: one that is not is [`StorageError::ProjectNotFound`], never
 /// a plant of one device made up for it.
 pub fn read(
     storage: &ControllerStorage,
     project: &str,
-    own_node: &str,
+    own_node: Option<&str>,
 ) -> Result<(Plant, bool), PlantError> {
     let project = &storage.resolve_project_id(project)?;
     let dir = storage.root_dir().join(project);
@@ -130,7 +133,7 @@ pub fn write(storage: &ControllerStorage, project: &str, plant: &Plant) -> Resul
 pub fn set_device(
     storage: &ControllerStorage,
     plant_id: &str,
-    own_node: &str,
+    own_node: Option<&str>,
     device_id: &str,
     name: &str,
     node: Option<String>,
@@ -145,7 +148,7 @@ pub fn set_device(
 fn set_device_locked(
     storage: &ControllerStorage,
     plant_id: &str,
-    own_node: &str,
+    own_node: Option<&str>,
     device_id: &str,
     name: &str,
     node: Option<String>,
@@ -290,7 +293,7 @@ pub fn shares_a_project(
 pub fn remove_device(
     storage: &ControllerStorage,
     plant_id: &str,
-    own_node: &str,
+    own_node: Option<&str>,
     device_id: &str,
 ) -> Result<Device, PlantError> {
     let plant_dir = storage.resolve_project_id(plant_id)?;
@@ -384,7 +387,7 @@ pub fn pack_device(
     plant_id: &str,
     device: &Device,
 ) -> Result<Slice, PlantError> {
-    let (plant, implicit) = read(storage, plant_id, "")?;
+    let (plant, implicit) = read(storage, plant_id, None)?;
     if implicit {
         return pack(storage, &device.project);
     }
@@ -434,7 +437,7 @@ pub fn plant_of_running(
 ) -> Result<Option<DeviceTable>, PlantError> {
     let dir = storage.project_dir(project)?;
     if dir.join(PLANT_FILE).is_file() {
-        let (plant, _) = read(storage, project, "")?;
+        let (plant, _) = read(storage, project, None)?;
         return Ok(Some(DeviceTable {
             plant: project.to_string(),
             devices: plant.devices,
@@ -454,7 +457,7 @@ pub fn plant_of_running(
             .project_dir(plant_id)
             .is_ok_and(|d| d.join(PLANT_FILE).is_file())
         {
-            let (plant, _) = read(storage, plant_id, "")?;
+            let (plant, _) = read(storage, plant_id, None)?;
             return Ok(Some(DeviceTable {
                 plant: plant_id.to_string(),
                 devices: plant.devices,
@@ -730,18 +733,21 @@ mod tests {
     #[test]
     fn a_project_is_a_plant_of_one_device_until_one_is_added() {
         let (_dir, storage) = a_plant();
-        let (plant, implicit) = read(&storage, "plant_a", "node-1").unwrap();
+        let (plant, implicit) = read(&storage, "plant_a", Some("node-1")).unwrap();
         assert!(implicit);
-        assert_eq!(plant.devices, vec![this_controller("plant_a", "node-1")]);
+        assert_eq!(
+            plant.devices,
+            vec![this_controller("plant_a", Some("node-1"))]
+        );
         assert!(matches!(
-            read(&storage, "ghost", "node-1"),
+            read(&storage, "ghost", Some("node-1")),
             Err(PlantError::Storage(StorageError::ProjectNotFound(id))) if id == "ghost"
         ));
 
         let added = set_device(
             &storage,
             "plant_a",
-            "node-1",
+            Some("node-1"),
             "edge1",
             "Boiler edge 1",
             None,
@@ -752,7 +758,7 @@ mod tests {
             storage.get_project("plant_a--edge1").unwrap().name,
             "Boiler House — Boiler edge 1"
         );
-        let (plant, implicit) = read(&storage, "plant_a", "node-1").unwrap();
+        let (plant, implicit) = read(&storage, "plant_a", Some("node-1")).unwrap();
         assert!(!implicit);
         assert_eq!(
             plant.devices.len(),
@@ -763,16 +769,16 @@ mod tests {
         let assigned = set_device(
             &storage,
             "plant_a",
-            "node-1",
+            Some("node-1"),
             "edge1",
             "Boiler edge 1",
             Some("node-2".into()),
         )
         .unwrap();
         assert_eq!(assigned.node.as_deref(), Some("node-2"));
-        assert!(set_device(&storage, "plant_a", "node-1", "../x", "x", None).is_err());
+        assert!(set_device(&storage, "plant_a", Some("node-1"), "../x", "x", None).is_err());
 
-        remove_device(&storage, "plant_a", "node-1", "edge1").unwrap();
+        remove_device(&storage, "plant_a", Some("node-1"), "edge1").unwrap();
         assert!(
             storage.get_project("plant_a--edge1").is_ok(),
             "its project is kept"
@@ -844,14 +850,14 @@ mod tests {
         let (_dir, storage) = a_plant();
         // A project of no plant carries no table, so its slice is what it always was.
         let alone = pack(&storage, "plant_a").unwrap();
-        let device = this_controller("plant_a", "me");
+        let device = this_controller("plant_a", Some("me"));
         assert_eq!(pack_device(&storage, "plant_a", &device).unwrap(), alone);
         assert_eq!(plant_of_running(&storage, "plant_a").unwrap(), None);
 
         let edge = set_device(
             &storage,
             "plant_a",
-            "me",
+            Some("me"),
             "edge1",
             "Edge 1",
             Some("n1".into()),
@@ -882,7 +888,7 @@ mod tests {
         set_device(
             &storage,
             "plant_a",
-            "me",
+            Some("me"),
             "edge2",
             "Edge 2",
             Some("n2".into()),
@@ -1017,7 +1023,7 @@ mod tests {
         let (_src, source) = a_plant();
         let slice = pack(&source, "plant_a").unwrap();
         let (dir, storage) = a_plant();
-        set_device(&storage, "plant_a", "me", "edge1", "Edge 1", None).unwrap();
+        set_device(&storage, "plant_a", Some("me"), "edge1", "Edge 1", None).unwrap();
         let list = std::fs::read(dir.path().join("plant_a").join(PLANT_FILE)).unwrap();
 
         let previous = install(&storage, "plant_a", &slice).unwrap();
@@ -1026,7 +1032,7 @@ mod tests {
             list,
             "the plant is still a plant of two devices"
         );
-        let (plant, implicit) = read(&storage, "plant_a", "me").unwrap();
+        let (plant, implicit) = read(&storage, "plant_a", Some("me")).unwrap();
         assert!(!implicit);
         assert_eq!(plant.devices.len(), 2);
         assert_eq!(hash_here(&storage, "plant_a").unwrap().unwrap(), slice.hash);

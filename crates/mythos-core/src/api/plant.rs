@@ -62,25 +62,36 @@ fn door_or_new<S: PlatformShm + 'static>(
     super::project_at_door_or_new(&state.storage, id)
 }
 
-fn own_id<S: PlatformShm + 'static>(state: &ApiState<S>) -> String {
+/// This node's id; `None` when it is not known: a server built without a node identity, or a
+/// `node.json` holding an empty id. Never an empty string standing for an id, so no device
+/// whose node is empty (or unknown) is taken for one on this node.
+fn own_id<S: PlatformShm + 'static>(state: &ApiState<S>) -> Option<String> {
     state
         .node
         .as_ref()
         .map(|n| n.identity().id)
-        .unwrap_or_default()
+        .filter(|id| !id.is_empty())
 }
 
-/// A device as shown: with the name of the node it is assigned to, when it is known.
-fn shown<S: PlatformShm + 'static>(state: &ApiState<S>, device: &Device) -> Value {
+/// A device as shown: with the name of the node it is assigned to, when it is known. The
+/// implicit device (`implicit`: the plant of a project without `plant.json`) is this controller
+/// whatever this node's id is: its node is `{"id": null, "this": true}` when that is not known.
+fn shown<S: PlatformShm + 'static>(state: &ApiState<S>, device: &Device, implicit: bool) -> Value {
     let own = own_id(state);
-    let node = device.node.as_deref().map(|id| {
-        if id == own {
-            json!({ "id": id, "name": state.node.as_ref().map(|n| n.identity().name), "this": true })
-        } else {
-            let peer = state.pairings.as_ref().and_then(|p| p.peer(id));
-            json!({ "id": id, "name": peer.as_ref().map(|p| p.name.clone()), "paired": peer.is_some() })
+    let this_name = || state.node.as_ref().map(|n| n.identity().name);
+    let node = match device.node.as_deref() {
+        Some(id) if Some(id) == own.as_deref() => {
+            Some(json!({ "id": id, "name": this_name(), "this": true }))
         }
-    });
+        Some(id) => {
+            let peer = state.pairings.as_ref().and_then(|p| p.peer(id));
+            Some(
+                json!({ "id": id, "name": peer.as_ref().map(|p| p.name.clone()), "paired": peer.is_some() }),
+            )
+        }
+        None if implicit => Some(json!({ "id": null, "name": this_name(), "this": true })),
+        None => None,
+    };
     json!({ "id": device.id, "name": device.name, "project": device.project, "node": node })
 }
 
@@ -94,10 +105,10 @@ pub async fn get<S: PlatformShm + 'static>(
         Ok(project) => project,
         Err(refused) => return refused.into_response(),
     };
-    match plant::read(&state.storage, &project, &own_id(&state)) {
+    match plant::read(&state.storage, &project, own_id(&state).as_deref()) {
         Ok((plant, implicit)) => Json(json!({
             "implicit": implicit,
-            "devices": plant.devices.iter().map(|d| shown(&state, d)).collect::<Vec<_>>(),
+            "devices": plant.devices.iter().map(|d| shown(&state, d, implicit)).collect::<Vec<_>>(),
             // Reported, never repaired here: nothing is renamed or deleted.
             "problems": plant::problems(&state.storage, &plant),
         }))
@@ -131,7 +142,7 @@ pub async fn set_device<S: PlatformShm + 'static>(
             .pairings
             .as_ref()
             .is_some_and(|p| p.peer(node).is_some());
-        if node != own && !paired {
+        if Some(node) != own.as_deref() && !paired {
             return error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!(
@@ -143,12 +154,12 @@ pub async fn set_device<S: PlatformShm + 'static>(
     match plant::set_device(
         &state.storage,
         &project,
-        &own,
+        own.as_deref(),
         &device,
         &change.name,
         change.node,
     ) {
-        Ok(device) => Json(shown(&state, &device)).into_response(),
+        Ok(device) => Json(shown(&state, &device, false)).into_response(),
         Err(e) => failed(e),
     }
 }
@@ -162,7 +173,7 @@ pub async fn remove_device<S: PlatformShm + 'static>(
         Ok(project) => project,
         Err(refused) => return refused.into_response(),
     };
-    match plant::remove_device(&state.storage, &project, &own_id(&state), &device) {
+    match plant::remove_device(&state.storage, &project, own_id(&state).as_deref(), &device) {
         Ok(device) => {
             Json(json!({ "removed": device.id, "project_kept": device.project })).into_response()
         }
@@ -170,16 +181,18 @@ pub async fn remove_device<S: PlatformShm + 'static>(
     }
 }
 
+/// The device `device` of the plant `project`, and whether it is the implicit one.
 fn find_device<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     project: &str,
     device: &str,
-) -> Result<Device, PlantError> {
-    let (plant, _) = plant::read(&state.storage, project, &own_id(state))?;
+) -> Result<(Device, bool), PlantError> {
+    let (plant, implicit) = plant::read(&state.storage, project, own_id(state).as_deref())?;
     plant
         .devices
         .into_iter()
         .find(|d| d.id == device)
+        .map(|d| (d, implicit))
         .ok_or_else(|| PlantError::NotFound(format!("no device '{device}' in this plant")))
 }
 
@@ -189,14 +202,21 @@ enum Target {
     Peer(Peer),
 }
 
+/// Where `device` goes. The implicit device (`implicit`) is this controller by definition,
+/// whether or not this node's id is known; any other is here only when its node is this node's
+/// id, which an empty or unknown id never is.
 fn target_of<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     device: &Device,
+    implicit: bool,
 ) -> Result<Target, String> {
+    if implicit {
+        return Ok(Target::Here);
+    }
     let Some(node) = device.node.as_deref() else {
         return Err(format!("device '{}' is assigned to no node", device.name));
     };
-    if node == own_id(state) {
+    if Some(node) == own_id(state).as_deref() {
         return Ok(Target::Here);
     }
     state
@@ -227,6 +247,7 @@ async fn compare_one<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     plant_id: &str,
     device: &Device,
+    implicit: bool,
 ) -> Value {
     let local = match plant::pack_device(&state.storage, plant_id, device) {
         Ok(slice) => slice.hash,
@@ -234,7 +255,7 @@ async fn compare_one<S: PlatformShm + 'static>(
             return json!({ "device": device.id, "state": "unreadable", "error": e.to_string() })
         }
     };
-    let target = match target_of(state, device) {
+    let target = match target_of(state, device, implicit) {
         Ok(target) => target,
         Err(e) => {
             return json!({ "device": device.id, "state": "not_assigned", "error": e, "project_hash": local })
@@ -294,7 +315,9 @@ pub async fn compare<S: PlatformShm + 'static>(
         Err(refused) => return refused.into_response(),
     };
     match find_device(&state, &project, &device) {
-        Ok(device) => Json(compare_one(&state, &project, &device).await).into_response(),
+        Ok((device, implicit)) => {
+            Json(compare_one(&state, &project, &device, implicit).await).into_response()
+        }
         Err(e) => failed(e),
     }
 }
@@ -420,9 +443,10 @@ async fn download_one<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     plant_id: &str,
     device: &Device,
+    implicit: bool,
 ) -> Value {
     // Two devices of one project would run one program on two controllers.
-    match plant::read(&state.storage, plant_id, "") {
+    match plant::read(&state.storage, plant_id, None) {
         Ok((plant, _)) => {
             if let Some(why) = plant::shares_a_project(&state.storage, &plant, &device.id) {
                 return json!({ "device": device.id, "state": "refused", "error": why });
@@ -430,7 +454,7 @@ async fn download_one<S: PlatformShm + 'static>(
         }
         Err(e) => return json!({ "device": device.id, "state": "refused", "error": e.to_string() }),
     }
-    let target = match target_of(state, device) {
+    let target = match target_of(state, device, implicit) {
         Ok(target) => target,
         Err(e) => return json!({ "device": device.id, "state": "refused", "error": e }),
     };
@@ -528,11 +552,11 @@ pub async fn download<S: PlatformShm + 'static>(
     if !confirm.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
-    let device = match find_device(&state, &project, &device) {
-        Ok(device) => device,
+    let (device, implicit) = match find_device(&state, &project, &device) {
+        Ok(found) => found,
         Err(e) => return failed(e),
     };
-    let result = download_one(&state, &project, &device).await;
+    let result = download_one(&state, &project, &device, implicit).await;
     let status = if result["state"] == "done" {
         StatusCode::OK
     } else {
@@ -554,19 +578,19 @@ pub async fn download_all<S: PlatformShm + 'static>(
     if !confirm.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
-    let (plant, _) = match plant::read(&state.storage, &project, &own_id(&state)) {
+    let (plant, implicit) = match plant::read(&state.storage, &project, own_id(&state).as_deref()) {
         Ok(p) => p,
         Err(e) => return failed(e),
     };
     let mut results = Vec::new();
     for device in &plant.devices {
-        if device.node.is_none() {
+        if device.node.is_none() && !implicit {
             results.push(
                 json!({ "device": device.id, "state": "skipped", "error": "assigned to no node" }),
             );
             continue;
         }
-        results.push(download_one(&state, &project, device).await);
+        results.push(download_one(&state, &project, device, implicit).await);
     }
     let all_done = results
         .iter()
