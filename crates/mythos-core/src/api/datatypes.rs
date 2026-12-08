@@ -6,6 +6,7 @@
 
 use super::ApiState;
 use crate::datatype::{DataTypeError, DataTypeStore, DataTypeSummary, UdtDefinition};
+use crate::storage::ControllerStorage;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -34,19 +35,36 @@ fn map_error(error: DataTypeError) -> ApiError {
 }
 
 /// The project's data-type store. The id is resolved at the door ([`super::project_at_door`]).
-fn store<S: PlatformShm>(state: &ApiState<S>, project: &str) -> Result<DataTypeStore, ApiError> {
-    let project = &super::project_at_door(&state.storage, project)?;
-    let dir = state
-        .storage
+fn store(storage: &ControllerStorage, project: &str) -> Result<DataTypeStore, ApiError> {
+    let project = &super::project_at_door(storage, project)?;
+    let dir = storage
         .project_dir(project)
         .map_err(|e| failure(StatusCode::BAD_REQUEST, e))?;
-    state.storage.get_project(project).map_err(|_| {
+    storage.get_project(project).map_err(|_| {
         failure(
             StatusCode::NOT_FOUND,
             format!("Project '{project}' not found"),
         )
     })?;
     Ok(DataTypeStore::new(dir))
+}
+
+/// Change the project's data types as one step with a slice installed over the project
+/// (`crate::plant::install`): under the project's edit lock, the project looked up inside
+/// it, so a write never lands in a directory an install is replacing. Synchronous: the lock is
+/// not held across an await.
+pub(crate) fn changing<T>(
+    storage: &ControllerStorage,
+    project: &str,
+    change: impl FnOnce(&DataTypeStore) -> Result<T, DataTypeError>,
+) -> Result<T, ApiError> {
+    // The lock is taken by the id as asked (it folds ASCII case, as an id reaches only a
+    // directory equal to it ignoring ASCII case) and the project resolved inside it: resolved
+    // before, an id asked in the gap of an install would be refused as no project.
+    storage.editing_project(project, || {
+        let store = store(storage, project)?;
+        change(&store).map_err(map_error)
+    })
 }
 
 #[derive(Deserialize)]
@@ -73,7 +91,7 @@ pub async fn list<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let store = store(&state, &project)?;
+    let store = store(&state.storage, &project)?;
     let types: Vec<DataTypeSummary> = store.summaries().map_err(map_error)?;
     Ok(Json(json!({ "types": types })))
 }
@@ -85,8 +103,9 @@ pub async fn create<S: PlatformShm + 'static>(
     Json(payload): Json<CreateDataTypeRequest>,
 ) -> Result<(StatusCode, Json<crate::datatype::DataTypeEntry>), ApiError> {
     let _guard = DATATYPE_WRITES.lock().await;
-    let store = store(&state, &project)?;
-    let created = store.create_type(payload.definition).map_err(map_error)?;
+    let created = changing(&state.storage, &project, |store| {
+        store.create_type(payload.definition)
+    })?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -96,7 +115,7 @@ pub async fn get<S: PlatformShm + 'static>(
     Path((project, dut)): Path<(String, String)>,
     Query(query): Query<ViewQuery>,
 ) -> Result<Json<crate::datatype::DataTypeEntry>, ApiError> {
-    let store = store(&state, &project)?;
+    let store = store(&state.storage, &project)?;
     let view = query.view.unwrap_or_else(|| "active".to_owned());
     Ok(Json(store.read_type(&dut, &view).map_err(map_error)?))
 }
@@ -108,10 +127,9 @@ pub async fn save_draft<S: PlatformShm + 'static>(
     Json(payload): Json<SaveDataTypeRequest>,
 ) -> Result<Json<crate::datatype::DataTypeEntry>, ApiError> {
     let _guard = DATATYPE_WRITES.lock().await;
-    let store = store(&state, &project)?;
-    let saved = store
-        .save_draft(&dut, payload.definition)
-        .map_err(map_error)?;
+    let saved = changing(&state.storage, &project, |store| {
+        store.save_draft(&dut, payload.definition)
+    })?;
     Ok(Json(saved))
 }
 
@@ -121,8 +139,9 @@ pub async fn release<S: PlatformShm + 'static>(
     Path((project, dut)): Path<(String, String)>,
 ) -> Result<Json<crate::datatype::DataTypeEntry>, ApiError> {
     let _guard = DATATYPE_WRITES.lock().await;
-    let store = store(&state, &project)?;
-    Ok(Json(store.release(&dut).map_err(map_error)?))
+    Ok(Json(changing(&state.storage, &project, |store| {
+        store.release(&dut)
+    })?))
 }
 
 /// Remove a draft data type. Released versions are retained.
@@ -131,7 +150,6 @@ pub async fn delete<S: PlatformShm + 'static>(
     Path((project, dut)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let _guard = DATATYPE_WRITES.lock().await;
-    let store = store(&state, &project)?;
-    store.delete_draft(&dut).map_err(map_error)?;
+    changing(&state.storage, &project, |store| store.delete_draft(&dut))?;
     Ok(StatusCode::NO_CONTENT)
 }

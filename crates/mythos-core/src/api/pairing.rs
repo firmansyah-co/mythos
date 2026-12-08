@@ -334,18 +334,12 @@ pub async fn unpair<S: PlatformShm + 'static>(
         Ok(None) => return error(StatusCode::NOT_FOUND, format!("no paired node '{id}'")),
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    let me = node.identity().id;
-    let told = ask(
-        &state,
-        &peer,
-        "DELETE",
-        format!("/api/v1/pairing/peers/{me}"),
-    )
-    .await;
-    let (told, told_error) = match told {
-        Ok(answer) if answer.status == 200 || answer.status == 404 => (true, None),
-        Ok(answer) => (false, Some(format!("it answered {}", answer.status))),
-        Err(e) => (false, Some(e)),
+    let (told, told_error) = match leaving_path(&node.identity().id) {
+        Ok(path) => match ask(&state, &peer, "DELETE", path).await {
+            Ok(answer) => told_by(answer.status),
+            Err(e) => (false, Some(e)),
+        },
+        Err(why) => (false, Some(why)),
     };
     Json(json!({
         "removed": peer.id,
@@ -354,6 +348,31 @@ pub async fn unpair<S: PlatformShm + 'static>(
         "told_error": told_error,
     }))
     .into_response()
+}
+
+/// The route on a paired node that says the node `me` unpaired. A node that does not know its
+/// own id has no such route to ask: it would be the route of no node.
+fn leaving_path(me: &str) -> Result<String, String> {
+    if me.is_empty() {
+        return Err(
+            "this node does not know its own id, so it could not say which node left: it was not asked".into(),
+        );
+    }
+    Ok(format!("/api/v1/pairing/peers/{me}"))
+}
+
+/// Whether a paired node's answer to "this node unpaired" means it was told. Only 200 does:
+/// that route answers 200 also for a node it had forgotten already, so a 404 is a node without
+/// the route (an earlier version) or a path naming no node, never one that heard it.
+fn told_by(status: u16) -> (bool, Option<String>) {
+    match status {
+        200 => (true, None),
+        404 => (
+            false,
+            Some("it answered 404: it has no such route, so it was not told".into()),
+        ),
+        other => (false, Some(format!("it answered {other}"))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -406,5 +425,33 @@ pub async fn peer_left<S: PlatformShm + 'static>(
     match pairings.forget(&id) {
         Ok(_) => Json(json!({ "removed": id })).into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_200_means_the_paired_node_was_told() {
+        assert_eq!(told_by(200), (true, None));
+        let (told, why) = told_by(404);
+        assert!(!told);
+        assert!(why.unwrap().contains("404"));
+        for status in [401, 403, 500, 502] {
+            let (told, why) = told_by(status);
+            assert!(!told, "{status}");
+            assert_eq!(why.unwrap(), format!("it answered {status}"));
+        }
+    }
+
+    #[test]
+    fn a_node_without_an_id_asks_no_route() {
+        assert_eq!(
+            leaving_path("aaaa-1").as_deref(),
+            Ok("/api/v1/pairing/peers/aaaa-1")
+        );
+        let why = leaving_path("").unwrap_err();
+        assert!(why.contains("does not know its own id"), "{why}");
     }
 }

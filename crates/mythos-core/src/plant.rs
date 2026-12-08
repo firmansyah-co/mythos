@@ -1018,6 +1018,54 @@ mod tests {
             .is_file());
     }
 
+    /// A change of the project's data types is made under the same lock: one in the gap of an
+    /// install waits for it and lands in the installed project.
+    #[test]
+    fn a_change_of_the_data_types_waits_for_an_install() {
+        use crate::datatype::{UdtDefinition, UdtKind};
+        let (_src, source) = a_plant();
+        let slice = pack(&source, "plant_a").unwrap();
+        let (dir, storage) = a_plant();
+        let storage = Arc::new(storage);
+        let made = {
+            let storage = Arc::clone(&storage);
+            let (tx, rx) = std::sync::mpsc::channel();
+            IN_THE_GAP.with(|gap| {
+                *gap.borrow_mut() = Some(Box::new(move || {
+                    let (done_tx, done_rx) = std::sync::mpsc::channel();
+                    let writer = std::thread::spawn(move || {
+                        let definition = UdtDefinition {
+                            name: "Mode".into(),
+                            kind: UdtKind::Enum,
+                            members: Vec::new(),
+                            enum_constants: vec!["OFF".into(), "ON".into()],
+                            base_type: None,
+                        };
+                        let made = crate::api::datatypes::changing(&storage, "plant_a", |store| {
+                            store.create_type(definition)
+                        })
+                        .map(|entry| entry.definition.name)
+                        .map_err(|(status, body)| format!("{status} {}", body.0));
+                        let _ = done_tx.send(());
+                        made
+                    });
+                    let _ = done_rx.recv_timeout(std::time::Duration::from_millis(500));
+                    let _ = tx.send(writer);
+                }));
+            });
+            rx
+        };
+        let installed = install(&storage, "plant_a", &slice);
+        let made = made.recv().unwrap().join().unwrap();
+        assert!(installed.is_ok(), "{:?}", installed.err());
+        assert_eq!(made, Ok("Mode".to_string()));
+        let types = dir.path().join("plant_a/datatypes/draft/types.json");
+        assert!(
+            std::fs::read_to_string(&types).unwrap().contains("Mode"),
+            "the type was made in the installed project"
+        );
+    }
+
     #[test]
     fn a_slice_installed_over_a_plant_keeps_the_plants_device_list() {
         let (_src, source) = a_plant();

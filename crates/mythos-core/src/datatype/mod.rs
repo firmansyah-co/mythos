@@ -341,7 +341,7 @@ impl DataTypeStore {
 
     fn write_draft(&self, entries: &[DataTypeEntry]) -> Result<(), DataTypeError> {
         let bytes = serde_json::to_vec_pretty(entries)?;
-        write_atomic(&self.draft_path(), &bytes)
+        write_atomic(&self.project_dir, &self.draft_path(), &bytes)
     }
 
     /// Create a draft entry. The id is generated and the version assigned server-side.
@@ -455,7 +455,7 @@ impl DataTypeStore {
         published.retain(|t| !(t.id == id && t.version == next_version));
         published.push(released.clone());
         let bytes = serde_json::to_vec_pretty(&published)?;
-        write_atomic(&self.active_path(), &bytes)?;
+        write_atomic(&self.project_dir, &self.active_path(), &bytes)?;
         Ok(released)
     }
 
@@ -512,13 +512,24 @@ impl DataTypeStore {
     }
 }
 
-/// Write through a temporary file and rename so a crash never leaves a half-written registry.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DataTypeError> {
+/// Write `project_dir/datatypes/<stage>/types.json` through a temporary file of this write's
+/// own and a rename ([`crate::storage::atomic_write`]), so a crash never leaves a half-written
+/// registry and two writes never share a temporary file. The stage's directory is made inside
+/// the project's; the project's own is not: a project that is not there (taken away while an
+/// install replaces it, or deleted) is an error, never a directory made again.
+fn write_atomic(project_dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), DataTypeError> {
+    if !project_dir.is_dir() {
+        return Err(DataTypeError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the project directory {} is not there, so nothing was written",
+                project_dir.display()
+            ),
+        )));
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    crate::storage::atomic_write(path, bytes)?;
     Ok(())
 }
