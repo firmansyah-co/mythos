@@ -100,3 +100,39 @@ The fixes were not reviewed again.
 controller's active project and is shown as this project's, though the core refuses every
 command naming a project for it, Stop included (LATENT: production runtimes always carry their
 project).
+
+**The two items left above, closed (branch `fix/workbench-says-retain-unread`, logic 0.15.4,
+data 0.3.3).**
+
+- (2) A runtime listed with `project: null` is `unknown` in `attributionOf` (logic-ui) and
+  `whoseRuntime` (data-ui), whatever the controller runs: nothing of it is shown as the open
+  project's, and no Run, Force, Release or watch is sent to it. Stop stays offered, as while
+  whose a runtime is is not known; it names the project, and the core's refusal is shown in its
+  words. The reason given is the core's state, not the active project's: "the controller does
+  not say which project runtime Line is of, so it is not taken as this project's" (program
+  editor `runtime-project-unsaid`, the card's `runtime-status-why`, the titles of Run and Stop,
+  the Unload question; data-ui's `live-none`). The fallback to the active project stays only
+  for a list without the field (`listedProjectOf` answers `undefined`; data-ui tells `null`
+  from absent the same way).
+- (3) The load plan (`runningOf`, `modeAfter`, `planLoad`) takes `StatusView { runtimes, error,
+  active, projectId }` and, for a list that names each runtime's project, says what runs now
+  and its mode only from this project's runtimes: another project's runtime of the same id is
+  not what the load replaces ("none: the controller runs no build of it", no mode now), one
+  listed with `null` makes it "not known (…)", and one listed as this project's is said while
+  the controller is said to run another. Whether the save is put in force now is still said by
+  the active project, since the core applies a save only for it. A list without the field is
+  judged as before.
+
+Two existing tests rested on the old fallback (a Run sent to a runtime listed with `null` while
+the controller runs the open project, program editor and card): they now assert Run is not
+offered and keep the core's refusal in its words through a Stop. New tests: in
+`commands-name-project.test.tsx` (program editor, card, `attributionOf`), `runtime-load.test.tsx`
+(three load questions, by line with `toBe`) and data-ui `block-live.test.tsx` (two components,
+`whoseRuntime`). Against the parent commit's source: 3 logic-ui attribution tests, 3 load-plan
+tests and 3 data-ui tests red; the field-absent control (`a core that lists no project at all`)
+green on both.
+
+**Run (this branch, both entries above and evidence 40's).** From `frontend/`: `pnpm lint` exit
+0; `pnpm test` exit 0, 69 files, 1056 tests passed; `pnpm build` exit 0. `cargo metadata
+--locked` exit 0 after the version bumps. Not run: the Rust suites (nothing Rust changed but two
+versions and the data module's pinned version test).
