@@ -14,7 +14,10 @@ use axum::{
 };
 use mythos_core::{
     api::{create_router, ApiState},
-    storage::{is_valid_project_id, ControllerStorage, ProjectConfig, StorageError},
+    storage::{
+        is_valid_new_project_id, is_valid_project_id, ControllerStorage, ProjectConfig,
+        StorageError,
+    },
     tag::TagCatalog,
 };
 use serde_json::json;
@@ -321,11 +324,16 @@ fn an_id_in_another_letter_case_resolves_to_the_directory_on_every_os() {
 }
 
 #[test]
-fn the_reserved_marker_name_is_refused_in_every_letter_case() {
+fn the_reserved_marker_name_is_refused_in_every_letter_case_for_a_new_project() {
     for id in ["active", "Active", "ACTIVE", "aCtIvE"] {
-        assert!(!is_valid_project_id(id), "{id}");
+        assert!(!is_valid_new_project_id(id), "{id}");
     }
+    // `active` itself never names a project; another case of it may name one stored before
+    // the rule, reached by its exact name only.
+    assert!(!is_valid_project_id("active"));
+    assert!(is_valid_project_id("Active"));
     assert!(is_valid_project_id("active_line"));
+    assert!(is_valid_new_project_id("active_line"));
 }
 
 #[test]
@@ -428,5 +436,155 @@ async fn a_new_project_whose_id_differs_only_in_case_from_one_stored_is_refused(
         sandbox.storage.get_project("plant_a").unwrap().name,
         "Plant A",
         "the stored project is untouched"
+    );
+}
+
+impl Sandbox {
+    async fn send_json(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut request = Request::builder().method(method).uri(uri);
+        let body = match body {
+            Some(json) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(serde_json::to_vec(&json).unwrap())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .router
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_project_stored_as_active_in_another_case_stays_listed_reachable_and_runnable() {
+    let sandbox = Sandbox::new();
+    if !keeps_case_twins_apart(sandbox.outer.path()) {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so a directory 'Active' is the path of \
+             the active-project marker and cannot be a project beside it"
+        );
+        return;
+    }
+    // Made on Linux by a version that refused only `active` itself.
+    plant_by_hand(&sandbox.root(), "Active", "Active");
+    sandbox
+        .storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+
+    let (status, list) = sandbox.send_json("GET", "/api/v1/projects", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!(["Active", "plant_a"]));
+
+    let (status, body) = sandbox
+        .send_json("GET", "/api/v1/projects/Active", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project_id"], "Active", "{body}");
+
+    let (status, body) = sandbox
+        .send_json("POST", "/api/v1/projects/Active/activate", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project_id"], "Active", "{body}");
+    let (status, body) = sandbox
+        .send_json("GET", "/api/v1/projects/active", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "project_id": "Active" }));
+
+    // A restart reads the marker back.
+    let again = ControllerStorage::new(sandbox.root()).unwrap();
+    assert_eq!(
+        again.get_active_project().unwrap().as_deref(),
+        Some("Active")
+    );
+
+    // Only its exact name reaches it: a folded `ACTIVE` is refused as before.
+    let (status, body) = sandbox
+        .send_json("GET", "/api/v1/projects/ACTIVE", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn a_new_project_named_active_in_any_letter_case_is_refused() {
+    let sandbox = Sandbox::new();
+    for id in ["active", "Active", "ACTIVE", "aCtIvE"] {
+        let (status, body) = sandbox
+            .send_json(
+                "POST",
+                "/api/v1/projects",
+                Some(json!({"id": id, "name": "x", "description": "", "author": ""})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert!(
+            matches!(
+                sandbox.storage.create_project(&ProjectConfig::new(id, "x")),
+                Err(StorageError::InvalidProjectId(_))
+            ),
+            "{id}"
+        );
+    }
+    assert!(entries(&sandbox.root()).is_empty(), "nothing was made");
+
+    // Also beside an `Active` stored before the rule, where the filesystem keeps it apart.
+    if keeps_case_twins_apart(sandbox.outer.path()) {
+        plant_by_hand(&sandbox.root(), "Active", "Active");
+        for id in ["active", "Active", "ACTIVE"] {
+            assert!(
+                sandbox
+                    .storage
+                    .create_project(&ProjectConfig::new(id, "x"))
+                    .is_err(),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            entries(&sandbox.root()),
+            BTreeSet::from(["Active".to_string()])
+        );
+    }
+}
+
+#[test]
+fn a_directory_where_the_marker_belongs_is_reported_and_left_as_it_is() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+    std::fs::create_dir(sandbox.storage.active_marker_path()).unwrap();
+
+    assert_eq!(sandbox.storage.list_projects().unwrap(), vec!["plant_a"]);
+    let words = format!(
+        "the active-project marker {} is a directory, not a file naming a project; it is left \
+         as it is: move it away to activate a project",
+        sandbox.storage.active_marker_path().display()
+    );
+    let err = sandbox.storage.get_active_project().unwrap_err();
+    assert_eq!(err.to_string(), words);
+    let err = sandbox.storage.activate_project("plant_a").unwrap_err();
+    assert_eq!(err.to_string(), words);
+    assert!(
+        sandbox.storage.active_marker_path().is_dir(),
+        "never deleted"
     );
 }

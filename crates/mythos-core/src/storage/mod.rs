@@ -57,7 +57,8 @@ pub enum StorageError {
 
     #[error(
         "'{0}' is not a valid project id: use 1 to {MAX_PROJECT_ID_LEN} ASCII letters, digits, \
-         '_' or '-' (and not the reserved name 'active', in any letter case)"
+         '_' or '-'; not the reserved name 'active', and no new project in any letter case of \
+         it (one stored under such a name before is reached by its exact name only)"
     )]
     InvalidProjectId(String),
 
@@ -77,6 +78,15 @@ pub enum StorageError {
         matches.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(", ")
     )]
     ProjectIdAmbiguous { id: String, matches: Vec<String> },
+
+    /// A directory stands where the active-project marker belongs (`<root>/active`, or on a
+    /// filesystem that folds case a directory `Active` stored before the rule).
+    #[error(
+        "the active-project marker {} is a directory, not a file naming a project; it is left as \
+         it is: move it away to activate a project",
+        .0.display()
+    )]
+    MarkerIsADirectory(PathBuf),
 }
 
 /// Longest accepted project id, in bytes.
@@ -93,16 +103,30 @@ const ACTIVE_LINK_NAME: &str = "active";
 /// alphabet is deliberately narrow rather than "anything but `/`", because every character
 /// outside it is one somebody would later have to prove harmless.
 ///
-/// Ids that differ only in ASCII letter case are one id (see
-/// [`ControllerStorage::resolve_project_id`]), so the reserved name is refused in every case:
-/// on a filesystem that folds case, `Active` is the marker's own path.
+/// This is whether `id` may name a project that is stored: `active` itself never does (it is the
+/// marker's name), but a directory `Active` made on a case-sensitive filesystem by a version that
+/// refused only `active` stays a project, reached by its exact name
+/// ([`ControllerStorage::resolve_project_id`]). A new project is held to
+/// [`is_valid_new_project_id`].
 pub fn is_valid_project_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_PROJECT_ID_LEN
-        && !id.eq_ignore_ascii_case(ACTIVE_LINK_NAME)
+        && id != ACTIVE_LINK_NAME
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Whether a NEW project may be given `id`: [`is_valid_project_id`], and not the reserved name
+/// in any letter case. Ids that differ only in ASCII letter case are one id, and on a filesystem
+/// that folds case `Active` is the marker's own path.
+pub fn is_valid_new_project_id(id: &str) -> bool {
+    is_valid_project_id(id) && !is_reserved_in_some_case(id)
+}
+
+/// Whether `id` is the reserved name `active` in some letter case.
+fn is_reserved_in_some_case(id: &str) -> bool {
+    id.eq_ignore_ascii_case(ACTIVE_LINK_NAME)
 }
 
 pub struct ControllerStorage {
@@ -165,6 +189,10 @@ impl ControllerStorage {
     /// both only by folding is [`StorageError::ProjectIdAmbiguous`]. The filesystem is never
     /// asked to fold: names are compared as `read_dir` lists them, so a filesystem that folds
     /// case answers the same as one that does not.
+    ///
+    /// The reserved name is never matched by folding: `Active`, stored before the rule, is
+    /// reached by `Active` and by nothing else; `ACTIVE` is [`StorageError::InvalidProjectId`]
+    /// whether or not such a directory exists.
     pub fn resolve_project_id(&self, id: &str) -> Result<String, StorageError> {
         if !is_valid_project_id(id) {
             return Err(StorageError::InvalidProjectId(id.to_string()));
@@ -172,6 +200,9 @@ impl ControllerStorage {
         let names = self.project_dir_names()?;
         if names.iter().any(|n| n == id) {
             return Ok(id.to_string());
+        }
+        if is_reserved_in_some_case(id) {
+            return Err(StorageError::InvalidProjectId(id.to_string()));
         }
         let mut matches: Vec<String> = names
             .into_iter()
@@ -232,7 +263,7 @@ impl ControllerStorage {
     /// letter case ([`StorageError::ProjectIdDiffersInCase`]): on every operating system, not
     /// only where the filesystem would refuse the second directory.
     pub fn create_project(&self, config: &ProjectConfig) -> Result<PathBuf, StorageError> {
-        if !is_valid_project_id(&config.id) {
+        if !is_valid_new_project_id(&config.id) {
             return Err(StorageError::InvalidProjectId(config.id.clone()));
         }
         let names = self.project_dir_names()?;
@@ -314,6 +345,9 @@ impl ControllerStorage {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
+        if meta.is_dir() {
+            return Err(self.marker_is_a_directory());
+        }
 
         let id = if meta.file_type().is_symlink() {
             fs::read_link(&marker)?
@@ -350,10 +384,21 @@ impl ControllerStorage {
     ///
     /// The marker holds the project's directory name ([`Self::resolve_project_id`]), not the
     /// spelling it was asked by, and that name is returned.
+    ///
+    /// A directory where the marker belongs (made by hand on a case-sensitive filesystem) is
+    /// reported and left as it is, never deleted to make room.
     pub fn switch_active_project(&self, project_name: &str) -> Result<String, StorageError> {
         let dir = self.resolve_project_id(project_name)?;
+        if fs::symlink_metadata(self.active_marker_path()).is_ok_and(|m| m.is_dir()) {
+            return Err(self.marker_is_a_directory());
+        }
         self.atomic_write_file(&self.active_marker_path(), dir.as_bytes())?;
         Ok(dir)
+    }
+
+    /// The error for a directory where the active-project marker belongs.
+    fn marker_is_a_directory(&self) -> StorageError {
+        StorageError::MarkerIsADirectory(self.active_marker_path())
     }
 
     /// Write file atomically using sibling temporary file and POSIX rename.

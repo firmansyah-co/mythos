@@ -13,7 +13,7 @@
 //! **hash** (SHA-256 over every file's path and content, in order) is how a plant compares what
 //! a node runs with what the project says.
 
-use crate::storage::{is_valid_project_id, ControllerStorage, StorageError};
+use crate::storage::{is_valid_new_project_id, ControllerStorage, StorageError};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -141,7 +141,7 @@ pub fn set_device(
         }
         None => {
             let project = device_project(plant_id, device_id);
-            if !is_valid_project_id(&project) {
+            if !is_valid_new_project_id(&project) {
                 return Err(PlantError::Invalid(format!(
                     "'{project}' cannot be a project id"
                 )));
