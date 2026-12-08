@@ -69,6 +69,25 @@ pub enum StorageError {
     )]
     ProjectIdDiffersInCase { id: String, existing: String },
 
+    /// A new project's id is a device name on Windows ([`WINDOWS_DEVICE_NAMES`]).
+    #[error(
+        "'{0}' is a device name on Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9): no \
+         new project is given it, on any operating system, so the project can be copied to \
+         every node; one stored under such a name before is reached by its exact name only"
+    )]
+    WindowsDeviceName(String),
+
+    /// Something stands under the root with this name (in some letter case) that is not a
+    /// directory: a symbolic link, a junction or a file. It is no project: not listed, not
+    /// resolved, not followed, and no project is made over it.
+    #[error(
+        "'{0}' is stored under the storage root as a link, a junction or a file, not as a \
+         directory: it is not a project, and nothing is served or made under that name. To keep a \
+         project on another disk, move its directory under the storage root or make the storage \
+         root itself a link: a link in place of one project is not followed"
+    )]
+    NotAProjectDirectory(String),
+
     /// No project is stored under `id` exactly, and more than one is under `id` in another
     /// letter case (directories made on a case-sensitive filesystem before ids were one rule).
     #[error(
@@ -96,6 +115,23 @@ pub const MAX_PROJECT_ID_LEN: usize = 128;
 /// directories, so no project may be called this.
 const ACTIVE_LINK_NAME: &str = "active";
 
+/// Names that are a device on Windows, compared without regard to letter case: a directory of
+/// that name cannot be made there, or opens the device. No new project is given one, on any
+/// operating system, so every project can be copied to every node. The logic module refuses the
+/// same names for its own (`plugins/logic/src/lib.rs`, `crates/mythos-logic-package`); a test
+/// pins the lists equal (`tests/project_id_tests.rs`).
+pub const WINDOWS_DEVICE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+    "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Whether `id` is a device name on Windows ([`WINDOWS_DEVICE_NAMES`]) in some letter case.
+pub fn is_windows_device_name(id: &str) -> bool {
+    WINDOWS_DEVICE_NAMES
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(id))
+}
+
 /// Whether `id` may name a project.
 ///
 /// A project id becomes a directory name directly under the storage root, so it must be a
@@ -117,16 +153,26 @@ pub fn is_valid_project_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Whether a NEW project may be given `id`: [`is_valid_project_id`], and not the reserved name
-/// in any letter case. Ids that differ only in ASCII letter case are one id, and on a filesystem
-/// that folds case `Active` is the marker's own path.
+/// Whether a NEW project may be given `id`: [`is_valid_project_id`], not the reserved name in
+/// any letter case, and not a device name of Windows in any letter case
+/// ([`WINDOWS_DEVICE_NAMES`]). Ids that differ only in ASCII letter case are one id, and on a
+/// filesystem that folds case `Active` is the marker's own path.
 pub fn is_valid_new_project_id(id: &str) -> bool {
-    is_valid_project_id(id) && !is_reserved_in_some_case(id)
+    is_valid_project_id(id) && !is_reserved_in_some_case(id) && !is_windows_device_name(id)
 }
 
 /// Whether `id` is the reserved name `active` in some letter case.
 fn is_reserved_in_some_case(id: &str) -> bool {
     id.eq_ignore_ascii_case(ACTIVE_LINK_NAME)
+}
+
+/// What [`ControllerStorage::root_entries`] finds under the root.
+#[derive(Default)]
+struct RootEntries {
+    /// Real directories: the projects.
+    directories: Vec<String>,
+    /// Links, junctions and files named like a project: none is one.
+    others: Vec<String>,
 }
 
 pub struct ControllerStorage {
@@ -135,6 +181,12 @@ pub struct ControllerStorage {
     /// that id (in any letter case) exists to the directory being there: without it two creates
     /// at once both pass the check ([`Self::create_project`], [`Self::creating_projects`]).
     creating: std::sync::Mutex<()>,
+    /// One lock per project, by its directory name folded to lower case: held by whatever reads
+    /// a project's file, checks it and writes it back ([`Self::editing_project`]), so of two
+    /// such changes at once neither is lost and neither is checked against what the other
+    /// replaces. Locks are made on first use and kept: one per project ever edited.
+    editing:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
 }
 
 impl ControllerStorage {
@@ -145,6 +197,7 @@ impl ControllerStorage {
         Ok(Self {
             root_dir: path,
             creating: std::sync::Mutex::new(()),
+            editing: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -199,24 +252,40 @@ impl ControllerStorage {
     ///
     /// The reserved name is never matched by folding: `Active`, stored before the rule, is
     /// reached by `Active` and by nothing else; `ACTIVE` is [`StorageError::InvalidProjectId`]
-    /// whether or not such a directory exists.
+    /// whether or not such a directory exists. A device name of Windows is the same: `CON`,
+    /// stored before the rule, is reached by `CON` only; any other spelling of a device name, and
+    /// one naming no stored project (the name a new one would get), is
+    /// [`StorageError::WindowsDeviceName`].
+    ///
+    /// Only a real directory is a project: a link, a junction or a file of that name (in some
+    /// letter case) is [`StorageError::NotAProjectDirectory`], never followed.
     pub fn resolve_project_id(&self, id: &str) -> Result<String, StorageError> {
         if !is_valid_project_id(id) {
             return Err(StorageError::InvalidProjectId(id.to_string()));
         }
-        let names = self.project_dir_names()?;
+        let RootEntries {
+            directories: names,
+            others,
+        } = self.root_entries()?;
         if names.iter().any(|n| n == id) {
             return Ok(id.to_string());
         }
         if is_reserved_in_some_case(id) {
             return Err(StorageError::InvalidProjectId(id.to_string()));
         }
+        if is_windows_device_name(id) {
+            return Err(StorageError::WindowsDeviceName(id.to_string()));
+        }
         let mut matches: Vec<String> = names
             .into_iter()
             .filter(|n| n.eq_ignore_ascii_case(id))
             .collect();
         match matches.len() {
-            0 => Err(StorageError::ProjectNotFound(id.to_string())),
+            // A link or a file under that name is said as what it is, never followed.
+            0 => match others.into_iter().find(|n| n.eq_ignore_ascii_case(id)) {
+                Some(other) => Err(StorageError::NotAProjectDirectory(other)),
+                None => Err(StorageError::ProjectNotFound(id.to_string())),
+            },
             1 => Ok(matches.remove(0)),
             _ => Err(StorageError::ProjectIdAmbiguous {
                 id: id.to_string(),
@@ -246,22 +315,38 @@ impl ControllerStorage {
 
     /// The directories under the root named like a project, sorted, as `read_dir` lists them.
     fn project_dir_names(&self) -> Result<Vec<String>, StorageError> {
-        let mut list = Vec::new();
+        Ok(self.root_entries()?.directories)
+    }
+
+    /// The entries under the root named like a project, sorted, as `read_dir` lists them: the
+    /// real directories, which are the projects, and the rest.
+    ///
+    /// An entry's own type is read and never followed: a symbolic link (or on Windows a
+    /// junction) to a directory is not a directory, so a link `plant_b` to `plant_a` is not a
+    /// second id for one project, and a link out of the root serves nothing from outside it.
+    /// The marker `active`, a link when an earlier version wrote it, is no project in any case
+    /// ([`is_valid_project_id`]); it is read by [`Self::get_active_project`].
+    fn root_entries(&self) -> Result<RootEntries, StorageError> {
+        let mut entries = RootEntries::default();
         for entry in fs::read_dir(&self.root_dir)? {
             let entry = entry?;
-            let path = entry.path();
-            // Only directories named like a project: the marker and the system directory
+            // Only names a project could have: the marker and the system directory
             // (`.mythos-system`) live here too and are not projects.
-            if path.is_dir() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if is_valid_project_id(name) {
-                        list.push(name.to_string());
-                    }
-                }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !is_valid_project_id(&name) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                entries.directories.push(name);
+            } else {
+                entries.others.push(name);
             }
         }
-        list.sort();
-        Ok(list)
+        entries.directories.sort();
+        entries.others.sort();
+        Ok(entries)
     }
 
     /// Create a new project layout on disk with full directory hierarchy.
@@ -274,11 +359,17 @@ impl ControllerStorage {
     /// ([`Self::creating_projects`]): of two creates at once of one id, or of two ids differing
     /// only in case, one succeeds.
     pub fn create_project(&self, config: &ProjectConfig) -> Result<PathBuf, StorageError> {
+        if is_valid_project_id(&config.id) && is_windows_device_name(&config.id) {
+            return Err(StorageError::WindowsDeviceName(config.id.clone()));
+        }
         if !is_valid_new_project_id(&config.id) {
             return Err(StorageError::InvalidProjectId(config.id.clone()));
         }
         let _creating = self.creating_projects();
-        let names = self.project_dir_names()?;
+        let RootEntries {
+            directories: names,
+            others,
+        } = self.root_entries()?;
         if names.contains(&config.id) {
             return Err(StorageError::ProjectAlreadyExists(config.id.clone()));
         }
@@ -287,6 +378,13 @@ impl ControllerStorage {
                 id: config.id.clone(),
                 existing: existing.clone(),
             });
+        }
+        // A link or a file of that name is left as it is, and no project is made over it.
+        if let Some(other) = others
+            .into_iter()
+            .find(|n| n.eq_ignore_ascii_case(&config.id))
+        {
+            return Err(StorageError::NotAProjectDirectory(other));
         }
         let pdir = self.root_dir.join(&config.id);
         if pdir.exists() {
@@ -313,6 +411,25 @@ impl ControllerStorage {
         // A panic while holding it leaves nothing half-checked behind that a later caller
         // relies on: each caller checks the root again under the lock.
         self.creating.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Run `change` holding the lock of the project stored as `dir` (a directory name, as
+    /// [`Self::resolve_project_id`] answers it): a read, check and write of one of its files
+    /// (`crate::plant`'s `plant.json`) is then one step for this storage. Two changes of one
+    /// project wait for each other; changes of two projects do not.
+    ///
+    /// A closure, not a guard: `change` is synchronous, so the lock is never held across an
+    /// await. Inside it a project may be made ([`Self::creating_projects`] is taken after this
+    /// lock, never before it).
+    pub fn editing_project<T>(&self, dir: &str, change: impl FnOnce() -> T) -> T {
+        let lock = {
+            // A panic while holding either lock leaves nothing half-checked behind: each change
+            // reads the file again under the lock.
+            let mut locks = self.editing.lock().unwrap_or_else(|e| e.into_inner());
+            std::sync::Arc::clone(locks.entry(dir.to_ascii_lowercase()).or_default())
+        };
+        let _editing = lock.lock().unwrap_or_else(|e| e.into_inner());
+        change()
     }
 
     /// List all project IDs available in the repository.

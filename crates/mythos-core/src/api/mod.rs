@@ -481,8 +481,12 @@ pub(crate) fn not_active_because(
 /// The status a project id that could not be resolved is answered with.
 pub(crate) fn unresolved_status(e: &StorageError) -> StatusCode {
     match e {
-        StorageError::InvalidProjectId(_) => StatusCode::BAD_REQUEST,
-        StorageError::ProjectNotFound(_) => StatusCode::NOT_FOUND,
+        StorageError::InvalidProjectId(_) | StorageError::WindowsDeviceName(_) => {
+            StatusCode::BAD_REQUEST
+        }
+        StorageError::ProjectNotFound(_) | StorageError::NotAProjectDirectory(_) => {
+            StatusCode::NOT_FOUND
+        }
         StorageError::ProjectIdAmbiguous { .. } => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -513,9 +517,9 @@ pub(crate) fn project_at_door(
 }
 
 /// [`project_at_door`] for a route that may be given a project not stored here: a slice
-/// installed under a new name, the plant of a project that does not exist (answered as one
-/// device, as before). An id naming no project passes as it was asked; the other refusals are
-/// the same.
+/// installed under a new name, or asked for by a node that does not know whether this one holds
+/// it (`GET /api/v1/slices/:project` then answers 404 itself). An id naming no project passes as
+/// it was asked; the other refusals are the same.
 pub(crate) fn project_at_door_or_new(
     storage: &crate::storage::ControllerStorage,
     id: &str,
@@ -561,13 +565,36 @@ fn project_answer(
 ) -> Result<serde_json::Value, serde_json::Error> {
     let mut answer = serde_json::to_value(config)?;
     answer["project_id"] = json!(dir);
-    if config.id != dir {
-        answer["id_problem"] = json!(format!(
-            "the project file says id '{}', but the project is stored as '{dir}' and is addressed by that",
-            config.id
-        ));
+    if let Some(problem) = id_problem(&config.id, dir) {
+        answer["id_problem"] = json!(problem);
     }
     Ok(answer)
+}
+
+/// What is wrong when a project's file says id `file_id` and the project is stored as `dir`:
+/// `None` when they are the same. The directory name is the id; the file is reported, never
+/// renamed or rewritten.
+pub(crate) fn id_problem(file_id: &str, dir: &str) -> Option<String> {
+    (file_id != dir).then(|| {
+        format!(
+            "the project file says id '{file_id}', but the project is stored as '{dir}' and is \
+             addressed by that"
+        )
+    })
+}
+
+/// [`id_problem`] of the project stored as `dir`, as its file reads; when the file cannot be
+/// read, that it cannot, so whether it says `dir` is not known.
+pub(crate) fn id_problem_of(
+    storage: &crate::storage::ControllerStorage,
+    dir: &str,
+) -> Option<String> {
+    match storage.get_project(dir) {
+        Ok(config) => id_problem(&config.id, dir),
+        Err(e) => Some(format!(
+            "the project file of '{dir}' could not be read ({e}), so which id it says is UNKNOWN"
+        )),
+    }
 }
 
 /// `GET /api/v1/projects/active` — which project the controller runs, or `null` when none is.

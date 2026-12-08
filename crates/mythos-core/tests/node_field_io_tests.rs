@@ -134,10 +134,28 @@ async fn a_server_reads_no_field_devices_unless_told_to_and_says_why() {
     assert_eq!(state, None, "no connection runs on a server");
     assert!(note.unwrap_or_default().contains("its role is server"));
 
-    // Saving the configuration again does not start it behind the role's back.
+    // Saving the configuration again does not start it behind the role's back, and the save
+    // says it was not put in force, and why: in the role's words.
     let (status, body) = send(&app, "PUT", "/api/v1/projects/plant/io", Some(config)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(connection_state(&app).await.0, None);
+    let off = "field I/O is off on this node: its role is server, which reads no field devices; \
+               switch it on in Settings → Node";
+    assert_eq!(body["applied"], false, "{body}");
+    assert_eq!(body["changes"], Value::Null, "{body}");
+    assert_eq!(body["why_not_applied"], off, "{body}");
+    // A save of the programs it runs, the same.
+    let (status, body) = send(
+        &app,
+        "PUT",
+        "/api/v1/projects/plant/runtimes",
+        Some(json!({"instances": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], false, "{body}");
+    assert_eq!(body["changes"], Value::Null, "{body}");
+    assert_eq!(body["why_not_applied"], off, "{body}");
 
     // A server told to read the field does, at once.
     let (_, node) = send(&app, "PUT", "/api/v1/node", Some(json!({"field_io": true}))).await;

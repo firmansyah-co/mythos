@@ -639,3 +639,261 @@ fn of_two_creates_at_once_of_one_id_exactly_one_succeeds() {
         assert_eq!(root, BTreeSet::from(["plant".to_string()]), "round {round}");
     }
 }
+
+// ---- A Windows device name is no new project's id, on any OS ----
+
+/// The device names of Windows, in the letter cases a client might send.
+const DEVICE_NAME_IDS: &[&str] = &[
+    "CON", "con", "Prn", "aux", "NUL", "nUl", "COM0", "com1", "Com9", "LPT0", "lpt1", "LpT9",
+];
+
+#[tokio::test]
+async fn a_windows_device_name_is_refused_as_a_new_project_on_every_os() {
+    let sandbox = Sandbox::new();
+    for id in DEVICE_NAME_IDS {
+        assert!(!is_valid_new_project_id(id), "{id}");
+        let (status, body) = sandbox
+            .send_json(
+                "POST",
+                "/api/v1/projects",
+                Some(json!({"id": id, "name": "x", "description": "", "author": ""})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body["error"],
+            format!(
+                "'{id}' is a device name on Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to \
+                 LPT9): no new project is given it, on any operating system, so the project can \
+                 be copied to every node; one stored under such a name before is reached by its \
+                 exact name only"
+            ),
+            "{id}"
+        );
+        // A slice sent under such a name makes no project either.
+        let (status, body) = sandbox
+            .send_json("GET", &format!("/api/v1/slices/{id}"), None)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+    }
+    assert!(entries(&sandbox.root()).is_empty(), "nothing was made");
+
+    // Names that only begin with one are ordinary ids.
+    for id in ["CONSOLE", "com10", "lpt", "nul_valve", "aux-1"] {
+        assert!(is_valid_new_project_id(id), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_project_stored_under_a_windows_device_name_stays_reachable_by_its_exact_name() {
+    let sandbox = Sandbox::new();
+    if cfg!(windows) {
+        println!(
+            "SKIPPED: Windows makes no directory named CON: such a project exists only where it \
+             was stored by an earlier version on Linux or macOS"
+        );
+        return;
+    }
+    // Made by a version that let the name through.
+    plant_by_hand(&sandbox.root(), "CON", "CON");
+
+    let (status, list) = sandbox.send_json("GET", "/api/v1/projects", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!(["CON"]));
+    let (status, body) = sandbox.send_json("GET", "/api/v1/projects/CON", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project_id"], "CON", "{body}");
+    let (status, body) = sandbox
+        .send_json("POST", "/api/v1/projects/CON/activate", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sandbox.storage.get_active_project().unwrap().as_deref(),
+        Some("CON")
+    );
+
+    // Only its exact name reaches it, as an `Active` stored before the rule.
+    let (status, body) = sandbox.send_json("GET", "/api/v1/projects/con", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+/// The list of device names the logic module refuses for its own names, as its source holds it.
+fn device_names_in(source: &str, declaration: &str) -> Vec<String> {
+    let start = source
+        .find(declaration)
+        .unwrap_or_else(|| panic!("`{declaration}` is no longer in the source"));
+    let rest = &source[start + declaration.len()..];
+    let end = rest.find("];").expect("the list ends");
+    rest[..end]
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_device_names_are_the_ones_the_logic_module_refuses() {
+    let core: Vec<String> = mythos_core::storage::WINDOWS_DEVICE_NAMES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(core.len(), 24);
+    assert_eq!(
+        device_names_in(
+            include_str!("../../../plugins/logic/src/lib.rs"),
+            "const DEVICE_NAMES: &[&str] = &["
+        ),
+        core,
+        "plugins/logic/src/lib.rs"
+    );
+    assert_eq!(
+        device_names_in(
+            include_str!("../../mythos-logic-package/src/lib.rs"),
+            "const WINDOWS_DEVICE_NAMES: &[&str] = &["
+        ),
+        core,
+        "crates/mythos-logic-package/src/lib.rs"
+    );
+}
+
+// ---- Only a real directory under the root is a project ----
+
+/// What every project route answers for a name stored as something other than a directory.
+fn not_a_directory(name: &str) -> String {
+    format!(
+        "'{name}' is stored under the storage root as a link, a junction or a file, not as a \
+         directory: it is not a project, and nothing is served or made under that name. To keep a \
+         project on another disk, move its directory under the storage root or make the storage \
+         root itself a link: a link in place of one project is not followed"
+    )
+}
+
+#[tokio::test]
+async fn a_file_named_like_a_project_is_not_one() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+    std::fs::write(sandbox.root().join("plant_f"), b"not a project").unwrap();
+
+    assert_eq!(sandbox.storage.list_projects().unwrap(), vec!["plant_a"]);
+    for asked in ["plant_f", "PLANT_F"] {
+        let (status, body) = sandbox
+            .send_json("GET", &format!("/api/v1/projects/{asked}"), None)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{asked}: {body}");
+        assert_eq!(body["error"], not_a_directory("plant_f"), "{asked}");
+    }
+    let (status, body) = sandbox
+        .send_json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"id": "plant_f", "name": "x", "description": "", "author": ""})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], not_a_directory("plant_f"));
+    assert_eq!(
+        std::fs::read(sandbox.root().join("plant_f")).unwrap(),
+        b"not a project",
+        "left as it is"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_under_the_root_is_not_a_project_and_is_left_as_it_is() {
+    use std::os::unix::fs::symlink;
+    let sandbox = Sandbox::new();
+    sandbox
+        .storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+    // A second id for one directory, and a project outside the root.
+    symlink(
+        sandbox.root().join("plant_a"),
+        sandbox.root().join("plant_b"),
+    )
+    .unwrap();
+    plant_by_hand(sandbox.outer.path(), "elsewhere", "elsewhere");
+    symlink(
+        sandbox.outer.path().join("elsewhere"),
+        sandbox.root().join("outside"),
+    )
+    .unwrap();
+    // The marker as an earlier version left it: a link, still read.
+    symlink(
+        sandbox.root().join("plant_a"),
+        sandbox.storage.active_marker_path(),
+    )
+    .unwrap();
+
+    let (status, list) = sandbox.send_json("GET", "/api/v1/projects", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!(["plant_a"]));
+    assert_eq!(
+        sandbox.storage.get_active_project().unwrap().as_deref(),
+        Some("plant_a")
+    );
+
+    for (asked, stored) in [
+        ("plant_b", "plant_b"),
+        ("PLANT_B", "plant_b"),
+        ("outside", "outside"),
+    ] {
+        assert!(
+            matches!(
+                sandbox.storage.resolve_project_id(asked),
+                Err(StorageError::NotAProjectDirectory(name)) if name == stored
+            ),
+            "{asked}"
+        );
+        assert!(sandbox.storage.get_project(asked).is_err(), "{asked}");
+        for (method, path, body) in [
+            ("GET", format!("/api/v1/projects/{asked}"), None),
+            ("GET", format!("/api/v1/projects/{asked}/io"), None),
+            ("GET", format!("/api/v1/projects/{asked}/plant"), None),
+            ("POST", format!("/api/v1/projects/{asked}/activate"), None),
+            ("GET", format!("/api/v1/slices/{asked}"), None),
+            (
+                "PUT",
+                format!("/api/v1/slices/{asked}"),
+                Some(json!({ "slice": { "files": [], "hash": "" }, "confirm": true })),
+            ),
+        ] {
+            let (status, answer) = sandbox.send_json(method, &path, body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {answer}");
+            assert_eq!(answer["error"], not_a_directory(stored), "{method} {path}");
+        }
+    }
+    let (status, body) = sandbox
+        .send_json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"id": "plant_b", "name": "x", "description": "", "author": ""})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], not_a_directory("plant_b"));
+
+    // Nothing was followed, replaced or removed.
+    for link in ["plant_b", "outside"] {
+        assert!(std::fs::symlink_metadata(sandbox.root().join(link))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+    assert!(sandbox
+        .outer
+        .path()
+        .join("elsewhere")
+        .join("project.active.json")
+        .is_file());
+    assert_eq!(
+        sandbox.storage.get_active_project().unwrap().as_deref(),
+        Some("plant_a"),
+        "the marker is still the link it was"
+    );
+}

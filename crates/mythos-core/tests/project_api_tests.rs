@@ -302,6 +302,49 @@ async fn a_plant_change_to_a_project_that_does_not_exist_makes_no_directory() {
     );
 }
 
+#[tokio::test]
+async fn every_plant_route_answers_404_for_a_project_that_is_not_stored() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    // The plant of a project not stored is not a plant of one device: there is no project.
+    for (method, path, body) in [
+        ("GET", "/api/v1/projects/ghost/plant", None),
+        (
+            "PUT",
+            "/api/v1/projects/ghost/plant/devices/edge1",
+            Some(json!({ "name": "Edge 1" })),
+        ),
+        ("DELETE", "/api/v1/projects/ghost/plant/devices/this", None),
+        (
+            "GET",
+            "/api/v1/projects/ghost/plant/devices/this/compare",
+            None,
+        ),
+        (
+            "POST",
+            "/api/v1/projects/ghost/plant/devices/this/download",
+            Some(json!({ "confirm": true })),
+        ),
+        (
+            "POST",
+            "/api/v1/projects/ghost/plant/download",
+            Some(json!({ "confirm": true })),
+        ),
+    ] {
+        let (status, answer) = send_json(&router, method, path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {answer}");
+        assert_eq!(
+            answer,
+            json!({ "error": "there is no project 'ghost'" }),
+            "{method} {path}"
+        );
+    }
+    assert_eq!(
+        root_entries(dir.path()),
+        std::collections::BTreeSet::from(["plant_a".to_string()]),
+        "nothing was made"
+    );
+}
+
 /// Every entry directly under `dir`, by name.
 fn root_entries(dir: &std::path::Path) -> std::collections::BTreeSet<String> {
     std::fs::read_dir(dir)
@@ -483,6 +526,58 @@ async fn plant_and_slice_routes_store_and_answer_the_directory_name_not_the_requ
     );
 }
 
+#[tokio::test]
+async fn a_slice_whose_file_says_another_id_is_installed_and_the_answer_says_so() {
+    let (dir, storage, router) = server(&[("plant_x", "Plant X")]);
+    let slice = mythos_core::plant::pack(&storage, "plant_x").unwrap();
+    let words = "the project file says id 'plant_x', but the project is stored as 'plant_y' \
+                 and is addressed by that";
+
+    // Installed as the name it was sent under, as a folder copied in is kept: the directory
+    // name is the id, and the file is neither refused nor rewritten.
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/slices/plant_y",
+        Some(json!({ "slice": slice, "confirm": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"], "plant_y", "{body}");
+    assert_eq!(body["id_problem"], words, "{body}");
+    assert_eq!(
+        std::fs::read(dir.path().join("plant_y").join("project.active.json")).unwrap(),
+        std::fs::read(dir.path().join("plant_x").join("project.active.json")).unwrap(),
+        "the file is installed as it was sent"
+    );
+    let (status, project) = get_json(&router, "/api/v1/projects/plant_y").await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    assert_eq!(project["id_problem"], body["id_problem"], "{project}");
+
+    // Its one device downloaded to this node says it too.
+    let (status, done) = send_json(
+        &router,
+        "POST",
+        "/api/v1/projects/plant_y/plant/devices/this/download",
+        Some(json!({ "confirm": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["id_problem"], words, "{done}");
+
+    // A slice whose file says the name it is installed as has none.
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/slices/plant_x",
+        Some(json!({ "slice": slice, "confirm": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("id_problem").is_none(), "{body}");
+}
+
 /// Two directories differing only in case, made by hand as on Linux before the rule; `None`
 /// where the filesystem folds case and cannot hold them.
 fn twins() -> Option<(tempfile::TempDir, Arc<ControllerStorage>, Router)> {
@@ -613,4 +708,61 @@ async fn a_save_says_the_marker_is_ambiguous_when_it_matches_two_projects_only_b
          case, so no project runs; what was saved is not put in force until 'plant_a' is \
          activated"
     );
+}
+
+// ---- A plant's file is read, checked and written as one step ----
+
+/// Two device changes of one plant at once, released together by a barrier: whether each
+/// succeeded, and the device ids `plant.json` holds after. `kept` projects are stored before,
+/// as the project of a device removed from the plant is kept.
+fn race_devices(a: &str, b: &str, kept: &[&str]) -> (Vec<bool>, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    for id in std::iter::once(&"plant_a").chain(kept) {
+        storage
+            .create_project(&ProjectConfig::new(*id, "Plant A"))
+            .unwrap();
+    }
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let handles: Vec<_> = [a.to_string(), b.to_string()]
+        .into_iter()
+        .map(|device| {
+            let storage = Arc::clone(&storage);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                mythos_core::plant::set_device(&storage, "plant_a", "me", &device, "Edge", None)
+                    .is_ok()
+            })
+        })
+        .collect();
+    let succeeded = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let (plant, implicit) = mythos_core::plant::read(&storage, "plant_a", "me").unwrap();
+    assert!(!implicit);
+    (succeeded, plant.devices.into_iter().map(|d| d.id).collect())
+}
+
+#[test]
+fn of_two_devices_added_at_once_both_are_kept() {
+    for round in 0..200 {
+        let (succeeded, devices) = race_devices("edge1", "edge2", &[]);
+        assert_eq!(succeeded, vec![true, true], "round {round}");
+        let mut devices = devices;
+        devices.sort();
+        assert_eq!(devices, vec!["edge1", "edge2", "this"], "round {round}");
+    }
+}
+
+#[test]
+fn of_two_devices_added_at_once_differing_only_in_case_exactly_one_is_added() {
+    for round in 0..200 {
+        // Both would hold the project kept from a device `edge1` removed before.
+        let (succeeded, devices) = race_devices("Edge1", "edge1", &["plant_a--edge1"]);
+        assert_eq!(
+            succeeded.iter().filter(|ok| **ok).count(),
+            1,
+            "round {round}: {devices:?}"
+        );
+        assert_eq!(devices.len(), 2, "round {round}: {devices:?}");
+    }
 }

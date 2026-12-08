@@ -35,7 +35,9 @@ fn failed(e: PlantError) -> Response {
     let status = match &e {
         PlantError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
         PlantError::NotFound(_) => StatusCode::NOT_FOUND,
-        PlantError::Storage(StorageError::InvalidProjectId(_)) => StatusCode::BAD_REQUEST,
+        PlantError::Storage(
+            StorageError::InvalidProjectId(_) | StorageError::WindowsDeviceName(_),
+        ) => StatusCode::BAD_REQUEST,
         PlantError::Storage(StorageError::ProjectIdAmbiguous { .. }) => StatusCode::CONFLICT,
         PlantError::Storage(_) => StatusCode::NOT_FOUND,
         PlantError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -50,7 +52,9 @@ fn door<S: PlatformShm + 'static>(state: &ApiState<S>, id: &str) -> Result<Strin
 }
 
 /// [`door`] for a route that may be given a project not stored here
-/// ([`super::project_at_door_or_new`]).
+/// ([`super::project_at_door_or_new`]): a slice, installed under a new name or asked for by a
+/// node that does not know whether this one holds it. Never a plant route: the plant of a
+/// project that is not stored is 404, as every project route answers.
 fn door_or_new<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     id: &str,
@@ -80,12 +84,13 @@ fn shown<S: PlatformShm + 'static>(state: &ApiState<S>, device: &Device) -> Valu
     json!({ "id": device.id, "name": device.name, "project": device.project, "node": node })
 }
 
-/// `GET /api/v1/projects/:id/plant`
+/// `GET /api/v1/projects/:id/plant`: 404 for a project that is not stored, as every project
+/// route; a stored project without `plant.json` is one device, this controller (`implicit`).
 pub async fn get<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
 ) -> Response {
-    let project = match door_or_new(&state, &project) {
+    let project = match door(&state, &project) {
         Ok(project) => project,
         Err(refused) => return refused.into_response(),
     };
@@ -403,7 +408,11 @@ async fn download_one<S: PlatformShm + 'static>(
             let was_active = state.storage.get_active_project().ok().flatten();
             match run_here(state, &device.project).await {
                 Ok(()) => {
-                    json!({ "device": device.id, "state": "done", "hash": slice.hash, "node": "this" })
+                    let mut done = json!({ "device": device.id, "state": "done", "hash": slice.hash, "node": "this" });
+                    if let Some(problem) = super::id_problem_of(&state.storage, &device.project) {
+                        done["id_problem"] = json!(problem);
+                    }
+                    done
                 }
                 Err(e) => {
                     // What ran before runs again.
@@ -430,7 +439,12 @@ async fn download_one<S: PlatformShm + 'static>(
                 Ok(answer) if answer.status == 200 => {
                     let there = answer.body["hash"].as_str().unwrap_or_default();
                     if there == slice.hash {
-                        json!({ "device": device.id, "state": "done", "hash": there, "node": peer.name })
+                        let mut done = json!({ "device": device.id, "state": "done", "hash": there, "node": peer.name });
+                        // What the node said of the file's id, in its words.
+                        if let Some(problem) = answer.body.get("id_problem") {
+                            done["id_problem"] = problem.clone();
+                        }
+                        done
                     } else {
                         json!({ "device": device.id, "state": "refused", "error": format!("{} holds {there}, not the {} sent", peer.name, slice.hash) })
                     }
@@ -579,13 +593,18 @@ pub async fn put_slice<S: PlatformShm + 'static>(
     }
     let hash = plant::hash_here(&state.storage, &project).ok().flatten();
     tracing::info!("Downloaded project '{project}' and made it current ({hash:?})");
-    Json(json!({
+    let mut answer = json!({
         "project": project,
         "hash": hash,
         "previous_kept": previous.dir.is_some(),
         "io": state.io_status.snapshot(),
-    }))
-    .into_response()
+    });
+    // The directory it is installed as is its id, as for a folder copied in: a file saying
+    // another is installed as sent and said here, as `GET /api/v1/projects/:id` says it.
+    if let Some(problem) = super::id_problem_of(&state.storage, &project) {
+        answer["id_problem"] = json!(problem);
+    }
+    Json(answer).into_response()
 }
 
 /// `GET /api/v1/slices/:project`: the hash of what this node holds for `project`.

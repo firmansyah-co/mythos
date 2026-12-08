@@ -385,7 +385,7 @@ fn create_project_body() -> Value {
         "type": "object",
         "required": ["id", "name", "description", "author"],
         "properties": {
-            "id": { "type": "string", "description": "1 to 128 of A-Z a-z 0-9 _ -; not 'active'" },
+            "id": { "type": "string", "description": "1 to 128 of A-Z a-z 0-9 _ -; not 'active' and not a device name of Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9), in any letter case" },
             "name": { "type": "string" },
             "description": { "type": "string" },
             "author": { "type": "string" }
@@ -730,7 +730,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_plant",
         title: "The devices of a plant",
-        description: "A plant project's devices: each one's name, the project holding its configuration, and the node it is assigned to. A project with no plant of its own is one device, this controller (implicit: true). problems names two devices whose projects are one directory (neither is downloaded until one is removed); nothing is renamed or deleted.",
+        description: "A plant project's devices: each one's name, the project holding its configuration, and the node it is assigned to. A project with no plant of its own is one device, this controller (implicit: true); a project that is not stored is 404, never a plant. problems names two devices whose projects are one directory (neither is downloaded until one is removed); nothing is renamed or deleted.",
         method: "GET",
         path: "/api/v1/projects/:id/plant",
         query: &[],
@@ -741,7 +741,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "set_plant_device",
         title: "Add or change a device",
-        description: "Add a device to a plant (it gets a project of its own, <plant>--<device>), or rename it, or assign it to a node: this node's id or a paired node's (list_pairings), or null. A new device whose id differs only in letter case from a device of the plant, or whose project would be another device's project, is refused (422) naming that device.",
+        description: "Add a device to a plant (it gets a project of its own, <plant>--<device>), or rename it, or assign it to a node: this node's id or a paired node's (list_pairings), or null. A new device whose id differs only in letter case from a device of the plant, or whose project would be another device's project, is refused (422) naming that device. Changes of one plant made at once are made one after the other, each checked against the plant as the one before left it: none is lost.",
         method: "PUT",
         path: "/api/v1/projects/:id/plant/devices/:device",
         query: &[],
@@ -752,7 +752,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "remove_plant_device",
         title: "Remove a device",
-        description: "Take a device out of a plant. Its project is kept.",
+        description: "Take a device out of a plant. Its project is kept. Made one after the other with any other change of the plant made at once: none is lost.",
         method: "DELETE",
         path: "/api/v1/projects/:id/plant/devices/:device",
         query: &[],
@@ -774,7 +774,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "download_device",
         title: "Download a device to its node",
-        description: "Send a device's configuration to the node it is assigned to and make it what that node runs; on failure the node runs what it ran before. Changes what a running controller reads and shows: confirm must be true.",
+        description: "Send a device's configuration to the node it is assigned to and make it what that node runs; on failure the node runs what it ran before. Changes what a running controller reads and shows: confirm must be true. A device's project is installed under the name of its directory, which is its id: when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten.",
         method: "POST",
         path: "/api/v1/projects/:id/plant/devices/:device/download",
         query: &[],
@@ -785,7 +785,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "download_plant",
         title: "Download every device",
-        description: "Download every assigned device of a plant, each reported: done, refused (and why), unreachable, or skipped (assigned to no node). confirm must be true.",
+        description: "Download every assigned device of a plant, each reported: done, refused (and why), unreachable, or skipped (assigned to no node). confirm must be true. A device's project is installed under the name of its directory, which is its id: when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten.",
         method: "POST",
         path: "/api/v1/projects/:id/plant/download",
         query: &[],
@@ -1071,7 +1071,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "list_projects",
         title: "List projects",
-        description: "Every project stored on the controller, by the name of the directory it is stored as: its id. Ids that differ only in letter case are one id: any route given an id in another case reaches the same project, and uses and answers its directory name. An id that matches two directories only by letter case (made on a case-sensitive filesystem before the rule) is refused (409) by every project route, naming both; each is reached by its exact name.",
+        description: "Every project stored on the controller, by the name of the directory it is stored as: its id. Ids that differ only in letter case are one id: any route given an id in another case reaches the same project, and uses and answers its directory name. An id that matches two directories only by letter case (made on a case-sensitive filesystem before the rule) is refused (409) by every project route, naming both; each is reached by its exact name. Only a real directory is a project: a symbolic link, a junction or a file under the storage root is not listed, never followed, every project route answers 404 with words saying what it is, and no project is made over it (400).",
         method: "GET",
         path: "/api/v1/projects",
         query: &[],
@@ -1082,7 +1082,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "create_project",
         title: "Create a project",
-        description: "Create an empty project. It is not made active. An id that differs only in letter case from a project's id is refused (400), with words naming that project: ids that differ only in case are one id.",
+        description: "Create an empty project. It is not made active. An id that differs only in letter case from a project's id is refused (400), with words naming that project: ids that differ only in case are one id. A device name of Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9, in any letter case) is refused (400) on every operating system, so every project can be copied to every node; a project stored under one before is reached by its exact name only.",
         method: "POST",
         path: "/api/v1/projects",
         query: &[],
@@ -1247,7 +1247,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "save_io_config",
         title: "Save a project's I/O configuration",
-        description: "Check and save a project's whole I/O configuration. A configuration with any problem is refused whole, naming every problem. For the active project it is applied at once, changing only the connections that differ; the answer's changes says which. When applied is false, why_not_applied says why (another project runs, none does, or this server has no field I/O manager).",
+        description: "Check and save a project's whole I/O configuration. A configuration with any problem is refused whole, naming every problem. For the active project it is applied at once, changing only the connections that differ; the answer's changes says which. When applied is false, why_not_applied says why (another project runs, none does, this server has no field I/O manager, or field I/O did not take it: switched off on this node, the tag bus unavailable, in the words get_io_status gives); applied is never true when nothing was put in force.",
         method: "PUT",
         path: "/api/v1/projects/:id/io",
         query: &[],
@@ -1346,7 +1346,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "save_runtimes_config",
         title: "Save a project's runtimes",
-        description: "Check and save the programs a project runs. Each instance names a runtime module (list_runtimes shows them), whether to run at once, and a program: its code and symbols as the logic compiler made them, its data (each data block its code declares in VAR_EXTERNAL, as the compiler gave it; required when it declares any), the tags read into variables (inputs), the variables written to field tags with the safe value each tag takes whenever the program is not running (outputs), and the variables published as tags starting with internal. (published; writable makes one a setpoint an operator may write). A runtime of several programs gives them in programs instead of program, and tasks that say which task runs each (cyclic, cycle, startup or event, at a priority from 0, the highest, to 31); its variables are then named program.variable. A runtime module that does not say it runs tasks is refused such a runtime. An instance's data lists the data blocks its programs share: each block in one runtime only, each member written by one program at most, no tag read into a member and no member made a setpoint; a runtime module that does not say it hands data blocks over is refused a runtime with data. The layout hash, offsets and written flags of a block come only from the logic compiler: no route of this server returns them. The module loads each program to check it; anything that does not load is refused and nothing is saved. For the active project the runtimes are then made to match: 'applied' true says the configuration was put in force, not that every program started. When applied is false, why_not_applied says why (another project runs, none does, or the marker names a project that is not stored or matches two). 'changes.failed' lists each instance that did not start, with why; read list_runtimes for what runs. A new build of the same programs of the same project in run replaces it online (the same programs: by built_from and created when every program of both gives built_from, else by PROGRAM name, so a running instance that names no project program is replaced online by a build of any program of the same PROGRAM name; never a build of a project made active since the running one was started): it takes over every variable of the same name, type and size (RETAIN or not) and scans on, its outputs never going to their safe values; start=cold starts every program it starts or replaces from its initial values instead, RETAIN ones included. 'changes.runtimes' says for each how it started: start online (with carried, the count, and dropped and initialized, the variables that did not carry over and why), warm (RETAIN values kept, the rest initial; why says why not online) or cold. Forces are released by a load either way. A program may name the project program it is a build of (built_from, given by the logic module's builds): two instances holding programs of one built_from are refused, and nothing is saved. RETAIN values are kept per runtime id and per program: a start gives a program only the values kept for it (by built_from and created when both name one, else by program name; a program made again under its name is another program), and none when values kept for two programs could be it; 'changes.runtimes' lists in not_given each kept value it did not give, and why. The one exception is a retain file written before values were kept per program (a JSON array): it is given once, as it is, to whatever the runtime runs at its next warm start, not_given then empty, and written again per program. When the values kept for a runtime were not read (a retain file that cannot be read, is of no form known, or holds the key $serde_json::private::RawValue), its entry in 'changes.runtimes' gives why in retain_unread, naming the file, and no value kept was given to it: started warm its RETAIN variables took their initial values, changed online (start 'online') they kept the values of the build that ran, and a cold load (start 'cold') gives none in any case, which its words say; retain_unread is null otherwise. A retain file that was not read is moved aside, unchanged, in its directory as <id>.json.unread-<UTC time>, before anything is written in its place, and retain_unread ends saying where it now is, or that it was no longer there to move (moved or removed since it was read: the values are then kept in its place); when it cannot be moved it is left as it is, nothing is written over it, and retain_unread says why and that the runtime's RETAIN values are not kept on disk while that build runs. Pass revision, the one get_runtimes_config gave: if the configuration has changed since that read (another client saved, or the file was changed by hand) the save is refused with 409 and words saying so, and nothing is saved or applied; read it again and decide again. A save without revision can overwrite a save made since the read. The answer's revision is that of what was saved.",
+        description: "Check and save the programs a project runs. Each instance names a runtime module (list_runtimes shows them), whether to run at once, and a program: its code and symbols as the logic compiler made them, its data (each data block its code declares in VAR_EXTERNAL, as the compiler gave it; required when it declares any), the tags read into variables (inputs), the variables written to field tags with the safe value each tag takes whenever the program is not running (outputs), and the variables published as tags starting with internal. (published; writable makes one a setpoint an operator may write). A runtime of several programs gives them in programs instead of program, and tasks that say which task runs each (cyclic, cycle, startup or event, at a priority from 0, the highest, to 31); its variables are then named program.variable. A runtime module that does not say it runs tasks is refused such a runtime. An instance's data lists the data blocks its programs share: each block in one runtime only, each member written by one program at most, no tag read into a member and no member made a setpoint; a runtime module that does not say it hands data blocks over is refused a runtime with data. The layout hash, offsets and written flags of a block come only from the logic compiler: no route of this server returns them. The module loads each program to check it; anything that does not load is refused and nothing is saved. For the active project the runtimes are then made to match: 'applied' true says the configuration was put in force, not that every program started. When applied is false, why_not_applied says why (another project runs, none does, the marker names a project that is not stored or matches two, or field I/O did not take it: switched off on this node, the tag bus unavailable, the project's I/O configuration refused, in the words get_io_status gives); applied is never true when nothing was put in force. 'changes.failed' lists each instance that did not start, with why; read list_runtimes for what runs. A new build of the same programs of the same project in run replaces it online (the same programs: by built_from and created when every program of both gives built_from, else by PROGRAM name, so a running instance that names no project program is replaced online by a build of any program of the same PROGRAM name; never a build of a project made active since the running one was started): it takes over every variable of the same name, type and size (RETAIN or not) and scans on, its outputs never going to their safe values; start=cold starts every program it starts or replaces from its initial values instead, RETAIN ones included. 'changes.runtimes' says for each how it started: start online (with carried, the count, and dropped and initialized, the variables that did not carry over and why), warm (RETAIN values kept, the rest initial; why says why not online) or cold. Forces are released by a load either way. A program may name the project program it is a build of (built_from, given by the logic module's builds): two instances holding programs of one built_from are refused, and nothing is saved. RETAIN values are kept per runtime id and per program: a start gives a program only the values kept for it (by built_from and created when both name one, else by program name; a program made again under its name is another program), and none when values kept for two programs could be it; 'changes.runtimes' lists in not_given each kept value it did not give, and why. The one exception is a retain file written before values were kept per program (a JSON array): it is given once, as it is, to whatever the runtime runs at its next warm start, not_given then empty, and written again per program. When the values kept for a runtime were not read (a retain file that cannot be read, is of no form known, or holds the key $serde_json::private::RawValue), its entry in 'changes.runtimes' gives why in retain_unread, naming the file, and no value kept was given to it: started warm its RETAIN variables took their initial values, changed online (start 'online') they kept the values of the build that ran, and a cold load (start 'cold') gives none in any case, which its words say; retain_unread is null otherwise. A retain file that was not read is moved aside, unchanged, in its directory as <id>.json.unread-<UTC time>, before anything is written in its place, and retain_unread ends saying where it now is, or that it was no longer there to move (moved or removed since it was read: the values are then kept in its place); when it cannot be moved it is left as it is, nothing is written over it, and retain_unread says why and that the runtime's RETAIN values are not kept on disk while that build runs. Pass revision, the one get_runtimes_config gave: if the configuration has changed since that read (another client saved, or the file was changed by hand) the save is refused with 409 and words saying so, and nothing is saved or applied; read it again and decide again. A save without revision can overwrite a save made since the read. The answer's revision is that of what was saved.",
         method: "PUT",
         path: "/api/v1/projects/:id/runtimes",
         query: &[
@@ -2237,6 +2237,47 @@ mod tests {
         assert!(list.description.contains(
             "Each runtime says project: the project it was started for, null when none was known"
         ));
+    }
+
+    /// What the project and plant tools say of ids and of what they answer.
+    #[test]
+    fn the_project_tools_say_which_ids_they_refuse_and_what_they_answer() {
+        let tool = |name: &str| TOOLS.iter().find(|t| t.name == name).unwrap();
+        assert!(tool("create_project").description.contains(
+            "A device name of Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9, in any letter case) is refused (400) on every operating system, so every project can be copied to every node; a project stored under one before is reached by its exact name only."
+        ));
+        assert!(create_project_body()["properties"]["id"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("not a device name of Windows"));
+        assert!(tool("get_plant").description.contains(
+            "A project with no plant of its own is one device, this controller (implicit: true); a project that is not stored is 404, never a plant."
+        ));
+        assert!(tool("set_plant_device").description.contains(
+            "Changes of one plant made at once are made one after the other, each checked against the plant as the one before left it: none is lost."
+        ));
+        assert!(tool("list_projects").description.contains(
+            "Only a real directory is a project: a symbolic link, a junction or a file under the storage root is not listed, never followed, every project route answers 404 with words saying what it is, and no project is made over it (400)."
+        ));
+        for name in ["save_io_config", "save_runtimes_config"] {
+            assert!(
+                tool(name).description.contains(
+                    "field I/O did not take it: switched off on this node, the tag bus unavailable"
+                ),
+                "{name}"
+            );
+            assert!(
+                tool(name)
+                    .description
+                    .contains("applied is never true when nothing was put in force."),
+                "{name}"
+            );
+        }
+        for name in ["download_device", "download_plant"] {
+            assert!(tool(name).description.contains(
+                "when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten."
+            ), "{name}");
+        }
     }
 
     #[test]
