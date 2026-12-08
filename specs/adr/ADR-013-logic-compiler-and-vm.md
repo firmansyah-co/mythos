@@ -346,8 +346,21 @@ runtime whatever it executes:
   runs replaces a Run, Stop or cold start asked before the save's answer: the instance's `run`
   decides. A save that leaves the instance as it is keeps the runtime and what was asked of it.
   A start in place (after a write timeout or an overrun) and a module process started again
-  are not saves and keep what was asked: a runtime an operator stopped stays stopped.
-  Evidence: [`39-commands-name-their-project.md`](ADR-013-evidence/39-commands-name-their-project.md).
+  are not saves and keep what was asked: a runtime an operator stopped stays stopped. Whether a
+  new driver's instance differs is decided against the driver it replaces, the newest one of
+  that runtime the I/O runtime still holds, not against the one reporting at that instant: a
+  module update whose new build starts while the running one is between the stop and the
+  start of a start in place is no save, and a Stop asked before it holds. A driver replaced by
+  another project's runtime of the same id takes nothing asked of the id (Run, Stop, a cold
+  start, a force or release, a watch) once that runtime reports for it, in the exchanges it
+  still makes before the swap, and a watch answer it gives then is not kept: that was admitted
+  for the new runtime, and is left for it. Whose an ask is is decided under the same lock as
+  each take, so a report made while the driver waits on its exchange counts. What it took
+  before that report, admitted for its own project, it carries out in that exchange. An `io.json` connection
+  whose driver names a runtime module (`runtime:<module>`) is refused, naming it: a runtime is
+  configured in `runtimes.json`, with its project.
+  Evidence: [`39-commands-name-their-project.md`](ADR-013-evidence/39-commands-name-their-project.md),
+  [`41-retain-aside-and-asks.md`](ADR-013-evidence/41-retain-aside-and-asks.md).
 - **RETAIN, warm and cold restarts** (C7b; IEC 61131-3 §6.5.6). `run` from STOP or FAULT is
   a *warm restart*: a variable the compiler marks RETAIN (`"retain": true` in the symbol table)
   keeps the value it had, every other variable takes its initial value. `POST
@@ -376,7 +389,26 @@ runtime whatever it executes:
   be read, is of no form known or holds serde_json's own key gives nothing, and the load's
   answer says why in `retain_unread`, naming the file; a program changed online then keeps the
   values of the build that ran (evidence
-  [`40-raw-value-in-module-files.md`](ADR-013-evidence/40-raw-value-in-module-files.md)).
+  [`40-raw-value-in-module-files.md`](ADR-013-evidence/40-raw-value-in-module-files.md)). Once
+  the runtime has started, such a file is moved aside, unchanged, in its own directory to
+  `<runtime>.json.unread-<UTC time>` (ISO 8601 basic form, no `:`; `-<n>` added when that name
+  is taken), a name the core never reads: by a hard link, which is never made over a name that
+  exists, then the removal of its old name; a directory in its place, or a file where hard links
+  are not available, by a rename to a name found free just before (no portable rename refuses to
+  replace a file made at that name in between). This is done before its
+  first keep writes a new file in its place; `retain_unread` goes on to say where it now is.
+  When it cannot be moved it is left as it is and nothing is written over it, and
+  `retain_unread` says why and that the runtime's RETAIN values are not kept on disk while that
+  build runs. When it is no longer there at the move (another start of the runtime moved it, or
+  it was removed, since it was read), the values are kept in its place as usual and
+  `retain_unread` says it is no longer there, naming no place for it. Such a file is moved
+  only once the outputs are claimed, so a start that fails moves nothing. A driver keeps nothing
+  at its stop until an exchange with its module has completed since its start: one the I/O
+  runtime throws away after its start (the tag bus full, a tag already provided) writes no
+  initial values in place of a file it moved aside, for a later load to give as kept. The core writes a retain file only over one that reads (evidence
+  [`41-retain-aside-and-asks.md`](ADR-013-evidence/41-retain-aside-and-asks.md)). A cold load
+  gives no value kept, and its first keep replaces a file that reads, as a cold start means;
+  one that does not read is said and moved aside the same way.
   A program loaded in STOP reports the values it was given until it runs, so waiting
   never replaces them with its zeros. A module that keeps no RETAIN values says so and every
   start of it is cold.

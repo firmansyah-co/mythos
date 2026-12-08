@@ -783,8 +783,12 @@ pub struct RuntimeLoad {
     /// Why the values kept under its id were not read, in words naming the file: a retain file
     /// that cannot be read, is of no form known, or holds serde_json's own key. No value
     /// kept was given: at a warm start its RETAIN variables took their initial values; changed
-    /// online, they kept the values of the build that ran, like every other variable. `None`
-    /// when the file was read, there was none, or the start was cold.
+    /// online, they kept the values of the build that ran, like every other variable. The words
+    /// go on to say where the file was moved, as it was, before anything was written in its
+    /// place ([`RetainStore::set_aside`]), or that it could not be moved, and why, so nothing
+    /// is written over it and its RETAIN values are not kept on disk while the build runs. Said
+    /// at a cold start too, which gives no value kept in any case. `None` when the file was
+    /// read, or there was none.
     pub retain_unread: Option<String>,
 }
 
@@ -932,7 +936,7 @@ struct StatesInner {
     /// smaller number) is dropped when its build takes over ([`RuntimeStates::stated`]).
     asks: u64,
     /// The configuration each driver of an instance was started with, by instance id and
-    /// driver generation, from its start to its stop.
+    /// driver generation, from its start until the driver is dropped.
     configs: HashMap<String, BTreeMap<u64, Value>>,
     /// Why the project's runtimes are not as configured, when they are not.
     problem: Option<String>,
@@ -958,6 +962,20 @@ struct Asked {
 }
 
 impl StatesInner {
+    /// Whether what is asked of instance `id` is another project's than `project`: another
+    /// project's runtime of that id has started and reports for it. What is asked then was
+    /// admitted for that runtime ([`may_ask`] compares the project of the one that reports),
+    /// and the driver it replaces, which the I/O runtime still exchanges with until it swaps
+    /// them, takes none of it: it is left for the one that reports. A newer driver of the same
+    /// project, or none reporting, leaves it to a driver of `project`. Decided under the same
+    /// lock as each take, so an ask admitted for the new runtime while the driver it replaces
+    /// waits on its exchange is never taken by that driver.
+    fn asked_of_another(&self, id: &str, project: Option<&str>) -> bool {
+        self.statuses
+            .get(id)
+            .is_some_and(|(_, status)| status.project.as_deref() != project)
+    }
+
     /// The number of an ask of a run, a stop or a cold start, now made.
     fn next_ask(&mut self) -> u64 {
         let ask = self.asks;
@@ -1013,13 +1031,15 @@ impl RuntimeStates {
         Ok(())
     }
 
-    /// The cold start asked of the instance and not yet taken, by the number of its ask.
-    fn take_cold(&self, id: &str) -> Option<u64> {
-        self.0
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .cold
-            .remove(id)
+    /// The cold start asked of the instance and not yet taken, by the number of its ask, for a
+    /// driver of `project`: nothing, and nothing taken, when it is another project's
+    /// ([`StatesInner::asked_of_another`]).
+    fn take_cold_for(&self, id: &str, project: Option<&str>) -> Option<u64> {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return None;
+        }
+        inner.cold.remove(id)
     }
 
     /// A cold start taken and not carried out, asked again as it was.
@@ -1031,19 +1051,52 @@ impl RuntimeStates {
     }
 
     /// A driver of instance `id` has started with `config`, as generation `generation`: kept
-    /// until its stop. Whether it is a new statement of what the instance is to do: `Some`
-    /// with the mark of the asks before it ([`StatesInner::asks`]) when its configuration is
-    /// not the one of the driver that reports for the instance now (a save that loads or
-    /// replaces it, whose `run` says whether it runs), `None` when it is the same (a new build
-    /// of the same module put in its place, which nobody saved). Asked by the driver before it
-    /// first reports, so the driver reporting now is the one it replaces.
+    /// until the driver is dropped ([`Self::dropped`]), not only until its stop, since the I/O
+    /// runtime stops a driver it still holds to start it again in place. Whether it is a new
+    /// statement of what the instance is to do: `Some` with the mark of the asks before it
+    /// ([`StatesInner::asks`]) when its configuration is not the one of the driver it replaces
+    /// (a save that loads or replaces it, whose `run` says whether it runs), `None` when it is
+    /// the same (a new build of the same module put in its place, which nobody saved).
+    ///
+    /// The driver it replaces is the newest one of the instance started before it and not yet
+    /// dropped: what the I/O runtime runs the instance with. Not the one that reports at that
+    /// instant: between the stop and the start of a start again in place none reports, and a
+    /// new build of the same configuration starting then was taken for a save, which dropped a
+    /// stop asked before it (evidence 41).
     fn started(&self, id: &str, generation: u64, config: &Value) -> Option<u64> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        let running = inner.statuses.get(id).map(|(g, _)| *g);
+        let asks = inner.asks;
         let configs = inner.configs.entry(id.to_string()).or_default();
-        let same = running.is_some_and(|g| configs.get(&g) == Some(config));
+        let same = configs
+            .range(..generation)
+            .next_back()
+            .is_some_and(|(_, replaced)| replaced == config);
         configs.insert(generation, config.clone());
-        (!same).then_some(inner.asks)
+        (!same).then_some(asks)
+    }
+
+    /// Driver `generation` of instance `id` is gone: the I/O runtime no longer holds it, and
+    /// its configuration is no longer the one a new driver replaces.
+    fn dropped(&self, id: &str, generation: u64) {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(configs) = inner.configs.get_mut(id) {
+            configs.remove(&generation);
+            if configs.is_empty() {
+                inner.configs.remove(id);
+            }
+        }
+    }
+
+    /// How many drivers of instance `id` have their configuration held: each one started and
+    /// not yet dropped ([`Self::started`], [`Self::dropped`]). For tests.
+    #[doc(hidden)]
+    pub fn configurations_held(&self, id: &str) -> usize {
+        self.0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .configs
+            .get(id)
+            .map_or(0, BTreeMap::len)
     }
 
     /// What was asked of instance `id` (a run or stop, a cold start), taken by its driver
@@ -1166,9 +1219,13 @@ impl RuntimeStates {
     }
 
     /// The forces and releases asked of the instance, in the order they were asked, and still
-    /// waited for.
-    fn forcing_wanted(&self, id: &str) -> Vec<PendingForce> {
+    /// waited for, taken by a driver of `project`: none, and none taken, when they are another
+    /// project's ([`StatesInner::asked_of_another`]).
+    fn forcing_wanted_for(&self, id: &str, project: Option<&str>) -> Vec<PendingForce> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return Vec::new();
+        }
         inner
             .forcing
             .remove(id)
@@ -1308,9 +1365,13 @@ impl RuntimeStates {
     /// The variables to ask the instance's module for now, if anybody still watches: every
     /// name of every list still asked for, each once, in the order of the names, so one runtime
     /// is asked the same way every time. Lists nobody asked for within [`WATCH_KEPT`] are let go
-    /// here.
-    fn watch_wanted(&self, id: &str) -> Option<Vec<String>> {
+    /// here. For a driver of `project`: `None` when the watches are another project's
+    /// ([`StatesInner::asked_of_another`]).
+    fn watch_wanted_for(&self, id: &str, project: Option<&str>) -> Option<Vec<String>> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return None;
+        }
         let watching = inner.watches.get_mut(id)?;
         watching.let_go(); // at the exchange
         if watching.lists.is_empty() {
@@ -1321,8 +1382,16 @@ impl RuntimeStates {
     }
 
     /// The module's answer to the names `sent`, kept once for every list of the instance: each
-    /// list takes its own names from it when it is read ([`RuntimeStates::watched`]).
-    fn watch_answer(&self, id: &str, sent: &[String], answer: Result<WatchReply, String>) {
+    /// list takes its own names from it when it is read ([`RuntimeStates::watched`]). Given by a
+    /// driver of `project`: not kept when another project's runtime reports for the id by then,
+    /// since its watches are that runtime's.
+    fn watch_answer(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        sent: &[String],
+        answer: Result<WatchReply, String>,
+    ) {
         // Made ready before the lock is taken: under it, only what is kept is replaced.
         let sent: HashSet<String> = sent.iter().cloned().collect();
         let answer = answer.map(|reply| {
@@ -1333,6 +1402,9 @@ impl RuntimeStates {
             (reply, places)
         });
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return;
+        }
         if let Some(watching) = inner.watches.get_mut(id) {
             watching.keep(Some(sent), answer);
         }
@@ -1340,15 +1412,30 @@ impl RuntimeStates {
     }
 
     /// The module does not answer: every list of the instance is told why, and none keeps a
-    /// value.
-    fn watch_failed(&self, id: &str, why: String) {
+    /// value. Not when the watches are another project's, as for [`Self::watch_answer`].
+    fn watch_failed(&self, id: &str, project: Option<&str>, why: String) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return;
+        }
         if let Some(watching) = inner.watches.get_mut(id) {
             watching.keep(None, Err(why));
         }
         inner.answered.notify_waiters();
     }
 
+    /// The run or stop asked of the instance, for a driver of `project`: `None` when it is
+    /// another project's ([`StatesInner::asked_of_another`]).
+    fn wanted_for(&self, id: &str, project: Option<&str>) -> Option<bool> {
+        let inner = self.0.read().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return None;
+        }
+        inner.wanted.get(id).map(|(run, _)| *run)
+    }
+
+    /// The run or stop asked of the instance, whoever it is for.
+    #[cfg(test)]
     fn wanted(&self, id: &str) -> Option<bool> {
         let inner = self.0.read().unwrap_or_else(|e| e.into_inner());
         inner.wanted.get(id).map(|(run, _)| *run)
@@ -1395,13 +1482,8 @@ impl RuntimeStates {
     /// Forget an instance, unless a newer driver has since reported for it (its replacement).
     fn forget(&self, id: &str, generation: u64) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        // Its configuration goes with it, whatever reports now.
-        if let Some(configs) = inner.configs.get_mut(id) {
-            configs.remove(&generation);
-            if configs.is_empty() {
-                inner.configs.remove(id);
-            }
-        }
+        // Its configuration stays until the driver is dropped ([`Self::dropped`]): stopped, it may
+        // be started again in place.
         if inner
             .statuses
             .get(id)
@@ -1467,12 +1549,31 @@ impl RetainStore {
     /// answers: the program starts from its initial values rather than from a guess, and that is
     /// said, not shown as a warm start with values kept.
     pub fn read(path: &Path) -> Kept {
-        let unread = |why: String| {
-            let words = format!(
+        Self::read_saying(path, |path, why| {
+            format!(
                 "the RETAIN values kept in {} were not read, so no value kept was given to it: \
                  {why}",
                 path.display()
-            );
+            )
+        })
+    }
+
+    /// [`Self::read`] at a cold load, which gives no value kept whatever the file holds: a file
+    /// that does not read is said, not as the reason no value was given.
+    fn read_at_cold_load(path: &Path) -> Kept {
+        Self::read_saying(path, |path, why| {
+            format!(
+                "the RETAIN values kept in {} were not read: {why}; a cold load gives no value \
+                 kept in any case",
+                path.display()
+            )
+        })
+    }
+
+    /// [`Self::read`], a file that does not read said in `words` (of its path and why).
+    fn read_saying(path: &Path, words: impl Fn(&Path, &str) -> String) -> Kept {
+        let unread = |why: String| {
+            let words = words(path, &why);
             tracing::error!("{words}");
             Kept::Unread(words)
         };
@@ -1484,12 +1585,173 @@ impl RetainStore {
         Kept::parse(&text).unwrap_or_else(unread)
     }
 
+    /// Write `file` in `path`, never over what is there unless it is a retain file that reads:
+    /// a file that was not read ([`Kept::Unread`]) is moved aside at the load that found it
+    /// ([`Self::set_aside`]), and one still there (that move failed, or it was put there since)
+    /// is left as it is, and nothing is written.
     fn write(&self, path: &Path, file: &KeptFile) -> Result<(), String> {
+        if let Some(why) = Self::unreadable(path) {
+            return Err(format!(
+                "what is in its place was not read and is not written over: {why}"
+            ));
+        }
         let bytes = serde_json::to_vec_pretty(file).map_err(|e| e.to_string())?;
         self.storage
             .atomic_write_file(path, &bytes)
             .map_err(|e| e.to_string())
     }
+
+    /// Why what is at `path` does not read as a retain file; `None` when there is nothing or it
+    /// reads. [`Self::read`] without its log line.
+    fn unreadable(path: &Path) -> Option<String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Kept::parse(&text).err(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(format!("it cannot be read: {e}")),
+        }
+    }
+
+    /// Move a retain file that was not read out of the way of the writes that follow, in its own
+    /// directory, as `<file name>.unread-<UTC time of the move>` (`-<n>` added while that name is
+    /// taken): a name the store never reads, since it reads `<id>.json` alone. Its bytes are
+    /// neither copied nor changed, and it never goes over anything: a file is given its new name
+    /// as a hard link, which is never made over a name that exists (on Linux, macOS and Windows
+    /// alike), and then loses its old one. A directory, or a file on a file system without hard
+    /// links, is renamed to a name found free just before: no rename of the standard library
+    /// refuses to replace a file, so one made at that name in between would be replaced. The
+    /// time has no `:`, which a file name cannot hold on Windows. Whatever is in the file's place
+    /// goes, a directory too. `Ok(None)`: nothing is there any more to move (another start of the
+    /// runtime moved it, or it was removed, since it was read).
+    pub fn set_aside(path: &Path, at: std::time::SystemTime) -> Result<Option<PathBuf>, String> {
+        use std::io::ErrorKind;
+        let Some(name) = path.file_name() else {
+            return Err(format!("{} names no file", path.display()));
+        };
+        let directory = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta.is_dir(),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{} cannot be looked at: {e}", path.display())),
+        };
+        let stamp = utc_stamp(at);
+        for n in 0..ASIDE_NAMES {
+            let mut aside = name.to_os_string();
+            aside.push(".unread-");
+            aside.push(&stamp);
+            if n > 0 {
+                aside.push(format!("-{n}"));
+            }
+            let aside = path.with_file_name(aside);
+            if !directory {
+                match std::fs::hard_link(path, &aside) {
+                    Ok(()) => {
+                        return match std::fs::remove_file(path) {
+                            Ok(()) => Ok(Some(aside)),
+                            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Some(aside)),
+                            Err(e) => {
+                                // Left as it was: the new name is taken back.
+                                let _ = std::fs::remove_file(&aside);
+                                Err(format!("it could not be taken from its place: {e}"))
+                            }
+                        };
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                    // No hard link here: renamed below, as a directory is.
+                    Err(_) => {}
+                }
+            }
+            match std::fs::symlink_metadata(&aside) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{} cannot be looked at: {e}", aside.display())),
+            }
+            return match std::fs::rename(path, &aside) {
+                Ok(()) => Ok(Some(aside)),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            };
+        }
+        Err(format!(
+            "the {ASIDE_NAMES} names tried beside it for that time are all taken"
+        ))
+    }
+
+    /// The words of a load that did not read `path` (`unread`, [`Kept::Unread`]'s), once the
+    /// file is moved aside at `at` ([`Self::set_aside`]): where it now is; or that it is no
+    /// longer there (moved or removed since it was read: where to is not known here, so it is not
+    /// said), and its values are kept in its place as usual; or, when it could not be moved, why,
+    /// and that the runtime's RETAIN values are then not kept on disk, since nothing is written
+    /// over it. With the path the values are to be kept in from now on, and `None` when they are
+    /// not.
+    pub fn unread_set_aside(
+        path: &Path,
+        unread: &str,
+        at: std::time::SystemTime,
+    ) -> (String, Option<PathBuf>) {
+        match Self::set_aside(path, at) {
+            Ok(None) => {
+                let words = format!(
+                    "{unread}; it is no longer there (it was moved aside or removed after it was \
+                     read, by another start of this runtime or by hand), and the values kept from \
+                     now on are written to a new file in its place"
+                );
+                tracing::warn!("{words}");
+                (words, Some(path.to_path_buf()))
+            }
+            Ok(Some(aside)) => {
+                let words = format!(
+                    "{unread}; it was moved, as it was, to {}, and the values kept from now on \
+                     are written to a new file in its place",
+                    aside.display()
+                );
+                tracing::warn!("{words}");
+                (words, Some(path.to_path_buf()))
+            }
+            Err(e) => {
+                let words = format!(
+                    "{unread}; it could not be moved aside ({e}), so it is left as it was and \
+                     nothing is written over it: the values of its RETAIN variables are not kept \
+                     on disk while this build runs"
+                );
+                tracing::error!("{words}");
+                (words, None)
+            }
+        }
+    }
+}
+
+/// How many names [`RetainStore::set_aside`] tries for one time of a move.
+const ASIDE_NAMES: u32 = 100;
+
+/// `at` in UTC as `YYYYMMDDTHHMMSS.nnnnnnnnnZ` (ISO 8601 basic form, which has no `:`). A clock
+/// before 1970 gives 1970-01-01.
+fn utc_stamp(at: std::time::SystemTime) -> String {
+    let since = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let secs = since.as_secs();
+    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
+    let of_day = secs % 86_400;
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}.{:09}Z",
+        of_day / 3_600,
+        of_day % 3_600 / 60,
+        of_day % 60,
+        since.subsec_nanos()
+    )
+}
+
+/// The proleptic Gregorian date of a count of days since 1970-01-01 (H. Hinnant's
+/// `civil_from_days`).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// What `<id>.json` holds since this slice. A file of before is a bare array (`Kept::Legacy`).
@@ -1765,13 +2027,21 @@ pub struct RuntimeDriver {
     /// the same project's, whatever project is active by then.
     project: Option<String>,
     /// Where its RETAIN values are kept: its project's file of its instance, decided at its
-    /// first start and kept by a start again in place. And what was kept last, in its module's
+    /// first start and kept by a start again in place (`None` while a file it did not read could
+    /// not be moved aside: nothing is written over it). And what was kept last, in its module's
     /// own form: `None` when the next answer is to be written whatever it is.
     retain_file: Option<PathBuf>,
     kept: Option<Vec<RetainedValue>>,
     retain_due: Instant,
     /// Its module said it keeps no RETAIN values: it is not asked again.
     retain_unsupported: bool,
+    /// Whether an exchange with its module has completed since its last start: the I/O runtime
+    /// took it and its program ran under it. Until then its stop keeps nothing: what its RETAIN
+    /// variables hold is only what it was given, or their initial values after a file it did not
+    /// read, and a driver the I/O runtime throws away after its start (the tag bus full, a tag
+    /// already provided) would write those initial values in place of a file it moved aside, for
+    /// the next load to give as kept.
+    exchanged: bool,
     /// The configuration its module was started with, the kept values in it.
     sent: Option<Value>,
     /// Started by a save that says whether it runs: the mark of the asks before that save,
@@ -1808,6 +2078,7 @@ impl RuntimeDriver {
             kept: None,
             retain_due: Instant::now(),
             retain_unsupported: false,
+            exchanged: false,
             sent: None,
             statement: None,
             asked: Asked::default(),
@@ -1977,7 +2248,7 @@ impl RuntimeDriver {
             .last
             .as_ref()
             .is_some_and(|s| s.mode == RuntimeMode::Run)
-            && self.env.states.wanted(id) != Some(false);
+            && self.env.states.wanted_for(id, self.project.as_deref()) != Some(false);
         let program = self
             .instance
             .as_ref()
@@ -2433,6 +2704,16 @@ fn mode_name(mode: RuntimeMode) -> &'static str {
     }
 }
 
+impl Drop for RuntimeDriver {
+    /// Its configuration is no longer the one the next driver of its instance replaces
+    /// ([`RuntimeStates::started`]).
+    fn drop(&mut self) {
+        if let Some(instance) = &self.instance {
+            self.env.states.dropped(&instance.id, self.generation);
+        }
+    }
+}
+
 #[async_trait]
 impl MythosPlugin for RuntimeDriver {
     fn metadata(&self) -> PluginMetadata {
@@ -2461,6 +2742,13 @@ impl MythosPlugin for RuntimeDriver {
         let cold = self.env.states.cold_load();
         let kept = match (&retain_file, cold) {
             (Some(path), false) => RetainStore::read(path),
+            // Cold: nothing kept is given, and the first keep replaces the file. One that does
+            // not read is not written over ([`RetainStore::write`]): it is said, and moved
+            // aside like at a warm start.
+            (Some(path), true) => match RetainStore::read_at_cold_load(path) {
+                Kept::Unread(why) => Kept::Unread(why),
+                _ => Kept::Nothing,
+            },
             _ => Kept::Nothing,
         };
         // Each program is given only the values kept for it; what is not given is said, and so
@@ -2518,7 +2806,7 @@ impl MythosPlugin for RuntimeDriver {
         // A process started again after a crash is a warm restart: it is never given the
         // running build's values again, which would by then be old.
         self.process.restart_with(sent.clone());
-        let load = RuntimeLoad {
+        let mut load = RuntimeLoad {
             not_given,
             retain_unread,
             ..match carried {
@@ -2526,7 +2814,6 @@ impl MythosPlugin for RuntimeDriver {
                 Ok(_) => self.what_it_carried(&instance.id).await,
             }
         };
-        self.retain_file = retain_file;
         // After a cold load nothing is taken as kept, so its first exchange keeps its values in
         // place of those of the build it replaced. The same after a start that read a file of
         // before or did not give all it read: the file then holds only its own programs' values,
@@ -2538,6 +2825,7 @@ impl MythosPlugin for RuntimeDriver {
         };
         self.sent = Some(sent);
         self.retain_due = Instant::now();
+        self.exchanged = false;
         let outputs: Vec<String> = instance
             .outputs()
             .iter()
@@ -2550,6 +2838,18 @@ impl MythosPlugin for RuntimeDriver {
                 return Err(PluginError::StartFailed(why));
             }
         }
+        // Started: a retain file it did not read is moved aside now, before its first keep
+        // writes in its place, so what it held is not lost and the load says where it is. One
+        // that cannot be moved is not written over: its values are then not kept on disk.
+        self.retain_file = match (retain_file, &load.retain_unread) {
+            (Some(path), Some(unread)) => {
+                let (words, keep_in) =
+                    RetainStore::unread_set_aside(&path, unread, std::time::SystemTime::now());
+                load.retain_unread = Some(words);
+                keep_in
+            }
+            (path, _) => path,
+        };
         let mut reads: Vec<String> = instance
             .all_programs()
             .iter()
@@ -2584,8 +2884,9 @@ impl MythosPlugin for RuntimeDriver {
     async fn stop(&mut self, ctx: &PluginContext) -> Result<(), PluginError> {
         // What its RETAIN variables hold now is kept before the process goes, unless a new
         // build that keeps them in the same file has replaced it: they are then that build's to
-        // write.
-        if self.keeps_at_stop() {
+        // write. Nothing is kept by a driver that has not exchanged since its start
+        // (`exchanged`).
+        if self.exchanged && self.keeps_at_stop() {
             self.keep_retained(true).await;
         }
         if self.instance.is_some() {
@@ -2641,6 +2942,12 @@ impl ProtocolDriver for RuntimeDriver {
         if let Some(mark) = self.statement.take() {
             self.env.states.stated(&id, mark);
         }
+        // What is asked of the id is taken below by the project it was made for, each take
+        // under the lock that decides whose it is: replaced by another project's runtime of this
+        // id, which reports for it by then, this one takes and carries out none of it, even when
+        // that runtime reported while this exchange waited on the tags or the module.
+        let project = self.project.clone();
+        let project = project.as_deref();
         let inputs = self.env.tags.read(&self.reads).await;
         let answer = match tokio::time::timeout(
             EXCHANGE_DEADLINE,
@@ -2661,33 +2968,38 @@ impl ProtocolDriver for RuntimeDriver {
             ))),
         };
         let reply = match answer {
-            Ok(reply) => reply,
+            Ok(reply) => {
+                self.exchanged = true;
+                reply
+            }
             Err(e) => {
                 // Not answering is not running: whatever the program last asked for no longer
                 // stands.
                 self.last = None;
                 self.make_safe().await;
                 self.report("unreachable", Some(e.to_string()));
-                for pending in self.env.states.forcing_wanted(&id) {
-                    let _ = pending.reply.send(Err(ForceRefusal::Unreachable(format!(
-                        "the runtime's module does not answer: {e}"
-                    ))));
-                }
                 for pending in self.env.states.carrying_wanted(&id) {
                     let _ = pending.reply.send(Err(format!(
                         "the running build's module does not answer: {e}"
                     )));
                 }
-                self.env
-                    .states
-                    .watch_failed(&id, format!("the runtime's module does not answer: {e}"));
+                for pending in self.env.states.forcing_wanted_for(&id, project) {
+                    let _ = pending.reply.send(Err(ForceRefusal::Unreachable(format!(
+                        "the runtime's module does not answer: {e}"
+                    ))));
+                }
+                self.env.states.watch_failed(
+                    &id,
+                    project,
+                    format!("the runtime's module does not answer: {e}"),
+                );
                 return Err(e);
             }
         };
 
         // A program an engineer stopped does not get to write, even for the one exchange after
         // its module was restarted with a configuration that says run.
-        let wanted = self.env.states.wanted(&id);
+        let wanted = self.env.states.wanted_for(&id, project);
         if reply.state.mode == RuntimeMode::Run && wanted != Some(false) {
             self.write_outputs(&reply).await;
         } else {
@@ -2700,7 +3012,7 @@ impl ProtocolDriver for RuntimeDriver {
         let mut changed = false;
         if let Some(run) = wanted {
             let asked_cold = if run {
-                self.env.states.take_cold(&id)
+                self.env.states.take_cold_for(&id, project)
             } else {
                 None
             };
@@ -2737,7 +3049,7 @@ impl ProtocolDriver for RuntimeDriver {
 
         // What an engineer asked to force or release, in the order asked: after a mode change,
         // so a force asked after a stop is refused by a program that no longer runs.
-        for pending in self.env.states.forcing_wanted(&id) {
+        for pending in self.env.states.forcing_wanted_for(&id, project) {
             let call = match pending.ask {
                 ForceAsk::Force { variable, value } => Call::Force { variable, value },
                 ForceAsk::Release { variable } => Call::Unforce { variable },
@@ -2763,7 +3075,7 @@ impl ProtocolDriver for RuntimeDriver {
         // The variables somebody watches, as this scan left them: one call for every list
         // watched, each list answered from it by its own names. Reading changes nothing in the
         // program, and a module that cannot be watched says so.
-        if let Some(union) = self.env.states.watch_wanted(&id) {
+        if let Some(union) = self.env.states.watch_wanted_for(&id, project) {
             let answer = self
                 .process
                 .call(
@@ -2781,7 +3093,7 @@ impl ProtocolDriver for RuntimeDriver {
                     })
                 })
                 .map_err(|e| e.to_string());
-            self.env.states.watch_answer(&id, &union, answer);
+            self.env.states.watch_answer(&id, project, &union, answer);
         }
 
         Ok(reply.samples.into_iter().map(Into::into).collect())
@@ -3241,7 +3553,7 @@ mod tests {
         assert_eq!(recorded(&states), everything);
 
         // A cold start taken and put back is the ask it was: older than a save after it.
-        let ask = states.take_cold("t").unwrap();
+        let ask = states.take_cold_for("t", Some("plant_a")).unwrap();
         let mark = states.started("t", 6, &saved).expect("a save's statement");
         states.put_back_cold("t", ask);
         loaded_for(&states, "t", 6, Some("plant_a"));
@@ -3280,11 +3592,14 @@ mod tests {
         let abandoned = states.force("t", ask(), None).unwrap();
         drop(abandoned);
         assert_eq!(
-            states.forcing_wanted("t").len(),
+            states.forcing_wanted_for("t", None).len(),
             1,
             "an ask whose caller stopped waiting is not carried out"
         );
-        assert!(states.forcing_wanted("t").is_empty(), "taken once");
+        assert!(
+            states.forcing_wanted_for("t", None).is_empty(),
+            "taken once"
+        );
         drop(waited);
 
         // Unloading answers whoever waits, at once.
@@ -3311,14 +3626,14 @@ mod tests {
             Err(Refused::NotLoaded),
             "nothing is loaded"
         );
-        assert_eq!(states.watch_wanted("tank"), None);
+        assert_eq!(states.watch_wanted_for("tank", None), None);
 
         loaded(&states, "tank", 1);
         assert_eq!(states.watch("tank", &a, None), Ok(()));
-        assert_eq!(states.watch_wanted("tank"), Some(a.clone()));
+        assert_eq!(states.watch_wanted_for("tank", None), Some(a.clone()));
         assert!(states.watched("tank", &a).is_none(), "asked, not answered");
 
-        states.watch_answer("tank", &a, Ok(reply("a")));
+        states.watch_answer("tank", None, &a, Ok(reply("a")));
         let (_, answer) = states.watched("tank", &a).expect("answered");
         assert_eq!(answer.unwrap().values[0].variable, "a");
         assert!(states.watched("tank", &b).is_none(), "not an answer for b");
@@ -3327,11 +3642,11 @@ mod tests {
         // stays the first's, and an answer to the first's names is not taken for the second.
         assert_eq!(states.watch("tank", &b, None), Ok(()));
         assert!(states.watched("tank", &b).is_none());
-        states.watch_answer("tank", &a, Ok(reply("a")));
+        states.watch_answer("tank", None, &a, Ok(reply("a")));
         assert!(states.watched("tank", &b).is_none(), "b was not read");
         let (_, answer) = states.watched("tank", &a).expect("a keeps its own answer");
         assert_eq!(answer.unwrap().values[0].variable, "a");
-        states.watch_answer("tank", &b, Err("the module does not answer".into()));
+        states.watch_answer("tank", None, &b, Err("the module does not answer".into()));
         let (_, answer) = states.watched("tank", &b).expect("answered");
         assert_eq!(answer.unwrap_err(), "the module does not answer");
         assert!(
@@ -3368,14 +3683,18 @@ mod tests {
         loaded(&states, "tank", 1);
         assert_eq!(states.watch("tank", &a, None), Ok(()));
         asked_back(&states, "tank", &a, LONG_AGO);
-        assert_eq!(states.watch_wanted("tank"), None, "nobody watches any more");
+        assert_eq!(
+            states.watch_wanted_for("tank", None),
+            None,
+            "nobody watches any more"
+        );
         assert!(states.watched("tank", &a).is_none(), "and it is gone");
 
         // Renewed, it is asked for again; unloaded, it is forgotten with the instance.
         assert_eq!(states.watch("tank", &a, None), Ok(()));
-        assert_eq!(states.watch_wanted("tank"), Some(a.clone()));
+        assert_eq!(states.watch_wanted_for("tank", None), Some(a.clone()));
         states.forget("tank", 1);
-        assert_eq!(states.watch_wanted("tank"), None);
+        assert_eq!(states.watch_wanted_for("tank", None), None);
         assert_eq!(states.watch("tank", &a, None), Err(Refused::NotLoaded));
     }
 
@@ -3422,9 +3741,10 @@ mod tests {
         let (first, second) = (names(&["b", "a"]), names(&["c"]));
         assert_eq!(states.watch("tank", &first, None), Ok(()));
         assert_eq!(states.watch("tank", &second, None), Ok(()));
-        let union = states.watch_wanted("tank").unwrap();
+        let union = states.watch_wanted_for("tank", None).unwrap();
         states.watch_answer(
             "tank",
+            None,
             &union,
             Ok(replying(&[("a", 1), ("b", 2), ("c", 3)])),
         );
@@ -3455,7 +3775,7 @@ mod tests {
         }
         asked_back(&states, "tank", &names(&["e"]), LONG_AGO);
         assert_eq!(
-            states.watch_wanted("tank"),
+            states.watch_wanted_for("tank", None),
             Some(names(&["a", "b", "c", "d"])),
             "every name of every live list, each once, none of the list let go"
         );
@@ -3467,9 +3787,9 @@ mod tests {
         loaded(&states, "tank", 1);
         let list = names(&["x", "a", "A"]);
         assert_eq!(states.watch("tank", &list, None), Ok(()));
-        let union = states.watch_wanted("tank").unwrap();
+        let union = states.watch_wanted_for("tank", None).unwrap();
         // The module gives a value for "a" only: "A" is another name, and "x" has none.
-        states.watch_answer("tank", &union, Ok(replying(&[("a", 7)])));
+        states.watch_answer("tank", None, &union, Ok(replying(&[("a", 7)])));
         let none = |name: &str| (name.to_string(), None, Some(NOT_GIVEN.to_string()));
         assert_eq!(
             answered(&states, &list),
@@ -3490,19 +3810,19 @@ mod tests {
         loaded(&states, "tank", 1);
         let (a, ab) = (names(&["a"]), names(&["a", "b"]));
         assert_eq!(states.watch("tank", &a, None), Ok(()));
-        let sent = states.watch_wanted("tank").unwrap();
+        let sent = states.watch_wanted_for("tank", None).unwrap();
         // Asked for while the runtime was read for the names sent.
         assert_eq!(states.watch("tank", &ab, None), Ok(()));
-        states.watch_answer("tank", &sent, Ok(replying(&[("a", 1)])));
+        states.watch_answer("tank", None, &sent, Ok(replying(&[("a", 1)])));
         assert_eq!(answered(&states, &a), vec![given("a", 1)]);
         assert!(
             states.watched("tank", &ab).is_none(),
             "b was not read: no answer, not a's value with b missing"
         );
 
-        let sent = states.watch_wanted("tank").unwrap();
+        let sent = states.watch_wanted_for("tank", None).unwrap();
         assert_eq!(sent, ab);
-        states.watch_answer("tank", &sent, Ok(replying(&[("a", 2), ("b", 3)])));
+        states.watch_answer("tank", None, &sent, Ok(replying(&[("a", 2), ("b", 3)])));
         assert_eq!(answered(&states, &ab), vec![given("a", 2), given("b", 3)]);
         assert_eq!(answered(&states, &a), vec![given("a", 2)]);
     }
@@ -3515,9 +3835,9 @@ mod tests {
         assert_eq!(states.watch("tank", &a, None), Ok(()));
         assert_eq!(states.watch("tank", &b, None), Ok(()));
         asked_back(&states, "tank", &a, LONG_AGO);
-        assert_eq!(states.watch_wanted("tank"), Some(b.clone()));
+        assert_eq!(states.watch_wanted_for("tank", None), Some(b.clone()));
         assert!(states.watched("tank", &a).is_none(), "a is let go");
-        states.watch_answer("tank", &b, Ok(replying(&[("b", 1)])));
+        states.watch_answer("tank", None, &b, Ok(replying(&[("b", 1)])));
         assert_eq!(answered(&states, &b), vec![given("b", 1)]);
     }
 
@@ -3529,10 +3849,13 @@ mod tests {
         let (twice, other) = (names(&["a", "a", "b"]), names(&["c"]));
         assert_eq!(states.watch("tank", &twice, None), Ok(()));
         assert_eq!(states.watch("tank", &other, None), Ok(()));
-        assert_eq!(states.watch_wanted("tank"), Some(names(&["a", "b", "c"])));
+        assert_eq!(
+            states.watch_wanted_for("tank", None),
+            Some(names(&["a", "b", "c"]))
+        );
         asked_back(&states, "tank", &twice, LONG_AGO);
         assert_eq!(
-            states.watch_wanted("tank"),
+            states.watch_wanted_for("tank", None),
             Some(other),
             "no name of the list is read once it is let go"
         );
@@ -3558,7 +3881,7 @@ mod tests {
             states.watch("tank", &third, None),
             Err(Refused::Bounds("runtime 'tank' would be read for 257 variables at every exchange, and at most 256 are: other watches name 256 of them; a watch nobody asks for again within 5 s is let go".to_string()))
         );
-        let wanted = states.watch_wanted("tank").unwrap();
+        let wanted = states.watch_wanted_for("tank", None).unwrap();
         assert_eq!(wanted.len(), 256);
         assert!(
             !wanted.contains(&"new".to_string()),
@@ -3636,11 +3959,11 @@ mod tests {
         let (a, b) = (names(&["a"]), names(&["b"]));
         assert_eq!(states.watch("tank", &a, None), Ok(()));
         assert_eq!(states.watch("tank", &b, None), Ok(()));
-        let union = states.watch_wanted("tank").unwrap();
-        states.watch_answer("tank", &union, Ok(replying(&[("a", 1), ("b", 2)])));
+        let union = states.watch_wanted_for("tank", None).unwrap();
+        states.watch_answer("tank", None, &union, Ok(replying(&[("a", 1), ("b", 2)])));
 
         let why = "the runtime's module does not answer: gone";
-        states.watch_failed("tank", why.to_string());
+        states.watch_failed("tank", None, why.to_string());
         for list in [&a, &b] {
             let (_, answer) = states.watched("tank", list).expect("answered");
             assert_eq!(answer.unwrap_err(), why, "{list:?} keeps no value");
@@ -3690,8 +4013,8 @@ mod tests {
         }
         let mut union = all.clone();
         union.sort();
-        assert_eq!(one.watch_wanted("tank"), Some(union.clone()));
-        assert_eq!(many.watch_wanted("tank"), Some(union.clone()));
+        assert_eq!(one.watch_wanted_for("tank", None), Some(union.clone()));
+        assert_eq!(many.watch_wanted_for("tank", None), Some(union.clone()));
         let values: Vec<(&str, i64)> = all.iter().map(|n| (n.as_str(), 1)).collect();
         let reply = replying(&values);
 
@@ -3700,7 +4023,7 @@ mod tests {
             fastest(&|| assert_eq!(states.watch("tank", &first, None), Ok(())))
         };
         let keeping = |states: &RuntimeStates| {
-            fastest(&|| states.watch_answer("tank", &union, Ok(reply.clone())))
+            fastest(&|| states.watch_answer("tank", None, &union, Ok(reply.clone())))
         };
         let (renew_one, renew_many) = (renewal(&one), renewal(&many));
         let (keep_one, keep_many) = (keeping(&one), keeping(&many));
@@ -5141,5 +5464,320 @@ mod tests {
         assert!(t.forced_tags.is_empty());
         assert!(t.tasks.is_empty(), "no tasks of the process before");
         assert!(t.programs.is_empty());
+    }
+
+    /// The UTC time a file set aside is named with: ISO 8601's basic form, with no `:`, which a
+    /// file name cannot hold on Windows.
+    #[test]
+    fn the_time_of_a_move_aside_is_utc_with_no_colon() {
+        let at = |secs: u64, nanos: u32| {
+            std::time::UNIX_EPOCH + Duration::from_secs(secs) + Duration::from_nanos(nanos.into())
+        };
+        // Whole hundreds of nanoseconds: a Windows clock keeps no finer time, and the stamp is of
+        // the time the clock gives.
+        for (time, stamp) in [
+            (at(0, 0), "19700101T000000.000000000Z"),
+            (at(1_000_000_000, 500), "20010909T014640.000000500Z"),
+            (at(951_782_400, 0), "20000229T000000.000000000Z"),
+            (at(951_868_800, 0), "20000301T000000.000000000Z"),
+            (at(1_709_251_199, 999_999_900), "20240229T235959.999999900Z"),
+            (at(1_798_761_599, 0), "20261231T235959.000000000Z"),
+        ] {
+            assert_eq!(utc_stamp(time), stamp);
+            assert!(!stamp.contains(':'));
+        }
+    }
+
+    /// The bytes of the unread retain file of the tests below: serde_json's own key.
+    const UNREAD: &str = r#"{"$serde_json::private::RawValue": "[{\"path\":\"total\",\"type\":\"DINT\",\"bytes\":\"2a000000\"}]"}"#;
+
+    /// A store in a directory of its own, with the retain file of runtime `t` of `plant`.
+    fn store_of_t() -> (tempfile::TempDir, RetainStore, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
+        let store = RetainStore::new(storage);
+        let path = store.file_in("plant", "t");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        (root, store, path)
+    }
+
+    fn unread_words(path: &Path) -> String {
+        match RetainStore::read(path) {
+            Kept::Unread(words) => words,
+            other => panic!("{} was read: {other:?}", path.display()),
+        }
+    }
+
+    /// A retain file that was not read is moved aside, by rename, before anything is written in
+    /// its place: its bytes are intact there, under a name the store never reads, and the words
+    /// of the load say where. The next keep writes a new file in its place. A second file not
+    /// read never takes the place of the first one set aside, and a directory in the file's
+    /// place is moved aside the same way.
+    #[test]
+    fn a_retain_file_not_read_is_moved_aside_as_it_was_and_the_answer_says_where() {
+        let (_root, store, path) = store_of_t();
+        let dir = path.parent().unwrap().to_path_buf();
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let aside =
+            |suffix: &str| dir.join(format!("t.json.unread-20010909T014640.000000000Z{suffix}"));
+
+        std::fs::write(&path, UNREAD).unwrap();
+        let unread = unread_words(&path);
+        let (words, keep_in) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(
+            words,
+            format!(
+                "{unread}; it was moved, as it was, to {}, and the values kept from now on are \
+                 written to a new file in its place",
+                aside("").display()
+            )
+        );
+        assert_eq!(keep_in.as_deref(), Some(path.as_path()));
+        assert_eq!(std::fs::read_to_string(aside("")).unwrap(), UNREAD);
+        assert_eq!(
+            RetainStore::read(&path),
+            Kept::Nothing,
+            "the store reads <id>.json alone"
+        );
+
+        let file = KeptFile {
+            programs: vec![KeptProgram {
+                name: "P".into(),
+                built_from: None,
+                created: None,
+                values: vec![retained("total", "07000000")],
+            }],
+            data: Vec::new(),
+        };
+        store.write(&path, &file).unwrap();
+        assert_eq!(RetainStore::read(&path), Kept::Programs(file.clone()));
+        store.write(&path, &file).unwrap();
+        assert_eq!(
+            RetainStore::read(&path),
+            Kept::Programs(file),
+            "written again"
+        );
+
+        // A second file not read, at the same time: beside the first, never over it.
+        let second = "not json";
+        std::fs::write(&path, second).unwrap();
+        let unread = unread_words(&path);
+        let (words, _) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert!(
+            words.contains(&aside("-1").display().to_string()),
+            "{words}"
+        );
+        assert_eq!(std::fs::read_to_string(aside("")).unwrap(), UNREAD);
+        assert_eq!(std::fs::read_to_string(aside("-1")).unwrap(), second);
+
+        // A directory in its place cannot be read, and goes aside with what it holds.
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inside"), "kept").unwrap();
+        let unread = unread_words(&path);
+        let (_, keep_in) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(keep_in.as_deref(), Some(path.as_path()));
+        assert_eq!(
+            std::fs::read_to_string(aside("-2").join("inside")).unwrap(),
+            "kept"
+        );
+        assert!(!path.exists());
+    }
+
+    /// Two drivers of one runtime read the same file that does not read (a start in place of
+    /// one while a module update starts the other): the first moves it aside, and the second
+    /// finds nothing left to move. That one keeps its values in the file's place as usual, and
+    /// its words say the file is no longer there, not that it was left as it was, and claim no
+    /// place for it.
+    #[test]
+    fn a_retain_file_already_moved_aside_by_another_start_leaves_its_values_kept_and_says_so() {
+        let (_root, store, path) = store_of_t();
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::write(&path, UNREAD).unwrap();
+        let unread = unread_words(&path);
+        let (_, first) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(first.as_deref(), Some(path.as_path()));
+
+        let (words, second) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(
+            words,
+            format!(
+                "{unread}; it is no longer there (it was moved aside or removed after it was \
+                 read, by another start of this runtime or by hand), and the values kept from \
+                 now on are written to a new file in its place"
+            )
+        );
+        assert_eq!(
+            second.as_deref(),
+            Some(path.as_path()),
+            "its values are kept"
+        );
+        let file = KeptFile {
+            programs: Vec::new(),
+            data: Vec::new(),
+        };
+        store.write(&path, &file).unwrap();
+        assert_eq!(RetainStore::read(&path), Kept::Programs(file));
+    }
+
+    /// When a file not read cannot be moved aside (here every name it could take is taken),
+    /// it is left as it was, nothing is written over it, and the words say so and why. The
+    /// names that were taken are not touched either. A directory in its place is not written
+    /// over and panics nothing.
+    #[test]
+    fn a_retain_file_not_read_that_cannot_be_moved_aside_is_never_written_over() {
+        let (_root, store, path) = store_of_t();
+        let dir = path.parent().unwrap().to_path_buf();
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for n in 0..ASIDE_NAMES {
+            let suffix = if n == 0 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
+            std::fs::write(
+                dir.join(format!("t.json.unread-20010909T014640.000000000Z{suffix}")),
+                format!("taken {n}"),
+            )
+            .unwrap();
+        }
+        std::fs::write(&path, UNREAD).unwrap();
+        let unread = unread_words(&path);
+        let (words, keep_in) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(
+            words,
+            format!(
+                "{unread}; it could not be moved aside (the {ASIDE_NAMES} names tried beside it \
+                 for that time are all taken), so it is left as it was and nothing is written \
+                 over it: the values of its RETAIN variables are not kept on disk while this \
+                 build runs"
+            )
+        );
+        assert_eq!(keep_in, None, "no file to keep its values in");
+        let file = KeptFile {
+            programs: Vec::new(),
+            data: Vec::new(),
+        };
+        let refused = store.write(&path, &file).unwrap_err();
+        assert!(
+            refused.starts_with("what is in its place was not read and is not written over: "),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), UNREAD, "untouched");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("t.json.unread-20010909T014640.000000000Z-7"))
+                .unwrap(),
+            "taken 7"
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(store.write(&path, &file).is_err());
+        assert!(path.is_dir());
+    }
+
+    /// The race a reviewer reproduced (evidence 39, M1): a Stop asked; the driver running the
+    /// runtime is stopped to be started again in place; a new build of the same configuration
+    /// (a module update) starts while none reports; the driver before is started in place and
+    /// puts the Stop back; it is swapped out. The new build is no save: it replaces a driver of
+    /// the same configuration, which the I/O runtime still holds, so the Stop stands. Of another
+    /// configuration it is a save, and the Stop asked before it goes at its first exchange.
+    #[test]
+    fn a_new_build_of_the_same_configuration_started_inside_a_start_in_place_is_no_save() {
+        for (config, stop_stands) in [(json!({"run": true}), true), (json!({"run": false}), false)]
+        {
+            let states = RuntimeStates::default();
+            let running = json!({"run": true});
+            assert!(states.started("t", 1, &running).is_some(), "a first load");
+            loaded_for(&states, "t", 1, Some("plant_a"));
+            states.command("t", false, None).unwrap();
+
+            // Driver 1 stops, to be started again in place.
+            let asked = states.take_asks("t", 1);
+            states.forget("t", 1);
+            assert_eq!(states.snapshot().len(), 0, "none reports");
+            // Driver 2 starts and reports.
+            let statement = states.started("t", 2, &config);
+            assert_eq!(statement.is_none(), stop_stands, "{config}");
+            loaded_for(&states, "t", 2, Some("plant_a"));
+            // Driver 1 is started again in place, then swapped out and dropped.
+            states.started("t", 1, &running);
+            states.put_back_asks("t", asked);
+            assert_eq!(states.take_asks("t", 1), Asked::default());
+            states.forget("t", 1);
+            states.dropped("t", 1);
+            // Driver 2's first exchange.
+            if let Some(mark) = statement {
+                states.stated("t", mark);
+            }
+            let want = if stop_stands { Some(false) } else { None };
+            assert_eq!(states.wanted("t"), want, "{config}");
+        }
+
+        // A driver dropped is not replaced: the next one is a first load.
+        let states = RuntimeStates::default();
+        let config = json!({"run": true});
+        assert!(states.started("t", 1, &config).is_some());
+        states.dropped("t", 1);
+        assert!(states.started("t", 2, &config).is_some(), "nothing held");
+    }
+
+    /// The race of evidence 41, F1, at the level of the states: driver 1 of plant_a reports and
+    /// is in the middle of an exchange; driver 2, of plant_b's runtime of the same id, reports;
+    /// asks naming plant_b are admitted. Each take by driver 1, which decides whose an ask is
+    /// under the lock it takes it with, gives nothing and takes nothing, and a watch answer it
+    /// gives is not kept: every ask is still there for driver 2. A newer driver of the same
+    /// project takes what is asked, as before.
+    #[tokio::test]
+    async fn an_ask_admitted_for_another_projects_runtime_is_left_for_it_by_the_driver_it_replaces()
+    {
+        let states = RuntimeStates::default();
+        let (a, b) = (Some("plant_a"), Some("plant_b"));
+        let release = || ForceAsk::Release {
+            variable: Some("x".into()),
+        };
+        let watched = vec!["x".to_string()];
+
+        // A newer driver of the same project takes what is asked of the id.
+        loaded_for(&states, "t", 1, a);
+        loaded_for(&states, "t", 2, a);
+        let _waiting = states.force("t", release(), a).unwrap();
+        assert_eq!(states.forcing_wanted_for("t", a).len(), 1, "its project's");
+
+        // Driver 3, of plant_b, reports while driver 2 of plant_a still exchanges.
+        loaded_for(&states, "t", 3, b);
+        states.command("t", false, b).unwrap();
+        let mut forced = states.force("t", release(), b).unwrap();
+        states.watch("t", &watched, b).unwrap();
+
+        // Driver 2 takes nothing.
+        assert!(states.forcing_wanted_for("t", a).is_empty());
+        assert_eq!(states.wanted_for("t", a), None);
+        assert_eq!(states.watch_wanted_for("t", a), None);
+        states.watch_answer("t", a, &watched, Ok(reply("x")));
+        assert_eq!(states.watched("t", &watched), None, "plant_a's values");
+        states.watch_failed("t", a, "plant_a's module".into());
+        assert_eq!(states.watched("t", &watched), None, "plant_a's failure");
+        assert!(
+            states.forcing_wanted_for("t", None).is_empty(),
+            "no project"
+        );
+        assert!(
+            matches!(forced.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "still waiting, not answered by plant_a's driver"
+        );
+
+        // Everything is still there for driver 3.
+        assert_eq!(states.wanted_for("t", b), Some(false));
+        assert_eq!(states.forcing_wanted_for("t", b).len(), 1);
+        assert_eq!(states.watch_wanted_for("t", b), Some(watched.clone()));
+        states.watch_answer("t", b, &watched, Ok(reply("x")));
+        assert!(states.watched("t", &watched).is_some());
+
+        // A cold start asked of plant_b's runtime is left for it too.
+        states.cold_start("t", b).unwrap();
+        assert_eq!(states.take_cold_for("t", a), None);
+        assert_eq!(states.wanted_for("t", a), None);
+        assert!(states.take_cold_for("t", b).is_some());
+        assert_eq!(states.wanted_for("t", b), Some(true));
     }
 }
