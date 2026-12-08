@@ -353,7 +353,7 @@ describe('the live state of a running Ladder Diagram', () => {
     expect(path(10, 11)?.getAttribute('stroke-dasharray')).toBeNull();
     expect(path(41, 40)?.getAttribute('stroke-dasharray')).toBe('6 4');
     // The front-end's variables are watched for the diagram and not listed in the table.
-    const asked = calls.filter((call) => call.path.endsWith('/runtimes/Main/watch')).at(-1);
+    const asked = calls.filter((call) => call.path.split('?')[0]?.endsWith('/runtimes/Main/watch')).at(-1);
     expect((asked?.body as { variables: string[] }).variables).toEqual(expect.arrayContaining(KEPT));
     expect(texts(container, 'variable-row').some((row) => row.includes('__'))).toBe(false);
     expect(texts(container, 'variable-row')).toHaveLength(7);

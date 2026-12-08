@@ -590,6 +590,17 @@ describe('loading a configured runtime', () => {
     expect(backend.config).toEqual({ instances: [a] });
   });
 
+  it('a load the core did not apply and gave no reason for says the reason is UNKNOWN', async () => {
+    const backend = plant({ applied: false, whyNotApplied: null });
+    const { calls, container } = await opened(backend);
+    answering(calls, true);
+    await load(container);
+
+    expect(byTestId(container, 'runtime-loaded-said')?.textContent).toBe(
+      "Saved into the project's runtimes. The controller did not apply it and gave no reason: why is UNKNOWN."
+    );
+  });
+
   it('a load into a project the controller does not run says nothing was started', async () => {
     const backend = plant({ applied: false });
     const { calls, container } = await opened(backend);
@@ -597,7 +608,7 @@ describe('loading a configured runtime', () => {
     await load(container);
 
     expect(byTestId(container, 'runtime-loaded-said')?.textContent).toBe(
-      "Saved into the project's runtimes. The controller runs another project, so nothing was started."
+      "Saved into the project's runtimes. The controller did not apply it: no project is active on this controller, so what was saved is not put in force until 'plant' is activated."
     );
     expect(texts(container, 'runtime-start')).toEqual([]);
     expect(sentIds({ method: 'PUT', path: '', body: backend.config })).toEqual(['Line']);
@@ -682,7 +693,7 @@ describe('the runtime card', () => {
     click(byTestId(at, 'runtime-card-stop'));
     await settle();
     expect(asked).toHaveLength(1);
-    expect(writes(calls)).toEqual(['POST /runtimes/Line/stop']);
+    expect(writes(calls)).toEqual(['POST /runtimes/Line/stop?project_id=plant']);
     expect(byTestId(at, 'runtime-commanded')?.textContent).toBe('Runtime Line was asked to stop.');
 
     // The runtimes can no longer be read: Stop stays; Run and Unload go.
@@ -724,7 +735,7 @@ describe('the runtime card', () => {
     expect(asked[0]?.question).toContain('The controller runs another project (other). What runs now, and in which mode, is not shown.');
     expect(asked[0]?.question).not.toContain('runs now:');
     expect(byTestId(container, 'runtime-loaded-said')?.textContent).toBe(
-      "Saved into the project's runtimes. The controller runs another project, so nothing was started."
+      "Saved into the project's runtimes. The controller did not apply it: the controller runs project 'other', not 'plant', so what was saved is not put in force until 'plant' is activated."
     );
   });
 
@@ -743,7 +754,7 @@ describe('the runtime card', () => {
     calls.length = 0;
     click(stop);
     await settle();
-    expect(writes(calls)).toEqual(['POST /runtimes/Line/stop']);
+    expect(writes(calls)).toEqual(['POST /runtimes/Line/stop?project_id=plant']);
 
     // Not listed: what is not known of the module is not said ("configured").
     backend.runtimes = listing();

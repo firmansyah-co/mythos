@@ -6,7 +6,7 @@
 // read elsewhere, and never said from this file.
 
 import type { TaskKind } from '@mythos/workbench-sdk';
-import { host, saveQuery, type ApplyAnswer, type Diagnostic, type RuntimesAnswer, type RuntimeStatus } from './bridge';
+import { host, notAppliedSaid, saveQuery, type ApplyAnswer, type Diagnostic, type RuntimesAnswer, type RuntimeStatus } from './bridge';
 
 /** The runtime editor's kind; its target is the runtime's id. */
 export const RUNTIME_EDITOR = 'logic-runtime';
@@ -308,30 +308,58 @@ export function elsewhereOf(active: string | null | undefined, projectId: string
   return active === null ? 'the controller runs no project' : `the controller runs another project (${active})`;
 }
 
+/** Whether two project ids are one id: the core folds ASCII letter case, and nothing else. */
+export const sameProject = (a: string, b: string): boolean => foldAscii(a) === foldAscii(b);
+const foldAscii = (id: string) => id.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
 /**
- * Whether the runtimes the controller lists are project `projectId`'s. They name no project: only
- * the project the workbench last read as active says so. `unknown` before the workbench's first
- * poll of the controller and after one failed; `elsewhere` while it runs another project or none.
+ * The project the controller lists runtime `runtime` as started for: its id; `null` when the core
+ * says it does not know it; `undefined` when the list does not say (not read, the runtime not
+ * listed, or a core older than the field).
+ */
+export function listedProjectOf(runtimes: readonly RuntimeStatus[] | null | undefined, runtime: string): string | null | undefined {
+  const listed = runtimes?.find((r) => r.id === runtime);
+  if (listed === undefined || !('project' in listed)) return undefined;
+  return typeof listed.project === 'string' ? listed.project : null;
+}
+
+/**
+ * Whether a runtime the controller lists is project `projectId`'s. The core lists the project each
+ * runtime was started for (`listed`): when it names one, that says it, compared ignoring ASCII
+ * letter case. When it names none (`null`, or not given), only the project the workbench last read
+ * as active says so: `unknown` before the workbench's first poll of the controller and after one
+ * failed; `elsewhere` while it runs another project or none.
  */
 export type Attribution = 'mine' | 'elsewhere' | 'unknown';
 
-export function attributionOf(active: string | null | undefined, projectId: string | null): Attribution {
-  if (projectId === null || active === undefined) return 'unknown';
+export function attributionOf(active: string | null | undefined, projectId: string | null, listed?: string | null): Attribution {
+  if (projectId === null) return 'unknown';
+  if (typeof listed === 'string') return sameProject(listed, projectId) ? 'mine' : 'elsewhere';
+  if (active === undefined) return 'unknown';
   return active === projectId ? 'mine' : 'elsewhere';
 }
 
 /**
  * Why nothing is sent to runtime `runtime` as project `projectId`'s (Run, a force, a release),
  * after a colon; `null` when it is the project's. With `stop`, why Stop is not sent: only while the
- * controller is known to run another project or none. While which one it runs is not known, a
- * runtime of that id may be the project's, and Stop, the safe direction, is still sent.
+ * runtime is known to be another project's. While whose it is is not known, it may be the
+ * project's, and Stop, the safe direction, is still sent: it names the project, and the core
+ * refuses it if the runtime runs another. `listed`: the project the controller lists the runtime
+ * as started for ([`listedProjectOf`]).
  */
-export function unattributedWhy(active: string | null | undefined, projectId: string | null, runtime: string, stop = false): string | null {
-  const attribution = attributionOf(active, projectId);
+export function unattributedWhy(
+  active: string | null | undefined,
+  projectId: string | null,
+  runtime: string,
+  stop = false,
+  listed?: string | null
+): string | null {
+  const attribution = attributionOf(active, projectId, listed);
   if (attribution === 'mine') return null;
   if (attribution === 'unknown') {
     return stop ? null : `the project the controller runs is not known, so a runtime ${runtime} it lists may be another project's`;
   }
+  if (typeof listed === 'string') return `the controller lists runtime ${runtime} as project ${listed}'s, so it is not this project's`;
   return `${elsewhereOf(active, projectId) ?? 'the controller runs another project'}, so a runtime ${runtime} it lists is not this project's`;
 }
 
@@ -571,7 +599,7 @@ export const loadedIds = (plan: LoadPlan): string[] => [plan.runtime, ...plan.re
 /** What a load did, in one sentence that claims only what the core answered. */
 export function describeLoad(loaded: LoadAnswer): string {
   const { plan, answer } = loaded;
-  if (!answer.applied) return "Saved into the project's runtimes. The controller runs another project, so nothing was started.";
+  if (!answer.applied) return `Saved into the project's runtimes. ${notAppliedSaid(answer)}`;
   if (answer.changes === null || answer.changes === undefined) {
     // What the core answers when its field I/O is not running (io/manager.rs `reload_with`):
     // applied, with no word of anything started or stopped. Nothing is said to have started.
