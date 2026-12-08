@@ -233,7 +233,14 @@ describe("2 and 3: the Load and Unload questions of a configured runtime's card"
       expect(question).toContain(
         `${active === undefined ? 'The project the controller runs is not known' : active === null ? 'The controller runs no project' : 'The controller runs another project (other)'}. What runs now, and in which mode, is not shown.`
       );
-      expect(question).toContain('Runtime Line: It is put in RUN, and its programs write their outputs.');
+      // The core starts a save's runtimes only for the project it runs: the question never says
+      // "it is put in RUN" as a fact about a controller that runs another project, or an unknown one.
+      expect(question).toContain(
+        active === undefined
+          ? 'Runtime Line: If the controller runs this project: it is put in RUN, and its programs write their outputs.'
+          : 'Runtime Line: This save starts nothing now. Once the controller runs this project: it is put in RUN, and its programs write their outputs.'
+      );
+      expect(question).not.toContain('Runtime Line: It is put in RUN');
       expect(coreSavesIn(calls)).toBe(0);
       expect(leaksIn([...shown(), ...asked])).toEqual([]);
     });
@@ -308,7 +315,7 @@ describe('5: the store reads no watch of a runtime not known to be this project\
         // The second answer comes back after the controller is no longer known to run this project.
         answered += 1;
         if (answered === 2) useController.setState({ activeProjectId: active });
-        return watchOf({ 'Mixer.agitator': { type: 'INT', value: answered } })(variables, 'Line');
+        return watchOf({ 'Mixer.agitator': { type: 'INT', value: answered } })(variables);
       };
       server(backend);
       usePrograms.setState({ projectId: 'plant' });

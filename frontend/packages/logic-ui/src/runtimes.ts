@@ -409,9 +409,17 @@ export function modeAfter(instance: Instance, status: StatusView): string {
         : status.error === null
           ? ' (the controller does not list it now)'
           : '';
-  if (instance.run === true) return `It is put in RUN${now}, and its programs write their outputs.`;
-  if (instance.run === false) return `It is loaded in STOP${now}, and writes no output until it is put in RUN.`;
-  return `Whether it is put in RUN is not known: its build does not say${now}.`;
+  // The core starts a runtime of a save only for the project it runs: said, so that "it is put in
+  // RUN" is never read as a fact about a controller that runs another project.
+  const when = status.elsewhere
+    ? 'This save starts nothing now. Once the controller runs this project: '
+    : status.notKnown
+      ? 'If the controller runs this project: '
+      : '';
+  const lower = (text: string) => (when === '' ? text : text.charAt(0).toLowerCase() + text.slice(1));
+  if (instance.run === true) return when + lower(`It is put in RUN${now}, and its programs write their outputs.`);
+  if (instance.run === false) return when + lower(`It is loaded in STOP${now}, and writes no output until it is put in RUN.`);
+  return when + lower(`Whether it is put in RUN is not known: its build does not say${now}.`);
 }
 
 /** What a load of a configured runtime will send to the core, and what it changes. */
