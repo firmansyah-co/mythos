@@ -575,36 +575,9 @@ impl ControllerStorage {
         target_path: &Path,
         content: &[u8],
     ) -> Result<(), StorageError> {
-        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
         let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)?;
-
-        let filename = target_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("tmp");
-        let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp_path = parent.join(format!(".{}_{}_{count}.tmp", filename, std::process::id()));
-
-        // `create_new`: a file of that name (left by a process of the same id before a
-        // restart) is never written into and never removed; the write fails and says so.
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        // From here the temporary file is this call's own, so a failure removes it.
-        let written = (|| -> std::io::Result<()> {
-            file.write_all(content)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp_path, target_path)
-        })();
-        if let Err(e) = written {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(e.into());
-        }
-        Ok(())
+        Ok(atomic_write(target_path, content)?)
     }
 
     /// Commit staged drafts to active production with automatic rollback capability.
@@ -670,6 +643,40 @@ impl ControllerStorage {
         wal.truncate()?;
         Ok(count)
     }
+}
+
+/// Write `content` to `target_path` through a sibling temporary file and a rename, as
+/// [`ControllerStorage::atomic_write_file`] describes; the directory it is in must be there
+/// (this makes none). The one writer of stored files, so every one of them has a temporary
+/// name of its own.
+pub(crate) fn atomic_write(target_path: &Path, content: &[u8]) -> std::io::Result<()> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+    let filename = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("tmp");
+    let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{}_{}_{count}.tmp", filename, std::process::id()));
+
+    // `create_new`: a file of that name (left by a process of the same id before a
+    // restart) is never written into and never removed; the write fails and says so.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    // From here the temporary file is this call's own, so a failure removes it.
+    let written = (|| -> std::io::Result<()> {
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, target_path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    written
 }
 
 #[cfg(test)]
