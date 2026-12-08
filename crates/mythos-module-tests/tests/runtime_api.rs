@@ -1614,7 +1614,13 @@ async fn a_retain_file_holding_serde_json_s_own_key_is_not_read_and_the_load_say
     let file = rig
         ._root
         .path()
-        .join("projects/.mythos-system/retain/plant/counter.json");
+        // Component by component: the server's words carry the path with the platform's own
+        // separator, and the words are compared whole.
+        .join("projects")
+        .join(".mythos-system")
+        .join("retain")
+        .join("plant")
+        .join("counter.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(
         &file,
