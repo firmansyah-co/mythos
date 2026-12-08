@@ -1713,16 +1713,18 @@ async fn a_retain_file_not_read_at_a_cold_load_is_moved_aside_and_the_values_kep
         .collect();
     assert_eq!(aside.len(), 1, "{aside:?}");
     assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), "not json");
+    // A cold load gives no value kept whatever the file holds: the words say the file was not
+    // read and was moved aside, not that this is why no value was given.
     let words = load["retain_unread"].as_str().unwrap_or_default();
     assert!(
         words.starts_with(&format!(
-            "the RETAIN values kept in {} were not read",
+            "the RETAIN values kept in {} were not read: ",
             file.display()
         )) && words.ends_with(&format!(
-            "; it was moved, as it was, to {}, and the values kept from now on are written to a \
-             new file in its place",
+            "; a cold load gives no value kept in any case; it was moved, as it was, to {}, and \
+             the values kept from now on are written to a new file in its place",
             aside[0].display()
-        )),
+        )) && !words.contains("so no value kept was given"),
         "{body}"
     );
     rig.kept_when("its counter is kept in a new file", |total| total > 0)

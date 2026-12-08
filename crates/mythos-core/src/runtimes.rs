@@ -1549,12 +1549,31 @@ impl RetainStore {
     /// answers: the program starts from its initial values rather than from a guess, and that is
     /// said, not shown as a warm start with values kept.
     pub fn read(path: &Path) -> Kept {
-        let unread = |why: String| {
-            let words = format!(
+        Self::read_saying(path, |path, why| {
+            format!(
                 "the RETAIN values kept in {} were not read, so no value kept was given to it: \
                  {why}",
                 path.display()
-            );
+            )
+        })
+    }
+
+    /// [`Self::read`] at a cold load, which gives no value kept whatever the file holds: a file
+    /// that does not read is said, not as the reason no value was given.
+    fn read_at_cold_load(path: &Path) -> Kept {
+        Self::read_saying(path, |path, why| {
+            format!(
+                "the RETAIN values kept in {} were not read: {why}; a cold load gives no value \
+                 kept in any case",
+                path.display()
+            )
+        })
+    }
+
+    /// [`Self::read`], a file that does not read said in `words` (of its path and why).
+    fn read_saying(path: &Path, words: impl Fn(&Path, &str) -> String) -> Kept {
+        let unread = |why: String| {
+            let words = words(path, &why);
             tracing::error!("{words}");
             Kept::Unread(words)
         };
@@ -2726,7 +2745,7 @@ impl MythosPlugin for RuntimeDriver {
             // Cold: nothing kept is given, and the first keep replaces the file. One that does
             // not read is not written over ([`RetainStore::write`]): it is said, and moved
             // aside like at a warm start.
-            (Some(path), true) => match RetainStore::read(path) {
+            (Some(path), true) => match RetainStore::read_at_cold_load(path) {
                 Kept::Unread(why) => Kept::Unread(why),
                 _ => Kept::Nothing,
             },
