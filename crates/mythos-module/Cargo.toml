@@ -20,5 +20,10 @@ tokio = { workspace = true, features = ["process", "io-util", "io-std", "sync", 
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[dev-dependencies]
+# The tests of `raw_value` show what a reader makes of the key, which needs serde_json's
+# `raw_value` feature: on in every build of the server and of a release module (through axum).
+serde_json = { workspace = true, features = ["raw_value"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
