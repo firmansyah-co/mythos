@@ -780,6 +780,11 @@ pub struct RuntimeLoad {
     /// The values kept under its id that it was not given, and why: kept for a program it does
     /// not run now, or for one that two of its programs could be.
     pub not_given: Vec<NotCarried>,
+    /// Why the values kept under its id were not read, in words naming the file: a retain file
+    /// that cannot be read, is of no form known, or holds serde_json's own key. Its RETAIN
+    /// variables then took their initial values, whatever `start` says of the others. `None`
+    /// when the file was read, there was none, or the start was cold.
+    pub retain_unread: Option<String>,
 }
 
 impl RuntimeLoad {
@@ -792,6 +797,7 @@ impl RuntimeLoad {
             dropped: Vec::new(),
             initialized: Vec::new(),
             not_given: Vec::new(),
+            retain_unread: None,
         }
     }
 }
@@ -1455,24 +1461,26 @@ impl RetainStore {
     }
 
     /// What is kept in `path`: nothing when there is no such file. A file that cannot be read,
-    /// or holds neither the values of before (an array) nor a [`KeptFile`], is said and taken
-    /// as nothing, so the program starts from its initial values rather than from a guess.
+    /// or holds neither the values of before (an array) nor a [`KeptFile`], or holds serde_json's
+    /// own key, gives nothing and is [`Kept::Unread`] with words naming it, which the load
+    /// answers: the program starts from its initial values rather than from a guess, and that is
+    /// said, not shown as a warm start with values kept.
     pub fn read(path: &Path) -> Kept {
+        let unread = |why: String| {
+            let words = format!(
+                "the RETAIN values kept in {} were not read, so its RETAIN variables took their \
+                 initial values: {why}",
+                path.display()
+            );
+            tracing::error!("{words}");
+            Kept::Unread(words)
+        };
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Kept::Nothing,
-            Err(e) => {
-                tracing::error!(
-                    "the RETAIN values in {} cannot be read: {e}",
-                    path.display()
-                );
-                return Kept::Nothing;
-            }
+            Err(e) => return unread(format!("it cannot be read: {e}")),
         };
-        Kept::parse(&text).unwrap_or_else(|e| {
-            tracing::error!("{} holds no RETAIN values: {e}", path.display());
-            Kept::Nothing
-        })
+        Kept::parse(&text).unwrap_or_else(unread)
     }
 
     fn write(&self, path: &Path, file: &KeptFile) -> Result<(), String> {
@@ -1515,8 +1523,10 @@ pub struct KeptProgram {
 /// What a retain file holds.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kept {
-    /// No file, or one that could not be read.
+    /// No file.
     Nothing,
+    /// A file whose values were not read, and why, in words naming it: it gives nothing.
+    Unread(String),
     /// A file of before this slice: the values as the module gave them, of no program said.
     Legacy(Vec<RetainedValue>),
     /// The values per program.
@@ -1608,7 +1618,7 @@ pub fn given_of(
     kept: &Kept,
 ) -> (Vec<RetainedValue>, Vec<NotCarried>, bool) {
     let file = match kept {
-        Kept::Nothing => return (Vec::new(), Vec::new(), false),
+        Kept::Nothing | Kept::Unread(_) => return (Vec::new(), Vec::new(), false),
         // Of no program said: given as before, and kept again in the new form.
         Kept::Legacy(values) => return (values.clone(), Vec::new(), true),
         Kept::Programs(file) => file,
@@ -1936,6 +1946,7 @@ impl RuntimeDriver {
                 dropped: report.dropped,
                 initialized: report.initialized,
                 not_given: Vec::new(),
+                retain_unread: None,
             },
             Ok(_) => RuntimeLoad::not_online(
                 id,
@@ -2451,7 +2462,12 @@ impl MythosPlugin for RuntimeDriver {
             (Some(path), false) => RetainStore::read(path),
             _ => Kept::Nothing,
         };
-        // Each program is given only the values kept for it; what is not given is said.
+        // Each program is given only the values kept for it; what is not given is said, and so
+        // is a file whose values were not read.
+        let retain_unread = match &kept {
+            Kept::Unread(why) => Some(why.clone()),
+            _ => None,
+        };
         let (given, not_given, rewrite) = given_of(&instance, &kept);
         if !not_given.is_empty() {
             tracing::warn!(
@@ -2503,6 +2519,7 @@ impl MythosPlugin for RuntimeDriver {
         self.process.restart_with(sent.clone());
         let load = RuntimeLoad {
             not_given,
+            retain_unread,
             ..match carried {
                 Err((start, why)) => RuntimeLoad::not_online(&instance.id, start, why),
                 Ok(_) => self.what_it_carried(&instance.id).await,
@@ -4865,9 +4882,10 @@ mod tests {
     }
 
     /// A retain file that shows an object of serde_json's own key would be read as the values
-    /// its string holds: it holds no RETAIN values, and the program starts from its initial ones.
+    /// its string holds: it gives no RETAIN values, the program starts from its initial ones,
+    /// and why is said in words naming the file.
     #[test]
-    fn a_retain_file_holding_serde_json_s_own_key_is_refused_and_taken_as_nothing() {
+    fn a_retain_file_holding_serde_json_s_own_key_is_refused_and_said_unread() {
         let text = r#"{"$serde_json::private::RawValue": "[{\"path\":\"total\",\"type\":\"DINT\",\"bytes\":\"2a000000\"}]"}"#;
         assert_eq!(
             Kept::parse(text),
@@ -4880,7 +4898,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.json");
         std::fs::write(&path, text).unwrap();
-        assert_eq!(RetainStore::read(&path), Kept::Nothing);
+        let read = RetainStore::read(&path);
+        assert_eq!(
+            read,
+            Kept::Unread(format!(
+                "the RETAIN values kept in {} were not read, so its RETAIN variables took their \
+                 initial values: the retain file holds the key '{}', which is not taken: a JSON \
+                 reader may read its object as another value, so what would be read is not the \
+                 file's text",
+                path.display(),
+                crate::api::raw_value::RAW_VALUE_KEY
+            ))
+        );
+        assert_eq!(
+            given_of(&parsed(built("t", "P", None)), &read),
+            (Vec::new(), Vec::new(), false)
+        );
     }
 
     #[test]
@@ -4917,8 +4950,16 @@ mod tests {
             "not json",
         ] {
             std::fs::write(&path, text).unwrap();
-            assert_eq!(RetainStore::read(&path), Kept::Nothing, "{text}");
-            assert!(Kept::parse(text).is_err(), "{text}");
+            let why = Kept::parse(text).unwrap_err();
+            assert_eq!(
+                RetainStore::read(&path),
+                Kept::Unread(format!(
+                    "the RETAIN values kept in {} were not read, so its RETAIN variables took \
+                     their initial values: {why}",
+                    path.display()
+                )),
+                "{text}"
+            );
         }
         std::fs::write(&path, r#"{"programs": []}"#).unwrap();
         assert_eq!(
