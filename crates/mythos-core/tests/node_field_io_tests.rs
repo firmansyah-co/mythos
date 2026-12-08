@@ -167,6 +167,20 @@ async fn a_server_reads_no_field_devices_unless_told_to_and_says_why() {
     assert_eq!(node["field_io"], json!({"on": false, "from_role": true}));
     assert_eq!(connection_state(&app).await.0, None);
 
+    // Switched off by its own setting while already off by its role: the status names the
+    // cause that holds now, not the earlier one.
+    let (_, node) = send(
+        &app,
+        "PUT",
+        "/api/v1/node",
+        Some(json!({"field_io": false})),
+    )
+    .await;
+    assert_eq!(node["field_io"], json!({"on": false, "from_role": false}));
+    let note = connection_state(&app).await.1.unwrap_or_default();
+    assert!(note.contains("switched off on this node"), "{note}");
+    assert!(!note.contains("its role is"), "{note}");
+
     io.shutdown().await;
 }
 
@@ -275,7 +289,7 @@ async fn a_download_nothing_of_which_runs_says_so_and_why_and_is_not_done() {
 
 /// Two changes of the node made at once, one turning field I/O off and one turning it on: what
 /// the I/O manager does afterwards is what the node says, whichever was made last.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn two_node_changes_at_once_leave_field_io_as_the_node_says() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
@@ -309,16 +323,24 @@ async fn two_node_changes_at_once_leave_field_io_as_the_node_says() {
             .with_node(node),
     );
 
-    for round in 0..2000 {
-        let put = |on: bool| {
-            let app = app.clone();
-            tokio::spawn(async move {
-                send(&app, "PUT", "/api/v1/node", Some(json!({"field_io": on}))).await
+    // Eight changes released together by a barrier: without the lock this was red within ten
+    // rounds in every run, in both directions (the node says off while devices are read too).
+    const AT_ONCE: usize = 8;
+    for round in 0..500 {
+        let barrier = Arc::new(tokio::sync::Barrier::new(AT_ONCE));
+        let tasks: Vec<_> = (0..AT_ONCE)
+            .map(|i| {
+                let (app, barrier) = (app.clone(), Arc::clone(&barrier));
+                let on = (i + round) % 2 == 0;
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    send(&app, "PUT", "/api/v1/node", Some(json!({"field_io": on}))).await
+                })
             })
-        };
-        let (off, on) = (put(false), put(true));
-        assert_eq!(off.await.unwrap().0, StatusCode::OK);
-        assert_eq!(on.await.unwrap().0, StatusCode::OK);
+            .collect();
+        for task in tasks {
+            assert_eq!(task.await.unwrap().0, StatusCode::OK);
+        }
 
         let (_, node) = send(&app, "GET", "/api/v1/node", None).await;
         let says_on = node["field_io"]["on"].as_bool().unwrap();
