@@ -483,8 +483,19 @@ impl RuntimesConfig {
                 poll_interval_ms: i.exchange_ms(),
                 cycle_timeout_ms: Some(CYCLE_TIMEOUT_MS),
                 config: serde_json::to_value(i).unwrap_or(Value::Null),
+                project: None,
             })
             .collect()
+    }
+
+    /// [`RuntimesConfig::connections`], of `project`: a runtime running for another project is
+    /// never taken as unchanged by them, whatever its configuration.
+    pub fn connections_of(&self, project: &str) -> Vec<ConnectionConfig> {
+        let mut connections = self.connections();
+        for connection in &mut connections {
+            connection.project = Some(project.to_string());
+        }
+        connections
     }
 }
 
@@ -585,6 +596,10 @@ pub struct OutputStatus {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RuntimeStatus {
     pub id: String,
+    /// The project it was started for: the one active when it was loaded, whatever is active
+    /// now. `None` (null, never left out) when no project was known then. A command that names
+    /// a project is refused unless it is this one ([`RuntimeStates::command`]).
+    pub project: Option<String>,
     pub module: String,
     /// Its program, or for a runtime of several programs their names joined by `, `.
     pub program: String,
@@ -679,6 +694,57 @@ pub enum ForceRefusal {
 
 /// What a force or a release came to.
 pub type ForceAnswer = Result<RuntimeState, ForceRefusal>;
+
+impl ForceAsk {
+    /// What it asks, as a refusal says it: `force <variable>`, `release the force of
+    /// <variable>`, `release every force`.
+    pub fn asked(&self) -> String {
+        match self {
+            ForceAsk::Force { variable, .. } => format!("force {variable}"),
+            ForceAsk::Release { variable: Some(v) } => format!("release the force of {v}"),
+            ForceAsk::Release { variable: None } => "release every force".to_string(),
+        }
+    }
+}
+
+/// Why a command, a watch, a force or a release was not recorded for an instance. Nothing was
+/// recorded: it is not carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// No instance of that id is loaded.
+    NotLoaded,
+    /// It named a project, and the instance was started for another one, or for none known.
+    /// The words say which.
+    Project(String),
+    /// A watch only: the instance would be read for too many names, or keep too many lists.
+    Bounds(String),
+}
+
+/// Whether instance `id` may be asked `asked` by a caller that named `project` (`None`: named
+/// none, and any loaded instance may be). Called under the lock that records the ask, so the
+/// project compared is the one of the driver the ask reaches.
+fn may_ask(
+    inner: &StatesInner,
+    id: &str,
+    project: Option<&str>,
+    asked: &str,
+) -> Result<(), Refused> {
+    let Some((_, status)) = inner.statuses.get(id) else {
+        return Err(Refused::NotLoaded);
+    };
+    let Some(named) = project else {
+        return Ok(());
+    };
+    match status.project.as_deref() {
+        Some(runs) if runs == named => Ok(()),
+        Some(runs) => Err(Refused::Project(format!(
+            "runtime '{id}' runs project '{runs}', not '{named}', so it was not asked to {asked}: nothing changed"
+        ))),
+        None => Err(Refused::Project(format!(
+            "runtime '{id}' runs no known project, so it was not asked to {asked} as project '{named}''s: nothing changed"
+        ))),
+    }
+}
 
 /// How the variables of a program a load started began (ADR-013 §2.5, online change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -849,10 +915,18 @@ impl Watching {
 struct StatesInner {
     /// By instance id, with the generation of the driver that reports it.
     statuses: BTreeMap<String, (u64, RuntimeStatus)>,
-    /// What an engineer asked of an instance since it was loaded: run or stop.
-    wanted: HashMap<String, bool>,
-    /// Instances an engineer asked to start cold, not yet told.
-    cold: HashSet<String>,
+    /// What an engineer asked of an instance since it was loaded: run or stop, with the number
+    /// of the ask ([`StatesInner::asks`]).
+    wanted: HashMap<String, (bool, u64)>,
+    /// Instances an engineer asked to start cold, not yet told, with the number of the ask.
+    cold: HashMap<String, u64>,
+    /// How many runs, stops and cold starts were asked: the next ask's number. A save that
+    /// starts or replaces a runtime takes this as its mark, and what was asked before it (a
+    /// smaller number) is dropped when its build takes over ([`RuntimeStates::stated`]).
+    asks: u64,
+    /// The configuration each driver of an instance was started with, by instance id and
+    /// driver generation, from its start to its stop.
+    configs: HashMap<String, BTreeMap<u64, Value>>,
     /// Why the project's runtimes are not as configured, when they are not.
     problem: Option<String>,
     /// What is being watched, by instance id: each list of names is a watch of its own.
@@ -867,6 +941,22 @@ struct StatesInner {
     loads: Vec<RuntimeLoad>,
     /// Woken whenever a watch is answered.
     answered: Arc<Notify>,
+}
+
+/// A run or stop and a cold start asked of an instance, with the numbers of their asks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    wanted: Option<(bool, u64)>,
+    cold: Option<u64>,
+}
+
+impl StatesInner {
+    /// The number of an ask of a run, a stop or a cold start, now made.
+    fn next_ask(&mut self) -> u64 {
+        let ask = self.asks;
+        self.asks += 1;
+        ask
+    }
 }
 
 /// Shared view of the runtimes of this server, and the way to command them.
@@ -891,32 +981,33 @@ impl RuntimeStates {
         self.0.write().unwrap_or_else(|e| e.into_inner()).problem = problem;
     }
 
-    /// Ask a loaded instance to run or to stop. `false` when there is no such instance. It
-    /// takes effect at its next exchange.
-    pub fn command(&self, id: &str, run: bool) -> bool {
+    /// Ask a loaded instance to run or to stop. It takes effect at its next exchange.
+    ///
+    /// `project`: the project the caller means. Given, the ask is refused, and nothing
+    /// recorded, unless the instance was started for that project ([`RuntimeStatus::project`]);
+    /// `None` asks whatever the instance runs.
+    pub fn command(&self, id: &str, run: bool, project: Option<&str>) -> Result<(), Refused> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        if !inner.statuses.contains_key(id) {
-            return false;
-        }
-        inner.wanted.insert(id.to_string(), run);
-        true
+        may_ask(&inner, id, project, if run { "run" } else { "stop" })?;
+        let ask = inner.next_ask();
+        inner.wanted.insert(id.to_string(), (run, ask));
+        Ok(())
     }
 
     /// Ask a loaded instance to start again cold, from its initial values, RETAIN variables
-    /// included, and run. `false` when there is no such instance. It takes effect at its next
-    /// exchange.
-    pub fn cold_start(&self, id: &str) -> bool {
+    /// included, and run. It takes effect at its next exchange. `project` as for
+    /// [`RuntimeStates::command`].
+    pub fn cold_start(&self, id: &str, project: Option<&str>) -> Result<(), Refused> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        if !inner.statuses.contains_key(id) {
-            return false;
-        }
-        inner.wanted.insert(id.to_string(), true);
-        inner.cold.insert(id.to_string());
-        true
+        may_ask(&inner, id, project, "cold start")?;
+        let ask = inner.next_ask();
+        inner.wanted.insert(id.to_string(), (true, ask));
+        inner.cold.insert(id.to_string(), ask);
+        Ok(())
     }
 
-    /// Whether a cold start was asked of the instance, and not yet taken.
-    fn take_cold(&self, id: &str) -> bool {
+    /// The cold start asked of the instance and not yet taken, by the number of its ask.
+    fn take_cold(&self, id: &str) -> Option<u64> {
         self.0
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -924,70 +1015,147 @@ impl RuntimeStates {
             .remove(id)
     }
 
-    fn put_back_cold(&self, id: &str) {
+    /// A cold start taken and not carried out, asked again as it was.
+    fn put_back_cold(&self, id: &str, ask: u64) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
         if inner.statuses.contains_key(id) {
-            inner.cold.insert(id.to_string());
+            inner.cold.insert(id.to_string(), ask);
+        }
+    }
+
+    /// A driver of instance `id` has started with `config`, as generation `generation`: kept
+    /// until its stop. Whether it is a new statement of what the instance is to do: `Some`
+    /// with the mark of the asks before it ([`StatesInner::asks`]) when its configuration is
+    /// not the one of the driver that reports for the instance now (a save that loads or
+    /// replaces it, whose `run` says whether it runs), `None` when it is the same (a new build
+    /// of the same module put in its place, which nobody saved). Asked by the driver before it
+    /// first reports, so the driver reporting now is the one it replaces.
+    fn started(&self, id: &str, generation: u64, config: &Value) -> Option<u64> {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let running = inner.statuses.get(id).map(|(g, _)| *g);
+        let configs = inner.configs.entry(id.to_string()).or_default();
+        let same = running.is_some_and(|g| configs.get(&g) == Some(config));
+        configs.insert(generation, config.clone());
+        (!same).then_some(inner.asks)
+    }
+
+    /// What was asked of instance `id` (a run or stop, a cold start), taken by its driver
+    /// `generation` as it stops, if it is the one that reports for it: a start of it again in
+    /// place puts them back ([`Self::put_back_asks`]), and they go with it otherwise. Nothing
+    /// is taken by a driver a newer one has replaced: what is asked is the newer one's.
+    fn take_asks(&self, id: &str, generation: u64) -> Asked {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if !inner
+            .statuses
+            .get(id)
+            .is_some_and(|(g, _)| *g == generation)
+        {
+            return Asked::default();
+        }
+        Asked {
+            wanted: inner.wanted.remove(id),
+            cold: inner.cold.remove(id),
+        }
+    }
+
+    /// What its driver took as it stopped, asked again as it was, as its start again in place
+    /// reports: a start in place is no new statement of whether it runs. An ask made since,
+    /// newer, stays.
+    fn put_back_asks(&self, id: &str, asked: Asked) {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if !inner.statuses.contains_key(id) {
+            return;
+        }
+        if let Some((run, ask)) = asked.wanted {
+            if inner.wanted.get(id).is_none_or(|(_, newer)| *newer < ask) {
+                inner.wanted.insert(id.to_string(), (run, ask));
+            }
+        }
+        if let Some(ask) = asked.cold {
+            if inner.cold.get(id).is_none_or(|newer| *newer < ask) {
+                inner.cold.insert(id.to_string(), ask);
+            }
+        }
+    }
+
+    /// The build a save started or replaced has taken the instance over (its first exchange):
+    /// what that save said of RUN, its `run`, is newer than a run, a stop or a cold start asked
+    /// before it (`mark`, from [`Self::started`]) and replaces it. What was asked since stays,
+    /// and so do watches, forces and releases: they say nothing of RUN.
+    fn stated(&self, id: &str, mark: u64) {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.wanted.get(id).is_some_and(|(_, ask)| *ask < mark) {
+            inner.wanted.remove(id);
+        }
+        if inner.cold.get(id).is_some_and(|ask| *ask < mark) {
+            inner.cold.remove(id);
         }
     }
 
     /// Ask a loaded instance for these variables at its coming exchanges, for [`WATCH_KEPT`]
     /// from now. Each list of names (in its order, as spelt) is a watch of its own: asking with
     /// another list leaves the others as they are, and asking with the same one again only
-    /// renews it. `Ok(false)` when there is no such instance.
+    /// renews it. `project` as for [`RuntimeStates::command`]: a watch naming another project
+    /// than the instance's is refused, a list already watched too.
     ///
     /// A new list is refused, with words, when the instance would then be read for more than
     /// [`WATCH_LIMIT`] names at each exchange, or keep more than [`WATCH_LIMIT`] lists; a list
     /// already watched never is. Lists nobody asked for within [`WATCH_KEPT`] are let go first.
-    pub fn watch(&self, id: &str, variables: &[String]) -> Result<bool, String> {
+    pub fn watch(
+        &self,
+        id: &str,
+        variables: &[String],
+        project: Option<&str>,
+    ) -> Result<(), Refused> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        if !inner.statuses.contains_key(id) {
-            return Ok(false);
-        }
+        may_ask(&inner, id, project, "watch")?;
         let watching = inner.watches.entry(id.to_string()).or_default();
         watching.let_go(); // before the bounds
                            // Asked again: renewed, whatever the bounds, at the cost of its own names only.
         if let Some(watch) = watching.lists.get_mut(variables) {
             watch.asked = Instant::now();
-            return Ok(true);
+            return Ok(());
         }
         let other = watching.named.len();
         let more = each_once(variables)
             .filter(|name| !watching.named.contains_key(*name))
             .count();
         if other + more > WATCH_LIMIT {
-            return Err(format!(
+            return Err(Refused::Bounds(format!(
                 "runtime '{id}' would be read for {n} variables at every exchange, and at most {WATCH_LIMIT} are: other watches name {other} of them; a watch nobody asks for again within {} s is let go",
                 WATCH_KEPT.as_secs(),
                 n = other + more,
-            ));
+            )));
         }
         if watching.lists.len() >= WATCH_LIMIT {
-            return Err(format!(
+            return Err(Refused::Bounds(format!(
                 "runtime '{id}' has {n} watches already, and at most {WATCH_LIMIT} are kept: a watch nobody asks for again within {} s is let go",
                 WATCH_KEPT.as_secs(),
                 n = watching.lists.len(),
-            ));
+            )));
         }
         watching.add(variables);
-        Ok(true)
+        Ok(())
     }
 
-    /// Ask a loaded instance to force or release a variable at its next exchange. `None` when
-    /// there is no such instance; otherwise the answer comes on the receiver. Whoever stops
-    /// waiting drops the receiver, and an ask nobody waits for any more is not carried out.
-    pub fn force(&self, id: &str, ask: ForceAsk) -> Option<oneshot::Receiver<ForceAnswer>> {
+    /// Ask a loaded instance to force or release a variable at its next exchange; the answer
+    /// comes on the receiver. Whoever stops waiting drops the receiver, and an ask nobody waits
+    /// for any more is not carried out. `project` as for [`RuntimeStates::command`].
+    pub fn force(
+        &self,
+        id: &str,
+        ask: ForceAsk,
+        project: Option<&str>,
+    ) -> Result<oneshot::Receiver<ForceAnswer>, Refused> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        if !inner.statuses.contains_key(id) {
-            return None;
-        }
+        may_ask(&inner, id, project, &ask.asked())?;
         let (reply, answer) = oneshot::channel();
         inner
             .forcing
             .entry(id.to_string())
             .or_default()
             .push(PendingForce { ask, reply });
-        Some(answer)
+        Ok(answer)
     }
 
     /// The forces and releases asked of the instance, in the order they were asked, and still
@@ -1067,14 +1235,16 @@ impl RuntimeStates {
         inner.loads.push(load);
     }
 
-    /// Whether a newer driver reports for the instance: a replacement has taken it over.
-    fn replaced(&self, id: &str, generation: u64) -> bool {
+    /// The project of the newer driver that reports for the instance, when a replacement has
+    /// taken it over (`Some(None)`: one of no project known); `None` when none has.
+    fn replacement(&self, id: &str, generation: u64) -> Option<Option<String>> {
         self.0
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .statuses
             .get(id)
-            .is_some_and(|(g, _)| *g != generation)
+            .filter(|(g, _)| *g != generation)
+            .map(|(_, status)| status.project.clone())
     }
 
     /// What the instance's module last said of exactly these variables, in their order, and
@@ -1174,7 +1344,7 @@ impl RuntimeStates {
 
     fn wanted(&self, id: &str) -> Option<bool> {
         let inner = self.0.read().unwrap_or_else(|e| e.into_inner());
-        inner.wanted.get(id).copied()
+        inner.wanted.get(id).map(|(run, _)| *run)
     }
 
     /// What a driver says of its instance. A driver that has been replaced goes on reporting
@@ -1182,14 +1352,33 @@ impl RuntimeStates {
     /// its replacement's (generations only grow, so the larger one is the newer driver).
     /// Without this the driver before would be the one listed again, and its stop would then
     /// forget the instance while its replacement runs.
+    ///
+    /// A replacement started for another project than the driver before is another project's
+    /// runtime that has the same id: what was asked of the one before (run or stop, a cold start,
+    /// watches, forces and releases still waiting) was asked of that project's, and is dropped,
+    /// a waiting force or release answered as unloaded. Of the same project it is kept here; a
+    /// replacement a save started then drops a run, a stop or a cold start asked before that
+    /// save at its first exchange ([`Self::stated`]). Projects are compared only when the generation changes: a driver's project is
+    /// given when it is made and never changes ([`RuntimeDriver::new`]), so one generation is
+    /// one project, its starts again in place included.
     fn report(&self, generation: u64, status: RuntimeStatus) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
-        if inner
-            .statuses
-            .get(&status.id)
-            .is_some_and(|(newer, _)| *newer > generation)
-        {
-            return;
+        let mut other_project = false;
+        if let Some((known, before)) = inner.statuses.get(&status.id) {
+            if *known > generation {
+                return;
+            }
+            other_project = *known != generation && before.project != status.project;
+        }
+        if other_project {
+            let id = status.id.as_str();
+            inner.wanted.remove(id);
+            inner.cold.remove(id);
+            inner.watches.remove(id);
+            for pending in inner.forcing.remove(id).unwrap_or_default() {
+                let _ = pending.reply.send(Err(ForceRefusal::Unloaded));
+            }
+            inner.answered.notify_waiters();
         }
         inner
             .statuses
@@ -1199,6 +1388,13 @@ impl RuntimeStates {
     /// Forget an instance, unless a newer driver has since reported for it (its replacement).
     fn forget(&self, id: &str, generation: u64) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        // Its configuration goes with it, whatever reports now.
+        if let Some(configs) = inner.configs.get_mut(id) {
+            configs.remove(&generation);
+            if configs.is_empty() {
+                inner.configs.remove(id);
+            }
+        }
         if inner
             .statuses
             .get(id)
@@ -1247,17 +1443,9 @@ impl RetainStore {
         Self { storage }
     }
 
-    /// The file of the active project's runtime `id`; `None` when no project is active.
-    pub fn file(&self, id: &str) -> Option<PathBuf> {
-        Some(self.file_in(&self.project()?, id))
-    }
-
-    /// The active project; `None` when none is, or it cannot be read.
-    pub fn project(&self) -> Option<String> {
-        self.storage.get_active_project().ok().flatten()
-    }
-
-    /// The file of runtime `id` of `project`.
+    /// The file of runtime `id` of `project`. A driver asks it once, for the project it was
+    /// made for ([`RuntimeDriver::new`]); the active-project marker is never asked: an
+    /// activation changes it before the runtimes of the project before have stopped.
     pub fn file_in(&self, project: &str, id: &str) -> PathBuf {
         self.storage
             .system_dir()
@@ -1560,11 +1748,14 @@ pub struct RuntimeDriver {
     safe: BTreeSet<String>,
     errors: HashMap<String, String>,
     last: Option<RuntimeState>,
-    /// The project it was started for, when one was active: what it runs is named in that
-    /// project, and a build of another project never carries on from its variables.
+    /// The project it was made for, by the reload that loads that project's runtimes: what it
+    /// runs is named in that project, and a build of another project never carries on from its
+    /// variables. Given when the driver is made and never changed: a start again in place is
+    /// the same project's, whatever project is active by then.
     project: Option<String>,
-    /// Where its RETAIN values are kept, and what was kept last, in its module's own form:
-    /// `None` when the next answer is to be written whatever it is.
+    /// Where its RETAIN values are kept: its project's file of its instance, decided at its
+    /// first start and kept by a start again in place. And what was kept last, in its module's
+    /// own form: `None` when the next answer is to be written whatever it is.
     retain_file: Option<PathBuf>,
     kept: Option<Vec<RetainedValue>>,
     retain_due: Instant,
@@ -1572,10 +1763,20 @@ pub struct RuntimeDriver {
     retain_unsupported: bool,
     /// The configuration its module was started with, the kept values in it.
     sent: Option<Value>,
+    /// Started by a save that says whether it runs: the mark of the asks before that save,
+    /// until its first exchange drops them ([`RuntimeStates::stated`]).
+    statement: Option<u64>,
+    /// The run or stop and the cold start asked of it, taken at its stop for a start again in
+    /// place.
+    asked: Asked,
 }
 
 impl RuntimeDriver {
-    pub fn new(module: Arc<ModuleBinary>, env: RuntimeEnv) -> Self {
+    /// A driver of a runtime of `project` (`None`: of no project known, so its RETAIN values are
+    /// not kept). The project is the connection's ([`crate::io::ConnectionConfig::project`]),
+    /// never read from the active-project marker, which an activation changes before the reload
+    /// that replaces the runtimes.
+    pub fn new(module: Arc<ModuleBinary>, env: RuntimeEnv, project: Option<String>) -> Self {
         Self {
             module: module.manifest.provides.clone(),
             module_version: module.manifest.version.clone(),
@@ -1591,12 +1792,39 @@ impl RuntimeDriver {
             safe: BTreeSet::new(),
             errors: HashMap::new(),
             last: None,
-            project: None,
+            project,
             retain_file: None,
             kept: None,
             retain_due: Instant::now(),
             retain_unsupported: false,
             sent: None,
+            statement: None,
+            asked: Asked::default(),
+        }
+    }
+
+    /// The file a driver of `project` keeps instance `id`'s RETAIN values in: `None` with no
+    /// project known or no store, when none are kept.
+    fn retain_file_of(&self, project: Option<&str>, id: &str) -> Option<PathBuf> {
+        Some(self.env.retain.as_ref()?.file_in(project?, id))
+    }
+
+    /// Whether its stop keeps what its RETAIN variables hold now. Not when a newer driver has
+    /// replaced it that keeps them in the same file, its own: that driver has read the file and
+    /// writes it from then on, and this one's values, older, would overwrite its. "The same
+    /// file" is the same path, which the store makes from the project and the instance id
+    /// alone: a replacement of the same project. One of another project keeps that project's
+    /// file (or none, of no project known), so this one's are kept in its own as it goes, as
+    /// when an activation unloads it.
+    fn keeps_at_stop(&self) -> bool {
+        let Some(instance) = &self.instance else {
+            return false;
+        };
+        match self.env.states.replacement(&instance.id, self.generation) {
+            None => true,
+            Some(project) => {
+                self.retain_file_of(project.as_deref(), &instance.id) != self.retain_file
+            }
         }
     }
 
@@ -1948,6 +2176,7 @@ impl RuntimeDriver {
             self.generation,
             RuntimeStatus {
                 id: instance.id.clone(),
+                project: self.project.clone(),
                 module: self.module.clone(),
                 program,
                 version,
@@ -2206,13 +2435,13 @@ impl MythosPlugin for RuntimeDriver {
     async fn start(&mut self, ctx: &PluginContext, config: &Value) -> Result<(), PluginError> {
         let instance = Self::parse(config)?;
         self.check_support(&instance)?;
-        // The project active now, once: the retain file is of it, and an online change only
-        // from a build of it.
-        let project = self.env.retain.as_ref().and_then(RetainStore::project);
-        let retain_file = match (&self.env.retain, &project) {
-            (Some(store), Some(project)) => Some(store.file_in(project, &instance.id)),
-            _ => None,
-        };
+        // Its first start; a later one is a start again in place, of the same build.
+        let first_start = self.instance.is_none();
+        // The project it was made for: the retain file is of it, and an online change only
+        // from a build of it. Never the marker's: started again in place while an activation
+        // is under way, or after one whose runtime could not start, it is still this project's.
+        let project = self.project.clone();
+        let retain_file = self.retain_file_of(project.as_deref(), &instance.id);
         // How it starts (ADR-013 §2.5). Cold when the load asks for it. Changed online when it
         // replaces a running build of the same program: it takes over that build's variables.
         // Otherwise as at a warm restart: the values its RETAIN variables had when it last ran,
@@ -2279,7 +2508,6 @@ impl MythosPlugin for RuntimeDriver {
                 Ok(_) => self.what_it_carried(&instance.id).await,
             }
         };
-        self.project = project;
         self.retain_file = retain_file;
         // After a cold load nothing is taken as kept, so its first exchange keeps its values in
         // place of those of the build it replaced. The same after a start that read a file of
@@ -2312,8 +2540,23 @@ impl MythosPlugin for RuntimeDriver {
         reads.sort();
         reads.dedup();
         self.reads = reads;
+        // Before it first reports, so it is compared with the driver it replaces. A start again
+        // in place is no new statement: a run or stop asked of it stays, as after its process
+        // is started again when it died.
+        let statement = self
+            .env
+            .states
+            .started(&instance.id, self.generation, config);
+        if first_start {
+            self.statement = statement;
+        }
+        let id = instance.id.clone();
         self.instance = Some(instance);
         self.report("stop", Some("loaded; no exchange yet".to_string()));
+        // Started again in place: what was asked of it before its stop stands.
+        self.env
+            .states
+            .put_back_asks(&id, std::mem::take(&mut self.asked));
         self.env.states.record_load(load);
         Ok(())
     }
@@ -2322,12 +2565,9 @@ impl MythosPlugin for RuntimeDriver {
     /// up and the process stopped.
     async fn stop(&mut self, ctx: &PluginContext) -> Result<(), PluginError> {
         // What its RETAIN variables hold now is kept before the process goes, unless a new
-        // build has replaced it: the kept values are then that build's to write.
-        let replaced = self
-            .instance
-            .as_ref()
-            .is_some_and(|i| self.env.states.replaced(&i.id, self.generation));
-        if !replaced {
+        // build that keeps them in the same file has replaced it: they are then that build's to
+        // write.
+        if self.keeps_at_stop() {
             self.keep_retained(true).await;
         }
         if self.instance.is_some() {
@@ -2338,6 +2578,11 @@ impl MythosPlugin for RuntimeDriver {
             self.env.io.release(claim);
         }
         if let Some(instance) = &self.instance {
+            // A run or stop asked of it is kept for a start again in place, which the I/O
+            // runtime makes after a cycle it cancelled: without it a program an engineer stopped
+            // would run again from its configuration at that start, and one put in RUN by hand
+            // would stop. Unloaded, it goes with the driver.
+            self.asked = self.env.states.take_asks(&instance.id, self.generation);
             self.env.states.forget(&instance.id, self.generation);
         }
         // What the process said ends with it. The I/O runtime starts this driver again in place
@@ -2373,6 +2618,11 @@ impl ProtocolDriver for RuntimeDriver {
                 "no program is loaded".to_string(),
             ));
         };
+        // Its first exchange, so it has replaced the build before: if a save started it, what
+        // that save said of RUN replaces a run, a stop or a cold start asked before the save.
+        if let Some(mark) = self.statement.take() {
+            self.env.states.stated(&id, mark);
+        }
         let inputs = self.env.tags.read(&self.reads).await;
         let answer = match tokio::time::timeout(
             EXCHANGE_DEADLINE,
@@ -2431,7 +2681,12 @@ impl ProtocolDriver for RuntimeDriver {
         // by the next exchange.
         let mut changed = false;
         if let Some(run) = wanted {
-            let cold = run && self.env.states.take_cold(&id);
+            let asked_cold = if run {
+                self.env.states.take_cold(&id)
+            } else {
+                None
+            };
+            let cold = asked_cold.is_some();
             if cold || run != (reply.state.mode == RuntimeMode::Run) {
                 changed = true;
                 match self
@@ -2446,8 +2701,8 @@ impl ProtocolDriver for RuntimeDriver {
                     Ok(state) => self.take(state),
                     Err(e) => {
                         tracing::warn!("{}: mode change not taken: {e}", Self::owner(&id));
-                        if cold {
-                            self.env.states.put_back_cold(&id);
+                        if let Some(ask) = asked_cold {
+                            self.env.states.put_back_cold(&id, ask);
                         }
                     }
                 }
@@ -2604,10 +2859,16 @@ mod tests {
     }
 
     fn loaded(states: &RuntimeStates, id: &str, generation: u64) {
+        loaded_for(states, id, generation, None);
+    }
+
+    /// [`loaded`], by a driver started for `project`.
+    fn loaded_for(states: &RuntimeStates, id: &str, generation: u64, project: Option<&str>) {
         states.report(
             generation,
             RuntimeStatus {
                 id: id.to_string(),
+                project: project.map(str::to_string),
                 module: "vm".into(),
                 program: "P".into(),
                 version: "1".into(),
@@ -2672,21 +2933,316 @@ mod tests {
         loaded(&states, "t", 2);
         loaded(&states, "t", 1);
         assert!(
-            states.replaced("t", 1),
+            states.replacement("t", 1).is_some(),
             "the driver before is still replaced after its late report"
         );
-        assert!(!states.replaced("t", 2));
+        assert!(states.replacement("t", 2).is_none());
         states.forget("t", 1);
         assert!(
-            states.command("t", true),
+            states.command("t", true, None).is_ok(),
             "the replacement is still loaded after the driver before stopped"
         );
         // The same driver reporting again, and a newer one, are taken as before.
         loaded(&states, "t", 2);
         loaded(&states, "t", 3);
-        assert!(states.replaced("t", 2));
+        assert!(states.replacement("t", 2).is_some());
         states.forget("t", 3);
-        assert!(!states.command("t", true), "its own stop forgets it");
+        assert_eq!(
+            states.command("t", true, None),
+            Err(Refused::NotLoaded),
+            "its own stop forgets it"
+        );
+    }
+
+    /// An ask of instance `t`, naming a project or none.
+    type Ask = Box<dyn Fn(&RuntimeStates, Option<&str>) -> Result<(), Refused>>;
+
+    /// Every ask a caller can make of an instance, each with what a refusal calls it.
+    fn every_ask() -> Vec<(&'static str, Ask)> {
+        let force = ForceAsk::Force {
+            variable: "a".into(),
+            value: json!(1),
+        };
+        vec![
+            (
+                "run",
+                Box::new(|s: &RuntimeStates, p: Option<&str>| s.command("t", true, p)),
+            ),
+            (
+                "stop",
+                Box::new(|s: &RuntimeStates, p: Option<&str>| s.command("t", false, p)),
+            ),
+            (
+                "cold start",
+                Box::new(|s: &RuntimeStates, p: Option<&str>| s.cold_start("t", p)),
+            ),
+            (
+                "watch",
+                Box::new(|s: &RuntimeStates, p: Option<&str>| s.watch("t", &["a".to_string()], p)),
+            ),
+            (
+                "force a",
+                Box::new(move |s: &RuntimeStates, p: Option<&str>| {
+                    s.force("t", force.clone(), p).map(drop)
+                }),
+            ),
+            (
+                "release the force of a",
+                Box::new(|s: &RuntimeStates, p: Option<&str>| {
+                    s.force(
+                        "t",
+                        ForceAsk::Release {
+                            variable: Some("a".into()),
+                        },
+                        p,
+                    )
+                    .map(drop)
+                }),
+            ),
+            (
+                "release every force",
+                Box::new(|s: &RuntimeStates, p: Option<&str>| {
+                    s.force("t", ForceAsk::Release { variable: None }, p)
+                        .map(drop)
+                }),
+            ),
+        ]
+    }
+
+    /// Whether anything at all was recorded for instance `t`: a run or stop, a cold start, a
+    /// watch, a force or a release.
+    fn recorded(states: &RuntimeStates) -> Vec<&'static str> {
+        let inner = states.0.read().unwrap();
+        let mut what = Vec::new();
+        if inner.wanted.contains_key("t") {
+            what.push("wanted");
+        }
+        if inner.cold.contains_key("t") {
+            what.push("cold");
+        }
+        if inner.watches.get("t").is_some_and(|w| !w.lists.is_empty()) {
+            what.push("watch");
+        }
+        if inner.forcing.get("t").is_some_and(|f| !f.is_empty()) {
+            what.push("forcing");
+        }
+        what
+    }
+
+    #[test]
+    fn an_ask_naming_another_project_than_the_runtimes_is_refused_and_nothing_is_recorded() {
+        for (asked, ask) in every_ask() {
+            let states = RuntimeStates::default();
+            loaded_for(&states, "t", 1, Some("plant_a"));
+            assert_eq!(
+                ask(&states, Some("plant_b")),
+                Err(Refused::Project(format!(
+                    "runtime 't' runs project 'plant_a', not 'plant_b', so it was not asked to {asked}: nothing changed"
+                ))),
+                "{asked}"
+            );
+            assert_eq!(recorded(&states), Vec::<&str>::new(), "{asked}");
+        }
+    }
+
+    #[test]
+    fn an_ask_naming_a_project_of_a_runtime_of_no_known_project_is_refused() {
+        for (asked, ask) in every_ask() {
+            let states = RuntimeStates::default();
+            loaded_for(&states, "t", 1, None);
+            assert_eq!(
+                ask(&states, Some("plant_b")),
+                Err(Refused::Project(format!(
+                    "runtime 't' runs no known project, so it was not asked to {asked} as project 'plant_b''s: nothing changed"
+                ))),
+                "{asked}"
+            );
+            assert_eq!(recorded(&states), Vec::<&str>::new(), "{asked}");
+        }
+    }
+
+    #[test]
+    fn an_ask_naming_the_runtimes_own_project_is_recorded() {
+        for (asked, ask) in every_ask() {
+            let states = RuntimeStates::default();
+            loaded_for(&states, "t", 1, Some("plant_a"));
+            assert_eq!(ask(&states, Some("plant_a")), Ok(()), "{asked}");
+            assert!(!recorded(&states).is_empty(), "{asked}");
+        }
+        let states = RuntimeStates::default();
+        loaded_for(&states, "t", 1, Some("plant_a"));
+        states.cold_start("t", Some("plant_a")).unwrap();
+        assert_eq!(recorded(&states), vec!["wanted", "cold"]);
+        assert_eq!(states.wanted("t"), Some(true));
+        states.command("t", false, Some("plant_a")).unwrap();
+        assert_eq!(states.wanted("t"), Some(false));
+    }
+
+    /// No project named: each ask is recorded of a runtime of any project or of none, as before
+    /// the key existed; and an instance that is not loaded is said to be so.
+    #[test]
+    fn an_ask_without_a_project_acts_exactly_as_before() {
+        for project in [Some("plant_a"), None] {
+            for (asked, ask) in every_ask() {
+                let states = RuntimeStates::default();
+                assert_eq!(ask(&states, None), Err(Refused::NotLoaded), "{asked}");
+                loaded_for(&states, "t", 1, project);
+                assert_eq!(ask(&states, None), Ok(()), "{asked} of {project:?}");
+            }
+            let states = RuntimeStates::default();
+            loaded_for(&states, "t", 1, project);
+            states.command("t", true, None).unwrap();
+            assert_eq!(states.wanted("t"), Some(true));
+            states.command("t", false, None).unwrap();
+            assert_eq!(states.wanted("t"), Some(false));
+            states.cold_start("t", None).unwrap();
+            assert_eq!(recorded(&states), vec!["wanted", "cold"]);
+            assert_eq!(states.wanted("t"), Some(true));
+        }
+    }
+
+    #[test]
+    fn an_instance_that_is_not_loaded_is_said_so_before_any_project_is_compared() {
+        for (asked, ask) in every_ask() {
+            let states = RuntimeStates::default();
+            assert_eq!(
+                ask(&states, Some("plant_b")),
+                Err(Refused::NotLoaded),
+                "{asked}"
+            );
+        }
+    }
+
+    /// The ask is compared with the driver that reports for the instance now: a runtime replaced
+    /// by another project's is refused to a caller naming the project before, a watch already
+    /// running included (the API asks again on every turn of its wait).
+    #[test]
+    fn a_runtime_replaced_by_another_projects_refuses_what_names_the_project_before() {
+        let states = RuntimeStates::default();
+        let list = vec!["a".to_string()];
+        loaded_for(&states, "t", 1, Some("plant_a"));
+        assert_eq!(states.watch("t", &list, Some("plant_a")), Ok(()));
+        loaded_for(&states, "t", 2, Some("plant_b"));
+        assert_eq!(
+            states.watch("t", &list, Some("plant_a")),
+            Err(Refused::Project(
+                "runtime 't' runs project 'plant_b', not 'plant_a', so it was not asked to watch: nothing changed".into()
+            ))
+        );
+        assert_eq!(
+            states.command("t", true, Some("plant_a")),
+            Err(Refused::Project(
+                "runtime 't' runs project 'plant_b', not 'plant_a', so it was not asked to run: nothing changed".into()
+            ))
+        );
+        assert_eq!(states.command("t", true, Some("plant_b")), Ok(()));
+    }
+
+    /// What was asked of a runtime is not carried over to another project's runtime of the same
+    /// id that replaces it. A replacement of the same project reporting keeps it all: a run, a
+    /// stop or a cold start asked before a save goes only when that save's build takes over
+    /// (the next test).
+    #[tokio::test]
+    async fn what_was_asked_of_a_runtime_is_dropped_when_another_projects_replaces_it() {
+        let states = RuntimeStates::default();
+        let ask_everything = |states: &RuntimeStates| {
+            states.cold_start("t", None).unwrap();
+            states.watch("t", &["a".to_string()], None).unwrap();
+            states
+                .force("t", ForceAsk::Release { variable: None }, None)
+                .unwrap()
+        };
+        loaded_for(&states, "t", 1, Some("plant_a"));
+        let waiting_a = ask_everything(&states);
+        loaded_for(&states, "t", 2, Some("plant_a"));
+        assert_eq!(
+            recorded(&states),
+            vec!["wanted", "cold", "watch", "forcing"],
+            "a build of the same project reporting keeps what was asked"
+        );
+        loaded_for(&states, "t", 2, Some("plant_a"));
+        assert_eq!(recorded(&states).len(), 4, "a driver reporting again too");
+
+        loaded_for(&states, "t", 3, Some("plant_b"));
+        assert_eq!(recorded(&states), Vec::<&str>::new());
+        assert_eq!(states.wanted("t"), None);
+        assert_eq!(waiting_a.await.unwrap(), Err(ForceRefusal::Unloaded));
+
+        // A runtime of no known project and one of a project are two projects' too.
+        let waiting = ask_everything(&states);
+        loaded_for(&states, "t", 4, None);
+        assert_eq!(recorded(&states), Vec::<&str>::new());
+        assert_eq!(waiting.await.unwrap(), Err(ForceRefusal::Unloaded));
+    }
+
+    /// A save that starts or replaces a runtime says whether it runs (`run`): that is newer than
+    /// a run, a stop or a cold start asked before it, and replaces it once its build takes the
+    /// runtime over (its first exchange). What was asked since the save stays, and so do
+    /// watches, forces and releases, which say nothing of RUN. A build started with the
+    /// configuration of the one it replaces (a new build of its module put in its place) is no
+    /// save's, and what was asked stays.
+    #[test]
+    fn a_save_that_replaces_a_runtime_replaces_a_run_stop_or_cold_start_asked_before_it() {
+        let states = RuntimeStates::default();
+        let (saved, other) = (json!({"run": true}), json!({"run": false}));
+        assert!(states.started("t", 1, &saved).is_some(), "a first load");
+        loaded_for(&states, "t", 1, Some("plant_a"));
+        states.cold_start("t", None).unwrap();
+        states.watch("t", &["a".to_string()], None).unwrap();
+        let _waiting = states
+            .force("t", ForceAsk::Release { variable: None }, None)
+            .unwrap();
+        let everything = vec!["wanted", "cold", "watch", "forcing"];
+
+        assert_eq!(
+            states.started("t", 2, &saved),
+            None,
+            "the same configuration"
+        );
+        loaded_for(&states, "t", 2, Some("plant_a"));
+        states.forget("t", 1);
+        assert_eq!(recorded(&states), everything);
+
+        let mark = states.started("t", 3, &other).expect("a save's statement");
+        loaded_for(&states, "t", 3, Some("plant_a"));
+        assert_eq!(recorded(&states), everything, "the build before still runs");
+        states.stated("t", mark);
+        assert_eq!(recorded(&states), vec!["watch", "forcing"]);
+        assert_eq!(states.wanted("t"), None);
+
+        // Asked after the save, before its build took over: newer than the save, and kept.
+        let mark = states.started("t", 4, &saved).expect("a save's statement");
+        states.command("t", false, None).unwrap();
+        loaded_for(&states, "t", 4, Some("plant_a"));
+        states.stated("t", mark);
+        assert_eq!(states.wanted("t"), Some(false));
+        let mark = states.started("t", 5, &other).expect("a save's statement");
+        states.cold_start("t", None).unwrap();
+        loaded_for(&states, "t", 5, Some("plant_a"));
+        states.stated("t", mark);
+        assert_eq!(recorded(&states), everything);
+
+        // A cold start taken and put back is the ask it was: older than a save after it.
+        let ask = states.take_cold("t").unwrap();
+        let mark = states.started("t", 6, &saved).expect("a save's statement");
+        states.put_back_cold("t", ask);
+        loaded_for(&states, "t", 6, Some("plant_a"));
+        states.stated("t", mark);
+        assert_eq!(recorded(&states), vec!["watch", "forcing"]);
+    }
+
+    /// Every runtime says the project it was started for, and says it has none known with a
+    /// null, never by leaving the key out: the key itself tells a client this core compares.
+    #[test]
+    fn each_runtime_lists_the_project_it_was_started_for_or_null() {
+        let states = RuntimeStates::default();
+        loaded_for(&states, "a", 1, Some("plant_a"));
+        loaded_for(&states, "b", 2, None);
+        let listed = serde_json::to_value(states.snapshot()).unwrap();
+        assert_eq!(listed[0]["id"], "a");
+        assert_eq!(listed[0]["project"], "plant_a");
+        assert_eq!(listed[1]["id"], "b");
+        assert_eq!(listed[1].get("project"), Some(&Value::Null), "{listed}");
     }
 
     #[tokio::test]
@@ -2696,10 +3252,14 @@ mod tests {
             variable: "a".into(),
             value: json!(1),
         };
-        assert!(states.force("t", ask()).is_none(), "no such instance");
+        assert_eq!(
+            states.force("t", ask(), None).err(),
+            Some(Refused::NotLoaded),
+            "no such instance"
+        );
         loaded(&states, "t", 1);
-        let waited = states.force("t", ask()).unwrap();
-        let abandoned = states.force("t", ask()).unwrap();
+        let waited = states.force("t", ask(), None).unwrap();
+        let abandoned = states.force("t", ask(), None).unwrap();
         drop(abandoned);
         assert_eq!(
             states.forcing_wanted("t").len(),
@@ -2710,7 +3270,7 @@ mod tests {
         drop(waited);
 
         // Unloading answers whoever waits, at once.
-        let waiting = states.force("t", ask()).unwrap();
+        let waiting = states.force("t", ask(), None).unwrap();
         states.forget("t", 1);
         assert_eq!(waiting.await.unwrap(), Err(ForceRefusal::Unloaded));
     }
@@ -2728,11 +3288,15 @@ mod tests {
     fn a_watch_is_of_a_loaded_instance_and_its_answer_is_of_the_variables_asked() {
         let states = RuntimeStates::default();
         let (a, b) = (vec!["a".to_string()], vec!["b".to_string()]);
-        assert_eq!(states.watch("tank", &a), Ok(false), "nothing is loaded");
+        assert_eq!(
+            states.watch("tank", &a, None),
+            Err(Refused::NotLoaded),
+            "nothing is loaded"
+        );
         assert_eq!(states.watch_wanted("tank"), None);
 
         loaded(&states, "tank", 1);
-        assert_eq!(states.watch("tank", &a), Ok(true));
+        assert_eq!(states.watch("tank", &a, None), Ok(()));
         assert_eq!(states.watch_wanted("tank"), Some(a.clone()));
         assert!(states.watched("tank", &a).is_none(), "asked, not answered");
 
@@ -2743,7 +3307,7 @@ mod tests {
 
         // Other variables are asked for: a watch of its own. What was answered for the first
         // stays the first's, and an answer to the first's names is not taken for the second.
-        assert_eq!(states.watch("tank", &b), Ok(true));
+        assert_eq!(states.watch("tank", &b, None), Ok(()));
         assert!(states.watched("tank", &b).is_none());
         states.watch_answer("tank", &a, Ok(reply("a")));
         assert!(states.watched("tank", &b).is_none(), "b was not read");
@@ -2784,17 +3348,17 @@ mod tests {
         let states = RuntimeStates::default();
         let a = vec!["a".to_string()];
         loaded(&states, "tank", 1);
-        assert_eq!(states.watch("tank", &a), Ok(true));
+        assert_eq!(states.watch("tank", &a, None), Ok(()));
         asked_back(&states, "tank", &a, LONG_AGO);
         assert_eq!(states.watch_wanted("tank"), None, "nobody watches any more");
         assert!(states.watched("tank", &a).is_none(), "and it is gone");
 
         // Renewed, it is asked for again; unloaded, it is forgotten with the instance.
-        assert_eq!(states.watch("tank", &a), Ok(true));
+        assert_eq!(states.watch("tank", &a, None), Ok(()));
         assert_eq!(states.watch_wanted("tank"), Some(a.clone()));
         states.forget("tank", 1);
         assert_eq!(states.watch_wanted("tank"), None);
-        assert_eq!(states.watch("tank", &a), Ok(false));
+        assert_eq!(states.watch("tank", &a, None), Err(Refused::NotLoaded));
     }
 
     fn names(names: &[&str]) -> Vec<String> {
@@ -2838,8 +3402,8 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         let (first, second) = (names(&["b", "a"]), names(&["c"]));
-        assert_eq!(states.watch("tank", &first), Ok(true));
-        assert_eq!(states.watch("tank", &second), Ok(true));
+        assert_eq!(states.watch("tank", &first, None), Ok(()));
+        assert_eq!(states.watch("tank", &second, None), Ok(()));
         let union = states.watch_wanted("tank").unwrap();
         states.watch_answer(
             "tank",
@@ -2854,13 +3418,13 @@ mod tests {
         assert_eq!(answered(&states, &second), vec![given("c", 3)]);
 
         // The same list asked again is the same watch: it keeps its answer.
-        assert_eq!(states.watch("tank", &names(&["b", "a"])), Ok(true));
+        assert_eq!(states.watch("tank", &names(&["b", "a"]), None), Ok(()));
         assert_eq!(
             answered(&states, &first),
             vec![given("b", 2), given("a", 1)]
         );
         // The same names in another order are another list, not yet answered.
-        assert_eq!(states.watch("tank", &names(&["a", "b"])), Ok(true));
+        assert_eq!(states.watch("tank", &names(&["a", "b"]), None), Ok(()));
         assert!(states.watched("tank", &names(&["a", "b"])).is_none());
     }
 
@@ -2869,7 +3433,7 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         for list in [&["c", "a", "d"][..], &["b", "c"], &["a", "b"], &["e"]] {
-            assert_eq!(states.watch("tank", &names(list)), Ok(true));
+            assert_eq!(states.watch("tank", &names(list), None), Ok(()));
         }
         asked_back(&states, "tank", &names(&["e"]), LONG_AGO);
         assert_eq!(
@@ -2884,7 +3448,7 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         let list = names(&["x", "a", "A"]);
-        assert_eq!(states.watch("tank", &list), Ok(true));
+        assert_eq!(states.watch("tank", &list, None), Ok(()));
         let union = states.watch_wanted("tank").unwrap();
         // The module gives a value for "a" only: "A" is another name, and "x" has none.
         states.watch_answer("tank", &union, Ok(replying(&[("a", 7)])));
@@ -2907,10 +3471,10 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         let (a, ab) = (names(&["a"]), names(&["a", "b"]));
-        assert_eq!(states.watch("tank", &a), Ok(true));
+        assert_eq!(states.watch("tank", &a, None), Ok(()));
         let sent = states.watch_wanted("tank").unwrap();
         // Asked for while the runtime was read for the names sent.
-        assert_eq!(states.watch("tank", &ab), Ok(true));
+        assert_eq!(states.watch("tank", &ab, None), Ok(()));
         states.watch_answer("tank", &sent, Ok(replying(&[("a", 1)])));
         assert_eq!(answered(&states, &a), vec![given("a", 1)]);
         assert!(
@@ -2930,8 +3494,8 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         let (a, b) = (names(&["a"]), names(&["b"]));
-        assert_eq!(states.watch("tank", &a), Ok(true));
-        assert_eq!(states.watch("tank", &b), Ok(true));
+        assert_eq!(states.watch("tank", &a, None), Ok(()));
+        assert_eq!(states.watch("tank", &b, None), Ok(()));
         asked_back(&states, "tank", &a, LONG_AGO);
         assert_eq!(states.watch_wanted("tank"), Some(b.clone()));
         assert!(states.watched("tank", &a).is_none(), "a is let go");
@@ -2945,8 +3509,8 @@ mod tests {
         loaded(&states, "tank", 1);
         // Another list stays, so what is still read is seen after the first is let go.
         let (twice, other) = (names(&["a", "a", "b"]), names(&["c"]));
-        assert_eq!(states.watch("tank", &twice), Ok(true));
-        assert_eq!(states.watch("tank", &other), Ok(true));
+        assert_eq!(states.watch("tank", &twice, None), Ok(()));
+        assert_eq!(states.watch("tank", &other, None), Ok(()));
         assert_eq!(states.watch_wanted("tank"), Some(names(&["a", "b", "c"])));
         asked_back(&states, "tank", &twice, LONG_AGO);
         assert_eq!(
@@ -2966,15 +3530,15 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         let (first, second) = (numbered(0, 200), numbered(200, 256));
-        assert_eq!(states.watch("tank", &first), Ok(true));
-        assert_eq!(states.watch("tank", &second), Ok(true));
+        assert_eq!(states.watch("tank", &first, None), Ok(()));
+        assert_eq!(states.watch("tank", &second, None), Ok(()));
         // Names already read cost nothing more.
-        assert_eq!(states.watch("tank", &names(&["v255", "v0"])), Ok(true));
+        assert_eq!(states.watch("tank", &names(&["v255", "v0"]), None), Ok(()));
 
         let third = names(&["v0", "new"]);
         assert_eq!(
-            states.watch("tank", &third),
-            Err("runtime 'tank' would be read for 257 variables at every exchange, and at most 256 are: other watches name 256 of them; a watch nobody asks for again within 5 s is let go".to_string())
+            states.watch("tank", &third, None),
+            Err(Refused::Bounds("runtime 'tank' would be read for 257 variables at every exchange, and at most 256 are: other watches name 256 of them; a watch nobody asks for again within 5 s is let go".to_string()))
         );
         let wanted = states.watch_wanted("tank").unwrap();
         assert_eq!(wanted.len(), 256);
@@ -2988,7 +3552,7 @@ mod tests {
 
         // A list let go is dropped before the bound is counted, by the watch itself.
         asked_back(&states, "tank", &second, LONG_AGO);
-        assert_eq!(states.watch("tank", &third), Ok(true));
+        assert_eq!(states.watch("tank", &third, None), Ok(()));
     }
 
     #[test]
@@ -2996,10 +3560,14 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         let (first, second) = (numbered(0, 200), numbered(200, 256));
-        assert_eq!(states.watch("tank", &first), Ok(true));
-        assert_eq!(states.watch("tank", &second), Ok(true));
+        assert_eq!(states.watch("tank", &first, None), Ok(()));
+        assert_eq!(states.watch("tank", &second, None), Ok(()));
         asked_back(&states, "tank", &second, Duration::from_secs(4));
-        assert_eq!(states.watch("tank", &second), Ok(true), "the union is full");
+        assert_eq!(
+            states.watch("tank", &second, None),
+            Ok(()),
+            "the union is full"
+        );
         assert!(
             states.0.read().unwrap().watches["tank"].lists[&second]
                 .asked
@@ -3012,9 +3580,13 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         for i in 0..WATCH_LIMIT {
-            assert_eq!(states.watch("tank", &numbered(i, i + 1)), Ok(true));
+            assert_eq!(states.watch("tank", &numbered(i, i + 1), None), Ok(()));
         }
-        assert_eq!(states.watch("tank", &numbered(7, 8)), Ok(true), "256 lists");
+        assert_eq!(
+            states.watch("tank", &numbered(7, 8), None),
+            Ok(()),
+            "256 lists"
+        );
     }
 
     #[test]
@@ -3022,13 +3594,13 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         for i in 0..WATCH_LIMIT {
-            assert_eq!(states.watch("tank", &numbered(i, i + 1)), Ok(true));
+            assert_eq!(states.watch("tank", &numbered(i, i + 1), None), Ok(()));
         }
         // No name more to read, one list more to keep.
         let more = numbered(0, 2);
         assert_eq!(
-            states.watch("tank", &more),
-            Err("runtime 'tank' has 256 watches already, and at most 256 are kept: a watch nobody asks for again within 5 s is let go".to_string())
+            states.watch("tank", &more, None),
+            Err(Refused::Bounds("runtime 'tank' has 256 watches already, and at most 256 are kept: a watch nobody asks for again within 5 s is let go".to_string()))
         );
         assert_eq!(states.0.read().unwrap().watches["tank"].lists.len(), 256);
         assert!(!states.0.read().unwrap().watches["tank"]
@@ -3036,7 +3608,7 @@ mod tests {
             .contains_key(&more));
 
         asked_back(&states, "tank", &numbered(9, 10), LONG_AGO);
-        assert_eq!(states.watch("tank", &more), Ok(true), "one was let go");
+        assert_eq!(states.watch("tank", &more, None), Ok(()), "one was let go");
     }
 
     #[test]
@@ -3044,8 +3616,8 @@ mod tests {
         let states = RuntimeStates::default();
         loaded(&states, "tank", 1);
         let (a, b) = (names(&["a"]), names(&["b"]));
-        assert_eq!(states.watch("tank", &a), Ok(true));
-        assert_eq!(states.watch("tank", &b), Ok(true));
+        assert_eq!(states.watch("tank", &a, None), Ok(()));
+        assert_eq!(states.watch("tank", &b, None), Ok(()));
         let union = states.watch_wanted("tank").unwrap();
         states.watch_answer("tank", &union, Ok(replying(&[("a", 1), ("b", 2)])));
 
@@ -3094,9 +3666,9 @@ mod tests {
         for states in [&one, &many] {
             loaded(states, "tank", 1);
         }
-        assert_eq!(one.watch("tank", &rotation(0)), Ok(true));
+        assert_eq!(one.watch("tank", &rotation(0), None), Ok(()));
         for k in 0..WATCH_LIMIT {
-            assert_eq!(many.watch("tank", &rotation(k)), Ok(true), "list {k}");
+            assert_eq!(many.watch("tank", &rotation(k), None), Ok(()), "list {k}");
         }
         let mut union = all.clone();
         union.sort();
@@ -3107,7 +3679,7 @@ mod tests {
 
         let first = rotation(0);
         let renewal = |states: &RuntimeStates| {
-            fastest(&|| assert_eq!(states.watch("tank", &first), Ok(true)))
+            fastest(&|| assert_eq!(states.watch("tank", &first, None), Ok(())))
         };
         let keeping = |states: &RuntimeStates| {
             fastest(&|| states.watch_answer("tank", &union, Ok(reply.clone())))
@@ -3144,6 +3716,26 @@ mod tests {
         );
         assert!(is_runtime_connection(&c.id) && !is_runtime_connection("plc1"));
         assert_eq!(c.config["program"]["name"], "P");
+    }
+
+    /// The same instance in two projects is two connections, so an activation replaces it; the
+    /// project is the reload's, never read from or written to a file.
+    #[test]
+    fn an_instance_of_another_project_is_another_connection() {
+        let config: RuntimesConfig =
+            serde_json::from_value(json!({ "instances": [instance("tank")] })).unwrap();
+        let (a, b) = (
+            &config.connections_of("plant_a")[0],
+            &config.connections_of("plant_b")[0],
+        );
+        assert_eq!(a.project.as_deref(), Some("plant_a"));
+        assert_ne!(a, b);
+        assert_eq!(a, &config.connections_of("plant_a")[0]);
+        assert_eq!((&a.config, &a.id), (&b.config, &b.id));
+        let written = serde_json::to_value(a).unwrap();
+        assert_eq!(written.get("project"), None, "{written}");
+        let read: crate::io::ConnectionConfig = serde_json::from_value(written).unwrap();
+        assert_eq!(read.project, None);
     }
 
     #[test]
@@ -4370,9 +4962,48 @@ mod tests {
             states: states.clone(),
             retain: None,
         };
-        let mut driver = RuntimeDriver::new(module, env);
+        let mut driver = RuntimeDriver::new(module, env, None);
         driver.instance = Some(parsed(instance("t")));
         driver
+    }
+
+    /// A driver's stop keeps its RETAIN values unless its replacement keeps them in the same
+    /// file: the same path, so the same project's runtime of the same id. A replacement of another
+    /// project, or of none, keeps another file or none, and this one's values are kept in its own.
+    #[test]
+    fn a_stop_keeps_its_retain_values_unless_its_replacement_keeps_them_in_the_same_file() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
+        let store = RetainStore::new(storage);
+        for (own, replacement, keeps) in [
+            (Some("plant_a"), None, true),
+            (Some("plant_a"), Some(Some("plant_a")), false),
+            (Some("plant_a"), Some(Some("plant_b")), true),
+            (Some("plant_a"), Some(None), true),
+            // Of no project known it keeps no file: there is nothing to keep, replaced or not.
+            (None, Some(None), false),
+            (None, Some(Some("plant_a")), true),
+        ] {
+            let states = RuntimeStates::default();
+            let mut driver = driver_of_t(&states);
+            driver.env.retain = Some(store.clone());
+            driver.project = own.map(str::to_string);
+            driver.retain_file = driver.retain_file_of(own, "t");
+            loaded_for(&states, "t", driver.generation, own);
+            if let Some(project) = replacement {
+                loaded_for(&states, "t", driver.generation + 1, project);
+            }
+            assert_eq!(
+                driver.keeps_at_stop(),
+                keeps,
+                "of {own:?}, replaced by one of {replacement:?}"
+            );
+        }
+        assert_eq!(
+            store.file_in("plant_a", "t"),
+            root.path()
+                .join("projects/.mythos-system/retain/plant_a/t.json")
+        );
     }
 
     fn state(mode: &str, scans: u64, forced: Value, tasks: Value) -> RuntimeState {

@@ -632,6 +632,12 @@ fn io_config_body() -> Value {
 }
 
 /// Every tool, one per route.
+/// The query every command to a runtime takes: the project the caller means.
+const RUNTIME_PROJECT: &[(&str, &str)] = &[(
+    "project_id",
+    "the project you mean (list_runtimes: each runtime's project): if the runtime was started for another project, or for none known, it is refused with 409 and words saying which project the runtime runs, and nothing changes; left out, it is asked of whatever the runtime runs",
+)];
+
 pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_auth_status",
@@ -1252,7 +1258,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "list_runtimes",
         title: "List the runtimes of this node",
-        description: "Every program this node executes: its mode (run, stop, fault, or unreachable when its module does not answer) and why, scan count and times (null when nothing is known: the module does not answer, or no scan has run; never 0 in their place), and each output with what the device last confirmed and whether it is at its safe value. A runtime with tasks written out also lists its programs with their versions and each task with its runs, overruns, preemptions and run times; its interval_ms is that of its fastest cyclic task, null when it has none. A runtime with data blocks lists them in data, each member with its writer: the program that writes it, null when none does. Also the runtime modules found, each with the target profile a program is compiled for.",
+        description: "Every program this node executes: its mode (run, stop, fault, or unreachable when its module does not answer) and why, scan count and times (null when nothing is known: the module does not answer, or no scan has run; never 0 in their place), and each output with what the device last confirmed and whether it is at its safe value. A runtime with tasks written out also lists its programs with their versions and each task with its runs, overruns, preemptions and run times; its interval_ms is that of its fastest cyclic task, null when it has none. A runtime with data blocks lists them in data, each member with its writer: the program that writes it, null when none does. Each runtime says project: the project it was started for, null when none was known; while a project is being activated it is still the project before, until that project's runtimes are replaced. Also the runtime modules found, each with the target profile a program is compiled for.",
         method: "GET",
         path: "/api/v1/runtimes",
         query: &[],
@@ -1263,10 +1269,10 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "run_runtime",
         title: "Put a program in RUN",
-        description: "Put a loaded program in RUN. From stop or fault this is a warm restart: its RETAIN variables keep the values they had, the others take their initial values (cold_start_runtime starts from initial values only). It takes effect at the runtime's next exchange; read list_runtimes to see.",
+        description: "Put a loaded program in RUN. From stop or fault this is a warm restart: its RETAIN variables keep the values they had, the others take their initial values (cold_start_runtime starts from initial values only). It takes effect at the runtime's next exchange; read list_runtimes to see. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
         method: "POST",
         path: "/api/v1/runtimes/:runtime/run",
-        query: &[],
+        query: RUNTIME_PROJECT,
         body: None,
         read_only: false,
         destructive: true,
@@ -1274,10 +1280,10 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "cold_start_runtime",
         title: "Start a program again from its initial values",
-        description: "A cold restart: every variable of the program takes its initial value, RETAIN variables included (the values kept for them are replaced), and the program runs. A program in RUN is restarted too, so its outputs may change at once. It takes effect at the runtime's next exchange; read list_runtimes to see.",
+        description: "A cold restart: every variable of the program takes its initial value, RETAIN variables included (the values kept for them are replaced), and the program runs. A program in RUN is restarted too, so its outputs may change at once. It takes effect at the runtime's next exchange; read list_runtimes to see. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
         method: "POST",
         path: "/api/v1/runtimes/:runtime/cold-start",
-        query: &[],
+        query: RUNTIME_PROJECT,
         body: None,
         read_only: false,
         destructive: true,
@@ -1285,10 +1291,10 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "stop_runtime",
         title: "Put a program in STOP",
-        description: "Stop a program. Its outputs are written their safe values and its published tags stop being current.",
+        description: "Stop a program. Its outputs are written their safe values and its published tags stop being current. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
         method: "POST",
         path: "/api/v1/runtimes/:runtime/stop",
-        query: &[],
+        query: RUNTIME_PROJECT,
         body: None,
         read_only: false,
         destructive: true,
@@ -1296,10 +1302,10 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "watch_runtime",
         title: "Read a program's variables",
-        description: "The values of a running program's variables as its last scan left them: any variable, bound to a tag or not, and one element of an array as name[2] or name[1,3]. It changes nothing in the program. Each value comes with its type; a variable the program does not have, or one with no single value (a whole array, a structure), has an error instead. 'state' says which program and version answered and whether it is in run: values read from a stopped or faulted program are what it stopped with. 'age_ms' is how long ago the runtime was read, and 'state.scan_age_us' how long before that the program last completed a scan (absent before its first scan, from a module that does not say, and from a runtime of several tasks, whose state.tasks give each task's run_age_us instead): a program that has stopped scanning still answers in run, with its last values and a scan age that grows, so values are current only while the scan age is within two of the program's intervals (list_runtimes: interval_ms) plus its longest scan (state.max_scan_us). 'fresh_ms' is how old an answer may be and still be given at once. The first call waits for the runtime's next exchange; calls within a few seconds of each other answer at once. Each list of variables is a watch of its own: callers watching one runtime with other lists do not disturb each other, and callers with the very same list (the same names in the same order) share one watch and one answer. The runtime is read at each exchange for the union of every list watched of it, each name once, at most 256 names, and keeps at most 256 lists: a new list that would pass either is refused with 409 and words saying why, nothing is watched, and a list already watched is never refused. A list nobody asks for again within 5 s is let go and no longer counts. A name the runtime's module gave no value for has value null and an error, never a value.",
+        description: "The values of a running program's variables as its last scan left them: any variable, bound to a tag or not, and one element of an array as name[2] or name[1,3]. It changes nothing in the program. Each value comes with its type; a variable the program does not have, or one with no single value (a whole array, a structure), has an error instead. 'state' says which program and version answered and whether it is in run: values read from a stopped or faulted program are what it stopped with. 'age_ms' is how long ago the runtime was read, and 'state.scan_age_us' how long before that the program last completed a scan (absent before its first scan, from a module that does not say, and from a runtime of several tasks, whose state.tasks give each task's run_age_us instead): a program that has stopped scanning still answers in run, with its last values and a scan age that grows, so values are current only while the scan age is within two of the program's intervals (list_runtimes: interval_ms) plus its longest scan (state.max_scan_us). 'fresh_ms' is how old an answer may be and still be given at once. The first call waits for the runtime's next exchange; calls within a few seconds of each other answer at once. Each list of variables is a watch of its own: callers watching one runtime with other lists do not disturb each other, and callers with the very same list (the same names in the same order) share one watch and one answer. The runtime is read at each exchange for the union of every list watched of it, each name once, at most 256 names, and keeps at most 256 lists: a new list that would pass either is refused with 409 and words saying why, nothing is watched, and a list already watched is never refused. A list nobody asks for again within 5 s is let go and no longer counts. A name the runtime's module gave no value for has value null and an error, never a value. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
         method: "POST",
         path: "/api/v1/runtimes/:runtime/watch",
-        query: &[],
+        query: RUNTIME_PROJECT,
         body: Some(watch_body),
         read_only: true,
         destructive: false,
@@ -1307,10 +1313,10 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "force_runtime_variable",
         title: "Force a variable of a running program",
-        description: "Hold a variable of a running program at a value (a BOOL or a number; one element of an array as name[2]). Whatever its inputs and the program say, it reads and is written as that value: an output bound to it is written it to the device, a published tag gives it, and an operator's setpoint to it is refused. It holds until released (release_runtime_forces), until the program leaves run (stopped or faulted), or until a program is loaded again. A program that is not in run is refused. The answer's state.forced lists every forced variable; list_runtimes shows them too, with forced_tags: every tag bound to a forced variable. It is carried out at the runtime's next exchange; an answer of 504 means it was not carried out.",
+        description: "Hold a variable of a running program at a value (a BOOL or a number; one element of an array as name[2]). Whatever its inputs and the program say, it reads and is written as that value: an output bound to it is written it to the device, a published tag gives it, and an operator's setpoint to it is refused. It holds until released (release_runtime_forces), until the program leaves run (stopped or faulted), or until a program is loaded again. A program that is not in run is refused. The answer's state.forced lists every forced variable; list_runtimes shows them too, with forced_tags: every tag bound to a forced variable. It is carried out at the runtime's next exchange; an answer of 504 means it was not carried out. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
         method: "POST",
         path: "/api/v1/runtimes/:runtime/force",
-        query: &[],
+        query: RUNTIME_PROJECT,
         body: Some(force_body),
         read_only: false,
         destructive: true,
@@ -1318,10 +1324,10 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "release_runtime_forces",
         title: "Release forced variables of a program",
-        description: "Release one forced variable (body.variable), or every forced variable of the program (no variable). The program decides the value again from its next scan, so an output bound to it may change at once. A variable that is not forced is refused.",
+        description: "Release one forced variable (body.variable), or every forced variable of the program (no variable). The program decides the value again from its next scan, so an output bound to it may change at once. A variable that is not forced is refused. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
         method: "POST",
         path: "/api/v1/runtimes/:runtime/release",
-        query: &[],
+        query: RUNTIME_PROJECT,
         body: Some(release_body),
         read_only: false,
         destructive: true,
@@ -1340,7 +1346,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "save_runtimes_config",
         title: "Save a project's runtimes",
-        description: "Check and save the programs a project runs. Each instance names a runtime module (list_runtimes shows them), whether to run at once, and a program: its code and symbols as the logic compiler made them, its data (each data block its code declares in VAR_EXTERNAL, as the compiler gave it; required when it declares any), the tags read into variables (inputs), the variables written to field tags with the safe value each tag takes whenever the program is not running (outputs), and the variables published as tags starting with internal. (published; writable makes one a setpoint an operator may write). A runtime of several programs gives them in programs instead of program, and tasks that say which task runs each (cyclic, cycle, startup or event, at a priority from 0, the highest, to 31); its variables are then named program.variable. A runtime module that does not say it runs tasks is refused such a runtime. An instance's data lists the data blocks its programs share: each block in one runtime only, each member written by one program at most, no tag read into a member and no member made a setpoint; a runtime module that does not say it hands data blocks over is refused a runtime with data. The layout hash, offsets and written flags of a block come only from the logic compiler: no route of this server returns them. The module loads each program to check it; anything that does not load is refused and nothing is saved. For the active project the runtimes are then made to match: 'applied' true says the configuration was put in force, not that every program started. 'changes.failed' lists each instance that did not start, with why; read list_runtimes for what runs. A new build of the same programs of the same project in run replaces it online (the same programs: by built_from and created when every program of both gives built_from, else by PROGRAM name, so a running instance that names no project program is replaced online by a build of any program of the same PROGRAM name; never a build of a project made active since the running one was started): it takes over every variable of the same name, type and size (RETAIN or not) and scans on, its outputs never going to their safe values; start=cold starts every program it starts or replaces from its initial values instead, RETAIN ones included. 'changes.runtimes' says for each how it started: start online (with carried, the count, and dropped and initialized, the variables that did not carry over and why), warm (RETAIN values kept, the rest initial; why says why not online) or cold. Forces are released by a load either way. A program may name the project program it is a build of (built_from, given by the logic module's builds): two instances holding programs of one built_from are refused, and nothing is saved. RETAIN values are kept per runtime id and per program: a start gives a program only the values kept for it (by built_from and created when both name one, else by program name; a program made again under its name is another program), and none when values kept for two programs could be it; 'changes.runtimes' lists in not_given each kept value it did not give, and why. The one exception is a retain file written before values were kept per program (a JSON array): it is given once, as it is, to whatever the runtime runs at its next warm start, not_given then empty, and written again per program. Pass revision, the one get_runtimes_config gave: if the configuration has changed since that read (another client saved, or the file was changed by hand) the save is refused with 409 and words saying so, and nothing is saved or applied; read it again and decide again. A save without revision can overwrite a save made since the read. The answer's revision is that of what was saved.",
+        description: "Check and save the programs a project runs. Each instance names a runtime module (list_runtimes shows them), whether to run at once, and a program: its code and symbols as the logic compiler made them, its data (each data block its code declares in VAR_EXTERNAL, as the compiler gave it; required when it declares any), the tags read into variables (inputs), the variables written to field tags with the safe value each tag takes whenever the program is not running (outputs), and the variables published as tags starting with internal. (published; writable makes one a setpoint an operator may write). A runtime of several programs gives them in programs instead of program, and tasks that say which task runs each (cyclic, cycle, startup or event, at a priority from 0, the highest, to 31); its variables are then named program.variable. A runtime module that does not say it runs tasks is refused such a runtime. An instance's data lists the data blocks its programs share: each block in one runtime only, each member written by one program at most, no tag read into a member and no member made a setpoint; a runtime module that does not say it hands data blocks over is refused a runtime with data. The layout hash, offsets and written flags of a block come only from the logic compiler: no route of this server returns them. The module loads each program to check it; anything that does not load is refused and nothing is saved. For the active project the runtimes are then made to match: 'applied' true says the configuration was put in force, not that every program started. When applied is false, why_not_applied says why (another project runs, none does, or the marker names a project that is not stored or matches two). 'changes.failed' lists each instance that did not start, with why; read list_runtimes for what runs. A new build of the same programs of the same project in run replaces it online (the same programs: by built_from and created when every program of both gives built_from, else by PROGRAM name, so a running instance that names no project program is replaced online by a build of any program of the same PROGRAM name; never a build of a project made active since the running one was started): it takes over every variable of the same name, type and size (RETAIN or not) and scans on, its outputs never going to their safe values; start=cold starts every program it starts or replaces from its initial values instead, RETAIN ones included. 'changes.runtimes' says for each how it started: start online (with carried, the count, and dropped and initialized, the variables that did not carry over and why), warm (RETAIN values kept, the rest initial; why says why not online) or cold. Forces are released by a load either way. A program may name the project program it is a build of (built_from, given by the logic module's builds): two instances holding programs of one built_from are refused, and nothing is saved. RETAIN values are kept per runtime id and per program: a start gives a program only the values kept for it (by built_from and created when both name one, else by program name; a program made again under its name is another program), and none when values kept for two programs could be it; 'changes.runtimes' lists in not_given each kept value it did not give, and why. The one exception is a retain file written before values were kept per program (a JSON array): it is given once, as it is, to whatever the runtime runs at its next warm start, not_given then empty, and written again per program. Pass revision, the one get_runtimes_config gave: if the configuration has changed since that read (another client saved, or the file was changed by hand) the save is refused with 409 and words saying so, and nothing is saved or applied; read it again and decide again. A save without revision can overwrite a save made since the read. The answer's revision is that of what was saved.",
         method: "PUT",
         path: "/api/v1/projects/:id/runtimes",
         query: &[
@@ -2163,6 +2169,73 @@ mod tests {
                 .unwrap()
                 .contains("Never change it")
         );
+    }
+
+    /// The six commands to a runtime take project_id, as the routes do, and say what a runtime
+    /// of another project answers; list_runtimes says each runtime's project.
+    #[test]
+    fn the_runtime_commands_take_the_project_meant_and_say_what_another_answers() {
+        for name in [
+            "run_runtime",
+            "cold_start_runtime",
+            "stop_runtime",
+            "watch_runtime",
+            "force_runtime_variable",
+            "release_runtime_forces",
+        ] {
+            let tool = TOOLS.iter().find(|t| t.name == name).unwrap();
+            assert_eq!(
+                tool.query.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+                ["project_id"],
+                "{name}"
+            );
+            assert!(
+                tool.description.contains("Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs."),
+                "{name}"
+            );
+            let described = tool.describe();
+            let schema = &described["inputSchema"];
+            assert_eq!(
+                schema["properties"]["project_id"]["type"], "string",
+                "{name}"
+            );
+            assert!(
+                schema["properties"]["project_id"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("refused with 409"),
+                "{name}"
+            );
+            assert!(
+                !schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("project_id")),
+                "{name}: it is optional"
+            );
+
+            let mut arguments = Map::new();
+            arguments.insert("runtime_id".into(), json!("tank"));
+            if tool.body.is_some() {
+                arguments.insert("body".into(), json!({}));
+            }
+            let path = tool.path.replace(":runtime", "tank");
+            assert_eq!(
+                tool.request(&arguments).unwrap().uri().to_string(),
+                path,
+                "{name}: left out, nothing is sent"
+            );
+            arguments.insert("project_id".into(), json!("plant_a"));
+            assert_eq!(
+                tool.request(&arguments).unwrap().uri().to_string(),
+                format!("{path}?project_id=plant_a"),
+                "{name}"
+            );
+        }
+        let list = TOOLS.iter().find(|t| t.name == "list_runtimes").unwrap();
+        assert!(list.description.contains(
+            "Each runtime says project: the project it was started for, null when none was known"
+        ));
     }
 
     #[test]

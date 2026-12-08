@@ -8,7 +8,8 @@
 use driver_modbus::sim::ModbusSimServer;
 use mythos_core::io::{DriverRegistry, IoConfig, IoRuntime, IoStatusHandle, WriteError};
 use mythos_core::runtimes::{
-    BusTags, ForceAsk, RuntimeEnv, RuntimeStates, RuntimeStatus, RuntimesConfig, TagSource,
+    BusTags, ForceAsk, Refused, RetainStore, RuntimeEnv, RuntimeStates, RuntimeStatus,
+    RuntimesConfig, TagSource,
 };
 use mythos_core::tag::TagCatalog;
 use mythos_logic_compiler::{
@@ -336,8 +337,8 @@ impl Plant {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             assert_eq!(
-                self.states.watch("tank", &variables),
-                Ok(true),
+                self.states.watch("tank", &variables, None),
+                Ok(()),
                 "'tank' is loaded"
             );
             if let Some((age, answer)) = self.states.watched("tank", &variables) {
@@ -509,7 +510,7 @@ async fn a_stopped_program_leaves_its_outputs_at_their_safe_values_and_run_is_a_
     p.drive_is("the pump runs at 100 with setpoint 30", 1, 100)
         .await;
 
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     p.drive_is("stopped: pump off, speed at its safe value", 0, SAFE_SPEED)
         .await;
     p.until("it reports stop with safe outputs", |s| {
@@ -525,7 +526,7 @@ async fn a_stopped_program_leaves_its_outputs_at_their_safe_values_and_run_is_a_
     ));
 
     // RUN again is a cold start: the setpoint is back at its initial 50, not the 30 it had.
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.drive_is("running again from initial values", 1, 300)
         .await;
     p.until("the setpoint tag reads 50 again", |s| {
@@ -533,7 +534,7 @@ async fn a_stopped_program_leaves_its_outputs_at_their_safe_values_and_run_is_a_
     })
     .await;
     assert!(
-        !p.states.command("nobody", true),
+        !p.states.command("nobody", true, None).is_ok(),
         "an unknown runtime is not commanded"
     );
 
@@ -558,7 +559,7 @@ async fn a_program_loaded_without_run_waits_in_stop_with_its_outputs_safe() {
         (Some(0), None, None, Some(0)),
         "{tank:?}"
     );
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.drive_is("then run", 1, 300).await;
     p.runtime.shutdown().await;
 }
@@ -601,7 +602,7 @@ async fn when_the_runtime_process_dies_its_outputs_go_safe_and_it_is_started_aga
 async fn a_program_an_engineer_stopped_stays_stopped_when_its_process_is_started_again() {
     let p = plant(TANK, 20, true).await;
     p.drive_is("the pump runs at 300", 1, 300).await;
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     p.drive_is("stopped: safe values", 0, SAFE_SPEED).await;
     p.until("it reports stop", |s| s.mode() == "stop").await;
     let before = p.tank();
@@ -681,7 +682,7 @@ async fn a_module_that_ignores_stop_still_cannot_write_once_an_engineer_has_stop
     let p = plant_running(stubborn, 20).await;
     p.until("it commands 300", |s| s.speed == Some(300)).await;
 
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     p.until("the safe value is written", |s| s.speed == Some(SAFE_SPEED))
         .await;
     // It still says it runs and still asks for 300. Nothing it asks for is written.
@@ -699,7 +700,7 @@ async fn a_module_that_ignores_stop_still_cannot_write_once_an_engineer_has_stop
         "and the outputs are safe all the same: {tank:?}"
     );
 
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.until("allowed again, it commands 300", |s| s.speed == Some(300))
         .await;
     p.runtime.shutdown().await;
@@ -728,7 +729,7 @@ async fn a_scan_that_faults_stops_the_program_and_its_outputs_go_safe() {
     p.sensors.set_input(0, 5).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(p.tank().mode, "fault");
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.drive_is("run again: 1000 / 5", 1, 200).await;
 
     p.runtime.shutdown().await;
@@ -849,7 +850,7 @@ async fn a_program_that_publishes_no_tag_runs_and_writes_its_outputs() {
     .await;
 
     // Stopped, its outputs go to their safe values like any other program's.
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     p.drive_is("stopped: pump off, speed at its safe value", 0, SAFE_SPEED)
         .await;
     p.runtime.shutdown().await;
@@ -1002,7 +1003,7 @@ async fn any_variable_is_read_as_the_last_scan_left_it_bound_to_a_tag_or_not() {
         .await;
 
     // A stopped program is still read: what it stopped with, and that it is stopped.
-    assert!(p.states.command("tank", false));
+    assert!(p.states.command("tank", false, None).is_ok());
     let stopped = p
         .watched_until("it says it is stopped", &["level", "scans"], |r| {
             r.state.mode == RuntimeMode::Stop
@@ -1015,8 +1016,8 @@ async fn any_variable_is_read_as_the_last_scan_left_it_bound_to_a_tag_or_not() {
     assert_eq!(value(&later, "scans").value, frozen, "no scan runs in STOP");
 
     assert_eq!(
-        p.states.watch("nobody", &["level".to_string()]),
-        Ok(false),
+        p.states.watch("nobody", &["level".to_string()], None),
+        Err(Refused::NotLoaded),
         "an unknown runtime is not watched"
     );
     p.runtime.shutdown().await;
@@ -1248,6 +1249,7 @@ async fn the_status_of_a_runtime_of_today_has_exactly_todays_keys() {
     keys.sort_unstable();
     let mut today = vec![
         "id",
+        "project",
         "module",
         "program",
         "version",
@@ -1267,6 +1269,11 @@ async fn the_status_of_a_runtime_of_today_has_exactly_todays_keys() {
     ];
     today.sort_unstable();
     assert_eq!(keys, today, "{status}");
+    assert_eq!(
+        status["project"],
+        Value::Null,
+        "made from a connection that names no project, it knows none, and says so with null: {status}"
+    );
     assert_eq!(status["interval_ms"], json!(20), "a number, as today");
     assert_eq!(
         status["outputs"][1]["variable"], "speed",
@@ -1394,6 +1401,7 @@ async fn two_programs_in_two_tasks_drive_their_outputs_through_one_runtime() {
                 variable: "runs.pump".to_string(),
                 value: json!(false),
             },
+            None,
         )
         .unwrap()
         .await
@@ -1446,7 +1454,7 @@ async fn a_fault_in_one_program_puts_every_output_of_the_runtime_safe() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(p.tank().mode, "fault");
-    assert!(p.states.command("tank", true));
+    assert!(p.states.command("tank", true, None).is_ok());
     p.drive_is("run again: 1000 / 5, the pump on", 1, 200).await;
     p.runtime.shutdown().await;
 }
@@ -1742,4 +1750,244 @@ async fn an_older_module_is_refused_data_blocks_and_says_why() {
         "no stubborn runtime runs"
     );
     p.runtime.shutdown().await;
+}
+
+// -----------------------------------------------------------------------------
+// A driver alone, started again in place as the I/O runtime does
+// -----------------------------------------------------------------------------
+
+/// A program with one RETAIN variable, `total`, that counts its scans.
+const COUNTER: &str = "
+PROGRAM Counter
+VAR RETAIN total : DINT; END_VAR
+  total := total + 1;
+END_PROGRAM
+";
+
+/// What each project's retain file of the counter holds before the driver starts: far apart, so
+/// a total says which file it went on from.
+const KEPT_A: i64 = 5;
+const KEPT_B: i64 = 1_000_000;
+
+/// The counter, loaded in RUN or in STOP.
+fn counting(run: bool) -> RuntimesConfig {
+    let compiled = compile(COUNTER, &TargetProfile::pc()).unwrap_or_else(|d| panic!("{d:?}"));
+    serde_json::from_value(json!({"instances": [{
+        "id": "counter", "module": "vm", "run": run,
+        "program": {
+            "name": compiled.name, "version": "v1", "interval_ms": 20,
+            "code": hex::encode(&compiled.bytecode), "symbols": compiled.symbols,
+        }
+    }]}))
+    .unwrap()
+}
+
+/// No tags: the counter reads none.
+struct NoTags;
+
+#[mythos_plugin_sdk::async_trait]
+impl TagSource for NoTags {
+    async fn read(&self, _tags: &[String]) -> Vec<mythos_module::protocol::WireInput> {
+        Vec::new()
+    }
+}
+
+/// One runtime's driver, made for project `plant_a` by the registry as a reload makes it, with
+/// the server's RETAIN store; projects `plant_a` and `plant_b` exist, `plant_a` active, and each
+/// has a retain file of the counter ([`KEPT_A`], [`KEPT_B`]).
+struct Alone {
+    driver: Box<dyn mythos_plugin_sdk::ProtocolDriver>,
+    ctx: mythos_plugin_sdk::PluginContext,
+    config: Value,
+    states: RuntimeStates,
+    storage: Arc<mythos_core::storage::ControllerStorage>,
+    retain: RetainStore,
+    _root: tempfile::TempDir,
+    _modules: tempfile::TempDir,
+}
+
+async fn alone(runtimes: RuntimesConfig) -> Alone {
+    use mythos_core::storage::{ControllerStorage, ProjectConfig};
+    let root = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
+    for project in ["plant_a", "plant_b"] {
+        storage
+            .create_project(&ProjectConfig::new(project, project))
+            .unwrap();
+    }
+    storage.switch_active_project("plant_a").unwrap();
+    let retain = RetainStore::new(Arc::clone(&storage));
+    for (project, total) in [("plant_a", KEPT_A), ("plant_b", KEPT_B)] {
+        let path = retain.file_in(project, "counter");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = hex::encode((total as i32).to_le_bytes());
+        std::fs::write(
+            &path,
+            json!({"programs": [{"name": "Counter", "values": [
+                {"path": "total", "type": "DINT", "bytes": bytes}
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    let modules = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        UNDER_TEST,
+        modules.path().join(format!(
+            "mythos-module-runtime-vm{}",
+            std::env::consts::EXE_SUFFIX
+        )),
+    )
+    .unwrap();
+    let states = RuntimeStates::default();
+    let mut registry = DriverRegistry::discover(&[modules.path().to_path_buf()]).await;
+    registry.set_runtime_env(RuntimeEnv {
+        tags: Arc::new(NoTags),
+        io: IoStatusHandle::default(),
+        states: states.clone(),
+        retain: Some(retain.clone()),
+    });
+    let connection = runtimes.connections_of("plant_a").remove(0);
+    let mut driver = registry.create_for(&connection).expect("vm is a runtime");
+    let ctx = mythos_plugin_sdk::PluginContext::new(
+        format!("io.{}", connection.id),
+        std::collections::HashSet::new(),
+        String::new(),
+    );
+    driver.init(&ctx).await.unwrap();
+    driver.start(&ctx, &connection.config).await.unwrap();
+    Alone {
+        driver,
+        ctx,
+        config: connection.config,
+        states,
+        storage,
+        retain,
+        _root: root,
+        _modules: modules,
+    }
+}
+
+impl Alone {
+    fn counter(&self) -> RuntimeStatus {
+        self.states
+            .snapshot()
+            .into_iter()
+            .find(|s| s.id == "counter")
+            .expect("the runtime 'counter' reports")
+    }
+
+    /// Exchange with it, as the I/O runtime's poll cycle does, until `holds` says it is so.
+    async fn exchange_until(&mut self, what: &str, holds: impl Fn(&RuntimeStatus) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let _ = self.driver.poll_cycle(&self.ctx).await;
+            let counter = self.counter();
+            if holds(&counter) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "never: {what}; {counter:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Stopped, then started again with the same configuration, as the I/O runtime does after a
+    /// cycle it cancelled (an overrun, a write that timed out).
+    async fn start_again_in_place(&mut self) {
+        self.driver.stop(&self.ctx).await.unwrap();
+        self.driver.start(&self.ctx, &self.config).await.unwrap();
+    }
+
+    /// The total `project`'s retain file of the counter holds, and its bytes.
+    fn kept(&self, project: &str) -> (i64, String) {
+        let text = std::fs::read_to_string(self.retain.file_in(project, "counter")).unwrap();
+        let kept: Value = serde_json::from_str(&text).unwrap();
+        let bytes =
+            hex::decode(kept["programs"][0]["values"][0]["bytes"].as_str().unwrap()).unwrap();
+        let total = i64::from(i32::from_le_bytes(bytes.try_into().unwrap()));
+        (total, text)
+    }
+}
+
+/// A driver's project, and so its retain file, are decided when it is made for a project's
+/// runtime. Started again in place while the active-project marker names another project (an
+/// activation writes the marker before its reload; a reload whose runtime could not start keeps
+/// the running one for good), it is the same project's runtime, given and keeping the values of
+/// the same file.
+#[tokio::test]
+async fn a_driver_started_again_in_place_keeps_its_project_and_retain_file_whatever_the_marker_names(
+) {
+    let mut a = alone(counting(true)).await;
+    a.exchange_until("it counts", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    let (_, b_before) = a.kept("plant_b");
+    a.storage.switch_active_project("plant_b").unwrap();
+
+    a.start_again_in_place().await;
+    let (stopped_at, _) = a.kept("plant_a");
+    assert!(
+        (KEPT_A..KEPT_B).contains(&stopped_at),
+        "its stop kept plant_a's total: {stopped_at}"
+    );
+    a.exchange_until("it counts again", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    assert_eq!(a.counter().project.as_deref(), Some("plant_a"));
+    a.driver.stop(&a.ctx).await.unwrap();
+    let (total, _) = a.kept("plant_a");
+    assert!(
+        total > stopped_at && total < KEPT_B,
+        "it went on from plant_a's {stopped_at}, not plant_b's {KEPT_B}: {total}"
+    );
+    assert_eq!(
+        a.kept("plant_b").1,
+        b_before,
+        "plant_b's file is not touched"
+    );
+}
+
+/// A Run asked of a runtime loaded in STOP is not undone by a start again in place (after a
+/// cycle the I/O runtime cancelled): the runtime is put in RUN again at its first exchange, as
+/// after its process died and was started again. Only a save says anew whether it runs.
+#[tokio::test]
+async fn a_run_asked_survives_a_start_again_in_place() {
+    let mut a = alone(counting(false)).await;
+    a.exchange_until("loaded in STOP, it has exchanged", |s| {
+        s.mode == "stop" && s.scans.is_some()
+    })
+    .await;
+    a.states.command("counter", true, None).unwrap();
+    a.exchange_until("put in RUN", |s| s.mode == "run").await;
+    a.start_again_in_place().await;
+    a.exchange_until("in RUN again after its start in place", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    a.driver.stop(&a.ctx).await.unwrap();
+}
+
+/// The mirror: a Stop asked of a runtime loaded in RUN holds through a start again in place. Its
+/// new process is started with the configuration, which says run, and it is put back in STOP
+/// at its first exchange without writing.
+#[tokio::test]
+async fn a_stop_asked_survives_a_start_again_in_place() {
+    let mut a = alone(counting(true)).await;
+    a.exchange_until("it counts", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    a.states.command("counter", false, None).unwrap();
+    a.exchange_until("stopped", |s| s.mode == "stop").await;
+    a.start_again_in_place().await;
+    a.exchange_until("its new process has exchanged", |s| s.scans.is_some())
+        .await;
+    for _ in 0..5 {
+        a.exchange_until("an exchange more", |_| true).await;
+    }
+    assert_eq!(a.counter().mode, "stop", "{:?}", a.counter());
+    a.driver.stop(&a.ctx).await.unwrap();
 }
