@@ -138,3 +138,13 @@ green on both.
 395 checks, none failed (no new check: the e2e loads no runtime listed with `null`, nor a
 retain file that is not read). Not run: the Rust suites (nothing Rust changed but two
 versions and the data module's pinned version test).
+
+**Review of `8c7c690`: ACCEPT.** Ten mutations, each red by test name, none green. Its one
+finding, acted on in the next commit: the Stop kept for a runtime listed with no project named
+the open project, and the core refuses every command that names a project for such a runtime,
+so the button could never take effect. That Stop is now sent naming no project (the core takes
+it; Stop is the safe direction), and its title says so; the two tests that pinned the refusal
+now pin `POST /runtimes/<id>/stop` with no query and no error, and went red with the query put
+back. After it: `pnpm lint` exit 0, `pnpm test` exit 0, `pnpm build` exit 0. The e2e was run on
+`05c5a15`, before this change, and not again: it loads no runtime listed with no project. Not
+reviewed again.

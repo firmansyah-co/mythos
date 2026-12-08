@@ -659,7 +659,8 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
       }
       patch(id, { commanded: null });
       try {
-        await (run ? core.run(projectId, id) : core.stop(projectId, id));
+        // A Stop to a runtime the core lists with no project names none: the core refuses one that does.
+        await (run ? core.run(projectId, id) : core.stop(listed === null ? null : projectId, id));
         if (opening !== at) return;
         patch(id, { commanded: { words: `Runtime ${id} was asked to ${run ? 'run' : 'stop'}.`, stopped: null, answer: null } });
       } catch (cause) {

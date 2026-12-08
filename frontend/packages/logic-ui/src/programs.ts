@@ -1040,7 +1040,9 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       if (refusedElsewhere(name, what) || refusedUnattributed(name, what, !run)) return;
       set({ busy: 'commanding', error: null });
       try {
-        await (run ? api.run(projectOf(), name) : api.stop(projectOf(), name));
+        // A Stop to a runtime the core lists with no project names none: the core refuses one that does.
+        const unsaid = listedProjectOf(get().runtimes.runtimes, name) === null;
+        await (run ? api.run(projectOf(), name) : api.stop(unsaid ? null : projectOf(), name));
         set({ busy: null });
         log.info(`Runtime ${name} was asked to ${run ? 'run' : 'stop'}.`);
         void get().readRuntimes();

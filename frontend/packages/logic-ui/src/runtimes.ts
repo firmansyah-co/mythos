@@ -399,7 +399,7 @@ export function unattributedWhy(
  */
 export const stopNotKnown = (runtime: string, listed?: string | null) =>
   listed === null
-    ? `The controller does not say which project runtime ${runtime} is of, so this page cannot tell whether it is this project's or another's: Stop, the safe direction, is offered.`
+    ? `The controller does not say which project runtime ${runtime} is of, so this page cannot tell whether it is this project's or another's: Stop, the safe direction, is offered, and is sent naming no project, as the controller refuses one that names a project for such a runtime.`
     : `The project the controller runs is not known, so this page cannot tell whether runtime ${runtime} is this project's or another's: Stop, the safe direction, is offered.`;
 
 /** A reason that follows a colon, as a sentence of its own. */

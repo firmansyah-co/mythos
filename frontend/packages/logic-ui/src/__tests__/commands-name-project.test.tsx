@@ -176,17 +176,15 @@ describe('the program editor names the open project, and takes a runtime as its 
     expect(await usePrograms.getState().force('Tank', 'level', 7)).toBe(false);
     expect(writes(calls)).toEqual([]);
 
-    // Stop, the safe direction, as while whose a runtime is is not known: it names the project, and the core refuses it.
+    // Stop, the safe direction, as while whose a runtime is is not known: it names no project, as the core refuses one that does.
     expect(button(container, 'runtime-stop')?.disabled).toBe(false);
     expect(button(container, 'runtime-stop')?.title).toBe(
-      "Put the program in STOP. Its outputs are written their safe values. The controller does not say which project runtime Tank is of, so this page cannot tell whether it is this project's or another's: Stop, the safe direction, is offered."
+      "Put the program in STOP. Its outputs are written their safe values. The controller does not say which project runtime Tank is of, so this page cannot tell whether it is this project's or another's: Stop, the safe direction, is offered, and is sent naming no project, as the controller refuses one that names a project for such a runtime."
     );
     click(button(container, 'runtime-stop'));
     await settle();
-    expect(writes(calls)).toEqual(['POST /runtimes/Tank/stop?project_id=plant']);
-    expect(byTestId(container, 'program-error')?.textContent).toBe(
-      "Runtime Tank was not asked to stop: 409 Conflict: runtime 'Tank' runs no known project, so it was not asked to stop as project 'plant''s: nothing changed"
-    );
+    expect(writes(calls)).toEqual(['POST /runtimes/Tank/stop']);
+    expect(byTestId(container, 'program-error')).toBeNull();
   });
 
   it('takes a runtime of a core that lists no project at all as the open project\'s while the controller runs it', async () => {
@@ -310,14 +308,12 @@ describe("a configured runtime's card names the open project, and takes the runt
     await doing(() => useRuntimes.getState().command('Line', true));
     expect(writes(calls)).toEqual([]);
     expect(button(card, 'runtime-card-stop')?.title).toBe(
-      "Put the runtime in STOP, every program it runs. Their outputs are written their safe values. The controller does not say which project runtime Line is of, so this page cannot tell whether it is this project's or another's: Stop, the safe direction, is offered."
+      "Put the runtime in STOP, every program it runs. Their outputs are written their safe values. The controller does not say which project runtime Line is of, so this page cannot tell whether it is this project's or another's: Stop, the safe direction, is offered, and is sent naming no project, as the controller refuses one that names a project for such a runtime."
     );
     click(button(card, 'runtime-card-stop'));
     await settle();
-    expect(writes(calls)).toEqual(['POST /runtimes/Line/stop?project_id=plant']);
-    expect(byTestId(card, 'command-refused-error')?.textContent).toBe(
-      "runtime 'Line' runs no known project, so it was not asked to stop as project 'plant''s: nothing changed"
-    );
+    expect(writes(calls)).toEqual(['POST /runtimes/Line/stop']);
+    expect(byTestId(card, 'command-refused-error')).toBeNull();
   });
 });
 
