@@ -12,6 +12,7 @@ import {
 import { log } from '../data/log';
 import { useSession } from '../data/session';
 import { useWorkbench } from '../data/workbench';
+import { downloadAllWords, downloadWords, type DownloadTone } from './plantDownload';
 
 /** What a comparison says, in words and tone; unreachable is never "the same". */
 const STATES: Record<DeviceComparison['state'], { label: string; tone: string }> = {
@@ -30,6 +31,9 @@ const LINKS: Record<RemoteLink['state'], { label: string; tone: string }> = {
   connecting: { label: 'CONNECTING', tone: 'neutral' },
   lost: { label: 'CONNECTION LOST — NOT CURRENT', tone: 'bad' },
 };
+
+/** The select value of a node whose id is not known (this node, before it knows its own): it cannot be assigned by id. */
+const NODE_WITHOUT_ID = '\u0000no-id';
 
 /** How often the links are read again. */
 const LINKS_EVERY_MS = 2000;
@@ -77,7 +81,7 @@ export function PlantEditor() {
   const [states, setStates] = useState<Record<string, DeviceComparison>>({});
   const [links, setLinks] = useState<Record<string, RemoteLink> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; tone: DownloadTone } | null>(null);
   const [adding, setAdding] = useState({ id: '', name: '' });
   const projectId = project?.id ?? null;
 
@@ -152,8 +156,9 @@ export function PlantEditor() {
     setNotice(null);
     try {
       const result = await api.downloadDevice(project.id, device.id);
-      setNotice(`${device.name}: downloaded.`);
-      log.info(`Device “${device.name}” downloaded to ${where} (${result.state}).`);
+      const words = downloadWords(result, device.node?.this === true);
+      setNotice({ text: `${device.name}: ${words.text}.`, tone: words.tone });
+      log.info(`Device “${device.name}”, download to ${where}: ${words.text} (${result.state}).`);
     } catch (cause) {
       setError(`${device.name}: ${errorText(cause)}`);
     }
@@ -165,9 +170,11 @@ export function PlantEditor() {
     setNotice(null);
     try {
       const result = await api.downloadPlant(project.id);
-      const words = result.devices.map((d) => `${d.device}: ${d.state}${d.error ? ` (${d.error})` : ''}`).join('; ');
-      setNotice(result.complete ? `Every device downloaded. ${words}` : `Not every device downloaded: ${words}`);
-      log.info(`Download all: ${words}`);
+      const here = new Set((devices ?? []).filter((d) => d.node?.this === true).map((d) => d.id));
+      // Only `complete: true` is taken as complete: a missing verdict is not one.
+      const words = downloadAllWords(result.devices, here, result.complete === true);
+      setNotice(words);
+      log.info(`Download all: ${words.text}`);
     } catch (cause) {
       setError(errorText(cause));
     }
@@ -218,8 +225,13 @@ export function PlantEditor() {
           </p>
         )}
         {notice && (
-          <p className="notice" role="status" data-testid="plant-notice">
-            {notice}
+          <p
+            className={notice.tone === 'good' ? 'notice' : `notice notice--${notice.tone}`}
+            role={notice.tone === 'bad' ? 'alert' : 'status'}
+            data-testid="plant-notice"
+            data-tone={notice.tone}
+          >
+            {notice.text}
           </p>
         )}
         {devices === null ? (
@@ -248,18 +260,24 @@ export function PlantEditor() {
                     <td>
                       <select
                         aria-label={`Node of ${device.name}`}
-                        value={device.node?.id ?? ''}
+                        value={device.node ? (device.node.id ?? NODE_WITHOUT_ID) : ''}
                         disabled={!mayChange}
                         onChange={(e) => void assign(device, e.target.value)}
                       >
                         <option value="">not assigned</option>
-                        {thisNode && <option value={thisNode.id}>this node ({thisNode.name})</option>}
+                        {thisNode && thisNode.id !== '' && <option value={thisNode.id}>this node ({thisNode.name})</option>}
+                        {device.node && device.node.id === null && (
+                          <option value={NODE_WITHOUT_ID} disabled>
+                            {device.node.this === true ? 'this node' : 'a node'}
+                            {device.node.name ? ` (${device.node.name})` : ''}, its id NOT KNOWN
+                          </option>
+                        )}
                         {peers.map((peer) => (
                           <option key={peer.id} value={peer.id}>
                             {peer.name} ({peer.role})
                           </option>
                         ))}
-                        {device.node && device.node.id !== thisNode?.id && !peers.some((p) => p.id === device.node?.id) && (
+                        {device.node && device.node.id !== null && device.node.id !== thisNode?.id && !peers.some((p) => p.id === device.node?.id) && (
                           <option value={device.node.id}>{device.node.name ?? device.node.id} (no longer paired)</option>
                         )}
                       </select>
