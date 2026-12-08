@@ -69,6 +69,14 @@ pub enum StorageError {
     )]
     ProjectIdDiffersInCase { id: String, existing: String },
 
+    /// A new project's id is a device name on Windows ([`WINDOWS_DEVICE_NAMES`]).
+    #[error(
+        "'{0}' is a device name on Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9): no \
+         new project is given it, on any operating system, so the project can be copied to \
+         every node; one stored under such a name before is reached by its exact name only"
+    )]
+    WindowsDeviceName(String),
+
     /// No project is stored under `id` exactly, and more than one is under `id` in another
     /// letter case (directories made on a case-sensitive filesystem before ids were one rule).
     #[error(
@@ -96,6 +104,23 @@ pub const MAX_PROJECT_ID_LEN: usize = 128;
 /// directories, so no project may be called this.
 const ACTIVE_LINK_NAME: &str = "active";
 
+/// Names that are a device on Windows, compared without regard to letter case: a directory of
+/// that name cannot be made there, or opens the device. No new project is given one, on any
+/// operating system, so every project can be copied to every node. The logic module refuses the
+/// same names for its own (`plugins/logic/src/lib.rs`, `crates/mythos-logic-package`); a test
+/// pins the lists equal (`tests/project_id_tests.rs`).
+pub const WINDOWS_DEVICE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+    "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Whether `id` is a device name on Windows ([`WINDOWS_DEVICE_NAMES`]) in some letter case.
+pub fn is_windows_device_name(id: &str) -> bool {
+    WINDOWS_DEVICE_NAMES
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(id))
+}
+
 /// Whether `id` may name a project.
 ///
 /// A project id becomes a directory name directly under the storage root, so it must be a
@@ -117,11 +142,12 @@ pub fn is_valid_project_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Whether a NEW project may be given `id`: [`is_valid_project_id`], and not the reserved name
-/// in any letter case. Ids that differ only in ASCII letter case are one id, and on a filesystem
-/// that folds case `Active` is the marker's own path.
+/// Whether a NEW project may be given `id`: [`is_valid_project_id`], not the reserved name in
+/// any letter case, and not a device name of Windows in any letter case
+/// ([`WINDOWS_DEVICE_NAMES`]). Ids that differ only in ASCII letter case are one id, and on a
+/// filesystem that folds case `Active` is the marker's own path.
 pub fn is_valid_new_project_id(id: &str) -> bool {
-    is_valid_project_id(id) && !is_reserved_in_some_case(id)
+    is_valid_project_id(id) && !is_reserved_in_some_case(id) && !is_windows_device_name(id)
 }
 
 /// Whether `id` is the reserved name `active` in some letter case.
@@ -199,7 +225,10 @@ impl ControllerStorage {
     ///
     /// The reserved name is never matched by folding: `Active`, stored before the rule, is
     /// reached by `Active` and by nothing else; `ACTIVE` is [`StorageError::InvalidProjectId`]
-    /// whether or not such a directory exists.
+    /// whether or not such a directory exists. A device name of Windows is the same: `CON`,
+    /// stored before the rule, is reached by `CON` only; any other spelling of a device name, and
+    /// one naming no stored project (the name a new one would get), is
+    /// [`StorageError::WindowsDeviceName`].
     pub fn resolve_project_id(&self, id: &str) -> Result<String, StorageError> {
         if !is_valid_project_id(id) {
             return Err(StorageError::InvalidProjectId(id.to_string()));
@@ -210,6 +239,9 @@ impl ControllerStorage {
         }
         if is_reserved_in_some_case(id) {
             return Err(StorageError::InvalidProjectId(id.to_string()));
+        }
+        if is_windows_device_name(id) {
+            return Err(StorageError::WindowsDeviceName(id.to_string()));
         }
         let mut matches: Vec<String> = names
             .into_iter()
@@ -274,6 +306,9 @@ impl ControllerStorage {
     /// ([`Self::creating_projects`]): of two creates at once of one id, or of two ids differing
     /// only in case, one succeeds.
     pub fn create_project(&self, config: &ProjectConfig) -> Result<PathBuf, StorageError> {
+        if is_valid_project_id(&config.id) && is_windows_device_name(&config.id) {
+            return Err(StorageError::WindowsDeviceName(config.id.clone()));
+        }
         if !is_valid_new_project_id(&config.id) {
             return Err(StorageError::InvalidProjectId(config.id.clone()));
         }

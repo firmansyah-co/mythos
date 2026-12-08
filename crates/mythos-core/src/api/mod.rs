@@ -481,7 +481,9 @@ pub(crate) fn not_active_because(
 /// The status a project id that could not be resolved is answered with.
 pub(crate) fn unresolved_status(e: &StorageError) -> StatusCode {
     match e {
-        StorageError::InvalidProjectId(_) => StatusCode::BAD_REQUEST,
+        StorageError::InvalidProjectId(_) | StorageError::WindowsDeviceName(_) => {
+            StatusCode::BAD_REQUEST
+        }
         StorageError::ProjectNotFound(_) => StatusCode::NOT_FOUND,
         StorageError::ProjectIdAmbiguous { .. } => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,

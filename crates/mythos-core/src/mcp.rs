@@ -385,7 +385,7 @@ fn create_project_body() -> Value {
         "type": "object",
         "required": ["id", "name", "description", "author"],
         "properties": {
-            "id": { "type": "string", "description": "1 to 128 of A-Z a-z 0-9 _ -; not 'active'" },
+            "id": { "type": "string", "description": "1 to 128 of A-Z a-z 0-9 _ -; not 'active' and not a device name of Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9), in any letter case" },
             "name": { "type": "string" },
             "description": { "type": "string" },
             "author": { "type": "string" }
@@ -1082,7 +1082,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "create_project",
         title: "Create a project",
-        description: "Create an empty project. It is not made active. An id that differs only in letter case from a project's id is refused (400), with words naming that project: ids that differ only in case are one id.",
+        description: "Create an empty project. It is not made active. An id that differs only in letter case from a project's id is refused (400), with words naming that project: ids that differ only in case are one id. A device name of Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9, in any letter case) is refused (400) on every operating system, so every project can be copied to every node; a project stored under one before is reached by its exact name only.",
         method: "POST",
         path: "/api/v1/projects",
         query: &[],
@@ -2237,6 +2237,19 @@ mod tests {
         assert!(list.description.contains(
             "Each runtime says project: the project it was started for, null when none was known"
         ));
+    }
+
+    /// What the project and plant tools say of ids and of what they answer.
+    #[test]
+    fn the_project_tools_say_which_ids_they_refuse_and_what_they_answer() {
+        let tool = |name: &str| TOOLS.iter().find(|t| t.name == name).unwrap();
+        assert!(tool("create_project").description.contains(
+            "A device name of Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9, in any letter case) is refused (400) on every operating system, so every project can be copied to every node; a project stored under one before is reached by its exact name only."
+        ));
+        assert!(create_project_body()["properties"]["id"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("not a device name of Windows"));
     }
 
     #[test]

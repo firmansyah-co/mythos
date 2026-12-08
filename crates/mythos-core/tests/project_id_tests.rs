@@ -639,3 +639,120 @@ fn of_two_creates_at_once_of_one_id_exactly_one_succeeds() {
         assert_eq!(root, BTreeSet::from(["plant".to_string()]), "round {round}");
     }
 }
+
+// ---- A Windows device name is no new project's id, on any OS ----
+
+/// The device names of Windows, in the letter cases a client might send.
+const DEVICE_NAME_IDS: &[&str] = &[
+    "CON", "con", "Prn", "aux", "NUL", "nUl", "COM0", "com1", "Com9", "LPT0", "lpt1", "LpT9",
+];
+
+#[tokio::test]
+async fn a_windows_device_name_is_refused_as_a_new_project_on_every_os() {
+    let sandbox = Sandbox::new();
+    for id in DEVICE_NAME_IDS {
+        assert!(!is_valid_new_project_id(id), "{id}");
+        let (status, body) = sandbox
+            .send_json(
+                "POST",
+                "/api/v1/projects",
+                Some(json!({"id": id, "name": "x", "description": "", "author": ""})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body["error"],
+            format!(
+                "'{id}' is a device name on Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to \
+                 LPT9): no new project is given it, on any operating system, so the project can \
+                 be copied to every node; one stored under such a name before is reached by its \
+                 exact name only"
+            ),
+            "{id}"
+        );
+        // A slice sent under such a name makes no project either.
+        let (status, body) = sandbox
+            .send_json("GET", &format!("/api/v1/slices/{id}"), None)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+    }
+    assert!(entries(&sandbox.root()).is_empty(), "nothing was made");
+
+    // Names that only begin with one are ordinary ids.
+    for id in ["CONSOLE", "com10", "lpt", "nul_valve", "aux-1"] {
+        assert!(is_valid_new_project_id(id), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_project_stored_under_a_windows_device_name_stays_reachable_by_its_exact_name() {
+    let sandbox = Sandbox::new();
+    if cfg!(windows) {
+        println!(
+            "SKIPPED: Windows makes no directory named CON: such a project exists only where it \
+             was stored by an earlier version on Linux or macOS"
+        );
+        return;
+    }
+    // Made by a version that let the name through.
+    plant_by_hand(&sandbox.root(), "CON", "CON");
+
+    let (status, list) = sandbox.send_json("GET", "/api/v1/projects", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!(["CON"]));
+    let (status, body) = sandbox.send_json("GET", "/api/v1/projects/CON", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project_id"], "CON", "{body}");
+    let (status, body) = sandbox
+        .send_json("POST", "/api/v1/projects/CON/activate", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sandbox.storage.get_active_project().unwrap().as_deref(),
+        Some("CON")
+    );
+
+    // Only its exact name reaches it, as an `Active` stored before the rule.
+    let (status, body) = sandbox.send_json("GET", "/api/v1/projects/con", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+/// The list of device names the logic module refuses for its own names, as its source holds it.
+fn device_names_in(source: &str, declaration: &str) -> Vec<String> {
+    let start = source
+        .find(declaration)
+        .unwrap_or_else(|| panic!("`{declaration}` is no longer in the source"));
+    let rest = &source[start + declaration.len()..];
+    let end = rest.find("];").expect("the list ends");
+    rest[..end]
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_device_names_are_the_ones_the_logic_module_refuses() {
+    let core: Vec<String> = mythos_core::storage::WINDOWS_DEVICE_NAMES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(core.len(), 24);
+    assert_eq!(
+        device_names_in(
+            include_str!("../../../plugins/logic/src/lib.rs"),
+            "const DEVICE_NAMES: &[&str] = &["
+        ),
+        core,
+        "plugins/logic/src/lib.rs"
+    );
+    assert_eq!(
+        device_names_in(
+            include_str!("../../mythos-logic-package/src/lib.rs"),
+            "const WINDOWS_DEVICE_NAMES: &[&str] = &["
+        ),
+        core,
+        "crates/mythos-logic-package/src/lib.rs"
+    );
+}

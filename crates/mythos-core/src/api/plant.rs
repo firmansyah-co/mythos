@@ -35,7 +35,9 @@ fn failed(e: PlantError) -> Response {
     let status = match &e {
         PlantError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
         PlantError::NotFound(_) => StatusCode::NOT_FOUND,
-        PlantError::Storage(StorageError::InvalidProjectId(_)) => StatusCode::BAD_REQUEST,
+        PlantError::Storage(
+            StorageError::InvalidProjectId(_) | StorageError::WindowsDeviceName(_),
+        ) => StatusCode::BAD_REQUEST,
         PlantError::Storage(StorageError::ProjectIdAmbiguous { .. }) => StatusCode::CONFLICT,
         PlantError::Storage(_) => StatusCode::NOT_FOUND,
         PlantError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
