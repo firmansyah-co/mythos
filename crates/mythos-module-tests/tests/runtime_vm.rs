@@ -1771,11 +1771,16 @@ const KEPT_B: i64 = 1_000_000;
 
 /// The counter, loaded in RUN or in STOP.
 fn counting(run: bool) -> RuntimesConfig {
+    counting_version(run, "v1")
+}
+
+/// The counter as [`counting`], its program of version `version`: another configuration.
+fn counting_version(run: bool, version: &str) -> RuntimesConfig {
     let compiled = compile(COUNTER, &TargetProfile::pc()).unwrap_or_else(|d| panic!("{d:?}"));
     serde_json::from_value(json!({"instances": [{
         "id": "counter", "module": "vm", "run": run,
         "program": {
-            "name": compiled.name, "version": "v1", "interval_ms": 20,
+            "name": compiled.name, "version": version, "interval_ms": 20,
             "code": hex::encode(&compiled.bytecode), "symbols": compiled.symbols,
         }
     }]}))
@@ -1879,7 +1884,16 @@ impl Alone {
     /// Another driver of the runtime, made by the same registry for `project`'s runtime, as a
     /// reload makes the one that replaces it, and started: with its configuration.
     async fn another(&self, project: &str) -> Box<dyn mythos_plugin_sdk::ProtocolDriver> {
-        let connection = self.runtimes.connections_of(project).remove(0);
+        self.another_of(&self.runtimes, project).await
+    }
+
+    /// [`Self::another`], of the runtime as `runtimes` configures it.
+    async fn another_of(
+        &self,
+        runtimes: &RuntimesConfig,
+        project: &str,
+    ) -> Box<dyn mythos_plugin_sdk::ProtocolDriver> {
+        let connection = runtimes.connections_of(project).remove(0);
         let mut driver = self
             .registry
             .create_for(&connection)
@@ -2079,4 +2093,63 @@ async fn a_driver_replaced_by_another_projects_runtime_carries_out_none_of_what_
         "plant_b's runtime answers the release"
     );
     a.driver.stop(&a.ctx).await.unwrap();
+}
+
+/// Review of #217, F3: a driver's configuration is held from its start until the driver is
+/// dropped (`impl Drop for RuntimeDriver`), and no longer. A save of another configuration starts
+/// a driver that the I/O runtime throws away before the swap; dropped, its configuration is let
+/// go. The same save made again starts a driver that is compared with the one running, not with
+/// the one thrown away: its configuration is changed, so it is a save, and the Stop asked before
+/// it goes at its first exchange (the save's `run` holds). Compared with the driver thrown away,
+/// it was taken for the same configuration and the Stop held.
+#[tokio::test]
+async fn a_dropped_driver_s_configuration_is_let_go_and_a_later_change_is_a_save() {
+    let mut a = alone(counting(true)).await;
+    a.exchange_until("it counts", |s| {
+        s.mode == "run" && s.scans.is_some_and(|n| n > 0)
+    })
+    .await;
+    let held_running = a.states.configurations_held("counter");
+
+    // A save of version v2: its driver starts, and is thrown away before the swap.
+    let changed = counting_version(true, "v2");
+    let mut thrown = a.another_of(&changed, "plant_a").await;
+    let held_both = a.states.configurations_held("counter");
+    thrown.stop(&a.ctx).await.unwrap();
+    drop(thrown);
+    let held_after_throw = a.states.configurations_held("counter");
+
+    // The running driver reports again, and a Stop is asked of it.
+    a.exchange_until("v1 reports again", |s| s.version == "v1")
+        .await;
+    a.states.command("counter", false, None).unwrap();
+
+    // The save of v2 again, swapped in this time.
+    let replacement = a.another_of(&changed, "plant_a").await;
+    a.driver.stop(&a.ctx).await.unwrap();
+    a.driver = replacement;
+    let held_after_swap = a.states.configurations_held("counter");
+    a.exchange_until("the new build has exchanged", |s| s.scans.is_some())
+        .await;
+    for _ in 0..10 {
+        a.exchange_until("an exchange more", |_| true).await;
+    }
+    let mode = a.counter().mode;
+    a.driver.stop(&a.ctx).await.unwrap();
+    let Alone { driver, states, .. } = a;
+    drop(driver);
+    assert_eq!(
+        (
+            held_running,
+            held_both,
+            held_after_throw,
+            held_after_swap,
+            mode.as_str(),
+            states.configurations_held("counter"),
+        ),
+        (1, 2, 1, 1, "run", 0),
+        "configurations held: running, with the one thrown away, after it was dropped, after \
+         the swap; the mode of the save after a Stop asked before it; held once every driver \
+         is dropped"
+    );
 }

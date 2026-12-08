@@ -1087,6 +1087,18 @@ impl RuntimeStates {
         }
     }
 
+    /// How many drivers of instance `id` have their configuration held: each one started and
+    /// not yet dropped ([`Self::started`], [`Self::dropped`]). For tests.
+    #[doc(hidden)]
+    pub fn configurations_held(&self, id: &str) -> usize {
+        self.0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .configs
+            .get(id)
+            .map_or(0, BTreeMap::len)
+    }
+
     /// What was asked of instance `id` (a run or stop, a cold start), taken by its driver
     /// `generation` as it stops, if it is the one that reports for it: a start of it again in
     /// place puts them back ([`Self::put_back_asks`]), and they go with it otherwise. Nothing
