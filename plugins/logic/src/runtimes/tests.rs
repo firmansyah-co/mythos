@@ -1158,8 +1158,20 @@ async fn a_runtime_of_several_programs_is_built_with_its_tasks_in_order() {
     let b = built(&logic, &p, "line").await;
     assert_eq!(
         sorted_keys(&b),
-        ["instance", "programs", "replaces", "version", "warnings"],
+        [
+            "built_with",
+            "instance",
+            "programs",
+            "replaces",
+            "version",
+            "warnings"
+        ],
         "{b}"
+    );
+    // A project of no package: the module and its version, and none.
+    assert_eq!(
+        b["built_with"],
+        json!({ "module": "org.mythos.logic", "module_version": env!("CARGO_PKG_VERSION"), "packages": [] })
     );
     let instance = &b["instance"];
     assert_eq!(
@@ -1183,8 +1195,9 @@ async fn a_runtime_of_several_programs_is_built_with_its_tasks_in_order() {
         assert_eq!(program["version"], instance["programs"][i]["version"]);
         assert_eq!(
             sorted_keys(program),
-            ["code_size", "memory_size", "name", "version"]
+            ["code_size", "memory_size", "name", "packages", "version"]
         );
+        assert_eq!(program["packages"], json!([]));
     }
     assert_eq!(b["warnings"], json!([]));
     // A build and a check write nothing.

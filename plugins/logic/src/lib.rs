@@ -36,8 +36,8 @@
 
 use async_trait::async_trait;
 use mythos_logic_compiler::{
-    check_project, compile_sources, At, BodyOf, DataBlock, Diagnostic, Holds, Sources, Symbol,
-    TargetProfile,
+    check_project, compile_sources, lower_sources, At, BodyOf, DataBlock, Diagnostic, Holds,
+    Sources, Symbol, TargetProfile,
 };
 use mythos_logic_st::ast::PouKind;
 use mythos_module::protocol::{
@@ -323,6 +323,13 @@ struct Project {
     /// Library sources that cannot be read as text, each a diagnostic naming its source: a
     /// mistake of the library, which refuses every program as any other does.
     unreadable_library: Vec<Diagnostic>,
+    /// The project's library packages, each file read again and checked against the SHA-256
+    /// `packages.json` records, in byte order of their lowercase ids ([`packages::of_project`]).
+    packages: Vec<packages::ProjectPackage>,
+    /// Each listed package whose file is missing, changed since it was added or no longer
+    /// reads, and a `packages.json` that cannot be read, each a diagnostic naming its file:
+    /// like an unreadable library source, it refuses every program.
+    unreadable_packages: Vec<Diagnostic>,
 }
 
 impl Project {
@@ -333,6 +340,8 @@ impl Project {
             && self.blocks.is_empty()
             && self.problems.is_empty()
             && self.unreadable_library.is_empty()
+            && self.packages.is_empty()
+            && self.unreadable_packages.is_empty()
     }
 }
 
@@ -441,14 +450,15 @@ fn data_dir_of(logic: &Path) -> Result<PathBuf, Refusal> {
     })
 }
 
-/// The project's library, types and data blocks, read and never written. `blocks.json` is
+/// The project's library, packages, types and data blocks, read and never written. `blocks.json` is
 /// read before and after the types: when another process wrote it between, everything is read
 /// once more (a write between two reads can still give one compile a state that never was; the
 /// data module's lock is taken by its writes only, and this module writes nothing there).
 ///
 /// Data that cannot be read as it is becomes a problem of the project, never a refusal of the
 /// route: a program that uses none of it still compiles. A library directory that cannot be
-/// listed is a 500 naming it.
+/// listed is a 500 naming it. A package that cannot be read as it was added refuses every
+/// program ([`Project::unreadable_packages`]).
 fn read_project(logic: &Path) -> Result<Project, Refusal> {
     let data = data_dir_of(logic)?;
     let blocks_path = data.join(BLOCKS_FILE);
@@ -509,6 +519,7 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
             of_source(name, message)
         })
         .collect();
+    let (packages, unreadable_packages) = packages::of_project(logic);
     Ok(Project {
         types,
         library: library
@@ -519,7 +530,19 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
         blocks,
         problems,
         unreadable_library,
+        packages,
+        unreadable_packages,
     })
+}
+
+/// The sources of the project's packages as a compile is given them: by package in the order
+/// of [`Project::packages`] (their lowercase ids), then by path.
+fn package_pairs(project: &Project) -> Vec<(&str, &str)> {
+    project
+        .packages
+        .iter()
+        .flat_map(|p| pairs(&p.sources))
+        .collect()
 }
 
 fn pairs(sources: &[(String, String)]) -> Vec<(&str, &str)> {
@@ -559,11 +582,47 @@ fn check_stored_data(project: &Project) -> Result<(), Vec<Diagnostic>> {
 }
 
 /// What refuses every program before it is compiled, each with where it is: a library source
-/// that cannot be read as text; a TYPE declared in a library source, since the project's types
-/// are the data module's (ADR-014 §2.8); a PROGRAM in one, said in the module's words, since
-/// the compiler's own would say a library may hold types.
+/// that cannot be read as text; a package that cannot be read as it was added; a TYPE declared
+/// in a library source, since the project's types are the data module's (ADR-014 §2.8); a
+/// PROGRAM in one, said in the module's words, since the compiler's own would say a library may
+/// hold types; a TYPE or a PROGRAM in a package's source (an add refuses both; a stored file is
+/// read again at every compile).
 fn library_refusals(project: &Project) -> Vec<Diagnostic> {
     let mut found = project.unreadable_library.clone();
+    found.extend(project.unreadable_packages.iter().cloned());
+    for package in &project.packages {
+        for (name, text) in &package.sources {
+            let (read, _) =
+                mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(text)).source();
+            let place = format!(
+                "package {} {}'s source '{name}'",
+                package.id, package.version
+            );
+            let mut at = |span, message: String| {
+                let mut d = Diagnostic::at(span, message);
+                d.source = Some(name.clone());
+                found.push(d);
+            };
+            for t in &read.types {
+                at(
+                    t.span,
+                    format!(
+                        "{} is a TYPE in {place}; types in a package come with ADR-015 step 2",
+                        t.name
+                    ),
+                );
+            }
+            for p in read.pous.iter().filter(|p| p.kind == PouKind::Program) {
+                at(
+                    p.span,
+                    format!(
+                        "{} is a PROGRAM in {place}; a package holds functions and function blocks",
+                        p.name
+                    ),
+                );
+            }
+        }
+    }
     for (name, text) in &project.library {
         let (read, _) =
             mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(text)).source();
@@ -594,7 +653,9 @@ fn library_refusals(project: &Project) -> Vec<Diagnostic> {
 }
 
 /// What a program's compile is given of the project: the library sources (the types first
-/// when the stored data checks) and the data blocks, or none of the blocks, with why. When the
+/// when the stored data checks, then the packages' sources, then the project's own library, so
+/// that a library source declaring what a package declares is told at the library source) and
+/// the data blocks, or none of the blocks, with why. When the
 /// stored data does not check, the types still come first if they check by themselves: a
 /// library source that uses one then still compiles, and no program is refused for blocks it
 /// does not use.
@@ -608,6 +669,7 @@ fn given(project: &Project) -> Given<'_> {
     match check_stored_data(project) {
         Ok(()) => {
             let mut library = pairs(&project.types);
+            library.extend(package_pairs(project));
             library.extend(pairs(&project.library));
             Given {
                 library,
@@ -624,6 +686,7 @@ fn given(project: &Project) -> Given<'_> {
                 })
                 .is_ok();
             let mut library = if typed { types } else { Vec::new() };
+            library.extend(package_pairs(project));
             library.extend(pairs(&project.library));
             Given {
                 library,
@@ -1052,41 +1115,69 @@ struct Compiling {
 }
 
 /// Compile the program's `source`, written in its language, for `target`: from that one
-/// source (see the top of this file), with the project's types, library and data blocks.
+/// source (see the top of this file), with the project's types, packages, library and data
+/// blocks.
 fn compile_entry(
     entry: &ProgramEntry,
     source: &str,
     target: &TargetProfile,
     project: &Project,
 ) -> Compiling {
+    let (compiled, project_problems) = with_sources(entry, source, project, |sources| {
+        compile_sources(sources, target)
+    });
+    Compiling {
+        compiled,
+        project_problems,
+    }
+}
+
+/// Lower the program's `source` with the project as [`compile_entry`] compiles it, refusing
+/// what it refuses up to the code (the project's types, packages and library checked whole
+/// with the program), for no target: the name of every POU of the program's unit, the
+/// program's own, the library's and the packages' it uses and the standard ones it calls, or
+/// the diagnostics. What a program uses does not depend on the target it is built for.
+fn lower_entry(
+    entry: &ProgramEntry,
+    source: &str,
+    project: &Project,
+) -> Result<Vec<String>, Vec<Diagnostic>> {
+    with_sources(entry, source, project, |sources| {
+        lower_sources(sources).map(|unit| unit.pous.iter().map(|p| p.name.clone()).collect())
+    })
+    .0
+}
+
+/// `then` called with what a program's compile is given: from that one source alone for a
+/// project of nothing else, exactly as before the library and the data; otherwise with the
+/// project's library sources and data blocks ([`given`]), after what refuses every program
+/// ([`library_refusals`]). Answers its result and, when the stored types and data blocks do not
+/// check, why (they were left out).
+fn with_sources<T>(
+    entry: &ProgramEntry,
+    source: &str,
+    project: &Project,
+    then: impl FnOnce(&Sources) -> Result<T, Vec<Diagnostic>>,
+) -> (Result<T, Vec<Diagnostic>>, Option<Vec<Diagnostic>>) {
     let file = |extension: &str| format!("{}.{extension}", entry.name);
     if project.is_empty() {
         // A project of before the library and the data: exactly as then.
-        let compiled = if is_tc6(&entry.language) {
+        let done = if is_tc6(&entry.language) {
             let name = file("xml");
-            compile_sources(
-                &Sources {
-                    st: None,
-                    tc6: &[(name.as_str(), source)],
-                    ..Default::default()
-                },
-                target,
-            )
+            then(&Sources {
+                st: None,
+                tc6: &[(name.as_str(), source)],
+                ..Default::default()
+            })
         } else {
             let name = file("st");
-            compile_sources(
-                &Sources {
-                    st: Some((name.as_str(), source)),
-                    tc6: &[],
-                    ..Default::default()
-                },
-                target,
-            )
+            then(&Sources {
+                st: Some((name.as_str(), source)),
+                tc6: &[],
+                ..Default::default()
+            })
         };
-        return Compiling {
-            compiled,
-            project_problems: None,
-        };
+        return (done, None);
     }
     // The stored data first, by itself: data that does not check is left out, so it refuses
     // only a program that uses it (the compiler would refuse every program for it).
@@ -1094,10 +1185,7 @@ fn compile_entry(
     let project_problems = given.problems.clone();
     let refused = library_refusals(project);
     if !refused.is_empty() {
-        return Compiling {
-            compiled: Err(refused),
-            project_problems,
-        };
+        return (Err(refused), project_problems);
     }
     let name = file(if is_tc6(&entry.language) { "xml" } else { "st" });
     let own = [(name.as_str(), source)];
@@ -1116,10 +1204,35 @@ fn compile_entry(
             data: &given.data,
         }
     };
-    Compiling {
-        compiled: compile_sources(&sources, target),
-        project_problems,
-    }
+    (then(&sources), project_problems)
+}
+
+/// What a build was built with (ADR-015 §2.5): the logic module and its version as built, and
+/// each package of the project of which the program's unit holds a POU (`pous`, the compiled
+/// unit's [`mythos_logic_compiler::Compiled::pous`]), with the SHA-256 of the file that was
+/// read and compiled; `[]` when it holds none. Answered beside `instance`, never in it: the
+/// core refuses a key it does not know beside `program` and drops one inside it.
+fn built_with(pous: &[String], project: &Project) -> Value {
+    json!({
+        "module": MODULE_ID,
+        "module_version": env!("CARGO_PKG_VERSION"),
+        "packages": packages_used(pous, project),
+    })
+}
+
+/// Each package of the project of which `pous` holds a POU, in the order of
+/// [`Project::packages`], as `{id, version, sha256}`.
+fn packages_used(pous: &[String], project: &Project) -> Vec<Value> {
+    project
+        .packages
+        .iter()
+        .filter(|p| {
+            p.blocks()
+                .iter()
+                .any(|b| pous.iter().any(|u| u.eq_ignore_ascii_case(b)))
+        })
+        .map(|p| json!({ "id": p.id, "version": p.version, "sha256": p.sha256 }))
+        .collect()
 }
 
 /// Where the editor reads the PROGRAM's diagram live (`mythos_logic_compiler::Probe`): for
@@ -1494,6 +1607,8 @@ fn build(
             "code_size": compiled.code_size,
             "memory_size": compiled.memory_size,
             "instance": instance,
+            // Beside the instance, never in it (see `built_with`).
+            "built_with": built_with(&compiled.pous, project),
         }),
         &problems_of_project,
     ))
@@ -1604,8 +1719,8 @@ fn runtime_check_schema() -> Value {
     schema
 }
 
-/// Said by each package tool: no program is compiled with a package in this stage.
-const NOT_COMPILED: &str = "A package is kept and listed; programs are not compiled with it yet.";
+/// Said by each package tool: every program is compiled with the project's packages (P1c).
+const COMPILED_WITH: &str = "Every program of the project is compiled with every package the project holds (after the data module's types and before the project's library), and a build answers in 'built_with' the packages whose blocks it holds; a listed package whose file is missing, changed since it was added or no longer reads refuses every program, naming the file, until it is put back or removed.";
 
 /// Said by each tool that takes a package file: its form and bounds, from the reader's constants.
 fn file_bounds() -> String {
@@ -1643,7 +1758,7 @@ pub fn manifest() -> ModuleManifest {
         version: env!("CARGO_PKG_VERSION").into(),
         kind: ModuleKind::Service,
         provides: PROVIDES.into(),
-        description: "Control programs in Structured Text, Ladder Diagram, Function Block Diagram or Sequential Function Chart: their source, their bindings to tags, check and build; and the project's library of functions and function blocks; and library packages, kept and listed (programs are not compiled with them yet)".into(),
+        description: "Control programs in Structured Text, Ladder Diagram, Function Block Diagram or Sequential Function Chart: their source, their bindings to tags, check and build; and the project's library of functions and function blocks; and library packages, kept, listed and compiled with every program".into(),
         capabilities: vec![],
         config_schema: Value::Null,
         always_on: false,
@@ -1685,22 +1800,22 @@ pub fn manifest() -> ModuleManifest {
                     "properties": { "source": { "type": "string" } }
                 })), &[]),
             route("POST", "/programs/:program/build", "engineer", "build_logic_program",
-                "Compile the saved source, Structured Text, Ladder Diagram, Function Block Diagram or Sequential Function Chart, and pack it as a runtime instance. The answer's 'instance' is what save_runtimes_config takes in its 'instances' (replace the one with the same id, and take out any instance of a configured runtime the program was in before, which the core still runs until it is taken out or rebuilt without the program: the core refuses the save while that instance holds the program, when that instance was built by this module since 0.8.0; one built before is not compared, and runs the program too until it is taken out; pass save_runtimes_config the revision get_runtimes_config answered with the instances it read, so a save made by someone else since is not overwritten); nothing is loaded by this call. The program is compiled with the project's library and its user types and data blocks (the data module's); when those types and blocks do not check, it is compiled without them and 'project_problems' says why. When the program declares data blocks, the instance carries them in 'data'. A data block in two runtimes is refused when saved. A program that a configured runtime of the project runs (list_logic_runtimes) is not built alone: it is refused with 409 naming the runtime, which build_logic_runtime builds with all its programs.",
+                "Compile the saved source, Structured Text, Ladder Diagram, Function Block Diagram or Sequential Function Chart, and pack it as a runtime instance. The answer's 'instance' is what save_runtimes_config takes in its 'instances' (replace the one with the same id, and take out any instance of a configured runtime the program was in before, which the core still runs until it is taken out or rebuilt without the program: the core refuses the save while that instance holds the program, when that instance was built by this module since 0.8.0; one built before is not compared, and runs the program too until it is taken out; pass save_runtimes_config the revision get_runtimes_config answered with the instances it read, so a save made by someone else since is not overwritten); nothing is loaded by this call. The program is compiled with the project's library packages, its library and its user types and data blocks (the data module's); when those types and blocks do not check, it is compiled without them and 'project_problems' says why. 'built_with', beside 'instance' and never in it, says what it was built with: {module: 'org.mythos.logic', module_version: this module's version, packages: [{id, version, sha256}]}, each package of which the program holds a block, with the SHA-256 of the file compiled; [] when it holds none. When the program declares data blocks, the instance carries them in 'data'. A data block in two runtimes is refused when saved. A program that a configured runtime of the project runs (list_logic_runtimes) is not built alone: it is refused with 409 naming the runtime, which build_logic_runtime builds with all its programs.",
                 None, &["tags"]),
             route("GET", "/packages", "viewer", "list_logic_packages",
-                &format!("The project's library packages (logic/packages.json): each with its id, version, the SHA-256 of its file and its origin, and its name, licence and format read again from the stored file (logic/packages/<id>/<version>.zip); a package whose file is missing, changed since it was added (its SHA-256 is not the one recorded) or no longer reads carries 'problem' and no manifest field. {NOT_COMPILED} Reads only; nothing is written."),
+                &format!("The project's library packages (logic/packages.json): each with its id, version, the SHA-256 of its file and its origin, and its name, licence and format read again from the stored file (logic/packages/<id>/<version>.zip); a package whose file is missing, changed since it was added (its SHA-256 is not the one recorded) or no longer reads carries 'problem' and no manifest field. {COMPILED_WITH} Reads only; nothing is written."),
                 None, &[]),
             route("GET", "/packages/:package", "viewer", "get_logic_package",
-                &format!("One library package of the project, by id (without regard to case): its entry, and read again from its stored file and checked against the SHA-256 recorded, its manifest, its sources (Structured Text), its blocks as check_logic_library answers blocks (the package checked with the sources of the packages it depends on and nothing else of the project; absent with 'diagnostics' when it does not check) and the packages that depend on it ('dependents'). A package whose file is missing, changed or no longer reads is answered with 'entry' and 'problem' only. Packages whose file does not read, so that whether they depend on this one cannot be told, are in 'dependents_unknown'. Dependency versions are not compared ('versions_checked': false). {NOT_COMPILED} Reads only; nothing is written."),
+                &format!("One library package of the project, by id (without regard to case): its entry, and read again from its stored file and checked against the SHA-256 recorded, its manifest, its sources (Structured Text), its blocks as check_logic_library answers blocks (the package checked with the sources of the packages it depends on and nothing else of the project; absent with 'diagnostics' when it does not check) and the packages that depend on it ('dependents'). A package whose file is missing, changed or no longer reads is answered with 'entry' and 'problem' only. Packages whose file does not read, so that whether they depend on this one cannot be told, are in 'dependents_unknown'. Dependency versions are not compared ('versions_checked': false). {COMPILED_WITH} Reads only; nothing is written."),
                 None, &[]),
             route("POST", "/packages/check", "viewer", "check_logic_package",
-                &format!("Read a package file and say what add_logic_package would do with it, writing nothing: 'ok' exactly when the add would add it, 'package' (the file's manifest), the file's SHA-256 and size, its blocks or diagnostics (checked with the packages it depends on and nothing else of the project), 'clashes' with the project's library sources, the data module's types and the other packages, 'missing' dependencies and 'present' (the version and SHA-256 of a package of the same id already in the project). When 'ok' is false, 'refusal' holds the add's answer: {{'status', 'error'}}, with each of the add's refusals. A file that is not a package is refused (400) as the add refuses it. {file_bounds} {NOT_COMPILED}"),
+                &format!("Read a package file and say what add_logic_package would do with it, writing nothing: 'ok' exactly when the add would add it, 'package' (the file's manifest), the file's SHA-256 and size, its blocks or diagnostics (checked with the packages it depends on and nothing else of the project), 'clashes' with the project's library sources, the data module's types and the other packages, 'missing' dependencies, 'present' (the version and SHA-256 of a package of the same id already in the project) and 'programs' (each program that compiles today and would not with it, with the compiler's diagnostics; absent when there is none). When 'ok' is false, 'refusal' holds the add's answer: {{'status', 'error'}}, with each of the add's refusals. A file that is not a package is refused (400) as the add refuses it. {file_bounds} {COMPILED_WITH}"),
                 Some(package_file_schema()), &[]),
             route("POST", "/packages", "engineer", "add_logic_package",
-                &format!("Add a library package to the project: the file is read whole and refused with words when it is not a package; refused (409) when a package of the same id is already in the project in any case (remove it first), when a dependency is not in the project ('missing'), when a block or type name clashes with the project's library, the data module's types or another package ('clashes', naming both places), when another package of the project has a file that does not read, or a library source or a type of the data module does not read as text or declares something whose name cannot be read (NAMESPACE, CLASS, INTERFACE), since what they declare is then not known (correct it or take it out first), when the project would have more than {max_sources} library sources; refused (400) when it holds a TYPE or PROGRAM, or does not check with the packages it depends on ('diagnostics'). Nothing of the package is written when it is refused (the module's lock file, logic/{LOCK_FILE}, is made by every write route). Kept whole as logic/packages/<id>/<version>.zip and listed with its SHA-256 and origin in logic/packages.json. {file_bounds} {NOT_COMPILED}"),
+                &format!("Add a library package to the project: the file is read whole and refused with words when it is not a package; refused (409) when a package of the same id is already in the project in any case (remove it first), when a dependency is not in the project ('missing'), when a block or type name clashes with the project's library, the data module's types or another package ('clashes', naming both places), when another package of the project has a file that does not read, or a library source or a type of the data module does not read as text or declares something whose name cannot be read (NAMESPACE, CLASS, INTERFACE), since what they declare is then not known (correct it or take it out first), when the project would have more than {max_sources} library sources; refused (400) when it holds a TYPE or PROGRAM, or does not check with the packages it depends on ('diagnostics'); refused (409) when a program of the project that compiles today would not compile with it (a POU of the program named like a block of the package), naming each such program with the compiler's diagnostics ('programs': [{{program, diagnostics}}]); a program that does not compile today is not looked at. Nothing of the package is written when it is refused (the module's lock file, logic/{LOCK_FILE}, is made by every write route). Kept whole as logic/packages/<id>/<version>.zip and listed with its SHA-256 and origin in logic/packages.json. {file_bounds} {COMPILED_WITH}"),
                 Some(package_file_schema()), &[]),
             route("DELETE", "/packages/:package", "engineer", "remove_logic_package",
-                &format!("Remove a library package from the project, by id (without regard to case): its entry in logic/packages.json, then its file. Refused (409) while another package depends on it ('dependents'), unless this one reaches that one through its own dependencies, directly or through other packages (a cycle made by hand: answered in 'dependents_in_a_cycle', and those packages are left with a dependency the project no longer has). A package whose file does not read, so that whether it depends on this one cannot be told, does not refuse it: it is answered in 'dependents_unknown'. A package whose own file is missing or changed can be removed. Answers 'removed': {{id, version}}, and 'left' with the stored file's path and why when the entry is gone and the file could not be deleted. {NOT_COMPILED}"),
+                &format!("Remove a library package from the project, by id (without regard to case): its entry in logic/packages.json, then its file. Refused (409) while another package depends on it ('dependents'), unless this one reaches that one through its own dependencies, directly or through other packages (a cycle made by hand: answered in 'dependents_in_a_cycle', and those packages are left with a dependency the project no longer has). A package whose file does not read, so that whether it depends on this one cannot be told, does not refuse it: it is answered in 'dependents_unknown'. Refused (409) while a program of the project that compiles uses a block of it, directly or through another block ('users': [{{program, blocks}}]: take them out of the programs first), and while a source of the project's library calls a block of it, the library checking today and not without the package ('library_users': [{{source, blocks}}], blocks being those of the package the source names: every program is compiled with the whole library, so none would compile after the remove; take them out of the library first); each key is there only when it names one. A program that does not compile does not refuse it: whether it uses the package is not known, and it is answered in 'unknown' ({{program, why}}; program null when logic/programs.json cannot be read, so which programs there are is not known, or when the library directory cannot be listed, so which programs and library sources use it is not known). A library that does not check today does not refuse it either: it is answered in 'unknown' as {{library: 'logic/library', why}}. A package whose own file is missing or changed can be removed (every program is then refused for it, so each is in 'unknown'). Answers 'removed': {{id, version}}, and 'left' with the stored file's path and why when the entry is gone and the file could not be deleted. {COMPILED_WITH}"),
                 None, &[]),
             route("GET", "/library", "viewer", "list_logic_library",
                 "The project's library: Structured Text sources of functions and function blocks shared by every program, by name. Reads only; nothing is written, compiled or loaded.", None, &[]),
@@ -1716,7 +1831,7 @@ pub fn manifest() -> ModuleManifest {
             route("DELETE", "/library/:name", "engineer", "delete_logic_library_source",
                 "Remove a source from the project's library. Every program is then compiled without it: one that uses what it held no longer compiles. Nothing is built or loaded.", None, &[]),
             route("POST", "/library/check", "viewer", "check_logic_library",
-                "Check the project's library with the compiler, with the project's user types and data blocks, without saving or building anything: the stored sources, or with 'name' and 'source' (both or neither) that one source's text put in, new or replacing. Answers 'ok' and the diagnostics, each with 'source' naming its file (logic/library/<name>.st or data/types/<Name>.st); when the project's types and data blocks do not check, the library is checked without them and 'project_problems' says why. Only when 'ok' is true it also answers 'blocks': each FUNCTION and FUNCTION_BLOCK the library declares, in the order of the sources by file name and then of their declarations, as {name, kind: 'function' or 'function_block', inputs: [{name, type}], outputs: [{name, type}], result}: inputs are the VAR_INPUT variables and outputs the VAR_OUTPUT ones in declaration order, names as declared and types as a program writes them, outputs empty for a function, and result the function's type or null for a function block; no block of the standard library and no PROGRAM is in it. A library that does not check answers no 'blocks'.",
+                "Check the project's library with the compiler, with the project's library packages, user types and data blocks, without saving or building anything: the stored sources, or with 'name' and 'source' (both or neither) that one source's text put in, new or replacing. Answers 'ok' and the diagnostics, each with 'source' naming its file when it is about one: a library source (logic/library/<name>.st), a type of the data module (data/types/<Name>.st), a source of a library package (logic/packages/<id>/<version>/src/<name>.st), a package's stored file (logic/packages/<id>/<version>.zip: missing, changed since it was added, no longer read as a package, or depending on a package logic/packages.json no longer lists) or logic/packages.json; when the project's types and data blocks do not check, the library is checked without them and 'project_problems' says why. Only when 'ok' is true it also answers 'blocks': each FUNCTION and FUNCTION_BLOCK the library declares, in the order the library is compiled: first the packages' blocks, package by package in the order of their ids without regard to case and in each by the path of its source, then the project's own library sources by file name; in each source in the order of its declarations; as {name, kind: 'function' or 'function_block', inputs: [{name, type}], outputs: [{name, type}], result}: inputs are the VAR_INPUT variables and outputs the VAR_OUTPUT ones in declaration order, names as declared and types as a program writes them, outputs empty for a function, and result the function's type or null for a function block, and 'package', the package's id, for a block a library package of the project declares (the library is checked with the packages); no block of the standard library and no PROGRAM is in it. A library that does not check answers no 'blocks'.",
                 Some(json!({
                     "type": "object",
                     "properties": {
@@ -1737,7 +1852,7 @@ pub fn manifest() -> ModuleManifest {
                 "Check a runtime of the project without building or saving anything: each of its programs compiled from its saved source for the runtime's target, with its diagnostics, binding problems and its version in the runtime ('programs'); and 'problems', what the configuration breaks and what the core would refuse of the runtime as a whole (its tasks, its data blocks, an output or a published tag of two programs, an event task's tag no program reads into a BOOL). 'ok' when it would build; then 'version', the runtime's. 'data' is the data blocks its programs declare, each once. With a body (module, target, run and tasks, all four) that configuration is checked in place of the stored one, and nothing is saved. A program running alone is checked by its name as a runtime of its own. Nothing is loaded.",
                 Some(runtime_check_schema()), &[]),
             route("POST", "/runtimes/:runtime/build", "engineer", "build_logic_runtime",
-                "Build a runtime of the project: every program of it compiled from its saved source, in one snapshot of the project, for the runtime's target, packed as one runtime instance with its tasks and the data blocks its programs declare, each once. Answers 'instance', 'version' (the runtime's, as the core reports it once loaded: its programs' versions joined by ', '), 'programs' (each program's version in the runtime, code_size and memory_size), 'warnings', and 'replaces': the ids those programs run under alone. Nothing is loaded by this call: save 'instance' with save_runtimes_config in its 'instances', in place of the one with the same id, and take out the instances named in 'replaces' in the same save (the core refuses a data block or an output tag in two runtimes); pass the revision get_runtimes_config answered with the instances it read, so a save made by someone else since is not overwritten. 'replaces' does not name another configured runtime a program of this one was in before, which this module does not know to be loaded: if the core still runs one, take it out or build it again without the program and save it in the same save. The core refuses a save in which one program of the project is in two runtimes, when both instances name it as built by this module (every build since 0.8.0 does; an instance built before does not, and the program then runs in both until it is taken out). The core keeps RETAIN values per runtime id and per program: a warm load gives a program only the values kept under this runtime's id for it, of variables of the same name, type and size, never those kept for another program (a program deleted and made again under its name is another program), nor those kept while it ran in another runtime; the one exception is values kept before the core kept them per program, given once, as they are, to whatever the runtime runs; a cold load starts them from their initial values. A program running alone, by its name, builds exactly as build_logic_program builds it.",
+                "Build a runtime of the project: every program of it compiled from its saved source, in one snapshot of the project, for the runtime's target, packed as one runtime instance with its tasks and the data blocks its programs declare, each once. Answers 'instance', 'version' (the runtime's, as the core reports it once loaded: its programs' versions joined by ', '), 'programs' (each program's version in the runtime, code_size, memory_size and 'packages': [{id, version, sha256}], each library package of which it holds a block), 'built_with' ({module, module_version, packages}: this module, its version, and every package of the programs' 'packages', each once; beside 'instance' and never in it), 'warnings', and 'replaces': the ids those programs run under alone. Nothing is loaded by this call: save 'instance' with save_runtimes_config in its 'instances', in place of the one with the same id, and take out the instances named in 'replaces' in the same save (the core refuses a data block or an output tag in two runtimes); pass the revision get_runtimes_config answered with the instances it read, so a save made by someone else since is not overwritten. 'replaces' does not name another configured runtime a program of this one was in before, which this module does not know to be loaded: if the core still runs one, take it out or build it again without the program and save it in the same save. The core refuses a save in which one program of the project is in two runtimes, when both instances name it as built by this module (every build since 0.8.0 does; an instance built before does not, and the program then runs in both until it is taken out). The core keeps RETAIN values per runtime id and per program: a warm load gives a program only the values kept under this runtime's id for it, of variables of the same name, type and size, never those kept for another program (a program deleted and made again under its name is another program), nor those kept while it ran in another runtime; the one exception is values kept before the core kept them per program, given once, as they are, to whatever the runtime runs; a cold load starts them from their initial values. A program running alone, by its name, builds exactly as build_logic_program builds it.",
                 None, &["tags"]),
         ],
     }
@@ -2188,9 +2303,31 @@ fn check_library(mut project: Project, draft: Option<(String, String)>) -> Value
     let body = match checked {
         Ok(blocks) => {
             let mut body = json!({ "ok": true, "diagnostics": [] });
+            // A package's block says the package's id; the project's own says none. A name is
+            // declared once in a library that checks, so the name tells whose a block is.
+            let owners: Vec<(String, &str)> = project
+                .packages
+                .iter()
+                .flat_map(|p| p.blocks().into_iter().map(move |b| (b, p.id.as_str())))
+                .collect();
+            let owner = |name: &str| {
+                owners
+                    .iter()
+                    .find(|(b, _)| b.eq_ignore_ascii_case(name))
+                    .map(|(_, id)| *id)
+            };
             // Only a library that checks names its blocks: one that does not answers no
             // `blocks` at all, never an empty list.
-            body["blocks"] = Value::Array(blocks.iter().map(block_json).collect());
+            body["blocks"] = blocks
+                .iter()
+                .map(|b| {
+                    let mut block = block_json(b);
+                    if let Some(id) = owner(&b.name) {
+                        block["package"] = json!(id);
+                    }
+                    block
+                })
+                .collect();
             body
         }
         Err(diagnostics) => json!({ "ok": diagnostics.is_empty(), "diagnostics": diagnostics }),
@@ -3123,12 +3260,18 @@ END_PROGRAM";
         assert_eq!(
             keys(&built),
             [
+                "built_with",
                 "code_size",
                 "instance",
                 "memory_size",
                 "version",
                 "warnings"
             ]
+        );
+        // Beside the instance: the module, its version, and no package.
+        assert_eq!(
+            built["built_with"],
+            json!({ "module": "org.mythos.logic", "module_version": env!("CARGO_PKG_VERSION"), "packages": [] })
         );
         assert_eq!(keys(&built["instance"]), ["id", "module", "program", "run"]);
         assert_eq!(
@@ -3213,12 +3356,17 @@ END_PROGRAM";
             assert_eq!(
                 keys(&program.body),
                 [
+                    "built_with",
                     "code_size",
                     "instance",
                     "memory_size",
                     "version",
                     "warnings"
                 ]
+            );
+            assert_eq!(
+                program.body["built_with"],
+                json!({ "module": "org.mythos.logic", "module_version": env!("CARGO_PKG_VERSION"), "packages": [] })
             );
             assert_eq!(
                 keys(&program.body["instance"]),

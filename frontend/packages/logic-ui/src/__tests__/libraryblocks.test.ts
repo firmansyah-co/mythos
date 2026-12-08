@@ -71,6 +71,14 @@ describe('the library check answered', () => {
     expect(known.boxes?.[0]?.outputs).toEqual([{ name: 'OUT', type: 'STRING[12]' }]);
   });
 
+  it("reads a package's block, which carries the package's id, as the library's own (ADR-015 P1c)", () => {
+    // The module answers a package's block with `package` and the project's own without it.
+    const ofPackage = { ...MOTOR, package: 'org.example.motors' };
+    const known = answered(checksWith(ofPackage, SCALE));
+    expect(known).toEqual(answered(checksWith(MOTOR, SCALE)));
+    expect(known.boxes?.map((b) => b.name)).toEqual(['Motor', 'Scale']);
+  });
+
   it('an empty list is a library that declares no block, not one that is not known', () => {
     expect(answered(checksWith())).toEqual({ boxes: [], why: null });
   });

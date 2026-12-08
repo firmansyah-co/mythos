@@ -616,6 +616,84 @@ async fn a_program_is_written_checked_built_loaded_and_runs_the_plant() {
     rig.close().await;
 }
 
+/// A program that calls a block of a library package (ADR-015 step 1, P1c): the package added
+/// through the server, the program checked, built with it, loaded, and it runs the plant; the
+/// library check answers the package's block with its id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_uses_a_package_block_compiles_and_runs() {
+    let rig = rig().await;
+    let tank = format!("{PROGRAMS}/Tank");
+    let packages = "/api/v1/projects/plant/logic/packages";
+    rig.eng(
+        "POST",
+        packages,
+        Some(json!({"file": base64_of(&package_file())})),
+        201,
+    )
+    .await;
+    rig.eng("POST", PROGRAMS, Some(json!({"name": "Tank"})), 201)
+        .await;
+    // `Twice` is the package's; the project has no library source of its own.
+    let source = "PROGRAM Tank
+VAR_INPUT level : INT; level_ok : BOOL; END_VAR
+VAR_OUTPUT speed : INT; END_VAR
+  IF level_ok THEN speed := Twice(x := level); ELSE speed := 0; END_IF;
+END_PROGRAM
+";
+    rig.eng(
+        "PUT",
+        &format!("{tank}/source"),
+        Some(json!({"source": source})),
+        200,
+    )
+    .await;
+    let mut with_settings = settings();
+    with_settings["published"] = json!([]);
+    rig.eng("PUT", &format!("{tank}/settings"), Some(with_settings), 200)
+        .await;
+    let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
+    assert_eq!(checked["ok"], true, "{checked}");
+    let library = rig
+        .eng(
+            "POST",
+            "/api/v1/projects/plant/logic/library/check",
+            None,
+            200,
+        )
+        .await;
+    assert_eq!(
+        library["blocks"],
+        json!([{"name": "Twice", "kind": "function", "inputs": [{"name": "x", "type": "INT"}],
+            "outputs": [], "result": "INT", "package": "org.example.base"}]),
+        "{library}"
+    );
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(rig.io_config()),
+        200,
+    )
+    .await;
+    let built = rig.eng("POST", &format!("{tank}/build"), None, 200).await;
+    assert_eq!(built["version"], checked["version"], "{built}");
+    let applied = rig
+        .eng(
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(json!({"instances": [built["instance"]]})),
+            200,
+        )
+        .await;
+    assert_eq!(
+        applied["changes"]["started"],
+        json!(["runtime:Tank"]),
+        "{applied}"
+    );
+    // Level 20, doubled by the package's function.
+    rig.speed_is("the program commands Twice(20)", 40).await;
+    rig.close().await;
+}
+
 /// A Ladder Diagram program (ADR-013 L3b-1): created as a TC6 document, its source read and
 /// saved as XML, checked with a diagnostic at its element, built, loaded, and it runs the
 /// plant; an ST program saved before programs had a language goes on as it was.
@@ -1289,9 +1367,20 @@ async fn each_role_does_what_it_may_and_what_is_wrong_is_refused_and_not_saved()
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{removed}");
+    // The project's programs.json was made unreadable above: which programs use the package is
+    // not known, which does not refuse the remove and is said (the P1 contract R24, Q4).
     assert_eq!(
         removed,
-        json!({"removed": {"id": "org.example.base", "version": "1.0.0"}})
+        json!({
+            "removed": {"id": "org.example.base", "version": "1.0.0"},
+            "unknown": [{
+                "program": null,
+                "why": format!(
+                    "{} cannot be read as the project's programs: key must be a string at line 1 column 3; so which programs use package 'org.example.base' is not known",
+                    data.join("programs.json").display()
+                ),
+            }],
+        })
     );
     assert!(!data.join("packages/org.example.base/1.0.0.zip").exists());
 
@@ -1622,6 +1711,7 @@ async fn a_project_of_today_builds_with_exactly_todays_keys_and_writes_no_task_c
     assert_eq!(
         keys,
         [
+            "built_with",
             "code_size",
             "instance",
             "memory_size",
@@ -1629,6 +1719,15 @@ async fn a_project_of_today_builds_with_exactly_todays_keys_and_writes_no_task_c
             "warnings"
         ],
         "{built}"
+    );
+    // Beside the instance: the logic module as the server runs it, and no package.
+    assert_eq!(
+        built["built_with"],
+        json!({
+            "module": "org.mythos.logic",
+            "module_version": mythos_logic::manifest().version,
+            "packages": [],
+        })
     );
     let instance: Vec<&str> = built["instance"]
         .as_object()
@@ -1651,6 +1750,77 @@ async fn a_project_of_today_builds_with_exactly_todays_keys_and_writes_no_task_c
     );
     rig.eng("GET", RUNTIMES, None, 200).await;
     assert!(!file.exists(), "a read wrote logic/tasks.json");
+    rig.close().await;
+}
+
+/// A program that uses a block of a library package, built and saved through the server: the
+/// build answers what it was built with beside its instance (the P1 contract R25), and the core
+/// takes that instance as it takes any other, since nothing was put in it (`RuntimeInstance`
+/// refuses a key it does not know).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_with_a_package_is_saved_by_the_core_with_built_with_beside_its_instance() {
+    let rig = rig().await;
+    let added = rig
+        .eng(
+            "POST",
+            "/api/v1/projects/plant/logic/packages",
+            Some(json!({"file": base64_of(&package_file())})),
+            201,
+        )
+        .await;
+    // The SHA-256 of the file as the add read it.
+    let sha256 = added["added"]["sha256"].clone();
+    assert_eq!(sha256.as_str().map(str::len), Some(64), "{added}");
+    rig.eng("POST", PROGRAMS, Some(json!({"name": "Doubler"})), 201)
+        .await;
+    let doubler = format!("{PROGRAMS}/Doubler");
+    rig.eng(
+        "PUT",
+        &format!("{doubler}/source"),
+        Some(json!({"source": "PROGRAM Doubler\nVAR_OUTPUT y : INT; END_VAR\n  y := Twice(x := 21);\nEND_PROGRAM\n"})),
+        200,
+    )
+    .await;
+    let built = rig
+        .eng("POST", &format!("{doubler}/build"), None, 200)
+        .await;
+    assert_eq!(
+        built["built_with"],
+        json!({
+            "module": "org.mythos.logic",
+            "module_version": mythos_logic::manifest().version,
+            "packages": [{
+                "id": "org.example.base",
+                "version": "1.0.0",
+                "sha256": sha256,
+            }],
+        }),
+        "{built}"
+    );
+    let text = built["instance"].to_string();
+    assert!(!text.contains("built_with"), "{text}");
+    assert!(!text.contains("org.example.base"), "{text}");
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/runtimes",
+        Some(json!({"instances": [built["instance"]]})),
+        200,
+    )
+    .await;
+    // A program that uses it: the package is not removed.
+    let refused = rig
+        .eng(
+            "DELETE",
+            "/api/v1/projects/plant/logic/packages/org.example.base",
+            None,
+            409,
+        )
+        .await;
+    assert_eq!(
+        refused["users"],
+        json!([{"program": "Doubler", "blocks": ["Twice"]}]),
+        "{refused}"
+    );
     rig.close().await;
 }
 
@@ -2024,7 +2194,8 @@ async fn an_agent_configures_a_runtime_over_mcp() {
 }
 
 /// The library packages over MCP alone (ADR-010): checked, added, listed, read and removed, each
-/// tool saying that programs are not compiled with a package yet.
+/// tool saying that every program is compiled with the project's packages, and none that they
+/// are not.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_adds_lists_reads_and_removes_a_package_over_mcp() {
     let dir = tempfile::tempdir().unwrap();
@@ -2110,7 +2281,9 @@ async fn an_agent_adds_lists_reads_and_removes_a_package_over_mcp() {
     ] {
         let said = found(name)["description"].as_str().unwrap().to_string();
         assert!(
-            said.contains("programs are not compiled with it yet"),
+            said.contains(
+                "Every program of the project is compiled with every package the project holds"
+            ) && !said.contains("not compiled"),
             "{name}: {said}"
         );
     }

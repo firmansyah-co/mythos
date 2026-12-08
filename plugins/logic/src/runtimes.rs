@@ -13,10 +13,10 @@
 //! and no read makes the file.
 
 use super::{
-    body, build as build_program, check as check_program, check_bindings, check_entry,
+    body, build as build_program, built_with, check as check_program, check_bindings, check_entry,
     compile_entry, data_uses, device_name, error, find, instance_data, load as load_programs,
-    read_project, read_source, reply, unregistered, version_in_runtime, with_problems,
-    write_synced, ProgramEntry, Programs, Project, Refusal,
+    packages_used, read_project, read_source, reply, unregistered, version_in_runtime,
+    with_problems, write_synced, ProgramEntry, Programs, Project, Refusal,
 };
 use mythos_logic_compiler::{Compiled, Diagnostic, Symbol, TargetProfile};
 use mythos_module::protocol::{
@@ -815,6 +815,12 @@ fn build_runtime(
             warnings.push(retain_warning(p, id));
         }
     }
+    // Every POU of every program's unit: the packages of the runtime's `built_with` are the
+    // union of its programs'.
+    let pous: Vec<String> = built
+        .iter()
+        .flat_map(|b| b.compiled.pous.iter().cloned())
+        .collect();
     let mut instance = json!({
         "id": id,
         "module": runtime.module,
@@ -840,11 +846,14 @@ fn build_runtime(
                 "version": b.program.version,
                 "code_size": b.compiled.code_size,
                 "memory_size": b.compiled.memory_size,
+                "packages": packages_used(&b.compiled.pous, &project),
             })).collect::<Vec<_>>(),
             // The ids its programs run under alone: the caller takes them out of the core's
             // runtimes in the save that puts this one in.
             "replaces": built.iter().map(|b| &b.entry.name).collect::<Vec<_>>(),
             "instance": instance,
+            // Beside the instance, never in it: what every program of it was built with.
+            "built_with": built_with(&pous, &project),
         }),
         &project_problems,
     ))
