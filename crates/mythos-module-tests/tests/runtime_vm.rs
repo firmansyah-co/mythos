@@ -1248,6 +1248,7 @@ async fn the_status_of_a_runtime_of_today_has_exactly_todays_keys() {
     keys.sort_unstable();
     let mut today = vec![
         "id",
+        "project",
         "module",
         "program",
         "version",
@@ -1267,6 +1268,11 @@ async fn the_status_of_a_runtime_of_today_has_exactly_todays_keys() {
     ];
     today.sort_unstable();
     assert_eq!(keys, today, "{status}");
+    assert_eq!(
+        status["project"],
+        Value::Null,
+        "started with no retain store, it knows no project, and says so with null: {status}"
+    );
     assert_eq!(status["interval_ms"], json!(20), "a number, as today");
     assert_eq!(
         status["outputs"][1]["variable"], "speed",
