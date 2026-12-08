@@ -242,7 +242,8 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
   **What is left out.**
   - The logic UI's store keyed by runtime id (H8, LATENT): two components of one workbench that
     watch one runtime would overwrite each other in the store even though the core keeps both
-    lists. For C8d-2 and D4b, which must key by list.
+    lists. For C8d-2 and D4b, which must key by list. (Since C8d-2a the store is keyed by list:
+    [`37-c8d-2.md`](37-c8d-2.md).)
   - A save without a revision still overwrites (H11, LIVE for a caller that does not pass one):
     the descriptions say so; requiring it later is one line.
   - A gone watcher's names count against the 256 for up to 5 s (H3, LATENT): two near-full lists

@@ -936,19 +936,24 @@ fn each_task_has_its_own_watchdog() {
 #[test]
 fn a_watchdog_shorter_than_its_interval_faults_no_task_waiting_for_its_time() {
     let _one = one_at_a_time();
-    // Each run takes far less than 100 ms, and the task waits 400 ms between them.
+    // Each run takes far less than its watchdog, and the task waits a second between runs,
+    // longer than the watchdog: a watchdog counted from the end of a run would fault it.
+    // The watchdog is a real one on the real clock, so a machine that serves the scheduler
+    // thread later than the watchdog allows faults the runtime, rightly. A CI runner did, at
+    // 100 ms (served after 274 ms): the limit here leaves a slow machine room, and the exact
+    // edge, to the millisecond, is tested with given times beside the code
+    // (`a_watchdog_shorter_than_its_interval_counts_from_when_a_run_is_due_and_not_before`).
     let mut engine = start(json!({"run": true,
         "programs": [program(&quick_source("quick"), 10, json!({}))],
-        "tasks": [{"name": "slowly", "kind": {"type": "cyclic", "interval_ms": 400,
-                   "phase_ms": 100}, "priority": 1, "watchdog_ms": 100, "programs": ["quick"]}]}));
-    let r = exchange_for(
-        &mut engine,
-        Duration::from_millis(1_500),
-        Duration::from_millis(10),
-        |_| Vec::new(),
-        |r| assert_eq!(r.state.mode, RuntimeMode::Run, "{:?}", r.state.fault),
-    );
-    assert!(task(&r.state, "slowly").runs >= 3, "{:?}", r.state);
+        "tasks": [{"name": "slowly", "kind": {"type": "cyclic", "interval_ms": 1_000,
+                   "phase_ms": 100}, "priority": 1, "watchdog_ms": 600, "programs": ["quick"]}]}));
+    // Three runs are two waits of a second each: no time is counted on, the runs are waited
+    // for, and every exchange until then finds the runtime in RUN.
+    let r = until(&mut engine, "three runs of the task", |r| {
+        assert_eq!(r.state.mode, RuntimeMode::Run, "{:?}", r.state.fault);
+        task(&r.state, "slowly").runs >= 3
+    });
+    assert_eq!(task(&r.state, "slowly").watchdog_ms, 600);
 }
 
 #[test]

@@ -456,6 +456,164 @@ try {
     cardAgain === 'RUN' && askedRun.length === 1 && askedRun[0].startsWith('Put runtime line1 in RUN? It runs Counter.')
       && (await (await api(base + '/api/v1/runtimes')).json()).runtimes.find((r) => r.id === 'line1')?.mode === 'run',
     `${cardAgain} / ${JSON.stringify(askedRun).slice(0, 200)}`);
+  // 8j, C8d-2a: a program of a configured runtime watched, forced and drawn live in its own editor.
+  // A second program Twice is written in the page and given a task slow of line1, which is loaded
+  // again with both; then Counter's editor: RUN and its task, a value that moves and is live, the
+  // watch asked by "Counter.<variable>"; a force from the editor, listed by the controller, not
+  // in Twice's editor, and released by Counter's Release all while Twice's force (made over the
+  // API) stays; another text checked: nothing live, no Force, the build the runtime runs said;
+  // Stop on the card: nothing live. Line1 is put back in RUN with both programs, and Twice is
+  // deleted after 8j's Delete, so the project is left as 8j leaves it.
+  {
+  // What the page sends to the runtimes' watch, force and release routes, as it sends it.
+  await evaluate(`(() => { if (window.__sent) return true; window.__sent = { watch: new Set(), other: [] };
+    const f = window.fetch;
+    window.fetch = (input, init) => { const url = String(input?.url ?? input);
+      const m = url.match(/\\/api\\/v1\\/runtimes\\/([^/]+)\\/(watch|force|release)$/);
+      if (m) { const body = typeof init?.body === 'string' ? init.body : null;
+        if (m[2] === 'watch') window.__sent.watch.add(m[1] + ' ' + body); else window.__sent.other.push(m[1] + ' ' + m[2] + ' ' + body); }
+      return f(input, init); };
+    return true; })()`);
+  // An element and the card it is drawn in: past the window or a box that cuts it, or past the card.
+  const inCard = (sel, card) => evaluate(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return null;
+    const at = __e2e.reach(el); const c = el.closest(${JSON.stringify(card)}); if (!c) return { ...at, card: null };
+    const r = el.getBoundingClientRect(), b = c.getBoundingClientRect();
+    const out = Math.max(r.right - b.right, b.left - r.left, r.bottom - b.bottom, b.top - r.top);
+    return { ...at, card: Math.round(out * 10) / 10 }; })()`);
+  const fits = (m) => !!m && m.past <= 0.5 && m.card !== null && m.card <= 0.5;
+  const listed = async () => (await (await api(base + '/api/v1/runtimes')).json()).runtimes.find((r) => r.id === 'line1');
+  const forcedNames = (r) => (r?.forced ?? []).map((f) => String(f.variable).toLowerCase());
+  const ticksCell = `(() => { const row = [...document.querySelectorAll('[data-testid="variable-row"]')].find((tr) => tr.querySelector('td').textContent.trim().toLowerCase() === 'ticks');
+    const v = row?.querySelector('[data-testid="variable-value"]'); return v ? { state: v.getAttribute('data-state'), forced: v.getAttribute('data-forced'), text: v.textContent } : null; })()`;
+  const liveCells = `[...document.querySelectorAll('[data-testid="variable-value"][data-state="live"]')].length`;
+
+  await newProgram('Twice', 'st');
+  await evaluate(`__e2e.set('textarea[aria-label="Structured Text source"]', ${JSON.stringify('PROGRAM Twice\nVAR n : DINT; END_VAR\n  n := n + 2;\nEND_PROGRAM\n')})`); await sleep(300);
+  await evaluate(`__t.click('Save')`);
+  check('C8d-2a: a second program Twice is written and saved in the program editor', !!(await until(`!__t.has('[data-testid="program-unsaved"]')`))
+    && ((await (await api(`${base}/api/v1/projects/plant_a/logic/programs/Twice`)).json().catch(() => null))?.source ?? '').includes('n := n + 2'));
+  await tabTo('line1'); await sleep(500);
+  await evaluate(`__e2e.click('${ed} [data-testid="runtime-add-task"]')`); await sleep(300);
+  const setAt = (sel, i, value) => evaluate(`(() => { const el = document.querySelectorAll(${JSON.stringify(sel)})[${i}]; if (!el) throw new Error('no field: ' + ${JSON.stringify(sel)} + ' #${i}');
+    const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); return true; })()`);
+  await setAt(`${ed} [data-testid="task-name"]`, 1, 'slow'); await sleep(150);
+  await setAt(`${ed} [data-testid="task-kind"]`, 1, 'cyclic'); await sleep(300);
+  await setAt(`${ed} [data-testid="task-interval"]`, 1, '500'); await sleep(150);
+  await setAt(`${ed} [data-testid="task-priority"]`, 1, '5'); await sleep(150);
+  await until(`[...document.querySelectorAll('${ed} [data-testid="runtime-task"]')][1]?.querySelector('[data-testid="task-add-program-option"][value="Twice"]:not([disabled])') != null`);
+  await setAt(`${ed} [data-testid="task-add-program"]`, 1, 'Twice'); await sleep(400);
+  const twoTasks = await evaluate(`[...document.querySelectorAll('${ed} [data-testid="runtime-task"]')].map((t) => [...t.querySelectorAll('[data-testid="task-program-name"]')].map((p) => p.textContent.trim()).join(','))`);
+  check('C8d-2a: line1 gets a second task slow that runs Twice, Counter staying in fast', JSON.stringify(twoTasks) === '["Counter","Twice"]', JSON.stringify(twoTasks));
+  await evaluate(`__e2e.click('[data-testid="runtime-save"]')`);
+  await until(`!__t.has('[data-testid="runtime-unsaved"]') && !__t.has('[data-testid="runtime-new"]')`);
+  await evaluate(`window.__asked = []; __e2e.click('[data-testid="runtime-load"]')`);
+  const both = await until(`(() => { const p = [...document.querySelectorAll('[data-testid="runtime-program"]')].map((x) => x.getAttribute('data-program'));
+    return __t.text('[data-testid="runtime-status-mode"]')[0] === 'RUN' && p.length === 2 ? p : null; })()`, 30000);
+  const line1Both = await listed();
+  const listedPrograms = (line1Both?.programs ?? []).map((p) => p.name);
+  check('C8d-2a: loaded again, line1 runs Counter and Twice in RUN, on the card and as the controller lists it',
+    JSON.stringify(both) === '["Counter","Twice"]' && line1Both?.mode === 'run' && JSON.stringify(listedPrograms) === '["Counter","Twice"]',
+    `${JSON.stringify(both)} / api ${JSON.stringify(line1Both && { mode: line1Both.mode, program: line1Both.program, programs: listedPrograms })} / ${await textOf('runtime-loaded-said')} ${await textOf('load-refused')}`);
+
+  // Case 2: Counter's editor shows RUN, its task and runtime, and a value that moves, live.
+  await tabTo('Counter'); await sleep(500);
+  const counterMode = await until(`__t.text('[data-testid="program-runtime"] [data-testid="runtime-mode"]')[0] === 'RUN' && 'RUN'`);
+  const counterFacts = { mode: counterMode || await textOf('runtime-mode'), why: await textOf('runtime-unknown-why'), task: await textOf('program-task-runs'),
+    open: await textOf('runtime-open'), version: await textOf('runtime-version'), other: await textOf('runtime-other-build') };
+  check('C8d-2a: Counter’s editor says RUN, the task fast of runtime line1 that runs it, and offers to open line1',
+    counterFacts.mode === 'RUN' && counterFacts.task === 'Runs in task fast of runtime line1.' && counterFacts.open === 'Open runtime line1' && counterFacts.other === null,
+    JSON.stringify(counterFacts));
+  const tick1 = await until(`(() => { const c = ${ticksCell}; return c && c.state === 'live' ? c : null; })()`);
+  await sleep(1300);
+  const tick2 = await evaluate(ticksCell);
+  check('C8d-2a: the Interface table’s ticks moves between two reads and is marked live',
+    tick1?.state === 'live' && tick2?.state === 'live' && /^-?\d+$/.test(tick1.text) && /^-?\d+$/.test(tick2.text) && tick1.text !== tick2.text,
+    `${JSON.stringify(tick1 ?? await evaluate(ticksCell))} -> ${JSON.stringify(tick2)}`);
+  const watched = await evaluate(`[...window.__sent.watch]`);
+  const perf = await evaluate(`[...new Set(performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /\\/runtimes\\/[^/]+\\/watch$/.test(n)).map((n) => n.replace(location.origin, '')))]`);
+  const counterAsks = watched.filter((w) => w.startsWith('line1 ')).map((w) => JSON.parse(w.slice(6)).variables);
+  check('C8d-2a: the page watches line1 with Counter’s names carrying its PROGRAM, "Counter.<variable>"',
+    perf.includes('/api/v1/runtimes/line1/watch') && counterAsks.some((v) => v.map((x) => x.toLowerCase()).includes('counter.ticks'))
+      && counterAsks.every((v) => v.length > 0 && v.every((x) => /^(counter|twice)\./i.test(x))) && !watched.some((w) => w.startsWith('Counter ')),
+    `${JSON.stringify(perf)} / ${JSON.stringify(watched).slice(0, 400)}`);
+  await shot('e2e_11d_configured_program_live');
+
+  // Case 3: a force from Counter's editor; Twice's editor lists none; Release all keeps Twice's.
+  const forceAt = await inCard('[data-testid="variable-force"][aria-label="Force ticks"]', 'section, details');
+  check('C8d-2a: Force… is offered beside ticks, inside its card', fits(forceAt), JSON.stringify(forceAt));
+  await evaluate(`window.__sent.other = []; window.prompt = () => '42'; __e2e.click('[data-testid="variable-force"][aria-label="Force ticks"]')`);
+  const forcedCell = await until(`(() => { const c = ${ticksCell}; return c && c.forced === 'true' ? c : null; })()`);
+  const forcedPanel = { badge: await textOf('runtime-forced-badge'), list: await evaluate(`__t.text('[data-testid="runtime-forced-variable"]')`) };
+  const afterForce = await listed();
+  check('C8d-2a: ticks is shown FORCED at 42 in the table and the panel, sent to line1 as Counter.ticks',
+    !!forcedCell && forcedCell.text.startsWith('42') && forcedCell.text.includes('FORCED') && forcedPanel.badge === 'FORCED 1'
+      && JSON.stringify(forcedPanel.list) === '["ticks = 42"]'
+      && (await evaluate(`window.__sent.other`)).some((s) => /^line1 force /.test(s) && /"variable":"counter\.ticks"/i.test(s)),
+    `${JSON.stringify(forcedCell)} / ${JSON.stringify(forcedPanel)} / ${JSON.stringify(await evaluate(`window.__sent.other`))} / ${await textOf('program-error')}`);
+  check('C8d-2a: GET /api/v1/runtimes lists Counter.ticks forced in line1', forcedNames(afterForce).includes('counter.ticks'), JSON.stringify(afterForce?.forced));
+  await shot('e2e_11e_configured_program_forced');
+  await tabTo('Twice'); await sleep(500);
+  await until(`__t.text('[data-testid="program-runtime"] [data-testid="runtime-mode"]')[0] === 'RUN'`);
+  const twiceForced = await until(`(() => { const f = document.querySelector('[data-testid="runtime-forced"]'); return f ? { count: f.getAttribute('data-count'), text: f.textContent.trim(), badge: __t.has('[data-testid="runtime-forced-badge"]') } : null; })()`);
+  check('C8d-2a: Twice’s editor lists no force while Counter’s ticks is forced',
+    twiceForced?.count === '0' && twiceForced.text === 'none' && !twiceForced.badge, JSON.stringify(twiceForced));
+  const twiceForce = await api(`${base}/api/v1/runtimes/line1/force`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ variable: 'Twice.n', value: 7 }) });
+  check('C8d-2a: a force of Twice.n made over the API is taken', twiceForce.ok && forcedNames(await listed()).includes('twice.n'), `${twiceForce.status} ${JSON.stringify((await listed())?.forced)}`);
+  await tabTo('Counter'); await sleep(500);
+  const counterOwn = await until(`(() => { const l = __t.text('[data-testid="runtime-forced-variable"]'); return __t.text('[data-testid="runtime-forced-badge"]')[0] === 'FORCED 1' && l.length === 1 ? l : null; })()`);
+  check('C8d-2a: Counter’s editor lists only its own force, not Twice’s', JSON.stringify(counterOwn) === '["ticks = 42"]',
+    JSON.stringify(await evaluate(`__t.text('[data-testid="runtime-forced"]')`)));
+  const releaseAt = await inCard('[data-testid="runtime-release-all"]', '[data-testid="program-runtime"]');
+  check('C8d-2a: Release all is offered inside the Runtime card', fits(releaseAt) && (await evaluate(`!document.querySelector('[data-testid="runtime-release-all"]').disabled`)), JSON.stringify(releaseAt));
+  await evaluate(`window.__asked = []; window.__sent.other = []; __e2e.click('[data-testid="runtime-release-all"]')`);
+  const released = await until(`!__t.has('[data-testid="runtime-forced-badge"]') && (() => { const c = ${ticksCell}; return c && c.forced !== 'true'; })()`);
+  const afterRelease = await listed();
+  const askedRelease = await evaluate(`window.__asked`);
+  const sentRelease = await evaluate(`window.__sent.other`);
+  check('C8d-2a: Release all asks, releases Counter.ticks one by one, and Twice.n stays forced',
+    !!released && askedRelease.length === 1 && askedRelease[0].startsWith('Release the 1 forced variables of Counter in runtime line1?')
+      && !forcedNames(afterRelease).includes('counter.ticks') && forcedNames(afterRelease).includes('twice.n')
+      && sentRelease.length === 1 && /^line1 release /.test(sentRelease[0]) && /"variable":"(counter\.)?ticks"/i.test(sentRelease[0]),
+    `${JSON.stringify(askedRelease).slice(0, 200)} / sent ${JSON.stringify(sentRelease)} / api ${JSON.stringify(afterRelease?.forced)} / ${await textOf('program-error')}`);
+  const twiceRelease = await api(`${base}/api/v1/runtimes/line1/release`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ variable: 'Twice.n' }) });
+  check('C8d-2a: Twice.n is released over the API, and line1 holds no force', twiceRelease.ok && forcedNames(await listed()).length === 0, `${twiceRelease.status} ${JSON.stringify((await listed())?.forced)}`);
+
+  // Another text of Counter, checked: another version than the one line1 runs.
+  await evaluate(`__e2e.set('textarea[aria-label="Structured Text source"]', ${JSON.stringify('PROGRAM Counter\nVAR ticks : DINT; END_VAR\n  ticks := ticks + 3;\nEND_PROGRAM\n')})`); await sleep(300);
+  await evaluate(`[...document.querySelectorAll('.editor__tools button')].find((b) => b.textContent.trim() === 'Check').click(); true`);
+  const otherBuild = await until(`__t.text('[data-testid="runtime-other-build"]')[0]`);
+  const otherView = await evaluate(`({ live: ${liveCells}, force: __t.has('[data-testid="variable-force"]'), cell: ${ticksCell} })`);
+  check('C8d-2a: with another text checked, Counter’s editor says which version line1 runs, shows nothing live and offers no Force',
+    /^runtime line1 runs version \S+ of PROGRAM Counter, and the last text of program Counter that compiled builds version \S+/.test(otherBuild ?? '')
+      && otherView.live === 0 && !otherView.force && otherView.cell?.state !== 'live',
+    `${otherBuild} / ${JSON.stringify(otherView)}`);
+  const otherAt = await inCard('[data-testid="runtime-other-build"]', '[data-testid="program-runtime"]');
+  check('C8d-2a: the line that says another build runs lies inside the Runtime card', fits(otherAt), JSON.stringify(otherAt));
+  await shot('e2e_11f_configured_program_other_build');
+  await evaluate(`[...document.querySelectorAll('.editor__tools button')].find((b) => b.textContent.trim().includes('Discard')).click(); true`); await sleep(300);
+  await evaluate(`[...document.querySelectorAll('.editor__tools button')].find((b) => b.textContent.trim() === 'Check').click(); true`);
+  const backLive = await until(`!__t.has('[data-testid="runtime-other-build"]') && (() => { const c = ${ticksCell}; return c && c.state === 'live' ? c : null; })()`);
+  check('C8d-2a: its text put back and checked, Counter’s values are live again', !!backLive, `${await textOf('runtime-other-build')} / ${JSON.stringify(await evaluate(ticksCell))}`);
+
+  // Case 5: Stop on the card; Counter's values are not shown as live.
+  await tabTo('line1'); await sleep(500);
+  await evaluate(`__e2e.click('[data-testid="runtime-card-stop"]')`);
+  await until(`__t.text('[data-testid="runtime-status-mode"]')[0] === 'STOP'`);
+  await tabTo('Counter'); await sleep(500);
+  await until(`__t.text('[data-testid="program-runtime"] [data-testid="runtime-mode"]')[0] === 'STOP'`);
+  await sleep(1200);
+  const stopped = await evaluate(`({ mode: __t.text('[data-testid="program-runtime"] [data-testid="runtime-mode"]')[0], live: ${liveCells}, force: __t.has('[data-testid="variable-force"]'), cell: ${ticksCell} })`);
+  check('C8d-2a: Stop on the card: Counter’s editor says STOP, no value is shown as live and no Force is offered',
+    stopped.mode === 'STOP' && stopped.live === 0 && !stopped.force && !!stopped.cell && stopped.cell.state !== 'live',
+    JSON.stringify(stopped));
+  await shot('e2e_11g_configured_program_stopped');
+  await tabTo('line1'); await sleep(500);
+  await evaluate(`window.__asked = []; __e2e.click('[data-testid="runtime-card-run"]')`);
+  check('C8d-2a: line1 is put back in RUN on the card', !!(await until(`__t.text('[data-testid="runtime-status-mode"]')[0] === 'RUN'`))
+    && (await listed())?.mode === 'run', JSON.stringify(await evaluate(`window.__asked`)).slice(0, 200));
+  }
   await evaluate(`window.__asked = []; __e2e.click('[data-testid="runtime-card-unload"]')`);
   const cardGone = await until(`__t.text('[data-testid="runtime-status-mode"]')[0] === 'NOT LOADED' && __t.text('[data-testid="runtime-status-mode"]')[0]`);
   const askedUnload = await evaluate(`window.__asked`);
@@ -472,9 +630,13 @@ try {
   check('Delete asks first, closes the editor, and the tree again says no runtime is configured',
     deleted === 'No runtime is configured: every program runs alone.' && askedDelete.length === 1 && askedDelete[0].startsWith('Delete runtime line1'),
     `${deleted} / ${JSON.stringify(askedDelete).slice(0, 120)}`);
-  // The Counter editor is still open: closed here.
-  await tabTo('Counter'); await sleep(300);
-  await evaluate(`document.querySelector('.workarea__close').click(); true`); await sleep(400);
+  // The Counter and Twice editors are still open: closed here; Twice, made for C8d-2a, is deleted
+  // over the API (the page has no command that deletes a program), Counter by 8k as before.
+  for (const name of ['Counter', 'Twice']) { await tabTo(name); await sleep(300); await evaluate(`document.querySelector('.workarea__close').click(); true`); await sleep(400); }
+  const twiceGone = await api(`${base}/api/v1/projects/plant_a/logic/programs/Twice`, { method: 'DELETE' });
+  check('C8d-2a: Twice is deleted, and the tree lists Counter alone again', twiceGone.ok
+    && JSON.stringify(await until(`(() => { const t = __t.text('[data-testid="tree-program"] .tree__label'); return t.length === 1 ? t : null; })()`)) === '["Counter"]',
+    `${twiceGone.status} / ${JSON.stringify(await evaluate(`__t.text('[data-testid="tree-program"] .tree__label')`))}`);
   }
 
   // 8k. The Library group of the Instructions card (ADR-013, PR #198; evidence 34's "NOT VERIFIED,
@@ -1570,6 +1732,50 @@ END_FUNCTION_BLOCK
   check('Run and Stop are on the screen, not beyond its edge',
     stopButton.width > 0 && stopButton.x >= 0 && stopButton.x + stopButton.width <= pageWidth, `${JSON.stringify(stopButton)} in ${pageWidth}`);
   await shot('e2e_8a_runtime_running');
+
+  // C8d-2c. A runtime of tasks beside it: its tasks are listed under its row, and the task table,
+  // eleven columns that do not wrap, scrolls by itself and pushes no command off the screen.
+  {
+    const lined = { id: 'lined', module: 'vm', run: true,
+      programs: [{ name: fanProgram.name, version: 'e2e-t', interval_ms: 50, code: fanProgram.code, symbols: fanProgram.symbols }],
+      tasks: [{ name: 'a_task_with_a_long_name_to_measure', kind: { type: 'cyclic', interval_ms: 200, phase_ms: 50 }, priority: 3,
+        programs: [fanProgram.name] }] };
+    const both = await put('/api/v1/projects/plant_a/runtimes', { instances: [fan, lined] });
+    const bothSaid = await both.json();
+    check('a runtime of one task is loaded beside the first, which is left running',
+      both.ok && bothSaid.applied === true && JSON.stringify(bothSaid.changes?.started) === '["runtime:lined"]', JSON.stringify(bothSaid).slice(0, 300));
+    const tasksRow = await until(`(() => {
+      const row = document.querySelector('[data-testid="runtime-tasks"]');
+      const task = row?.querySelector('[data-testid="runtime-task"]');
+      if (!task || !/^\\d+$/.test(task.querySelector('[data-testid="task-runs"]')?.textContent ?? '')) return null;
+      const t = (id) => task.querySelector('[data-testid="' + id + '"]')?.textContent.trim() ?? null;
+      const box = (el) => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }; };
+      const scroll = row.querySelector('[data-testid="runtime-tasks-scroll"]');
+      const outer = row.closest('table');
+      const panel = document.querySelector('[data-testid="settings-view"]');
+      return { name: t('task-name'), kind: t('task-kind'), priority: t('task-priority'), runs: t('task-runs'), longest: t('task-longest-run'),
+        watchdog: t('task-watchdog'), stale: row.getAttribute('data-stale'), under: row.previousElementSibling?.querySelector('[data-testid="runtime-id"]')?.textContent.trim(),
+        scroll: scroll && { ...box(scroll), needs: scroll.scrollWidth, shows: scroll.clientWidth }, outer: box(outer), panel: box(panel),
+        commands: [...document.querySelectorAll('button[aria-label^="Stop "], button[aria-label^="Run "], button[aria-label^="Release all"]')].map((b) => ({ label: b.getAttribute('aria-label'), ...box(b) })),
+        window: window.innerWidth };
+    })()`);
+    check('Settings → Runtimes lists the task under its runtime, with its kind, priority and measured runs',
+      tasksRow?.under === 'lined' && tasksRow.name === 'a_task_with_a_long_name_to_measure' && /^cyclic every 200 ms/.test(tasksRow.kind ?? '')
+        && tasksRow.priority === '3' && Number(tasksRow.runs) > 0 && tasksRow.stale === 'false', JSON.stringify(tasksRow));
+    check('the task table scrolls by itself: it is no wider than the Runtimes table, which is no wider than the panel',
+      !!tasksRow?.scroll && tasksRow.scroll.width > 0 && tasksRow.scroll.right <= tasksRow.outer.right + 1 && tasksRow.outer.right <= tasksRow.panel.right + 1,
+      JSON.stringify(tasksRow && { scroll: tasksRow.scroll, outer: tasksRow.outer, panel: tasksRow.panel }));
+    check('with the task table shown, every Run, Stop and Release all is on the screen',
+      (tasksRow?.commands.length ?? 0) >= 2 && tasksRow.commands.every((b) => b.width > 0 && b.left >= 0 && b.right <= tasksRow.window),
+      JSON.stringify(tasksRow && { commands: tasksRow.commands, window: tasksRow.window }));
+    await shot('e2e_8a2_runtime_tasks');
+    const one = await put('/api/v1/projects/plant_a/runtimes', { instances: [fan] });
+    const oneSaid = await one.json();
+    check('the runtime of tasks is unloaded again and its task row goes with it',
+      one.ok && oneSaid.applied === true && !!(await until(`!document.querySelector('[data-testid="runtime-tasks"]')`)), JSON.stringify(oneSaid).slice(0, 300));
+    const still = await untilRow((r) => r.id === 'fan' && r.mode === 'run');
+    check('the first runtime is still the one listed, in RUN', still?.id === 'fan' && still.mode === 'run', JSON.stringify(still));
+  }
 
   // The controller stops answering (the browser is taken off the network): the page must say
   // so and stop presenting what it last read as what the runtime does now.
