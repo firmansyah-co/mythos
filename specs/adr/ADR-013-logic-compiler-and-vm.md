@@ -2276,8 +2276,11 @@ follows from them. Before C8 a runtime ran one program on one interval.
   configured runtime and the program editor's live views, and Settings → Runtimes with its
   tasks. The slice of the core's own that it waited for is built (C8d-core): two watchers of one
   runtime with different lists no longer replace each other's list, and a save of the runtimes
-  has a revision precondition. C8d-2 itself is not built, and its store must be keyed by list and
-  not by runtime id, which `logic-ui` still does (`33-c8d-core.md`).
+  has a revision precondition. It is cut in three. C8d-2a is built: the store of live values is
+  keyed by list (the runtime and the exact names), and a program of a configured runtime is
+  watched, forced and drawn live from its editor. C8d-2b (each task's state in the workbench) and
+  C8d-2c (Settings → Runtimes with its tasks) are not part of it. Evidence:
+  [`37-c8d-2.md`](ADR-013-evidence/37-c8d-2.md).
 
 ## 3. Order of work
 
@@ -2471,3 +2474,4 @@ edit the same lines. `scripts/check-adr-evidence.sh` fails if a file is not list
 - **Library blocks in the palette** (the project's library's functions and function blocks offered and drawn with their pins in the LD and FBD editors, 2026-11-24): [`34-library-blocks-in-the-palette.md`](ADR-013-evidence/34-library-blocks-in-the-palette.md)
 - **Library packages P1** (P1a: the package file read and checked by the new crate `mythos-logic-package`; P1b: the stored file and `packages.json`, five routes with their MCP tools and an event; ADR-015 step 1, 2026-11-24; P1a and P1b are built, P1c is not): [`35-library-packages-p1.md`](ADR-013-evidence/35-library-packages-p1.md)
 - **End-to-end cases** (the runtimes editor and the Library palette driven in a real browser by `scripts/e2e.sh`, with the two defects they found, 2026-11-24): [`36-e2e-runtimes-and-library-palette.md`](ADR-013-evidence/36-e2e-runtimes-and-library-palette.md)
+- **C8d-2** (each task's state shown, in three slices; C8d-2a: the live-values store keyed by list, and watch, force and live views of a program in a configured runtime; C8d-2c is pull request #204; 2026-12-08): [`37-c8d-2.md`](ADR-013-evidence/37-c8d-2.md)
