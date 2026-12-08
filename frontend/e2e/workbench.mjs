@@ -469,7 +469,7 @@ try {
   await evaluate(`(() => { if (window.__sent) return true; window.__sent = { watch: new Set(), other: [] };
     const f = window.fetch;
     window.fetch = (input, init) => { const url = String(input?.url ?? input);
-      const m = url.match(/\\/api\\/v1\\/runtimes\\/([^/]+)\\/(watch|force|release)$/);
+      const m = url.match(/\\/api\\/v1\\/runtimes\\/([^/?]+)\\/(watch|force|release)\\?project_id=plant_a$/);
       if (m) { const body = typeof init?.body === 'string' ? init.body : null;
         if (m[2] === 'watch') window.__sent.watch.add(m[1] + ' ' + body); else window.__sent.other.push(m[1] + ' ' + m[2] + ' ' + body); }
       return f(input, init); };
@@ -622,10 +622,10 @@ try {
     tick1?.state === 'live' && tick2?.state === 'live' && /^-?\d+$/.test(tick1.text) && /^-?\d+$/.test(tick2.text) && tick1.text !== tick2.text,
     `${JSON.stringify(tick1 ?? await evaluate(ticksCell))} -> ${JSON.stringify(tick2)}`);
   const watched = await evaluate(`[...window.__sent.watch]`);
-  const perf = await evaluate(`[...new Set(performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /\\/runtimes\\/[^/]+\\/watch$/.test(n)).map((n) => n.replace(location.origin, '')))]`);
+  const perf = await evaluate(`[...new Set(performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /\\/runtimes\\/[^/?]+\\/watch(\\?|$)/.test(n)).map((n) => n.replace(location.origin, '')))]`);
   const counterAsks = watched.filter((w) => w.startsWith('line1 ')).map((w) => JSON.parse(w.slice(6)).variables);
   check('C8d-2a: the page watches line1 with Counter’s names carrying its PROGRAM, "Counter.<variable>"',
-    perf.includes('/api/v1/runtimes/line1/watch') && counterAsks.some((v) => v.map((x) => x.toLowerCase()).includes('counter.ticks'))
+    perf.includes('/api/v1/runtimes/line1/watch?project_id=plant_a') && counterAsks.some((v) => v.map((x) => x.toLowerCase()).includes('counter.ticks'))
       && counterAsks.every((v) => v.length > 0 && v.every((x) => /^(counter|twice)\./i.test(x))) && !watched.some((w) => w.startsWith('Counter ')),
     `${JSON.stringify(perf)} / ${JSON.stringify(watched).slice(0, 400)}`);
   await shot('e2e_11d_configured_program_live');
@@ -1192,10 +1192,11 @@ END_FUNCTION_BLOCK
   const closed = await until(`!__t.has('[data-testid="block-editor"]')`);
   const sent = await evaluate(`(() => { window.__req.on = false; return window.__req.list; })()`);
   const toRuntimes = sent.filter((s) => /^\S+ \/api\/v1\/runtimes(\/|$|\?)/.test(s));
-  const notRead = sent.filter((s) => !s.startsWith('GET ') && !new RegExp(`^POST /api/v1/runtimes/${DB}/watch$`).test(s));
-  check('D4b: between opening Line and closing it the browser sent only GETs and POST /api/v1/runtimes/dbline/watch: no force, release, run, stop or write',
-    !!closed && notRead.length === 0 && toRuntimes.length > 0 && toRuntimes.every((s) => s === 'GET /api/v1/runtimes' || s === `POST /api/v1/runtimes/${DB}/watch`)
-      && toRuntimes.some((s) => s === `POST /api/v1/runtimes/${DB}/watch`),
+  const watchOfDb = `POST /api/v1/runtimes/${DB}/watch?project_id=plant_a`;
+  const notRead = sent.filter((s) => !s.startsWith('GET ') && s !== watchOfDb);
+  check('D4b: between opening Line and closing it the browser sent only GETs and POST /api/v1/runtimes/dbline/watch, naming plant_a: no force, release, run, stop or write',
+    !!closed && notRead.length === 0 && toRuntimes.length > 0 && toRuntimes.every((s) => s === 'GET /api/v1/runtimes' || s === watchOfDb)
+      && toRuntimes.some((s) => s === watchOfDb),
     JSON.stringify({ requests: sent.length, other: notRead, runtimes: [...new Set(toRuntimes)] }));
 
   // What 8l made is taken away: the runtime, the programs, the block and the type.
@@ -1312,11 +1313,11 @@ END_FUNCTION_BLOCK
   // A command names its project (ADR-013 evidence 39, S4): what the page sends is recorded as it
   // leaves the page; the controller lists the project the runtime runs, carries out the Run that
   // names it, and refuses one naming another project in its words, changing nothing.
-  await evaluate(`window.__sent = []; if (!window.__fetch0) { window.__fetch0 = window.fetch;
-    window.fetch = (input, init) => { window.__sent.push(((init && init.method) || 'GET') + ' ' + String(input instanceof Request ? input.url : input).replace(/^https?:\\/\\/[^/]+/, '')); return window.__fetch0(input, init); }; } true`);
+  await evaluate(`window.__posted = []; if (!window.__fetch0) { window.__fetch0 = window.fetch;
+    window.fetch = (input, init) => { window.__posted.push(((init && init.method) || 'GET') + ' ' + String(input instanceof Request ? input.url : input).replace(/^https?:\\/\\/[^/]+/, '')); return window.__fetch0(input, init); }; } true`);
   await evaluate(`window.confirm = () => true; __t.clickTestId('runtime-run'); true`);
   const ranAgain = await until(`__t.text('[data-testid="runtime-mode"]')[0] === 'RUN'`, 10000);
-  const sentRun = await evaluate(`window.__sent.filter((s) => s.startsWith('POST ') && s.includes('/api/v1/runtimes/'))`);
+  const sentRun = await evaluate(`window.__posted.filter((s) => s.startsWith('POST ') && s.includes('/api/v1/runtimes/') && !s.includes('/watch'))`);
   const doublerRuns = (await (await api(base + '/api/v1/runtimes')).json()).runtimes.find((r) => r.id === 'Doubler');
   check('Run from the program editor reaches the controller naming the open project, and the controller runs it',
     !!ranAgain && JSON.stringify(sentRun) === '["POST /api/v1/runtimes/Doubler/run?project_id=plant_a"]' && doublerRuns?.mode === 'run' && doublerRuns.project === 'plant_a',
@@ -1330,7 +1331,7 @@ END_FUNCTION_BLOCK
     `${otherStop.status} ${otherWords} ${doublerStill?.mode}`);
   await evaluate(`__t.clickTestId('runtime-stop')`);
   check('and Stop from the editor, naming the open project, stops it', !!(await until(`__t.text('[data-testid="runtime-mode"]')[0] === 'STOP'`, 10000))
-    && (await evaluate(`window.__sent.includes('POST /api/v1/runtimes/Doubler/stop?project_id=plant_a')`)));
+    && (await evaluate(`window.__posted.includes('POST /api/v1/runtimes/Doubler/stop?project_id=plant_a')`)));
   await evaluate(`__t.clickTestId('runtime-unload')`); await sleep(2500);
   check('Unload takes it out of the controller’s runtimes', (await (await api(base + '/api/v1/runtimes')).json()).runtimes.length === 0
     && (await evaluate(`__t.text('[data-testid="runtime-mode"]')[0]`)) === 'NOT LOADED');
@@ -2048,7 +2049,7 @@ END_FUNCTION_BLOCK
   const rowB = await until(`(() => { const i = __t.text('[data-testid="project-row"] td.mono, [data-testid="project-row"] td .mono').indexOf('plant_b'); return i >= 0 ? String(i) : null; })()`);
   await evaluate(`__t.dblclick('project-row', ${Number(rowB)}); true`);
   await until(`__t.has('[data-testid="tree-program"]')`);
-  await evaluate(`window.__sent = []; __t.dblclick('tree-program', 0); true`);
+  await evaluate(`window.__posted = []; __t.dblclick('tree-program', 0); true`);
   const probeEditor = await until(`(() => { const m = __t.text('[data-testid="runtime-mode"]')[0]; const b = document.querySelector('[data-testid="runtime-run"]');
     return m && b ? { mode: m, disabled: b.disabled, title: b.title, path: __t.text('.workarea__path')[0] } : null; })()`);
   check('with plant_b open, its program probe is not taken for plant_a’s runtime: NOT LOADED, and Run is not offered, saying whose it is',
@@ -2057,8 +2058,8 @@ END_FUNCTION_BLOCK
     JSON.stringify(probeEditor));
   await sleep(1500);
   check('and the page sends the runtime nothing, not even a watch',
-    (await evaluate(`window.__sent.filter((s) => s.includes('/api/v1/runtimes/probe'))`)).length === 0,
-    JSON.stringify(await evaluate(`window.__sent`)));
+    (await evaluate(`window.__posted.filter((s) => s.includes('/api/v1/runtimes/probe'))`)).length === 0,
+    JSON.stringify(await evaluate(`window.__posted`)));
   const asB = await api(base + '/api/v1/runtimes/probe/run?project_id=plant_b', { method: 'POST' });
   const asBWords = (await asB.json().catch(() => null))?.error;
   check('a Run of it naming plant_b is refused by the controller in its words',
@@ -2252,7 +2253,7 @@ END_FUNCTION_BLOCK
   check('Settings → Runtimes shows the project the controller lists the runtime as started for',
     (await evaluate(`__t.text('[data-testid="runtime-row"] [data-testid="runtime-project"]')`)).join() === 'plant_a',
     JSON.stringify(await evaluate(`__t.text('[data-testid="runtime-row"] [data-testid="runtime-project"]')`)));
-  await evaluate(`window.__sent = []; document.querySelector('button[aria-label="Stop fan"]').click(); true`);
+  await evaluate(`window.__posted = []; document.querySelector('button[aria-label="Stop fan"]').click(); true`);
   const stopped = await untilRow((r) => r.mode === 'stop' && r.outputsSafe === 'AT SAFE VALUES');
   check('Stop on the page puts the program in STOP, and its output is confirmed at its safe value',
     stopped?.mode === 'stop' && !stopped.modeClass.includes('badge--good') && stopped.outputsSafe === 'AT SAFE VALUES' &&
@@ -2272,7 +2273,7 @@ END_FUNCTION_BLOCK
   check('Run on the page asks first, then the program runs again and writes its output',
     askedRun.length === 1 && askedRun[0].includes('Put fan in RUN?') && again?.mode === 'run' && again.written === '300',
     `${JSON.stringify(askedRun)} ${JSON.stringify(again)}`);
-  const settingsSent = await evaluate(`window.__sent.filter((s) => s.startsWith('POST ') && s.includes('/api/v1/runtimes/'))`);
+  const settingsSent = await evaluate(`window.__posted.filter((s) => s.startsWith('POST ') && s.includes('/api/v1/runtimes/'))`);
   check('Stop and Run there name the project the controller listed for the runtime',
     JSON.stringify(settingsSent) === '["POST /api/v1/runtimes/fan/stop?project_id=plant_a","POST /api/v1/runtimes/fan/run?project_id=plant_a"]',
     JSON.stringify(settingsSent));
