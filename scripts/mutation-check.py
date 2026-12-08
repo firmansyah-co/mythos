@@ -56,7 +56,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$", re.M)
+# A test's name has no space; a doctest's has ("src/lib.rs - read (line 40) - compile fail"), and
+# a doctest that fails prints the compiler's `error[E…]` lines too: read as a name it is red,
+# missed it was "did not compile".
+CARGO_FAILED = re.compile(r"^test (\S.*?) \.\.\. FAILED$", re.M)
 CARGO_RESULT = re.compile(r"^test result: ", re.M)
 # vitest: "FAIL  path > suite > test" in the failure list, "× suite > test" in the run.
 VITEST_FAILED = re.compile(r"^\s*(?:FAIL|×)\s+(\S.*?)(?:\s+\d+ms)?$", re.M)

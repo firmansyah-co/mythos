@@ -1422,7 +1422,13 @@ mod tests {
                 "priority": 5, "programs": ["ev"]}]
         });
         let layout = crate::plan(&config).ok().unwrap().layout;
-        let work = layout
+        let work = work_of(&layout);
+        (layout, work)
+    }
+
+    /// The working space of each program of a layout, as the scheduler thread makes it.
+    fn work_of(layout: &Layout) -> Vec<Work> {
+        layout
             .plans
             .iter()
             .map(|p| Work {
@@ -1431,8 +1437,7 @@ mod tests {
                 calls: Vec::new(),
                 handed: vec![0u8; p.memory_size],
             })
-            .collect();
-        (layout, work)
+            .collect()
     }
 
     fn go(level: bool) -> Vec<(String, Option<Value>, bool)> {
@@ -1721,6 +1726,63 @@ mod tests {
         );
         assert_eq!(owed_after(Kind::Event, 0, 7, 1, false), None);
         assert_eq!(owed_after(Kind::Startup, 0, 7, 1, false), None);
+    }
+
+    #[test]
+    fn a_watchdog_shorter_than_its_interval_counts_from_when_a_run_is_due_and_not_before() {
+        // One task every 400 ms, the first run 100 ms after the start, with a watchdog of
+        // 100 ms: between two runs it ends none for four times its watchdog. Every time here is
+        // given, none is waited for: on the real clock the same runtime is only as punctual as
+        // the machine that serves its scheduler thread.
+        const MS: i64 = 1_000_000;
+        let ms = Duration::from_millis;
+        let c = mythos_logic_compiler::compile(
+            "PROGRAM quick\nVAR n : DINT; END_VAR\n  n := n + 1;\nEND_PROGRAM\n",
+            &mythos_logic_compiler::TargetProfile::pc(),
+        )
+        .unwrap_or_else(|d| panic!("{d:?}"));
+        let config = json!({
+            "programs": [{"name": "quick", "version": "1", "interval_ms": 10,
+                "code": hex::encode(&c.bytecode), "symbols": c.symbols}],
+            "tasks": [{"name": "slowly", "kind": {"type": "cyclic", "interval_ms": 400,
+                "phase_ms": 100}, "priority": 1, "watchdog_ms": 100, "programs": ["quick"]}]
+        });
+        let layout = crate::plan(&config).ok().unwrap().layout;
+        let mut work = work_of(&layout);
+        assert_eq!(layout.tasks[0].watchdog, ms(100));
+        let mut g = Shared::new(&layout, Vec::new());
+        g.restart(&layout, false).unwrap();
+
+        // Waiting for its phase: its first run is owed from 100 ms after the first exchange.
+        let fed_after = Instant::now();
+        g.feed(&layout, Vec::new());
+        let first = g.tasks[0].owed_since.unwrap();
+        assert!(first >= fed_after + ms(100), "owed before its phase");
+        g.watchdog(&layout, false, first + ms(100));
+        assert_eq!(g.mode, RuntimeMode::Run, "{:?}", g.fault);
+
+        // The scheduler starts the tasks at 0 on the runtime's clock; the run is due at 100 ms
+        // and ends at 101 ms. The next is due at 500 ms, and owed from then.
+        sched::start(&mut g.sched, 0);
+        g.started = true;
+        g.started_at = 0;
+        assert_eq!(sched::next(&mut g.sched, 100 * MS), Next::Begin(0));
+        g.finish(&layout, 0, &mut work, 101 * MS);
+        let due = g.since + ms(500);
+        assert_eq!(g.tasks[0].owed_since, Some(due));
+
+        // 399 ms with no run ended, and at the limit itself: it waits for its time.
+        for now in [due, due + ms(100)] {
+            g.watchdog(&layout, false, now);
+            assert_eq!(g.mode, RuntimeMode::Run, "{:?}", g.fault);
+        }
+        // Due, and not run for longer than its watchdog allows.
+        g.watchdog(&layout, false, due + ms(101));
+        assert_eq!(
+            g.fault.as_deref(),
+            Some("watchdog: task 'slowly' has ended no run for 101 ms, past its watchdog's 100 ms")
+        );
+        assert_eq!(g.mode, RuntimeMode::Fault);
     }
 
     #[test]
