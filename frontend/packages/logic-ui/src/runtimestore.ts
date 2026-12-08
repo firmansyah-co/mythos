@@ -18,6 +18,7 @@ import {
   sentOf,
   unattributedWhy,
   attributionOf,
+  listedProjectOf,
   PROJECT_NOT_KNOWN,
   newRuntime,
   type Instance,
@@ -28,7 +29,7 @@ import {
   type RuntimesChanged,
   type RuntimesList,
 } from './runtimes';
-import { api as core, problemsOf, useController, type ApplyAnswer, type ConfigProblem, type RuntimesAnswer } from './bridge';
+import { api as core, notAppliedSaid, problemsOf, useController, type ApplyAnswer, type ConfigProblem, type RuntimesAnswer } from './bridge';
 
 /** The programs a stored instance names, by their names in it: its `programs`, else its `program`. */
 const heldBy = (instance: Instance): string[] =>
@@ -650,10 +651,14 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
     command: async (id, run) => {
       const at = opening;
       if (!get().docs[id]) return;
-      // The runtimes the controller lists name no project: one of this id is this project's only
-      // while the controller is known to run it. Stop is refused only while it is known not to.
-      const why = unattributedWhy(useController.getState().activeProjectId, get().projectId, id, !run);
-      if (why !== null) {
+      // A runtime of this id is this project's when the controller lists it as started for this
+      // project; when it lists no project for it, only while the controller is known to run this
+      // project. Stop is refused only while it is known not to be. Every command names the open
+      // project, and the core refuses it (409, its words shown) when the runtime runs another.
+      const projectId = get().projectId;
+      const listed = listedProjectOf(usePrograms.getState().runtimes.runtimes, id);
+      const why = projectId === null ? 'no project is open' : unattributedWhy(useController.getState().activeProjectId, projectId, id, !run, listed);
+      if (why !== null || projectId === null) {
         patch(id, {
           commanded: { words: '', stopped: { words: `Runtime ${id} was not asked to ${run ? 'run' : 'stop'}: ${why}.`, refusal: null, problems: null }, answer: null },
         });
@@ -661,7 +666,7 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
       }
       patch(id, { commanded: null });
       try {
-        await (run ? core.run(id) : core.stop(id));
+        await (run ? core.run(projectId, id) : core.stop(projectId, id));
         if (opening !== at) return;
         patch(id, { commanded: { words: `Runtime ${id} was asked to ${run ? 'run' : 'stop'}.`, stopped: null, answer: null } });
       } catch (cause) {
@@ -729,7 +734,7 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
           commanded: {
             words: answer.applied
               ? `Runtime ${id} was taken out of the project's runtimes. ${what}`
-              : `Runtime ${id} was taken out of the project's runtimes. ${what} The controller runs another project, so nothing was stopped.`,
+              : `Runtime ${id} was taken out of the project's runtimes. ${what} ${notAppliedSaid(answer)}`,
             stopped: null,
             answer,
           },

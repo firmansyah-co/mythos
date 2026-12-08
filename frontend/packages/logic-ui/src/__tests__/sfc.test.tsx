@@ -550,7 +550,7 @@ describe('the live state of a running Sequential Function Chart', () => {
     expect(step(container, 1)).toEqual({ state: 'inactive', time: null, status: null, forced: null });
     for (const id of [10, 16, 22, 23, 27, 30]) expect(step(container, id).state).toBe('inactive');
     // The hidden variables were asked for by name: each transition's condition with its enable flag.
-    const asked = calls.filter((call) => call.path.endsWith('/watch')).at(-1)?.body as { variables: string[] };
+    const asked = calls.filter((call) => call.path.split('?')[0]?.endsWith('/watch')).at(-1)?.body as { variables: string[] };
     expect(asked.variables).toEqual(expect.arrayContaining(['Convey.X', 'Convey.T', '__SFC_8', '__SFC_8_EN', '__SFC_20_Q', 'CountBottle.Q']));
   });
 

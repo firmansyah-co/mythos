@@ -152,6 +152,11 @@ export interface ForcedValue {
 /** One runtime of `GET /api/v1/runtimes`, as far as this UI reads it. */
 export interface LoadedRuntime {
   id: string;
+  /**
+   * The project it was started for: `null` when the core does not know it; absent from a core
+   * older than the field. Ids that differ only in ASCII letter case are one id.
+   */
+  project?: string | null;
   /** The PROGRAM names it runs, joined by `, `. */
   program: string;
   /** Their versions, joined by `, `. */
@@ -258,9 +263,16 @@ export const api = {
     ),
   /** The runtimes the controller has loaded, whichever project they are of (`GET /api/v1/runtimes`). */
   loaded: (signal?: AbortSignal) => host().api<{ runtimes: LoadedRuntime[] }>('/api/v1/runtimes', signal ? { signal } : undefined),
-  /** The values of `variables` in loaded runtime `runtime`, as its last completed runs left them. Writes nothing. */
-  watch: (runtime: string, variables: string[]) =>
-    host().api<LiveAnswer>(`/api/v1/runtimes/${name(runtime)}/watch`, json('POST', { variables })),
+  /**
+   * The values of `variables` in loaded runtime `runtime`, as its last completed runs left them,
+   * asked as project `projectId`'s (`?project_id=`): the core refuses the watch (409, its words)
+   * when the runtime runs another project. Writes nothing.
+   */
+  watch: (projectId: string, runtime: string, variables: string[]) =>
+    host().api<LiveAnswer>(
+      `/api/v1/runtimes/${name(runtime)}/watch?project_id=${encodeURIComponent(projectId)}`,
+      json('POST', { variables })
+    ),
 };
 
 /**

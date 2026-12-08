@@ -36,6 +36,14 @@ export function ProjectOverview() {
 
   return (
     <div className="editor__scroll">
+      {project.id_problem && (
+        // The core's words: the file says one id and the project is stored, and addressed, as another.
+        <div className="notice notice--warn" data-testid="project-id-problem">
+          <div>
+            <p>{project.id_problem}</p>
+          </div>
+        </div>
+      )}
       <dl className="props props--wide">
         <dt>Name</dt>
         <dd>{project.name}</dd>

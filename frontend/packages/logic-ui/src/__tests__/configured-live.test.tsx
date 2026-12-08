@@ -173,7 +173,7 @@ const values = (container: HTMLElement) =>
   [...container.querySelectorAll('[data-testid="variable-value"]')].map((cell) => `${cell.getAttribute('data-state')}:${cell.textContent}`);
 /** The lists of names watched at runtime `runtime`, in the order asked. */
 const watchedAt = (calls: Call[], runtime: string) =>
-  calls.filter((call) => call.path.endsWith(`/runtimes/${runtime}/watch`)).map((call) => (call.body as { variables: string[] }).variables);
+  calls.filter((call) => call.path.split('?')[0]?.endsWith(`/runtimes/${runtime}/watch`)).map((call) => (call.body as { variables: string[] }).variables);
 const forceButtons = (container: HTMLElement) =>
   [...container.querySelectorAll('[data-testid="variable-force"]')].map((b) => b.getAttribute('aria-label'));
 
@@ -547,7 +547,7 @@ describe('forcing a variable of a configured program', () => {
 
     // A force the runtime refuses is not shown as forced: what is asked is not what is.
     backend.intercept = (call) =>
-      call.path.endsWith('/runtimes/Line/force') ? Response.json({ error: 'the runtime has no program Tank; it runs Pump' }, { status: 409, statusText: 'Conflict' }) : undefined;
+      call.path.split('?')[0]?.endsWith('/runtimes/Line/force') ? Response.json({ error: 'the runtime has no program Tank; it runs Pump' }, { status: 409, statusText: 'Conflict' }) : undefined;
     vi.stubGlobal('prompt', () => 'true');
     click(byLabel(container, 'Force run'));
     await settle();
@@ -594,14 +594,14 @@ describe('forcing a variable of a configured program', () => {
     unmountAll();
     const refusing = line({ runtimes: runtimesOf(lineOf({ forced })) });
     refusing.intercept = (call) =>
-      call.path.endsWith('/runtimes/Line/release')
+      call.path.split('?')[0]?.endsWith('/runtimes/Line/release')
         ? Response.json({ error: "runtime 'Line' had no exchange within 2000 ms, so it was not asked and nothing changed" }, { status: 504, statusText: 'Gateway Timeout' })
         : undefined;
     const second = await opened(refusing);
     vi.stubGlobal('confirm', () => true);
     click(byTestId(second.container, 'runtime-release-all'));
     await until('refused', () => byTestId(second.container, 'program-error') !== null);
-    expect(second.calls.filter((call) => call.path.endsWith('/release')).map((call) => call.body)).toEqual([{ variable: 'Tank.level' }]);
+    expect(second.calls.filter((call) => call.path.split('?')[0]?.endsWith('/release')).map((call) => call.body)).toEqual([{ variable: 'Tank.level' }]);
     expect(byTestId(second.container, 'program-error')?.textContent).toBe(
       "level of Tank was not released: 504 Gateway Timeout: runtime 'Line' had no exchange within 2000 ms, so it was not asked and nothing changed. Released: none; not asked: run; runtime Line now lists as forced: level, run."
     );
@@ -620,7 +620,7 @@ describe('forcing a variable of a configured program', () => {
     });
     // Tank.run's force is gone before its release arrives (released elsewhere): the VM says so.
     backend.intercept = (call) => {
-      if (!call.path.endsWith('/runtimes/Line/release') || (call.body as { variable?: string }).variable !== 'Tank.run') return undefined;
+      if (!call.path.split('?')[0]?.endsWith('/runtimes/Line/release') || (call.body as { variable?: string }).variable !== 'Tank.run') return undefined;
       if (typeof backend.runtimes === 'object') {
         const listed = backend.runtimes.runtimes[0];
         if (listed !== undefined) listed.forced = (listed.forced ?? []).filter((f) => f.variable !== 'Tank.run');
@@ -633,7 +633,7 @@ describe('forcing a variable of a configured program', () => {
     await until('refused', () => byTestId(container, 'program-error') !== null);
     await settle();
     // The first released, the second refused, the third not asked.
-    expect(calls.filter((call) => call.path.endsWith('/release')).map((call) => call.body)).toEqual([{ variable: 'Tank.level' }, { variable: 'Tank.run' }]);
+    expect(calls.filter((call) => call.path.split('?')[0]?.endsWith('/release')).map((call) => call.body)).toEqual([{ variable: 'Tank.level' }, { variable: 'Tank.run' }]);
     // What is forced is what the runtime lists when read again: never "run is still forced".
     expect(byTestId(container, 'program-error')?.textContent).toBe(
       'run of Tank was not released: 409 Conflict: Tank.run is not forced. Released: level; not asked: q; runtime Line now lists as forced: q.'

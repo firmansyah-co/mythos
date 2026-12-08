@@ -135,7 +135,15 @@ function OpenProject() {
                     onDoubleClick={() => row.config && open(row.config)}
                   >
                     <td>{row.config?.name ?? <span className="muted">unreadable</span>}</td>
-                    <td className="mono">{row.id}</td>
+                    <td>
+                      <span className="mono">{row.id}</span>
+                      {row.config?.id_problem && (
+                        // The core's words: the project file says another id than the one it is stored as.
+                        <div className="form__error" data-testid="project-id-problem">
+                          {row.config.id_problem}
+                        </div>
+                      )}
+                    </td>
                     <td>{row.config?.author || '—'}</td>
                     <td title={row.config?.description ?? row.problem ?? ''}>
                       {row.config ? row.config.description || '—' : row.problem}

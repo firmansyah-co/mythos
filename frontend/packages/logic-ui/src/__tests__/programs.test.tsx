@@ -81,7 +81,7 @@ const doc = (name = 'Tank') => {
 // opens (`POST /library/check {}`, D4c R19), which writes nothing.
 const writes = (calls: Array<{ method: string; path: string; body: unknown }>) =>
   calls
-    .filter((call) => call.method !== 'GET' && !call.path.endsWith('/watch'))
+    .filter((call) => call.method !== 'GET' && !call.path.split('?')[0]?.endsWith('/watch'))
     .filter((call) => !(call.path.endsWith('/logic/library/check') && JSON.stringify(call.body) === '{}'))
     .map((call) => `${call.method} ${call.path.replace(/^.*\/api\/v1/, '')}`);
 
@@ -139,7 +139,7 @@ describe('reading the programs', () => {
       't.ETTIMElocal——',
       'noteSTRING[8]local——',
     ]);
-    expect(calls.some((call) => call.path.endsWith('/watch'))).toBe(false);
+    expect(calls.some((call) => call.path.split('?')[0]?.endsWith('/watch'))).toBe(false);
     expect(writes(calls)).toEqual(['POST /projects/plant/logic/programs/Tank/check']);
   });
 
@@ -514,10 +514,21 @@ describe('loading into a runtime', () => {
     await settle();
 
     const built = byTestId(container, 'program-built')?.textContent ?? '';
-    expect(built).toContain('nothing was started');
+    // Why, in the core's words (`why_not_applied`), never a reason the workbench guessed.
+    expect(byTestId(container, 'program-not-applied')?.textContent).toBe(
+      "The controller did not apply it: no project is active on this controller, so what was saved is not put in force until 'plant' is activated."
+    );
     expect(built).not.toContain('and loaded.');
     expect(texts(container, 'build-warning')).toEqual([`output ${SPEED} is not a tag of this controller now`]);
     expect(byTestId(container, 'runtime-elsewhere')?.textContent).toContain('(other)');
+  });
+
+  it('says why a build was not applied is UNKNOWN when the core gives no reason', async () => {
+    const { container } = await opened(tank({ applied: false, whyNotApplied: null }));
+    click(byTestId(container, 'program-load'));
+    await settle();
+
+    expect(byTestId(container, 'program-not-applied')?.textContent).toBe('The controller did not apply it and gave no reason: why is UNKNOWN.');
   });
 
   it('says a program the controller saved but did not start did not start, and why', async () => {
@@ -872,7 +883,7 @@ describe('what the runtime is doing', () => {
     await settle();
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain('warm restart');
-    expect(writes(calls)).toEqual(['POST /runtimes/Tank/stop']);
+    expect(writes(calls)).toEqual(['POST /runtimes/Tank/stop?project_id=plant']);
 
     agree = true;
     click(byTestId(container, 'runtime-run'));
@@ -880,7 +891,7 @@ describe('what the runtime is doing', () => {
     click(byTestId(container, 'runtime-unload'));
     await settle();
 
-    expect(writes(calls)).toEqual(['POST /runtimes/Tank/stop', 'POST /runtimes/Tank/run', `PUT /projects/plant/runtimes?revision=${read}`]);
+    expect(writes(calls)).toEqual(['POST /runtimes/Tank/stop?project_id=plant', 'POST /runtimes/Tank/run?project_id=plant', `PUT /projects/plant/runtimes?revision=${read}`]);
     expect(backend.config?.instances).toEqual([other]);
   });
 
@@ -930,8 +941,8 @@ describe('what the runtime is doing', () => {
     expect(backend.config?.instances).toEqual([{ id: 'Line' }]);
     // Forcing a variable of its own is not refused: it goes to Line, by its PROGRAM.
     expect(await state().force('Tank', 'speed', 1)).toBe(true);
-    expect(writes(calls)).toEqual(['POST /runtimes/Line/force']);
-    expect(calls.find((call) => call.path.endsWith('/runtimes/Line/force'))?.body).toEqual({ variable: 'Tank.speed', value: 1 });
+    expect(writes(calls)).toEqual(['POST /runtimes/Line/force?project_id=plant']);
+    expect(calls.find((call) => call.path.split('?')[0]?.endsWith('/runtimes/Line/force'))?.body).toEqual({ variable: 'Tank.speed', value: 1 });
 
     // Which runtime runs it is the logic module's configuration, whatever PROGRAM the runtimes
     // report: taken out of Line, it is the runtime of its own name that runs it.
@@ -1095,7 +1106,7 @@ describe('the values of the running program', () => {
     const { calls, container } = await opened(backend);
 
     // Every variable with one value is asked for by name, bound to a tag or not.
-    const asked = calls.filter((call) => call.path.endsWith('/runtimes/Tank/watch'));
+    const asked = calls.filter((call) => call.path.split('?')[0]?.endsWith('/runtimes/Tank/watch'));
     expect(asked.length).toBeGreaterThan(0);
     expect(asked[0]?.body).toEqual({ variables: ['level', 'ok', 'speed', 'run', 't.ET', 'note'] });
     expect(values(container)).toEqual([
@@ -1118,7 +1129,7 @@ describe('the values of the running program', () => {
     useController.setState({ activeProjectId: undefined, io: ioStatus([connection('plc1', [LEVEL, SPEED])]) });
     await settle();
     const container = render(<ProgramEditor name="Tank" />);
-    const watches = () => calls.filter((call) => call.path.endsWith('/watch')).length;
+    const watches = () => calls.filter((call) => call.path.split('?')[0]?.endsWith('/watch')).length;
     const live = () => values(container).filter((v) => v.startsWith('live:'));
     await until('the runtimes read and the variables known', () => state().runtimes.runtimes !== null && values(container).length > 0);
     await act(async () => {
@@ -1250,8 +1261,8 @@ describe('forcing a variable of the running program', () => {
   const RUNNING = { level: { type: 'INT', value: 20 }, speed: { type: 'INT', value: 300 }, ok: { type: 'BOOL', value: true } };
   const forceCalls = (calls: Array<{ method: string; path: string; body: unknown }>) =>
     calls
-      .filter((call) => /\/runtimes\/Tank\/(force|release)$/.test(call.path))
-      .map((call) => `${call.path.replace(/^.*\/runtimes\/Tank\//, '')} ${JSON.stringify(call.body)}`);
+      .filter((call) => /\/runtimes\/Tank\/(force|release)\?project_id=plant$/.test(call.path))
+      .map((call) => `${call.path.replace(/^.*\/runtimes\/Tank\//, '').replace(/\?.*$/, '')} ${JSON.stringify(call.body)}`);
   const forceButtons = (container: HTMLElement) =>
     [...container.querySelectorAll('[data-testid="variable-force"]')].map((b) => b.getAttribute('aria-label'));
 

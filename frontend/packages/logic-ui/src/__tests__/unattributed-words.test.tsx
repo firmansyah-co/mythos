@@ -76,7 +76,7 @@ function asking(agree: boolean | ((question: string) => boolean) = false) {
 
 const writes = (calls: Call[]) =>
   calls
-    .filter((call) => call.method !== 'GET' && !call.path.endsWith('/watch'))
+    .filter((call) => call.method !== 'GET' && !call.path.split('?')[0]?.endsWith('/watch'))
     .filter((call) => !(call.path.endsWith('/logic/library/check') && JSON.stringify(call.body) === '{}'))
     .map((call) => `${call.method} ${call.path.replace(/^.*\/api\/v1/, '')}`);
 
@@ -303,7 +303,7 @@ describe('5: the store reads no watch of a runtime not known to be this project\
       await settle();
       const release = usePrograms.getState().holdWatch('Line', ['Mixer.agitator']);
       await doing(() => usePrograms.getState().readWatch('Line', ['Mixer.agitator']));
-      expect(calls.filter((call) => call.path.endsWith('/watch'))).toEqual([]);
+      expect(calls.filter((call) => call.path.split('?')[0]?.endsWith('/watch'))).toEqual([]);
       expect(usePrograms.getState().watches[watchKey('Line', ['Mixer.agitator'])]?.answer ?? null).toBeNull();
       release();
     });

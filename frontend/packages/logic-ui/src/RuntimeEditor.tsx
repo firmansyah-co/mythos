@@ -18,6 +18,7 @@ import {
   deleteRuntimeQuestion,
   describeLoad,
   elsewhereOf,
+  listedProjectOf,
   heldBy,
   loadedIds,
   kindOf,
@@ -784,19 +785,24 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
   const { command, unload } = useRuntimes.getState();
   const may = mayEngineer();
   const known = view.runtimes !== null && view.error === null;
-  // The controller lists the runtimes of the project it runs: when that is another project, a
-  // runtime of this id it lists is that project's, never this one, which is then not loaded.
-  const elsewhere = elsewhereOf(active, projectId);
-  // Listed under this id, unless the controller is known to run another project. Shown as this
-  // runtime only while it is known to run this one: the runtimes it lists name no project, so
-  // until it is known which project it runs, one of this id may be another project's. Stop and
-  // Unload go by what is listed: Stop is the safe direction, and Unload saves this project's
-  // runtimes, not the controller's.
-  const listedHere = elsewhere === null ? view.runtimes?.find((r) => r.id === id) : undefined;
-  const attribution = attributionOf(active, projectId);
+  // The controller lists the project each runtime was started for: a runtime of this id it lists
+  // as another project's is that project's, never this one, which is then not loaded. When it
+  // lists no project for it, the project the controller runs says so, and while that is not
+  // known, one of this id may be another project's. Stop and Unload go by what is listed unless
+  // it is known to be another project's: Stop is the safe direction, and Unload saves this
+  // project's runtimes, not the controller's.
+  const listedProject = listedProjectOf(view.runtimes, id);
+  const attribution = attributionOf(active, projectId, listedProject);
+  const elsewhere =
+    attribution !== 'elsewhere'
+      ? null
+      : typeof listedProject === 'string'
+        ? `Runtime ${id} of this project is not loaded: the runtime ${id} the controller lists is project ${listedProject}'s, not this one.`
+        : `Runtime ${id} of this project is not loaded: ${elsewhereOf(active, projectId) ?? 'the controller runs another project'}, and a runtime ${id} it lists is that project's, not this one.`;
+  const listedHere = attribution === 'elsewhere' ? undefined : view.runtimes?.find((r) => r.id === id);
   const runtime = attribution === 'mine' ? listedHere : undefined;
-  const runWhy = unattributedWhy(active, projectId, id);
-  const stopWhy = unattributedWhy(active, projectId, id, true);
+  const runWhy = unattributedWhy(active, projectId, id, false, listedProject);
+  const stopWhy = unattributedWhy(active, projectId, id, true, listedProject);
   const busy = doc?.busy !== null && doc?.busy !== undefined;
   const runs = listedHere === undefined ? [] : runsOf(listedHere);
   const listed = runs.length === 0 ? 'no program it names' : runs.join(', ');
@@ -812,7 +818,7 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
   return (
     <section className="logic-panel" data-testid="runtime-status" aria-label="Runtime">
       <p>
-        {attribution !== 'unknown' && (known || runtime !== undefined || elsewhere !== null) ? (
+        {attribution !== 'unknown' && (known || runtime !== undefined || attribution === 'elsewhere') ? (
           <span className={`badge badge--${runtime === undefined ? 'neutral' : (MODE_TONE[runtime.mode] ?? 'neutral')}`} data-testid="runtime-status-mode">
             {runtime === undefined ? 'NOT LOADED' : runtime.mode.toUpperCase()}
           </span>
@@ -834,7 +840,7 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
       </p>
       <p className="muted" data-testid="runtime-status-why">
         {elsewhere !== null
-          ? `Runtime ${id} of this project is not loaded: ${elsewhere}, and a runtime ${id} it lists is that project's, not this one.`
+          ? elsewhere
           : attribution === 'unknown' && runWhy !== null
           ? `Whether runtime ${id} of this project is loaded is not known: ${runWhy}.`
           : runtime === undefined
@@ -849,7 +855,7 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
             ? `As the controller lists it.`
             : `The controller's runtimes can no longer be read (${view.error}), so this is what was last known, not what is.`}
       </p>
-      {active === undefined && (
+      {active === undefined && attribution === 'unknown' && (
         <p className="muted" data-testid="runtime-status-project">
           Which project the controller runs is not known yet: what it lists is not shown as this project's.
         </p>
