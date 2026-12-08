@@ -984,6 +984,232 @@ END_FUNCTION_BLOCK
     `${removed.join(', ')} / ${JSON.stringify(await evaluate(`__t.text('[data-testid="tree-program"] .tree__label')`))}`);
   }
 
+  // 8l. The live values of a data block, per runtime (ADR-014 §2.8, D4b), before 8c and leaving
+  // the project as it found it. Over the API: a type LineT (a DINT n, a BOOL ok, a TIME t), a
+  // block Line of it, a program Writer that counts Line.n and adds to Line.t, a program Reader
+  // that declares Line read only, and a runtime dbline of two cyclic tasks running them, built by
+  // the logic module and saved into the project's runtimes. Then Data blocks → Line in the page:
+  // the live table as the controller reports it, its geometry, a force on Reader's copy, Stop and
+  // Run, Unload; no write control in the live part and no request but a read or a watch.
+  {
+  const DB = 'dbline';
+  const json = (method, body) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const project = `${base}/api/v1/projects/plant_a`;
+  const said = async (r) => `${r.status} ${(await r.text().catch(() => '')).slice(0, 300)}`;
+  const configNow = async () => (await (await api(`${project}/runtimes`)).json().catch(() => null));
+  const before = await configNow();
+  const beforeIds = (before?.config?.instances ?? []).map((i) => i.id);
+  const madeType = await api(`${project}/data/types/LineT`, json('PUT', { source: 'TYPE LineT : STRUCT\n  n : DINT;\n  ok : BOOL;\n  t : TIME;\nEND_STRUCT;\nEND_TYPE\n' }));
+  const madeBlock = await api(`${project}/data/blocks/Line`, json('PUT', { type: 'LineT', retain: false }));
+  check('D4b: a type LineT (n : DINT, ok : BOOL, t : TIME) and a data block Line of it are saved through the data API',
+    madeType.ok && madeBlock.ok, `${await said(madeType)} / ${await said(madeBlock)}`);
+  const SOURCES = {
+    Writer: 'PROGRAM Writer\n  VAR_EXTERNAL Line : LineT; END_VAR\n  Line.n := Line.n + 1;\n  Line.t := Line.t + T#1ms;\nEND_PROGRAM\n',
+    Reader: 'PROGRAM Reader\n  VAR_EXTERNAL CONSTANT Line : LineT; END_VAR\n  VAR seen : DINT; END_VAR\n  seen := Line.n;\nEND_PROGRAM\n',
+  };
+  const madePrograms = [];
+  for (const [name, source] of Object.entries(SOURCES)) {
+    const made = await api(`${project}/logic/programs`, json('POST', { name, language: 'st' }));
+    const put = await api(`${project}/logic/programs/${name}/source`, json('PUT', { source }));
+    madePrograms.push(`${name}: ${made.status}/${put.status}`);
+  }
+  const savedRuntime = await api(`${project}/logic/runtimes/${DB}`, json('PUT', { module: 'vm', target: 'pc', run: true, tasks: [
+    { name: 'wtask', kind: { type: 'cyclic', interval_ms: 100 }, priority: 1, programs: ['Writer'] },
+    { name: 'rtask', kind: { type: 'cyclic', interval_ms: 200 }, priority: 5, programs: ['Reader'] }] }));
+  const build = await api(`${project}/logic/runtimes/${DB}/build`, { method: 'POST' });
+  const built = await build.json().catch(() => null);
+  check('D4b: programs Writer and Reader and a runtime dbline of two cyclic tasks (wtask 100 ms runs Writer, rtask 200 ms runs Reader) are saved and built, Line among its data blocks',
+    madePrograms.every((m) => m.endsWith('200/200') || m.endsWith('201/200')) && savedRuntime.ok && build.ok
+      && (built?.instance?.data ?? []).some((d) => String(d.name).toLowerCase() === 'line'),
+    `${madePrograms.join(', ')} / ${savedRuntime.status} / ${build.status} ${JSON.stringify(built).slice(0, 400)}`);
+  const replaced = [DB, ...(built?.replaces ?? [])];
+  const kept = (before?.config?.instances ?? []).filter((i) => !replaced.includes(i.id));
+  // The revision read is passed back as the page passes it, in the query: the save is refused if another was made since.
+  const revised = (c) => `${project}/runtimes${typeof c?.revision === 'string' ? `?revision=${encodeURIComponent(c.revision)}` : ''}`;
+  const load = await api(revised(before), json('PUT', { instances: [...kept, built?.instance] }));
+  const loadSaid = await load.json().catch(() => null);
+  const listedDb = async () => (await (await api(`${base}/api/v1/runtimes`)).json()).runtimes.find((r) => r.id === DB);
+  let running = null;
+  for (let i = 0; i < 40 && running?.mode !== 'run'; i++) { running = await listedDb(); if (running?.mode !== 'run') await sleep(250); }
+  check('D4b: the runtime dbline is saved into the project’s runtimes and the controller lists it in RUN with Line, n written by Writer and ok by none',
+    load.ok && loadSaid?.applied === true && running?.mode === 'run'
+      && JSON.stringify((running.data ?? []).find((d) => d.name.toLowerCase() === 'line')?.members?.map((m) => [m.name, m.writer]) ?? null).toLowerCase() === '[["n","writer"],["ok",null],["t","writer"]]',
+    `${JSON.stringify(loadSaid).slice(0, 300)} / ${JSON.stringify(running && { mode: running.mode, data: running.data })}`);
+
+  // What the browser sends while the block editor is open: every request, its method and address.
+  await evaluate(`(() => { window.__req = { on: false, list: [] }; const f = window.fetch;
+    window.fetch = (input, init) => { if (window.__req.on) window.__req.list.push(((init?.method ?? input?.method ?? 'GET').toUpperCase()) + ' ' + String(input?.url ?? input).replace(location.origin, '')); return f(input, init); };
+    return true; })()`);
+  const watchDb = async (variable) => {
+    const r = await api(`${base}/api/v1/runtimes/${DB}/watch`, json('POST', { variables: [variable] }));
+    const j = await r.json().catch(() => null); const v = j?.values?.[0];
+    return { status: r.status, value: v?.value ?? null, error: v?.error ?? null, forced: v?.forced ?? null, mode: j?.state?.mode ?? null, forcedList: j?.state?.forced ?? null };
+  };
+  const rowOf = (member) => `(() => { const tr = [...document.querySelectorAll('[data-testid="live-row"]')].find((r) => (r.getAttribute('data-member') ?? '').toLowerCase() === ${JSON.stringify(member)});
+    if (!tr) return null; const v = tr.querySelector('[data-testid="live-value"]');
+    return { writer: tr.querySelector('[data-testid="live-writer"]')?.textContent.trim() ?? null, type: tr.children[1]?.textContent.trim() ?? null,
+      state: v?.getAttribute('data-state') ?? null, forced: v?.getAttribute('data-forced') ?? null, text: v?.textContent.trim() ?? null, title: v?.getAttribute('title') ?? null }; })()`;
+  const numberIn = (text) => { const m = /^-?\d+/.exec(text ?? ''); return m ? Number(m[0]) : NaN; };
+  const liveCount = `document.querySelectorAll('[data-testid="live-value"][data-state="live"]').length`;
+  // n as the page shows it, read between two watches of Writer.Line.n made here: the page's value
+  // must be one the runtime reported in between. The page's value is taken after it changed twice
+  // since the first watch was answered, so it comes from a watch the page sent after that one.
+  const bracket = async () => {
+    const a = await watchDb('Writer.Line.n');
+    let last = (await evaluate(rowOf('n')))?.text ?? null; let changes = 0;
+    for (let i = 0; i < 60 && changes < 2; i++) { await sleep(100); const now = (await evaluate(rowOf('n')))?.text ?? null; if (now !== last) { changes++; last = now; } }
+    const page = await evaluate(rowOf('n'));
+    const b = await watchDb('Writer.Line.n');
+    const n = numberIn(page?.text);
+    return { a: a.value, page, n, b: b.value, changes, inside: Number.isFinite(n) && typeof a.value === 'number' && typeof b.value === 'number' && n >= a.value && n <= b.value };
+  };
+
+  await evaluate(`window.__req.on = true; true`);
+  const lineNode = await until(`[...document.querySelectorAll('[data-testid="tree-block"]')].some((n) => n.querySelector('.tree__label')?.textContent.trim() === 'Line')`);
+  await evaluate(`(() => { const n = [...document.querySelectorAll('[data-testid="tree-block"]')].find((x) => x.querySelector('.tree__label')?.textContent.trim() === 'Line');
+    n.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()`);
+  const opened = await until(`__t.has('[data-testid="block-editor"]') && __t.text('[data-testid="live-heading"]')[0]`);
+  check('D4b: Data blocks → Line opens the block editor, with its section "Live values, per runtime"', !!lineNode && opened === 'Live values, per runtime',
+    `${lineNode} / ${opened} / ${JSON.stringify(await evaluate(`__t.text('[data-testid="tree-block"]')`))}`);
+
+  // 2. The table of runtime dbline, as the controller lists it; n live and rising, from Writer's copy.
+  const live1 = await until(`(() => { const c = ${rowOf('n')}; return c && c.state === 'live' && __t.has('[data-testid="live-runtime-${DB}"]') ? c : null; })()`);
+  const head = { caption: await evaluate(`__t.text('[data-testid="live-runtime-${DB}"] [data-testid="live-caption"]')[0] ?? null`),
+    tables: await evaluate(`[...document.querySelectorAll('[data-testid^="live-runtime-"]')].map((t) => t.getAttribute('data-testid'))`), api: (await listedDb())?.mode };
+  check('D4b: the live table is live-runtime-dbline, captioned "Runtime dbline, RUN", and the controller lists dbline in RUN',
+    head.caption === `Runtime ${DB}, RUN` && JSON.stringify(head.tables) === `["live-runtime-${DB}"]` && head.api === 'run', JSON.stringify(head));
+  const s1 = await bracket(); await sleep(1200); const s2 = await bracket();
+  check('D4b: n names its writer Writer, is DINT, and is marked live at both reads',
+    !!live1 && s1.page?.writer === 'Writer' && s1.page.type === 'DINT' && s1.page.state === 'live' && s2.page?.state === 'live' && s1.page.forced !== 'true',
+    JSON.stringify({ first: s1.page, second: s2.page }));
+  check('D4b: n’s value rises between two reads',
+    Number.isFinite(s1.n) && Number.isFinite(s2.n) && s2.n > s1.n, `${s1.page?.text} -> ${s2.page?.text}`);
+  check('D4b: each value of n the page shows lies between what the watch of Writer.Line.n answers just before and just after',
+    s1.inside && s2.inside, JSON.stringify([s1, s2].map((s) => ({ before: s.a, page: s.n, after: s.b, changes: s.changes }))));
+  const okRow = await evaluate(rowOf('ok'));
+  const okApi = await watchDb('Writer.Line.ok');
+  check('D4b: ok, written by no program, names its writer "none: initial or kept value" and reads FALSE, live, as Writer’s copy holds it',
+    okRow?.writer === 'none: initial or kept value' && okRow.type === 'BOOL' && okRow.text === 'FALSE' && okRow.state === 'live' && okApi.value === false,
+    `${JSON.stringify(okRow)} / api ${JSON.stringify(okApi)}`);
+  const tRow = await evaluate(rowOf('t'));
+  const tApi = await watchDb('Writer.Line.t');
+  check('D4b: t, a TIME written by Writer, reads in milliseconds and is marked live',
+    tRow?.writer === 'Writer' && tRow.type === 'TIME' && /^\d+(\.\d+)? ms$/.test(tRow.text ?? '') && tRow.state === 'live' && typeof tApi.value === 'number',
+    `${JSON.stringify(tRow)} / api ${JSON.stringify(tApi)}`);
+  check('D4b: the live part says whose value each cell is: the writer’s own copy, not a master the runtime has no read of',
+    (await textOf('live-note')) === "Each value is the member as its writer's task last completed a run, the value every other program of the runtime takes: read from the writer's own copy. The runtime has no read of its master copy.",
+    await textOf('live-note'));
+
+  // 3. Geometry at 1440 px: each cell of the live table inside its container, or the container
+  // scrolls sideways by itself; Save and Delete not pushed past an edge.
+  await evaluate(`document.querySelector('[data-testid="live-heading"]').scrollIntoView({ block: 'start' }); true`); await sleep(300);
+  const geometry = await evaluate(`(() => { const table = document.querySelector('[data-testid="live-runtime-${DB}"]'); if (!table) return null;
+    const box = table.parentElement; const st = getComputedStyle(box); const b = box.getBoundingClientRect();
+    const scrolls = (st.overflowX === 'auto' || st.overflowX === 'scroll') && box.scrollWidth > box.clientWidth;
+    const past = [];
+    for (const c of table.querySelectorAll('th, td, caption')) { const r = c.getBoundingClientRect(); const range = document.createRange(); range.selectNodeContents(c); const tx = range.getBoundingClientRect();
+      const left = Math.min(r.left, tx.width ? tx.left : r.left), right = Math.max(r.right, tx.width ? tx.right : r.right);
+      if (left < b.left - 0.5 || right > b.right + 0.5) past.push({ cell: c.textContent.trim().slice(0, 40), left: Math.round(left), right: Math.round(right) }); }
+    const t = table.getBoundingClientRect();
+    return { window: innerWidth, container: { cls: String(box.className), left: Math.round(b.left), right: Math.round(b.right), overflowX: st.overflowX, needs: box.scrollWidth, shows: box.clientWidth },
+      table: { left: Math.round(t.left), right: Math.round(t.right) }, cells: table.querySelectorAll('th, td, caption').length, scrolls, past }; })()`);
+  check('D4b: at 1440 px every cell of the live table lies inside its container left and right, or the container scrolls sideways by itself',
+    !!geometry && geometry.window === 1440 && geometry.cells >= 16 && (geometry.past.length === 0 || geometry.scrolls), JSON.stringify(geometry));
+  const tools = await evaluate(`['block-save', 'block-delete'].map((id) => { const el = document.querySelector('[data-testid="' + id + '"]'); if (!el) return { id, missing: true };
+    const at = __e2e.reach(el); const bar = el.closest('.editor__tools').getBoundingClientRect(); const r = el.getBoundingClientRect();
+    return { id, ...at, bar: Math.round(Math.max(r.right - bar.right, bar.left - r.left) * 10) / 10 }; })`);
+  check('D4b: with the live table shown, Save and Delete lie inside the window and their toolbar, past no edge',
+    tools.length === 2 && tools.every((t) => !t.missing && t.w > 0 && t.past <= 0.5 && t.bar <= 0.5), JSON.stringify(tools));
+  await evaluate(`document.querySelector('[data-testid="live-heading"]').scrollIntoView({ block: 'start' }); true`); await sleep(200);
+  await shot('e2e_11j_data_block_live');
+
+  // 4. A force on Reader's copy of n: said under n's row, while n stays the writer's value.
+  const forceReader = await api(`${base}/api/v1/runtimes/${DB}/force`, json('POST', { variable: 'Reader.Line.n', value: 777 }));
+  const readerNow = await watchDb('Reader.Line.n');
+  check('D4b: a force of Reader.Line.n at 777 made over the API is taken, and Reader’s copy reads 777 forced',
+    forceReader.ok && readerNow.value === 777 && readerNow.forced === true, `${await said(forceReader)} / ${JSON.stringify(readerNow)}`);
+  const forcedProgram = String((readerNow.forcedList ?? []).find((f) => /^reader\.line\.n$/i.test(String(f.variable)))?.variable ?? 'Reader.Line.n').split('.')[0];
+  const elsewhere = await until(`__t.text('[data-testid="live-forced-elsewhere"][data-member="n"], [data-testid="live-forced-elsewhere"][data-member="N"]')[0]`);
+  const sF = await bracket();
+  check(`D4b: the page says under n "Forced in program ${forcedProgram}'s copy at 777: ${forcedProgram} runs on it; the value above does not hold it."`,
+    elsewhere === `Forced in program ${forcedProgram}'s copy at 777: ${forcedProgram} runs on it; the value above does not hold it.`, `${elsewhere} / ${JSON.stringify(readerNow.forcedList)}`);
+  check('D4b: with Reader’s copy forced, n still shows the writer’s value: live, not FORCED, not 777, between two watches of Writer.Line.n',
+    sF.page?.state === 'live' && sF.page.forced !== 'true' && !/FORCED/.test(sF.page.text ?? '') && sF.n !== 777 && sF.inside,
+    JSON.stringify({ before: sF.a, page: sF.page, after: sF.b }));
+  await shot('e2e_11k_data_block_forced_elsewhere');
+  const releaseReader = await api(`${base}/api/v1/runtimes/${DB}/release`, json('POST', { variable: 'Reader.Line.n' }));
+  const noteGone = await until(`!__t.has('[data-testid="live-forced-elsewhere"]')`);
+  check('D4b: Reader.Line.n released over the API, the note under n goes', releaseReader.ok && !!noteGone && ((await listedDb())?.forced ?? []).length === 0,
+    `${await said(releaseReader)} / ${JSON.stringify(await evaluate(`__t.text('[data-testid="live-forced-elsewhere"]')`))}`);
+
+  // 5. Stop over the API: within the page's bound (it judges what it read stale after 3000 ms) no
+  // value is live and the caption says STOP; the last values, if shown, are not live. Run again.
+  const BOUND_MS = 3000;
+  const stopAt = Date.now();
+  const stopAnswer = await api(`${base}/api/v1/runtimes/${DB}/stop`, { method: 'POST' });
+  const stopSeen = await until(`__t.text('[data-testid="live-runtime-${DB}"] [data-testid="live-caption"]')[0] === 'Runtime ${DB}, STOP' && ${liveCount} === 0`, 10000);
+  const stopMs = Date.now() - stopAt;
+  await sleep(1500);
+  const stopView = await evaluate(`({ caption: __t.text('[data-testid="live-caption"]')[0] ?? null, live: ${liveCount},
+    cells: [...document.querySelectorAll('[data-testid="live-row"]')].map((tr) => { const v = tr.querySelector('[data-testid="live-value"]'); return [tr.getAttribute('data-member'), v?.getAttribute('data-state'), v?.textContent.trim()]; }) })`);
+  const stopApi = await watchDb('Writer.Line.n');
+  const nStop = stopView.cells.find((c) => String(c[0]).toLowerCase() === 'n');
+  check(`D4b: stopped over the API, within ${BOUND_MS} ms the caption says "Runtime dbline, STOP" as the controller lists it and no value is marked live`,
+    stopAnswer.ok && !!stopSeen && stopMs <= BOUND_MS && stopView.live === 0 && stopView.caption === `Runtime ${DB}, STOP` && (await listedDb())?.mode === 'stop',
+    `${stopMs} ms / ${await said(stopAnswer)} / ${JSON.stringify(stopView)}`);
+  check('D4b: stopped, the last values shown are not marked live: n is the value it stopped with and says STOP, or UNKNOWN',
+    stopView.cells.length === 3 && stopView.cells.every((c) => c[1] !== 'live')
+      && ((nStop?.[1] === 'stopped' && nStop[2] === `${stopApi.value}STOP`) || (nStop?.[1] === 'unknown' && nStop[2] === 'UNKNOWN')),
+    `${JSON.stringify(stopView.cells)} / api ${JSON.stringify(stopApi)}`);
+  await shot('e2e_11l_data_block_stopped');
+  const runAnswer = await api(`${base}/api/v1/runtimes/${DB}/run`, { method: 'POST' });
+  const liveAgain = await until(`__t.text('[data-testid="live-caption"]')[0] === 'Runtime ${DB}, RUN' && (() => { const c = ${rowOf('n')}; return c && c.state === 'live' ? c : null; })()`, 10000);
+  // Run is a warm start: Line is not retained, so n starts again from its initial value.
+  const sR = await bracket(); await sleep(1200); const sR2 = await bracket();
+  check('D4b: run again over the API, the caption says RUN and n is live again, rising between two reads, each between two watches of Writer.Line.n',
+    runAnswer.ok && !!liveAgain && sR.page?.state === 'live' && sR2.page?.state === 'live' && sR2.n > sR.n && sR.inside && sR2.inside,
+    `${await said(runAnswer)} / ${JSON.stringify({ stopped: stopApi.value, reads: [sR, sR2].map((s) => ({ before: s.a, page: s.page?.text, state: s.page?.state, after: s.b })) })}`);
+
+  // 6. Unload: dbline taken out of the project's runtimes; the page says no loaded runtime holds Line.
+  const nowConfig = await configNow();
+  const unload = await api(revised(nowConfig), json('PUT', { instances: (nowConfig?.config?.instances ?? []).filter((i) => i.id !== DB) }));
+  const none = await until(`__t.text('[data-testid="live-none"]')[0]`, 10000);
+  const afterUnload = await evaluate(`({ values: document.querySelectorAll('[data-testid="live-value"]').length, tables: document.querySelectorAll('[data-testid^="live-runtime-"]').length })`);
+  check('D4b: unloaded, the page says "No loaded runtime holds this block, so it has no value: a data block has values only in a runtime whose programs declare it." and shows no value',
+    unload.ok && none === 'No loaded runtime holds this block, so it has no value: a data block has values only in a runtime whose programs declare it.'
+      && afterUnload.values === 0 && afterUnload.tables === 0 && !(await listedDb()),
+    `${await said(unload)} / ${none} / ${JSON.stringify(afterUnload)}`);
+
+  // 7. No control in the live part writes, and the browser asked nothing of the runtimes but reads and watches.
+  const liveControls = await evaluate(`(() => { const kids = [...document.querySelector('[data-testid="live-heading"]').parentElement.children];
+    const from = kids.findIndex((k) => k.getAttribute('data-testid') === 'live-heading');
+    const to = kids.findIndex((k, i) => i > from && k.tagName === 'P' && k.textContent.trim().startsWith('The data module does not see programs'));
+    const part = kids.slice(from, to < 0 ? undefined : to);
+    return { elements: part.map((k) => k.getAttribute('data-testid') ?? k.tagName), controls: part.flatMap((k) => [...k.querySelectorAll('button, input, select, textarea, a, [role="button"], [contenteditable="true"]')].map((c) => c.outerHTML.slice(0, 80))) }; })()`);
+  check('D4b: the live part holds no button, field or link: nothing in it forces, releases or writes', liveControls.controls.length === 0 && liveControls.elements[0] === 'live-heading',
+    JSON.stringify(liveControls));
+  await evaluate(`document.querySelector('.workarea__close').click(); true`);
+  const closed = await until(`!__t.has('[data-testid="block-editor"]')`);
+  const sent = await evaluate(`(() => { window.__req.on = false; return window.__req.list; })()`);
+  const toRuntimes = sent.filter((s) => /^\S+ \/api\/v1\/runtimes(\/|$|\?)/.test(s));
+  const notRead = sent.filter((s) => !s.startsWith('GET ') && !new RegExp(`^POST /api/v1/runtimes/${DB}/watch$`).test(s));
+  check('D4b: between opening Line and closing it the browser sent only GETs and POST /api/v1/runtimes/dbline/watch: no force, release, run, stop or write',
+    !!closed && notRead.length === 0 && toRuntimes.length > 0 && toRuntimes.every((s) => s === 'GET /api/v1/runtimes' || s === `POST /api/v1/runtimes/${DB}/watch`)
+      && toRuntimes.some((s) => s === `POST /api/v1/runtimes/${DB}/watch`),
+    JSON.stringify({ requests: sent.length, other: notRead, runtimes: [...new Set(toRuntimes)] }));
+
+  // What 8l made is taken away: the runtime, the programs, the block and the type.
+  const gone = [];
+  for (const path of [`logic/runtimes/${DB}`, 'logic/programs/Writer', 'logic/programs/Reader', 'data/blocks/Line', 'data/types/LineT']) {
+    gone.push(`${path} ${(await api(`${project}/${path}`, { method: 'DELETE' })).status}`);
+  }
+  const afterIds = ((await configNow())?.config?.instances ?? []).map((i) => i.id);
+  const treeLeft = await until(`(() => { const p = __t.text('[data-testid="tree-program"] .tree__label'), b = __t.text('[data-testid="tree-block"] .tree__label'); return p.length === 0 && b.length === 0 ? 'none' : null; })()`);
+  check('D4b: the runtime, Writer, Reader, Line and LineT are deleted, the project’s runtimes are as before, and the tree lists no program and no data block',
+    gone.every((g) => / 20\d$/.test(g)) && JSON.stringify(afterIds) === JSON.stringify(beforeIds) && treeLeft === 'none',
+    `${gone.join(', ')} / runtimes ${JSON.stringify(beforeIds)} -> ${JSON.stringify(afterIds)} / ${JSON.stringify(await evaluate(`[__t.text('[data-testid="tree-program"] .tree__label'), __t.text('[data-testid="tree-block"] .tree__label')]`))}`);
+  }
+
   // 8c. Control logic (ADR-013): a program written in the workbench is checked by the logic
   // module, bound to a tag of the device, built, loaded into the VM runtime, and its result is
   // read back from the tag bus. Three module processes and a simulated device; nothing stubbed.

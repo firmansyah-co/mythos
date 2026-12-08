@@ -293,6 +293,72 @@ async fn each_route_needs_the_role_its_module_declares_and_works_in_the_projects
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// The key serde_json keeps for itself is refused at the server's door: a module is never given
+/// a body that says an object as text and that the server would read as another value (here
+/// the string "evil", with serde_json's `raw_value` feature on in this build).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_with_the_key_serde_json_keeps_for_itself_is_never_forwarded_to_a_module() {
+    let rig = rig().await;
+    let note = rig.root.join("plant").join("notes").join("boiler.txt");
+    let (status, body) = rig
+        .send(
+            &rig.engineer,
+            "PUT",
+            NOTE,
+            Some(json!({"text": {"$serde_json::private::RawValue": "\"evil\""}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        "the key '$serde_json::private::RawValue' is not taken: a JSON reader may read its object as another value"
+    );
+    assert!(!note.exists(), "the module was given nothing");
+
+    // Written with an escape, as serde_json reads it too (`\u0024` is `$`): the forwarded
+    // route reads its body whole before its handler runs, and the handler is not called.
+    let escaped = r#"{"text": {"\u0024serde_json::private::RawValue": "\"evil\""}}"#;
+    let response = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(NOTE)
+                .header(header::COOKIE, format!("mythos_session={}", rig.engineer))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(escaped))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body["error"],
+        "the key '$serde_json::private::RawValue' is not taken: a JSON reader may read its object as another value"
+    );
+    assert!(!note.exists(), "the module was given nothing");
+
+    // Its text as a string value is an ordinary note.
+    let (status, body) = rig
+        .send(
+            &rig.engineer,
+            "PUT",
+            NOTE,
+            Some(json!({"text": "$serde_json::private::RawValue"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        std::fs::read_to_string(&note).unwrap(),
+        "$serde_json::private::RawValue"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_parameter_cannot_reach_outside_the_modules_directory() {
     let rig = rig().await;
