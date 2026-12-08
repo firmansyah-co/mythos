@@ -302,6 +302,49 @@ async fn a_plant_change_to_a_project_that_does_not_exist_makes_no_directory() {
     );
 }
 
+#[tokio::test]
+async fn every_plant_route_answers_404_for_a_project_that_is_not_stored() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    // The plant of a project not stored is not a plant of one device: there is no project.
+    for (method, path, body) in [
+        ("GET", "/api/v1/projects/ghost/plant", None),
+        (
+            "PUT",
+            "/api/v1/projects/ghost/plant/devices/edge1",
+            Some(json!({ "name": "Edge 1" })),
+        ),
+        ("DELETE", "/api/v1/projects/ghost/plant/devices/this", None),
+        (
+            "GET",
+            "/api/v1/projects/ghost/plant/devices/this/compare",
+            None,
+        ),
+        (
+            "POST",
+            "/api/v1/projects/ghost/plant/devices/this/download",
+            Some(json!({ "confirm": true })),
+        ),
+        (
+            "POST",
+            "/api/v1/projects/ghost/plant/download",
+            Some(json!({ "confirm": true })),
+        ),
+    ] {
+        let (status, answer) = send_json(&router, method, path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {answer}");
+        assert_eq!(
+            answer,
+            json!({ "error": "there is no project 'ghost'" }),
+            "{method} {path}"
+        );
+    }
+    assert_eq!(
+        root_entries(dir.path()),
+        std::collections::BTreeSet::from(["plant_a".to_string()]),
+        "nothing was made"
+    );
+}
+
 /// Every entry directly under `dir`, by name.
 fn root_entries(dir: &std::path::Path) -> std::collections::BTreeSet<String> {
     std::fs::read_dir(dir)

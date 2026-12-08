@@ -87,12 +87,16 @@ pub fn device_project(plant: &str, device: &str) -> String {
 }
 
 /// Read a plant: its `plant.json`, or the one device it is. Returns whether it was implicit.
+///
+/// Only of a project that is stored: one that is not is [`StorageError::ProjectNotFound`], never
+/// a plant of one device made up for it.
 pub fn read(
     storage: &ControllerStorage,
     project: &str,
     own_node: &str,
 ) -> Result<(Plant, bool), PlantError> {
-    let dir = storage.project_dir(project)?;
+    let project = &storage.resolve_project_id(project)?;
+    let dir = storage.root_dir().join(project);
     match std::fs::read(dir.join(PLANT_FILE)) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(|plant| (plant, false))
@@ -627,6 +631,10 @@ mod tests {
         let (plant, implicit) = read(&storage, "plant_a", "node-1").unwrap();
         assert!(implicit);
         assert_eq!(plant.devices, vec![this_controller("plant_a", "node-1")]);
+        assert!(matches!(
+            read(&storage, "ghost", "node-1"),
+            Err(PlantError::Storage(StorageError::ProjectNotFound(id))) if id == "ghost"
+        ));
 
         let added = set_device(
             &storage,

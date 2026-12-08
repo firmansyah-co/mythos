@@ -515,9 +515,9 @@ pub(crate) fn project_at_door(
 }
 
 /// [`project_at_door`] for a route that may be given a project not stored here: a slice
-/// installed under a new name, the plant of a project that does not exist (answered as one
-/// device, as before). An id naming no project passes as it was asked; the other refusals are
-/// the same.
+/// installed under a new name, or asked for by a node that does not know whether this one holds
+/// it (`GET /api/v1/slices/:project` then answers 404 itself). An id naming no project passes as
+/// it was asked; the other refusals are the same.
 pub(crate) fn project_at_door_or_new(
     storage: &crate::storage::ControllerStorage,
     id: &str,

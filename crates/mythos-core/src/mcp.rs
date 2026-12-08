@@ -730,7 +730,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_plant",
         title: "The devices of a plant",
-        description: "A plant project's devices: each one's name, the project holding its configuration, and the node it is assigned to. A project with no plant of its own is one device, this controller (implicit: true). problems names two devices whose projects are one directory (neither is downloaded until one is removed); nothing is renamed or deleted.",
+        description: "A plant project's devices: each one's name, the project holding its configuration, and the node it is assigned to. A project with no plant of its own is one device, this controller (implicit: true); a project that is not stored is 404, never a plant. problems names two devices whose projects are one directory (neither is downloaded until one is removed); nothing is renamed or deleted.",
         method: "GET",
         path: "/api/v1/projects/:id/plant",
         query: &[],
@@ -2250,6 +2250,9 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("not a device name of Windows"));
+        assert!(tool("get_plant").description.contains(
+            "A project with no plant of its own is one device, this controller (implicit: true); a project that is not stored is 404, never a plant."
+        ));
     }
 
     #[test]

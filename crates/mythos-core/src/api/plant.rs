@@ -52,7 +52,9 @@ fn door<S: PlatformShm + 'static>(state: &ApiState<S>, id: &str) -> Result<Strin
 }
 
 /// [`door`] for a route that may be given a project not stored here
-/// ([`super::project_at_door_or_new`]).
+/// ([`super::project_at_door_or_new`]): a slice, installed under a new name or asked for by a
+/// node that does not know whether this one holds it. Never a plant route: the plant of a
+/// project that is not stored is 404, as every project route answers.
 fn door_or_new<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     id: &str,
@@ -82,12 +84,13 @@ fn shown<S: PlatformShm + 'static>(state: &ApiState<S>, device: &Device) -> Valu
     json!({ "id": device.id, "name": device.name, "project": device.project, "node": node })
 }
 
-/// `GET /api/v1/projects/:id/plant`
+/// `GET /api/v1/projects/:id/plant`: 404 for a project that is not stored, as every project
+/// route; a stored project without `plant.json` is one device, this controller (`implicit`).
 pub async fn get<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
 ) -> Response {
-    let project = match door_or_new(&state, &project) {
+    let project = match door(&state, &project) {
         Ok(project) => project,
         Err(refused) => return refused.into_response(),
     };
