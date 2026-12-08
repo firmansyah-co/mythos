@@ -144,19 +144,55 @@ pub fn set_device(
             device.clone()
         }
         None => {
+            // Device ids that differ only in case are one id, as project ids are: the device's
+            // project would be the other one's directory.
+            if let Some(twin) = plant
+                .devices
+                .iter()
+                .find(|d| d.id.eq_ignore_ascii_case(device_id))
+            {
+                return Err(PlantError::Invalid(format!(
+                    "'{device_id}' differs only in letter case from device '{}' of this plant: \
+                     device ids that differ only in case are one id, so this device is not added",
+                    twin.id
+                )));
+            }
             let project = device_project(plant_id, device_id);
             if !is_valid_new_project_id(&project) {
                 return Err(PlantError::Invalid(format!(
                     "'{project}' cannot be a project id"
                 )));
             }
-            if storage.get_project(&project).is_err() {
-                let base = storage.get_project(plant_id)?;
-                let mut config = base.clone();
-                config.id = project.clone();
-                config.name = format!("{} — {name}", base.name);
-                storage.create_project(&config)?;
-            }
+            // The project is the directory the name resolves to: a project kept from a device
+            // removed before is the new one's again, by its directory name. A directory that is
+            // another device's project is never shared.
+            let project = match storage.resolve_project_id(&project) {
+                Ok(dir) => {
+                    if let Some(holder) = plant
+                        .devices
+                        .iter()
+                        .find(|d| storage.same_project(&d.project, &dir))
+                    {
+                        return Err(PlantError::Invalid(format!(
+                            "device '{device_id}' would hold project '{dir}', which is the \
+                             project of device '{}' of this plant: two devices with one project \
+                             would download one program to two controllers, so this device is \
+                             not added",
+                            holder.id
+                        )));
+                    }
+                    dir
+                }
+                Err(StorageError::ProjectNotFound(_)) => {
+                    let base = storage.get_project(plant_id)?;
+                    let mut config = base.clone();
+                    config.id = project.clone();
+                    config.name = format!("{} — {name}", base.name);
+                    storage.create_project(&config)?;
+                    project
+                }
+                Err(e) => return Err(e.into()),
+            };
             let device = Device {
                 id: device_id.to_string(),
                 name: name.to_string(),
@@ -169,6 +205,61 @@ pub fn set_device(
     };
     write(storage, plant_id, &plant)?;
     Ok(device)
+}
+
+/// What is wrong with a plant as stored, each in words: two devices whose projects are one
+/// directory ([`devices_sharing_a_project`]). A plant file can hold such a pair when it was
+/// written by hand or before device ids were one rule (on a filesystem that folds case, two
+/// device ids differing only in case always made one directory). Reported only: nothing is
+/// renamed, deleted or rewritten.
+pub fn problems(storage: &ControllerStorage, plant: &Plant) -> Vec<String> {
+    devices_sharing_a_project(storage, plant)
+        .into_iter()
+        .map(|(_, _, words)| words)
+        .collect()
+}
+
+/// Each pair of devices of `plant` whose projects are one directory by the one rule for ids
+/// ([`ControllerStorage::same_project`]), with words saying so. Neither of such a pair is
+/// downloaded: it would send one program to two controllers.
+pub fn devices_sharing_a_project(
+    storage: &ControllerStorage,
+    plant: &Plant,
+) -> Vec<(String, String, String)> {
+    let mut pairs = Vec::new();
+    for (i, a) in plant.devices.iter().enumerate() {
+        for b in &plant.devices[i + 1..] {
+            if storage.same_project(&a.project, &b.project) {
+                let dir = storage
+                    .resolve_project_id(&a.project)
+                    .unwrap_or_else(|_| a.project.clone());
+                pairs.push((
+                    a.id.clone(),
+                    b.id.clone(),
+                    format!(
+                        "devices '{}' and '{}' of this plant hold one project, '{dir}': they \
+                         would download one program to two controllers, so neither is \
+                         downloaded until one of them is removed from the plant (nothing was \
+                         renamed or deleted)",
+                        a.id, b.id
+                    ),
+                ));
+            }
+        }
+    }
+    pairs
+}
+
+/// Why `device` of `plant` is not downloaded, when it shares its project with another device.
+pub fn shares_a_project(
+    storage: &ControllerStorage,
+    plant: &Plant,
+    device: &str,
+) -> Option<String> {
+    devices_sharing_a_project(storage, plant)
+        .into_iter()
+        .find(|(a, b, _)| a == device || b == device)
+        .map(|(_, _, words)| words)
 }
 
 /// Take a device out of the plant. Its project is kept.

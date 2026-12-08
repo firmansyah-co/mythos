@@ -301,3 +301,127 @@ async fn a_plant_change_to_a_project_that_does_not_exist_makes_no_directory() {
         "a plant file was written into a project that does not exist"
     );
 }
+
+/// Every entry directly under `dir`, by name.
+fn root_entries(dir: &std::path::Path) -> std::collections::BTreeSet<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_device_whose_id_differs_only_in_case_from_one_of_the_plant_is_refused() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/plant/devices/edge1",
+        Some(json!({ "name": "Edge 1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let before = root_entries(dir.path());
+    let plant_file = std::fs::read(dir.path().join("plant_a/plant.json")).unwrap();
+
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/plant/devices/EDGE1",
+        Some(json!({ "name": "Edge 1 again" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"],
+        "'EDGE1' differs only in letter case from device 'edge1' of this plant: device ids \
+         that differ only in case are one id, so this device is not added"
+    );
+    assert_eq!(root_entries(dir.path()), before);
+    assert_eq!(
+        std::fs::read(dir.path().join("plant_a/plant.json")).unwrap(),
+        plant_file,
+        "the plant is unchanged"
+    );
+}
+
+/// A plant file as written by hand (or by an earlier version).
+fn plant_file(dir: &std::path::Path, plant: &str, devices: Value) {
+    std::fs::write(
+        dir.join(plant).join("plant.json"),
+        serde_json::to_vec(&json!({ "devices": devices })).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_device_whose_project_is_another_devices_project_is_refused() {
+    let (dir, _storage, router) =
+        server(&[("plant_a", "Plant A"), ("plant_a--bar", "Plant A — Foo")]);
+    plant_file(
+        dir.path(),
+        "plant_a",
+        json!([{ "id": "foo", "name": "Foo", "project": "plant_a--bar", "node": null }]),
+    );
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/plant/devices/bar",
+        Some(json!({ "name": "Bar" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"],
+        "device 'bar' would hold project 'plant_a--bar', which is the project of device 'foo' \
+         of this plant: two devices with one project would download one program to two \
+         controllers, so this device is not added"
+    );
+}
+
+#[tokio::test]
+async fn a_plant_already_holding_two_devices_of_one_project_reports_them_and_downloads_neither() {
+    let (dir, _storage, router) = server(&[
+        ("plant_a", "Plant A"),
+        ("plant_a--edge1", "Plant A — Edge 1"),
+    ]);
+    // Two devices whose projects differ only in case: one directory.
+    let devices = json!([
+        { "id": "edge1", "name": "Edge 1", "project": "plant_a--edge1", "node": null },
+        { "id": "EDGE1", "name": "Edge 1 twin", "project": "plant_a--EDGE1", "node": null },
+    ]);
+    plant_file(dir.path(), "plant_a", devices);
+    let stored = std::fs::read(dir.path().join("plant_a/plant.json")).unwrap();
+    let before = root_entries(dir.path());
+
+    let (status, body) = get_json(&router, "/api/v1/projects/plant_a/plant").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let words = "devices 'edge1' and 'EDGE1' of this plant hold one project, 'plant_a--edge1': \
+                 they would download one program to two controllers, so neither is downloaded \
+                 until one of them is removed from the plant (nothing was renamed or deleted)";
+    assert_eq!(body["problems"], json!([words]), "{body}");
+    assert_eq!(body["devices"].as_array().unwrap().len(), 2, "{body}");
+
+    for device in ["edge1", "EDGE1"] {
+        let (status, body) = send_json(
+            &router,
+            "POST",
+            &format!("/api/v1/projects/plant_a/plant/devices/{device}/download"),
+            Some(json!({ "confirm": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{device}: {body}");
+        assert_eq!(body["state"], "refused", "{device}: {body}");
+        assert_eq!(body["error"], words, "{device}: {body}");
+    }
+    assert_eq!(
+        std::fs::read(dir.path().join("plant_a/plant.json")).unwrap(),
+        stored,
+        "nothing rewritten"
+    );
+    assert_eq!(
+        root_entries(dir.path()),
+        before,
+        "nothing renamed or deleted"
+    );
+}

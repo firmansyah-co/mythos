@@ -724,7 +724,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_plant",
         title: "The devices of a plant",
-        description: "A plant project's devices: each one's name, the project holding its configuration, and the node it is assigned to. A project with no plant of its own is one device, this controller (implicit: true).",
+        description: "A plant project's devices: each one's name, the project holding its configuration, and the node it is assigned to. A project with no plant of its own is one device, this controller (implicit: true). problems names two devices whose projects are one directory (neither is downloaded until one is removed); nothing is renamed or deleted.",
         method: "GET",
         path: "/api/v1/projects/:id/plant",
         query: &[],
@@ -735,7 +735,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "set_plant_device",
         title: "Add or change a device",
-        description: "Add a device to a plant (it gets a project of its own, <plant>--<device>), or rename it, or assign it to a node: this node's id or a paired node's (list_pairings), or null.",
+        description: "Add a device to a plant (it gets a project of its own, <plant>--<device>), or rename it, or assign it to a node: this node's id or a paired node's (list_pairings), or null. A new device whose id differs only in letter case from a device of the plant, or whose project would be another device's project, is refused (422) naming that device.",
         method: "PUT",
         path: "/api/v1/projects/:id/plant/devices/:device",
         query: &[],

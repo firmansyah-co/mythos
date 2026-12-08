@@ -71,6 +71,8 @@ pub async fn get<S: PlatformShm + 'static>(
         Ok((plant, implicit)) => Json(json!({
             "implicit": implicit,
             "devices": plant.devices.iter().map(|d| shown(&state, d)).collect::<Vec<_>>(),
+            // Reported, never repaired here: nothing is renamed or deleted.
+            "problems": plant::problems(&state.storage, &plant),
         }))
         .into_response(),
         Err(e) => failed(e),
@@ -336,6 +338,15 @@ async fn download_one<S: PlatformShm + 'static>(
     plant_id: &str,
     device: &Device,
 ) -> Value {
+    // Two devices of one project would run one program on two controllers.
+    match plant::read(&state.storage, plant_id, "") {
+        Ok((plant, _)) => {
+            if let Some(why) = plant::shares_a_project(&state.storage, &plant, &device.id) {
+                return json!({ "device": device.id, "state": "refused", "error": why });
+            }
+        }
+        Err(e) => return json!({ "device": device.id, "state": "refused", "error": e.to_string() }),
+    }
     let target = match target_of(state, device) {
         Ok(target) => target,
         Err(e) => return json!({ "device": device.id, "state": "refused", "error": e }),
