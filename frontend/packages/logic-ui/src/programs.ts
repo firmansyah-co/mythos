@@ -8,6 +8,7 @@ import {
   api,
   host,
   log,
+  notAppliedSaid,
   problemsOf,
   type ApplyAnswer,
   type BuildResult,
@@ -22,13 +23,16 @@ import {
   useController,
 } from './bridge';
 import { monotonicNow } from '@mythos/workbench-sdk';
-import { unattributedWhy, type TaskConfig } from './runtimes';
+import { listedProjectOf, unattributedWhy, type TaskConfig } from './runtimes';
 
-/** For `runState`: why a runtime the controller lists is not taken as project `projectId`'s, or `null`. */
+/**
+ * For `runState`: why a runtime the controller lists is not taken as project `projectId`'s, or
+ * `null`, from the project `runtimes` lists it as started for, else the active project.
+ */
 export const unattributedOf =
-  (active: string | null | undefined, projectId: string | null) =>
+  (active: string | null | undefined, projectId: string | null, runtimes: readonly RuntimeStatus[] | null) =>
   (runtime: string): string | null =>
-    unattributedWhy(active, projectId, runtime);
+    unattributedWhy(active, projectId, runtime, false, listedProjectOf(runtimes, runtime));
 
 export interface ProgramDoc {
   /** The settings being edited. */
@@ -651,6 +655,12 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       programs: state.programs.map((doc) => (doc.entry.name === name ? edit(doc) : doc)),
     }));
   const find = (name: string) => get().programs.find((doc) => doc.entry.name === name);
+  /** The open project, which every command and watch names; thrown, and said, while none is. */
+  const projectOf = (): string => {
+    const projectId = get().projectId;
+    if (projectId === null) throw new Error('no project is open');
+    return projectId;
+  };
   /** Whether the project the request was made for is still the one open. */
   const still = (projectId: string) => get().projectId === projectId;
 
@@ -700,7 +710,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
    * so none would have the effect it reports.
    */
   const stateOf = (name: string): RunState =>
-    runState(name, get().runtimes, find(name)?.variablesProgram ?? null, find(name)?.variablesVersion ?? null, unattributedOf(useController.getState().activeProjectId, get().projectId));
+    runState(name, get().runtimes, find(name)?.variablesProgram ?? null, find(name)?.variablesVersion ?? null, unattributedOf(useController.getState().activeProjectId, get().projectId, get().runtimes.runtimes));
   const refusedElsewhere = (name: string, what: string): boolean => {
     const why = inOtherRuntime(stateOf(name), name);
     if (why === null) return false;
@@ -710,13 +720,15 @@ export const usePrograms = create<ProgramsState>((set, get) => {
 
   /**
    * Whether a command, a force or a release addressed to runtime `runtime` is refused before it is
-   * sent, and said so: the runtimes the controller lists name no project, and it is not known to
-   * run the open one (Stop is refused only while it is known to run another project or none).
+   * sent, and said so: it is not known to be the open project's, by the project the controller
+   * lists it as started for or, when it lists none, the project it runs (Stop is refused only while
+   * the runtime is known to be another project's). Refused too while no project is open: every
+   * command names the project it is for.
    */
   const refusedUnattributed = (runtime: string, what: string, stop = false): boolean => {
-    const why = unattributedWhy(useController.getState().activeProjectId, get().projectId, runtime, stop);
-    if (why === null) return false;
-    set({ error: `${what}: ${why}.` });
+    const why = unattributedWhy(useController.getState().activeProjectId, get().projectId, runtime, stop, listedProjectOf(get().runtimes.runtimes, runtime));
+    if (why === null && get().projectId !== null) return false;
+    set({ error: `${what}: ${why ?? 'no project is open'}.` });
     return true;
   };
 
@@ -976,7 +988,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
         log.info(
           applied.applied
             ? `Program ${name} version ${built.version} was loaded. ${describeStart(loadOf(applied, name))}`
-            : `Program ${name} version ${built.version} was saved into the project's runtimes. The controller runs another project, so nothing was started.`
+            : `Program ${name} version ${built.version} was saved into the project's runtimes. ${notAppliedSaid(applied)}`
         );
         void get().readRuntimes();
         return true;
@@ -1009,7 +1021,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       if (refusedElsewhere(name, what) || refusedUnattributed(name, what, !run)) return;
       set({ busy: 'commanding', error: null });
       try {
-        await (run ? api.run(name) : api.stop(name));
+        await (run ? api.run(projectOf(), name) : api.stop(projectOf(), name));
         set({ busy: null });
         log.info(`Runtime ${name} was asked to ${run ? 'run' : 'stop'}.`);
         void get().readRuntimes();
@@ -1023,7 +1035,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       if (target === null) return false;
       set({ busy: 'forcing', error: null });
       try {
-        await api.force(target.runtime, runtimeName(target.prefix, variable), value);
+        await api.force(projectOf(), target.runtime, runtimeName(target.prefix, variable), value);
         set({ busy: null });
         log.info(`${variable} of ${name} is forced to ${String(value)}.`);
         void get().readRuntimes();
@@ -1049,7 +1061,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       }
       set({ busy: 'forcing', error: null });
       try {
-        await api.release(target.runtime, variable === null ? null : runtimeName(target.prefix, variable));
+        await api.release(projectOf(), target.runtime, variable === null ? null : runtimeName(target.prefix, variable));
         set({ busy: null });
         log.info(`${what} released.`);
         void get().readRuntimes();
@@ -1111,7 +1123,11 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       };
       // A runtime the controller lists is this project's only while it is known to run this
       // project: otherwise nothing is asked of it, and no value read of it is kept, before or after.
-      const unattributed = () => unattributedWhy(useController.getState().activeProjectId, get().projectId, runtime);
+      const unattributed = () => {
+        const projectId = get().projectId;
+        if (projectId === null) return 'no project is open';
+        return unattributedWhy(useController.getState().activeProjectId, projectId, runtime, false, listedProjectOf(get().runtimes.runtimes, runtime));
+      };
       const withheld = (why: string) => {
         if (!newest() || get().watches[key] === undefined) return;
         set((state) => ({ watches: { ...state.watches, [key]: { answer: null, error: why, sentAtMs: null } } }));
@@ -1119,7 +1135,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       const before = unattributed();
       if (before !== null) return withheld(before);
       try {
-        const answer = await api.watch(runtime, names);
+        const answer = await api.watch(projectOf(), runtime, names);
         const after = unattributed();
         if (after !== null) return withheld(after);
         if (!newest()) return;

@@ -4,13 +4,32 @@
 // a failed request: a caller that cannot reach the controller must say so.
 
 export interface ProjectConfig {
+  /**
+   * As the project file says it. The workbench addresses an open project by `project_id` when the
+   * core gives it (`addressOf`), and keeps this as the file says only for a core that does not.
+   */
   id: string;
+  /**
+   * The id every route addresses the project by: the directory it is stored as
+   * (`GET /api/v1/projects/<id>`). Absent from a core older than the field.
+   */
+  project_id?: string;
+  /** Why the file's `id` is not the one it is addressed by, in the core's words; absent when they agree. */
+  id_problem?: string;
   name: string;
   version: string;
   description: string;
   author: string;
   created_at_utc: string;
   updated_at_utc: string;
+}
+
+/**
+ * The project as the workbench opens it: addressed by `project_id`, the directory it is stored as,
+ * when the core gives one; by the file's `id` otherwise, as before the core gave it.
+ */
+export function addressOf(project: ProjectConfig): ProjectConfig {
+  return typeof project.project_id === 'string' && project.project_id !== '' ? { ...project, id: project.project_id } : project;
 }
 
 export type ConnectionState = 'RUNNING' | 'CONFIG_ERROR' | 'STOPPED';
@@ -269,6 +288,11 @@ export interface RuntimeOutput {
 /** What a runtime instance is doing (`RuntimeStatus` in `crate::runtimes`, ADR-013 §2.4). */
 export interface RuntimeStatus {
   id: string;
+  /**
+   * The project it was started for: `null` when the core does not know it; absent from a core
+   * older than the field.
+   */
+  project?: string | null;
   /** The runtime module that runs it: a module's `provides`. */
   module: string;
   program: string;
@@ -483,6 +507,9 @@ async function call(path: string, init?: RequestInit): Promise<Response> {
   return response;
 }
 
+/** `?project_id=<project>` naming the project a runtime command is for; nothing when none is named. */
+const projectQuery = (project: string | null) => (project === null ? '' : `?project_id=${encodeURIComponent(project)}`);
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await call(path, init);
   if (!response.ok) {
@@ -688,15 +715,21 @@ export const api = {
     }
     return body as RuntimeList;
   },
+  // A command names `project` (`?project_id=`) when it is given: the core then carries it out only
+  // for a runtime started for that project, and refuses it (409, its words) otherwise. Without
+  // it, the command acts on whatever the runtime runs.
   /** Put a loaded program in RUN (engineer). From STOP or FAULT that is a warm restart: RETAIN variables keep their values. */
-  runRuntime: (id: string) =>
-    request<RuntimeCommandAnswer>(`/api/v1/runtimes/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+  runRuntime: (id: string, project: string | null = null) =>
+    request<RuntimeCommandAnswer>(`/api/v1/runtimes/${encodeURIComponent(id)}/run${projectQuery(project)}`, { method: 'POST' }),
   /** Put a program in STOP (engineer): its outputs are written their safe values. */
-  stopRuntime: (id: string) =>
-    request<RuntimeCommandAnswer>(`/api/v1/runtimes/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
+  stopRuntime: (id: string, project: string | null = null) =>
+    request<RuntimeCommandAnswer>(`/api/v1/runtimes/${encodeURIComponent(id)}/stop${projectQuery(project)}`, { method: 'POST' }),
   /** Release every forced variable of a program (engineer). */
-  releaseRuntimeForces: (id: string) =>
-    request<{ id: string; state: unknown }>(`/api/v1/runtimes/${encodeURIComponent(id)}/release`, json('POST', {})),
+  releaseRuntimeForces: (id: string, project: string | null = null) =>
+    request<{ id: string; state: unknown }>(
+      `/api/v1/runtimes/${encodeURIComponent(id)}/release${projectQuery(project)}`,
+      json('POST', {})
+    ),
   pairedNodeStatus: (id: string) =>
     request<{ reachable: boolean; node?: { name: string; role: string; version: string }; error?: string }>(
       `/api/v1/pairings/${encodeURIComponent(id)}/status`

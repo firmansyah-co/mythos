@@ -313,13 +313,33 @@ export function server(backend: Backend): Call[] {
         if (backend.loaded === 'fails') return error(502, 'the runtime module could not be reached: connection refused');
         return Response.json({ runtimes: backend.loaded ?? [], modules: [], problem: null });
       }
-      const watched = /^\/api\/v1\/runtimes\/([^/]+)\/watch$/.exec(path);
+      const watched = /^\/api\/v1\/runtimes\/([^/?]+)\/watch(?:\?(.*))?$/.exec(path);
       if (watched && method === 'POST') {
         const id = decodeURIComponent(watched[1]!);
+        // `CommandQuery::from_pairs` (crates/mythos-core/src/api/runtimes.rs), word for word.
+        let named: string | undefined;
+        for (const [key, value] of new URLSearchParams(watched[2] ?? '')) {
+          if (key !== 'project_id') return error(400, `'${key}' is not something this command takes, so nothing was asked: it takes project_id`);
+          if (named !== undefined) return error(400, "'project_id' is given more than once, so nothing was asked: give it once");
+          named = value;
+        }
         const names = ((body as { variables?: unknown } | undefined)?.variables ?? []) as string[];
         if (!Array.isArray(names) || names.length < 1 || names.length > 256) return error(400, 'a watch names between 1 and 256 variables');
         const runtimes = backend.loaded === 'fails' ? [] : (backend.loaded ?? []);
-        if (!runtimes.some((r) => r.id === id)) return error(404, `no runtime '${id}' is loaded on this node`);
+        const listed = runtimes.find((r) => r.id === id);
+        if (listed === undefined) return error(404, `no runtime '${id}' is loaded on this node`);
+        // `may_ask` (crates/mythos-core/src/runtimes.rs): the project named, resolved to its stored
+        // directory (ASCII letter case folded), against the one the runtime was started for. A
+        // runtime listed without the key is a core before it, which does not compare.
+        if (named !== undefined && 'project' in listed) {
+          const fold = (text: string) => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+          if (listed.project === null || listed.project === undefined) {
+            return error(409, `runtime '${id}' runs no known project, so it was not asked to watch as project '${named}''s: nothing changed`);
+          }
+          if (fold(listed.project) !== fold(named)) {
+            return error(409, `runtime '${id}' runs project '${listed.project}', not '${named}', so it was not asked to watch: nothing changed`);
+          }
+        }
         if (backend.watch === 409) {
           return error(
             409,
@@ -536,7 +556,7 @@ export const allByTestId = (container: ParentNode, id: string) => [...container.
 
 /** What changed the project: every call that is not a read (a check and a watch write nothing). */
 export const writes = (calls: Call[]) =>
-  calls.filter((c) => c.method !== 'GET' && !c.path.endsWith('/check') && !c.path.endsWith('/watch')).map((c) => `${c.method} ${c.path.replace(/^\/api\/v1\/projects\/[^/]+/, '')}`);
+  calls.filter((c) => c.method !== 'GET' && !c.path.endsWith('/check') && !/\/watch(\?|$)/.test(c.path)).map((c) => `${c.method} ${c.path.replace(/^\/api\/v1\/projects\/[^/]+/, '')}`);
 
 /** A response held until the test lets it go. */
 export function held(): { response: Promise<Response>; release: (response: Response) => void } {

@@ -39,6 +39,7 @@ import {
   host,
   isOfThisProgram,
   mayEngineer,
+  notAppliedSaid,
   useController,
   useProject,
   useTelemetry,
@@ -67,7 +68,7 @@ import { readSfc, type Sfc } from './sfc';
 import { SfcEditor } from './SfcEditor';
 import { SFC_KIT } from './SfcInstructions';
 import { SfcView } from './SfcView';
-import { attributionOf, describeKind, RUNTIME_EDITOR, sentenceOf, stopNotKnown, unattributedWhy, type TaskConfig } from './runtimes';
+import { attributionOf, describeKind, listedProjectOf, RUNTIME_EDITOR, sentenceOf, stopNotKnown, unattributedWhy, type TaskConfig } from './runtimes';
 import {
   answeredVersion,
   assignmentOf,
@@ -236,6 +237,7 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
   const command = usePrograms((s) => s.command);
   const release = usePrograms((s) => s.release);
   const readRuntimes = usePrograms((s) => s.readRuntimes);
+  const listedRuntimes = usePrograms((s) => s.runtimes.runtimes);
   const unload = usePrograms((s) => s.unload);
   const project = useProject((s) => s.project);
   const active = useController((s) => s.activeProjectId);
@@ -244,15 +246,17 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
   // Disabled below by `state.kind`, or by the runtime being another's; this says why.
   const held = inOtherRuntime(state, name);
   const owner = state.kind === 'loaded' ? state.owner : undefined;
-  // The runtimes the controller lists name no project: one named like this program is its own
-  // only while the controller is known to run this project. Until then nothing of it is shown as
-  // the program's, and nothing is sent to it but Stop, and Stop only while whose it is is not known.
+  // A runtime is this program's project's when the controller lists it as started for this
+  // project; when it lists no project for it, only while the controller is known to run this
+  // project. Until then nothing of it is shown as the program's, and nothing is sent to it but
+  // Stop, and Stop only while whose it is is not known.
   const projectId = project?.id ?? null;
-  const attribution = attributionOf(active, projectId);
   // The runtime the program is configured in, also while nothing listed under its id is shown.
   const runtimeId = owner?.id ?? (state.kind === 'unknown' ? state.runtime : undefined) ?? name;
-  const runWhy = unattributedWhy(active, projectId, runtimeId);
-  const stopWhy = unattributedWhy(active, projectId, runtimeId, true);
+  const listed = listedProjectOf(listedRuntimes, runtimeId);
+  const attribution = attributionOf(active, projectId, listed);
+  const runWhy = unattributedWhy(active, projectId, runtimeId, false, listed);
+  const stopWhy = unattributedWhy(active, projectId, runtimeId, true, listed);
   const mine = state.kind === 'loaded' && attribution === 'mine' ? ownForced(state) : null;
   /**
    * Release all of a program in a configured runtime: its own forces, one by one, since a release
@@ -274,7 +278,14 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
     const unasked = forced.slice(refused + 1).map((f) => f.variable);
     // Refused because the runtime is no longer known to be this project's (or it is not, now):
     // nothing it lists is said of this program, so it is not read again for what it holds forced.
-    const unattributed = () => unattributedWhy(useController.getState().activeProjectId, usePrograms.getState().projectId, runtime);
+    const unattributed = () =>
+      unattributedWhy(
+        useController.getState().activeProjectId,
+        usePrograms.getState().projectId,
+        runtime,
+        false,
+        listedProjectOf(usePrograms.getState().runtimes.runtimes, runtime)
+      );
     const before = unattributed();
     // What is forced now is what the runtime lists when read again, never what was asked: a
     // refused release may be of a force already gone (released elsewhere, or the runtime left RUN).
@@ -449,11 +460,11 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
       )}
       {elsewhere && (
         <p className="muted" data-testid="runtime-elsewhere">
-          The controller runs another project{active ? ` (${active})` : ''}. Loading saves the program into this
-          project's runtimes and starts nothing. No value of this program is shown.
+          {active ? `The controller runs another project (${active}).` : 'The controller runs no project.'} Loading saves the program into this
+          project's runtimes and starts nothing.{attribution === 'mine' ? '' : ' No value of this program is shown.'}
         </p>
       )}
-      {active === undefined && (
+      {active === undefined && attribution === 'unknown' && (
         <p className="muted" data-testid="runtime-active-unknown">
           {ACTIVE_NOT_KNOWN}
         </p>
@@ -1773,7 +1784,7 @@ function RuntimeCard({ name }: { name: string }) {
   const busy = usePrograms((s) => s.busy !== null);
   const projectId = useProject((s) => s.project?.id ?? null);
   const active = useController((s) => s.activeProjectId);
-  return <RuntimePanel name={name} state={runState(name, runtimes, program, version, unattributedOf(active, projectId))} busy={busy} />;
+  return <RuntimePanel name={name} state={runState(name, runtimes, program, version, unattributedOf(active, projectId, runtimes.runtimes))} busy={busy} />;
 }
 
 /** The program's properties in the inspector: what it is, its task, and removing it. */
@@ -1905,16 +1916,16 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   // (`watchPrefix`), the one the last good check declared.
   const variablesProgram = doc?.variablesProgram ?? null;
   const variablesVersion = doc?.variablesVersion ?? null;
-  // The runtimes the controller lists name no project: the project it runs is the only proof that
-  // a runtime is this project's. While that is not known, or is another project, nothing is watched.
+  // A runtime is this project's when the controller lists it as started for this project, or, when
+  // it lists no project for it, while the controller is known to run this project. While that is
+  // not known, or it is another project's, nothing is watched.
   const projectId = useProject((s) => s.project?.id ?? null);
   const active = useController((s) => s.activeProjectId);
-  const attributed = projectId !== null && active === projectId;
   const watchRuntime = usePrograms((s) => {
-    if (!attributed) return null;
     const view = runState(name, s.runtimes, variablesProgram, variablesVersion);
     // Another build of its PROGRAM is not watched as this program's.
-    return view.kind === 'loaded' && !view.stale && (view.owner?.other ?? null) === null ? view.runtime.id : null;
+    if (view.kind !== 'loaded' || view.stale || (view.owner?.other ?? null) !== null) return null;
+    return attributionOf(active, projectId, listedProjectOf(s.runtimes.runtimes, view.runtime.id)) === 'mine' ? view.runtime.id : null;
   });
   const watchPrefix = usePrograms((s) => prefixOf(runState(name, s.runtimes, variablesProgram, variablesVersion)));
   // A Ladder Diagram also asks for what its elements name that is not a variable of its own
@@ -2035,20 +2046,22 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   const may = mayEngineer();
   const dirty = isDirty(doc);
   const working = busy !== null;
-  const state = runState(name, runtimes, doc.variablesProgram, doc.variablesVersion, unattributedOf(active, projectId));
+  const state = runState(name, runtimes, doc.variablesProgram, doc.variablesVersion, unattributedOf(active, projectId, runtimes.runtimes));
   // Load replaces the instance named like the program: not offered for one that runs in a
   // runtime of another id, where it would report a load it did not make.
   const held = inOtherRuntime(state, name);
   // A runtime listed under the program's name that is not known to be this project's: nothing of
   // it (its version, its forces, its values) is shown as this program's, and no Force is offered.
   // A program in a configured runtime is then UNKNOWN (`runState`): its Force is shown refused too.
+  const unattributedOfRuntime = (runtime: string) =>
+    unattributedWhy(active, projectId, runtime, false, listedProjectOf(runtimes.runtimes, runtime));
   const unattributed =
-    attributed || runtimes.runtimes === null
+    runtimes.runtimes === null
       ? null
       : state.kind === 'loaded'
-        ? unattributedWhy(active, projectId, state.owner?.id ?? name)
+        ? unattributedOfRuntime(state.owner?.id ?? name)
         : state.kind === 'unknown' && state.runtime !== undefined
-          ? unattributedWhy(active, projectId, state.runtime)
+          ? unattributedOfRuntime(state.runtime)
           : null;
   const shown: RunState = unattributed === null || state.kind !== 'loaded' ? state : { kind: 'unknown', why: unattributed };
   const diagnostics = drawnOf(checkIsCurrent(doc) ? doc.check : null);
@@ -2174,7 +2187,12 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
                   ? " and saved into the project's runtimes, but it did not start."
                   : doc.loaded.applied
                     ? ' and loaded.'
-                    : " and saved into the project's runtimes. The controller runs another project, so nothing was started."}
+                    : (
+                      <>
+                        {" and saved into the project's runtimes. "}
+                        <span data-testid="program-not-applied">{notAppliedSaid(doc.loaded)}</span>
+                      </>
+                    )}
               {differs && (
                 <span data-testid="program-version-differs">
                   {' '}

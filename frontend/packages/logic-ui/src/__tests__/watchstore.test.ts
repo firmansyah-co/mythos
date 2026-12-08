@@ -153,7 +153,7 @@ describe('the program editor and the store', () => {
   const values = (container: HTMLElement) =>
     [...container.querySelectorAll('[data-testid="variable-value"]')].map((cell) => `${cell.getAttribute('data-state')}:${cell.textContent}`);
   const watchCalls = (calls: Array<{ path: string; body: unknown }>) =>
-    calls.filter((call) => call.path.endsWith('/runtimes/Tank/watch')).map((call) => (call.body as { variables: string[] }).variables);
+    calls.filter((call) => call.path.split('?')[0]?.endsWith('/runtimes/Tank/watch')).map((call) => (call.body as { variables: string[] }).variables);
 
   async function opened(backend: Backend) {
     const calls = server(backend);

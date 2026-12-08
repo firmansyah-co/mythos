@@ -263,6 +263,12 @@ export interface OutputStatus {
 /** One runtime of the controller, as `GET /api/v1/runtimes` reports it. */
 export interface RuntimeStatus {
   id: string;
+  /**
+   * The project it was started for (`RuntimeStatus.project` of crates/mythos-core/src/runtimes.rs):
+   * `null` when the core does not know it; absent from a core older than the field, which does not
+   * say either. Ids that differ only in ASCII letter case are one id.
+   */
+  project?: string | null;
   module: string;
   /** The PROGRAM names it runs, joined by `, `. */
   program: string;
@@ -433,6 +439,8 @@ export function problemsOf(cause: unknown): ConfigProblem[] | null {
 /** What saving a project's runtimes answers. */
 export interface ApplyAnswer {
   applied: boolean;
+  /** Why it was not applied, in the core's words, when `applied` is false (a core older than the field gives none). */
+  why_not_applied?: unknown;
   /**
    * `failed`: what did not start, as `[connection id, why]`; a runtime's id is `runtime:<id>`.
    * `runtimes`: how each runtime it started began.
@@ -467,6 +475,20 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 const name = encodeURIComponent;
+const commandOf = (id: string, command: string) => `/api/v1/runtimes/${name(id)}/${command}`;
+/** The query naming the project a command or a watch is for (`CommandQuery` of crates/mythos-core/src/api/runtimes.rs). */
+export const naming = (projectId: string) => `?project_id=${encodeURIComponent(projectId)}`;
+
+/**
+ * Why a save of the runtimes was not applied, as one sentence: the core's words
+ * (`why_not_applied`), or, when it gave none, that the reason is UNKNOWN. Never a guessed reason.
+ */
+export function notAppliedSaid(answer: ApplyAnswer): string {
+  const why = answer.why_not_applied;
+  return typeof why === 'string' && why.trim() !== ''
+    ? `The controller did not apply it: ${why.trim().replace(/[.]$/, '')}.`
+    : 'The controller did not apply it and gave no reason: why is UNKNOWN.';
+}
 
 export const api = {
   list: (projectId: string) => host().api<{ programs: ProgramEntry[] }>(logicOf(projectId)),
@@ -498,16 +520,19 @@ export const api = {
     host().api<BuildResult>(`${logicOf(projectId)}/${name(program)}/build`, { method: 'POST' }),
 
   runtimes: () => host().api<RuntimesAnswer>('/api/v1/runtimes'),
-  run: (id: string) => host().api(`/api/v1/runtimes/${name(id)}/run`, { method: 'POST' }),
-  stop: (id: string) => host().api(`/api/v1/runtimes/${name(id)}/stop`, { method: 'POST' }),
-  watch: (id: string, variables: string[]) =>
-    host().api<WatchAnswer>(`/api/v1/runtimes/${name(id)}/watch`, json('POST', { variables })),
-  force: (id: string, variable: string, value: number | boolean) =>
-    host().api<ForceAnswer>(`/api/v1/runtimes/${name(id)}/force`, json('POST', { variable, value })),
+  // Every command and watch below names project `projectId`, the open one (`?project_id=`): the
+  // core carries it out only for a runtime started for that project, and refuses it (409, its
+  // words in the error) when the runtime runs another project or none it knows.
+  run: (projectId: string, id: string) => host().api(`${commandOf(id, 'run')}${naming(projectId)}`, { method: 'POST' }),
+  stop: (projectId: string, id: string) => host().api(`${commandOf(id, 'stop')}${naming(projectId)}`, { method: 'POST' }),
+  watch: (projectId: string, id: string, variables: string[]) =>
+    host().api<WatchAnswer>(`${commandOf(id, 'watch')}${naming(projectId)}`, json('POST', { variables })),
+  force: (projectId: string, id: string, variable: string, value: number | boolean) =>
+    host().api<ForceAnswer>(`${commandOf(id, 'force')}${naming(projectId)}`, json('POST', { variable, value })),
   /** Release one forced variable, or every one with `null`. */
-  release: (id: string, variable: string | null) =>
+  release: (projectId: string, id: string, variable: string | null) =>
     host().api<ForceAnswer>(
-      `/api/v1/runtimes/${name(id)}/release`,
+      `${commandOf(id, 'release')}${naming(projectId)}`,
       json('POST', variable === null ? {} : { variable })
     ),
   /**

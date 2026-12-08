@@ -358,7 +358,7 @@ describe('the live state of a running Function Block Diagram', () => {
     // Under a variable its own value.
     expect(element(container, 34).querySelector('[data-testid="fbd-variable-value"]')?.textContent).toBe('4');
     // The hidden variables were asked for by name, with what the elements read.
-    const asked = calls.filter((call) => call.path.endsWith('/watch')).at(-1)?.body as { variables: string[] };
+    const asked = calls.filter((call) => call.path.split('?')[0]?.endsWith('/watch')).at(-1)?.body as { variables: string[] };
     expect(asked.variables).toEqual(expect.arrayContaining(['__FBD_11', '__FBD_11_ENO', '__NET_30', 'x', 'm']));
     for (const id of [1, 3, 11, 31, 34]) expect(element(container, id).getAttribute('data-state')).toBe('on');
   });

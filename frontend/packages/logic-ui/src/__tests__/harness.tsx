@@ -153,6 +153,12 @@ export interface Backend {
    */
   applied?: boolean;
   /**
+   * Why a save is not applied (`why_not_applied`, `not_active_because` of crates/mythos-core/src/api/mod.rs).
+   * Left out, the core's words for the project `active` names (or none); `null`, none is given, as
+   * by a core older than the field.
+   */
+  whyNotApplied?: string | null;
+  /**
    * The project the controller runs, as the workbench's controller poll reads it; `null`, none.
    * Given, the workbench is told so when `server` starts. The core lists the runtimes of that
    * project only: `runtimes` is then that project's list.
@@ -825,6 +831,30 @@ const forceKey = (split: { program: string; path: string }) => `${split.program.
 const keepsForces = (runtime: RuntimeStatus | undefined): runtime is RuntimeStatus =>
   runtime !== undefined && (Array.isArray(runtime.programs) || Array.isArray(runtime.tasks));
 
+/**
+ * A command's or a watch's `?project_id=` as the core takes it (`CommandQuery::from_pairs` and
+ * `may_ask`, crates/mythos-core/src/api/runtimes.rs and runtimes.rs), word for word: a key it
+ * does not take or one given twice is refused 400; a project named that is not the one the
+ * runtime lists (`project`) is refused 409, compared after the name is resolved to the stored
+ * directory, which folds ASCII letter case; one the runtime lists none for (`null`) too. A
+ * runtime listed without the key is a core before it: the query is not compared. `undefined`:
+ * asked.
+ */
+function projectRefusal(query: string, listed: RuntimeStatus | undefined, id: string, asked: string): Response | undefined {
+  let named: string | undefined;
+  for (const [key, value] of new URLSearchParams(query)) {
+    if (key !== 'project_id') return refusal(400, `'${key}' is not something this command takes, so nothing was asked: it takes project_id`);
+    if (named !== undefined) return refusal(400, "'project_id' is given more than once, so nothing was asked: give it once");
+    named = value;
+  }
+  if (named === undefined || listed === undefined || !('project' in listed)) return undefined;
+  const runs = listed.project ?? null;
+  const fold = (text: string) => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  if (runs === null) return refusal(409, `runtime '${id}' runs no known project, so it was not asked to ${asked} as project '${named}''s: nothing changed`);
+  if (fold(runs) === fold(named)) return undefined;
+  return refusal(409, `runtime '${id}' runs project '${runs}', not '${named}', so it was not asked to ${asked}: nothing changed`);
+}
+
 /** A controller with `backend`'s programs. Returns the calls made to it, in order. */
 export function server(backend: Backend): Call[] {
   const calls: Call[] = [];
@@ -847,12 +877,15 @@ export function server(backend: Backend): Call[] {
           ? failure(500, 'the runtimes cannot be read')
           : Response.json(backend.runtimes);
       }
-      const commanded = /\/api\/v1\/runtimes\/([^/]+)\/(run|stop)$/.exec(path);
+      const commanded = /\/api\/v1\/runtimes\/([^/?]+)\/(run|stop)(?:\?(.*))?$/.exec(path);
       if (commanded) {
         // `command` (crates/mythos-core/src/api/runtimes.rs): only a runtime the core lists.
         const id = decodeURIComponent(commanded[1] ?? '');
         const listed = typeof backend.runtimes !== 'object' || backend.runtimes.runtimes.some((r) => r.id === id);
         if (!listed) return refusal(404, `no runtime '${id}' is loaded on this node`);
+        const runtime = typeof backend.runtimes === 'object' ? backend.runtimes.runtimes.find((r) => r.id === id) : undefined;
+        const refused = projectRefusal(commanded[3] ?? '', runtime, id, commanded[2] ?? '');
+        if (refused) return refused;
         // Leaving RUN releases every force (the VM's `stop`): none outlives the run it was set in.
         if (commanded[2] === 'stop' && typeof backend.runtimes === 'object') {
           const runtime = backend.runtimes.runtimes.find((r) => r.id === id);
@@ -860,7 +893,7 @@ export function server(backend: Backend): Call[] {
         }
         return Response.json({ id, asked: commanded[2] });
       }
-      const forcing = /\/api\/v1\/runtimes\/([^/]+)\/(force|release)$/.exec(path);
+      const forcing = /\/api\/v1\/runtimes\/([^/?]+)\/(force|release)(?:\?(.*))?$/.exec(path);
       if (forcing) {
         const id = decodeURIComponent(forcing[1] ?? '');
         const what = forcing[2] as 'force' | 'release';
@@ -868,9 +901,13 @@ export function server(backend: Backend): Call[] {
         (backend.forcing ??= []).push({ what, runtime: id, variable: asked.variable ?? null });
         const listed = typeof backend.runtimes === 'object' ? backend.runtimes.runtimes.find((r) => r.id === id) : undefined;
         // The core (`force`/`forcing`, crates/mythos-core/src/api/runtimes.rs): a runtime it does
-        // not list is 404; a value neither a number nor a boolean is 422; a module that does not
-        // answer is 502.
+        // not list is 404; one of another project than the one named is 409; a value neither a
+        // number nor a boolean is 422; a module that does not answer is 502.
         if (typeof backend.runtimes === 'object' && listed === undefined) return refusal(404, `no runtime '${id}' is loaded on this node`);
+        const askedWords =
+          what === 'force' ? `force ${asked.variable ?? ''}` : asked.variable === undefined ? 'release every force' : `release the force of ${asked.variable}`;
+        const refusedProject = projectRefusal(forcing[3] ?? '', listed, id, askedWords);
+        if (refusedProject) return refusedProject;
         if (what === 'force' && typeof asked.value !== 'number' && typeof asked.value !== 'boolean') {
           return refusal(422, 'nothing was forced: the value must be a number or a boolean');
         }
@@ -924,12 +961,19 @@ export function server(backend: Backend): Call[] {
         listed.forced = kept;
         return Response.json({ id, state: { mode: listed.mode, forced: kept } });
       }
-      const watched = /\/api\/v1\/runtimes\/([^/]+)\/watch$/.exec(path);
+      const watched = /\/api\/v1\/runtimes\/([^/?]+)\/watch(?:\?(.*))?$/.exec(path);
       if (watched) {
         if (backend.watch === 'hangs') return new Promise<Response>(() => undefined);
         // The runtime asked, from the path as the core takes it: a fake that answered any runtime
         // could not tell a watch sent to the wrong one.
         const runtime = decodeURIComponent(watched[1] ?? '');
+        const refusedProject = projectRefusal(
+          watched[2] ?? '',
+          typeof backend.runtimes === 'object' ? backend.runtimes.runtimes.find((r) => r.id === runtime) : undefined,
+          runtime,
+          'watch'
+        );
+        if (refusedProject) return refusedProject;
         if (typeof backend.watch !== 'function') {
           return new Response('{"error":"the runtime\'s module does not answer"}', { status: 502, statusText: 'Bad Gateway' });
         }
@@ -1045,6 +1089,12 @@ export function server(backend: Backend): Call[] {
         const saving = decodeURIComponent(/\/projects\/([^/]+)\/runtimes/.exec(path)?.[1] ?? '');
         const applied = backend.applied ?? (backend.active === undefined || backend.active === saving);
         const cold = start === 'cold';
+        const why =
+          backend.whyNotApplied !== undefined
+            ? backend.whyNotApplied
+            : typeof backend.active === 'string'
+              ? `the controller runs project '${backend.active}', not '${saving}', so what was saved is not put in force until '${saving}' is activated`
+              : `no project is active on this controller, so what was saved is not put in force until '${saving}' is activated`;
         return Response.json({
           config: backend.config,
           revision: revisionOf(backend.config),
@@ -1053,6 +1103,7 @@ export function server(backend: Backend): Call[] {
             applied && !backend.fieldIoOff
               ? { started: [], failed: backend.failedToStart ?? [], runtimes: backend.starts?.(instances, cold) ?? [] }
               : null,
+          ...(applied || why === null ? {} : { why_not_applied: why }),
         });
       }
 
@@ -1240,7 +1291,7 @@ export const CURRENCY_CASES: Array<{ label: string; ages: Ages; current: boolean
 /** Change what a watch of runtime `name` answers, and read it now with the list asked last. */
 export async function answerNext(backend: Backend, calls: Call[], name: string, watch: Backend['watch']): Promise<void> {
   backend.watch = watch;
-  const asked = calls.filter((call) => call.path.endsWith(`/runtimes/${name}/watch`)).at(-1);
+  const asked = calls.filter((call) => call.path.split('?')[0]?.endsWith(`/runtimes/${name}/watch`)).at(-1);
   if (!asked) throw new Error(`${name} was never watched`);
   const { variables } = asked.body as { variables: string[] };
   await act(async () => {

@@ -54,7 +54,7 @@ afterEach(() => {
 /** What was asked to change something: a watch is a POST that only reads, and so is the library's check on open. */
 const writes = (calls: Call[]) =>
   calls
-    .filter((call) => call.method !== 'GET' && !call.path.endsWith('/watch'))
+    .filter((call) => call.method !== 'GET' && !call.path.split('?')[0]?.endsWith('/watch'))
     .filter((call) => !(call.path.endsWith('/logic/library/check') && JSON.stringify(call.body) === '{}'))
     .map((call) => `${call.method} ${call.path.replace(/^.*\/api\/v1/, '')}`);
 
@@ -162,7 +162,7 @@ describe("a program's runtime that is not known to be this project's", () => {
     calls.length = 0;
     click(stop);
     await settle();
-    expect(writes(calls)).toEqual(['POST /runtimes/Tank/stop']);
+    expect(writes(calls)).toEqual(['POST /runtimes/Tank/stop?project_id=plant']);
   });
 
   for (const [what, active, why] of [
@@ -202,10 +202,10 @@ describe("a program's runtime that is not known to be this project's", () => {
     click(button(container, 'runtime-stop'));
     await settle();
     expect(writes(calls)).toEqual([
-      'POST /runtimes/Tank/force',
-      'POST /runtimes/Tank/release',
-      'POST /runtimes/Tank/run',
-      'POST /runtimes/Tank/stop',
+      'POST /runtimes/Tank/force?project_id=plant',
+      'POST /runtimes/Tank/release?project_id=plant',
+      'POST /runtimes/Tank/run?project_id=plant',
+      'POST /runtimes/Tank/stop?project_id=plant',
     ]);
   });
 });
@@ -285,7 +285,7 @@ describe("a configured runtime's card when the runtime is not known to be this p
 
     click(stop);
     await settle();
-    expect(writes(calls)).toEqual(['POST /runtimes/Line/stop']);
+    expect(writes(calls)).toEqual(['POST /runtimes/Line/stop?project_id=plant']);
   });
 
   for (const [what, active, why] of [
@@ -320,6 +320,6 @@ describe("a configured runtime's card when the runtime is not known to be this p
     await settle();
     click(button(card, 'runtime-card-stop'));
     await settle();
-    expect(writes(calls)).toEqual(['POST /runtimes/Line/run', 'POST /runtimes/Line/stop']);
+    expect(writes(calls)).toEqual(['POST /runtimes/Line/run?project_id=plant', 'POST /runtimes/Line/stop?project_id=plant']);
   });
 });
