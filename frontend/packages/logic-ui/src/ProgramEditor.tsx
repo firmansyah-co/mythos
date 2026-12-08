@@ -85,6 +85,7 @@ import {
   runtimeName,
   staleCause,
   taskCurrencyOf,
+  unattributedOf,
   usePrograms,
   WATCH_POLL_MS,
   watchKey,
@@ -248,7 +249,8 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
   // the program's, and nothing is sent to it but Stop, and Stop only while whose it is is not known.
   const projectId = project?.id ?? null;
   const attribution = attributionOf(active, projectId);
-  const runtimeId = owner?.id ?? name;
+  // The runtime the program is configured in, also while nothing listed under its id is shown.
+  const runtimeId = owner?.id ?? (state.kind === 'unknown' ? state.runtime : undefined) ?? name;
   const runWhy = unattributedWhy(active, projectId, runtimeId);
   const stopWhy = unattributedWhy(active, projectId, runtimeId, true);
   const mine = state.kind === 'loaded' && attribution === 'mine' ? ownForced(state) : null;
@@ -270,15 +272,22 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
     if (refused < 0) return;
     const said = (usePrograms.getState().error ?? `${forced[refused]?.variable ?? ''} of ${name} was not released`).trim();
     const unasked = forced.slice(refused + 1).map((f) => f.variable);
+    // Refused because the runtime is no longer known to be this project's (or it is not, now):
+    // nothing it lists is said of this program, so it is not read again for what it holds forced.
+    const unattributed = () => unattributedWhy(useController.getState().activeProjectId, usePrograms.getState().projectId, runtime);
+    const before = unattributed();
     // What is forced now is what the runtime lists when read again, never what was asked: a
     // refused release may be of a force already gone (released elsewhere, or the runtime left RUN).
-    await readRuntimes();
+    if (before === null) await readRuntimes();
+    const why = before ?? unattributed();
     const now = usePrograms.getState();
     const doc = now.programs.find((d) => d.entry.name === name);
     const read = runState(name, now.runtimes, doc?.variablesProgram ?? null, doc?.variablesVersion ?? null);
-    const listed = read.kind === 'loaded' && !read.stale && read.owner?.other === null ? ownForced(read) : null;
+    const listed = why === null && read.kind === 'loaded' && !read.stale && read.owner?.other === null ? ownForced(read) : null;
     const holds =
-      listed === null
+      why !== null
+        ? `what runtime ${runtime} holds forced now is not shown: ${why}`
+        : listed === null
         ? `what runtime ${runtime} holds forced now is UNKNOWN: it could not be read again`
         : listed.length === 0
           ? `runtime ${runtime} now lists no variable of ${name} as forced`
@@ -1762,7 +1771,9 @@ function RuntimeCard({ name }: { name: string }) {
   const program = usePrograms((s) => s.programs.find((d) => d.entry.name === name)?.variablesProgram ?? null);
   const version = usePrograms((s) => s.programs.find((d) => d.entry.name === name)?.variablesVersion ?? null);
   const busy = usePrograms((s) => s.busy !== null);
-  return <RuntimePanel name={name} state={runState(name, runtimes, program, version)} busy={busy} />;
+  const projectId = useProject((s) => s.project?.id ?? null);
+  const active = useController((s) => s.activeProjectId);
+  return <RuntimePanel name={name} state={runState(name, runtimes, program, version, unattributedOf(active, projectId))} busy={busy} />;
 }
 
 /** The program's properties in the inspector: what it is, its task, and removing it. */
@@ -2024,14 +2035,22 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   const may = mayEngineer();
   const dirty = isDirty(doc);
   const working = busy !== null;
-  const state = runState(name, runtimes, doc.variablesProgram, doc.variablesVersion);
+  const state = runState(name, runtimes, doc.variablesProgram, doc.variablesVersion, unattributedOf(active, projectId));
   // Load replaces the instance named like the program: not offered for one that runs in a
   // runtime of another id, where it would report a load it did not make.
   const held = inOtherRuntime(state, name);
   // A runtime listed under the program's name that is not known to be this project's: nothing of
   // it (its version, its forces, its values) is shown as this program's, and no Force is offered.
-  const unattributed = state.kind === 'loaded' && !attributed ? unattributedWhy(active, projectId, state.owner?.id ?? name) : null;
-  const shown: RunState = unattributed === null ? state : { kind: 'unknown', why: unattributed };
+  // A program in a configured runtime is then UNKNOWN (`runState`): its Force is shown refused too.
+  const unattributed =
+    attributed || runtimes.runtimes === null
+      ? null
+      : state.kind === 'loaded'
+        ? unattributedWhy(active, projectId, state.owner?.id ?? name)
+        : state.kind === 'unknown' && state.runtime !== undefined
+          ? unattributedWhy(active, projectId, state.runtime)
+          : null;
+  const shown: RunState = unattributed === null || state.kind !== 'loaded' ? state : { kind: 'unknown', why: unattributed };
   const diagnostics = drawnOf(checkIsCurrent(doc) ? doc.check : null);
   // What runs is another version than the last one built here: said, since the text may differ.
   const differs =

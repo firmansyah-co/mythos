@@ -25,6 +25,7 @@ import {
   missingOf,
   newTask,
   PROGRAM_EDITOR,
+  PROJECT_NOT_KNOWN,
   sentenceOf,
   stopNotKnown,
   TASK_KINDS,
@@ -799,6 +800,15 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
   const busy = doc?.busy !== null && doc?.busy !== undefined;
   const runs = listedHere === undefined ? [] : runsOf(listedHere);
   const listed = runs.length === 0 ? 'no program it names' : runs.join(', ');
+  // Not known to be this project's: the programs its stored configuration names, never the listed
+  // runtime's (another project's, maybe).
+  const configuredPrograms = [...new Set((doc?.saved?.tasks ?? []).flatMap((task) => task.programs))];
+  const unloadQuestion =
+    attribution === 'mine'
+      ? `Take runtime ${id} out of the project's runtimes? It stops running ${listed}, and their outputs go to their safe values. Its configuration in the logic module is kept.`
+      : `Take runtime ${id} out of the project's runtimes? ${sentenceOf(PROJECT_NOT_KNOWN)} What it runs now is not shown; its configuration names ${
+          configuredPrograms.length === 0 ? 'no program' : configuredPrograms.join(', ')
+        }. Whatever it runs stops, and the outputs go to their safe values. Its configuration in the logic module is kept.`;
   return (
     <section className="logic-panel" data-testid="runtime-status" aria-label="Runtime">
       <p>
@@ -902,11 +912,7 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
             data-testid="runtime-card-unload"
             title="Take the runtime out of the project's runtimes. The outputs of its programs are written their safe values."
             onClick={() => {
-              if (
-                window.confirm(
-                  `Take runtime ${id} out of the project's runtimes? It stops running ${listed}, and their outputs go to their safe values. Its configuration in the logic module is kept.`
-                )
-              ) {
+              if (window.confirm(unloadQuestion)) {
                 void unload(id);
               }
             }}

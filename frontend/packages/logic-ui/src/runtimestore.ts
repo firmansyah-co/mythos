@@ -17,6 +17,8 @@ import {
   sameId,
   sentOf,
   unattributedWhy,
+  attributionOf,
+  PROJECT_NOT_KNOWN,
   newRuntime,
   type Instance,
   type LoadAnswer,
@@ -369,7 +371,13 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
     // A runtime built again may itself now run a program another instance holds: the same
     // again for it, each configured runtime built once.
     const view = usePrograms.getState().runtimes;
-    const status = { runtimes: view.runtimes, error: view.error, elsewhere: elsewhereOf(useController.getState().activeProjectId, projectId) };
+    const active = useController.getState().activeProjectId;
+    const status = {
+      runtimes: view.runtimes,
+      error: view.error,
+      elsewhere: elsewhereOf(active, projectId),
+      notKnown: attributionOf(active, projectId) === 'unknown' ? PROJECT_NOT_KNOWN : null,
+    };
     const rebuilt: RuntimeBuild[] = [];
     const tried = new Set<string>();
     let list: RuntimesList | null = null;

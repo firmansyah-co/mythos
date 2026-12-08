@@ -289,7 +289,15 @@ export interface StatusView {
   runtimes: RuntimeStatus[] | null;
   error: string | null;
   elsewhere?: string | null;
+  /**
+   * Why which project the controller runs is not known, when it is not: the runtimes it lists
+   * name no project, so none of them is then said to be this project's.
+   */
+  notKnown?: string | null;
 }
+
+/** Said when which project the controller runs is not known. */
+export const PROJECT_NOT_KNOWN = 'the project the controller runs is not known';
 
 /**
  * Why the runtimes the controller lists are not project `projectId`'s, from the project the
@@ -353,6 +361,7 @@ export function listedNameOf(instance: Instance, entry: string): string {
  */
 export function runningOf(status: StatusView, saved: readonly Instance[], built: Instance, program: string): string {
   if (status.elsewhere) return `none: ${status.elsewhere}`;
+  if (status.notKnown) return `not known (${status.notKnown})`;
   if (status.runtimes === null) return `not known (${status.error ?? 'the runtimes have not been read'})`;
   const last = status.error === null ? '' : ', last known';
   /** Runtime `runtime`'s program listed as `name`: its version, or `undefined`. */
@@ -390,9 +399,10 @@ export function runningOf(status: StatusView, saved: readonly Instance[], built:
  * otherwise), with the mode the controller lists it in now when that is known.
  */
 export function modeAfter(instance: Instance, status: StatusView): string {
-  const listed = status.elsewhere || status.runtimes === null ? undefined : status.runtimes.find((r) => r.id === instance.id);
+  const unattributed = Boolean(status.elsewhere) || Boolean(status.notKnown);
+  const listed = unattributed || status.runtimes === null ? undefined : status.runtimes.find((r) => r.id === instance.id);
   const now =
-    status.elsewhere || status.runtimes === null
+    unattributed || status.runtimes === null
       ? ''
       : listed !== undefined
         ? ` (it is in ${listed.mode.toUpperCase()} now${status.error === null ? '' : ', last known'})`
@@ -429,6 +439,11 @@ export interface LoadPlan {
   running: Array<{ name: string; version: string; runs: string }>;
   /** For this runtime, then each rebuilt one: whether it is put in RUN, in words. */
   modes: Record<string, string>;
+  /**
+   * Why the runtimes the controller lists are not taken as this project's (it runs another
+   * project or none, or which one is not known): then nothing of what runs now is said.
+   */
+  unattributed: string | null;
 }
 
 /**
@@ -482,6 +497,7 @@ export function planLoad(saved: readonly Instance[], build: RuntimeBuild, rebuil
     mayAlsoRun: instances.flatMap((instance) => mayAlsoRun(kept, instance).map((m) => ({ ...m, beside: instance.id }))),
     running: build.programs.map((p) => ({ name: p.name, version: p.version, runs: runningOf(status, saved, built, p.name) })),
     modes: Object.fromEntries(instances.map((instance) => [instance.id, modeAfter(instance, status)])),
+    unattributed: status.elsewhere || status.notKnown || null,
   };
 }
 
@@ -503,8 +519,15 @@ export function loadQuestion(plan: LoadPlan): string {
       ? `Load runtime ${plan.runtime} cold? Every runtime this save starts or replaces starts from its initial values, RETAIN variables included.`
       : `Load runtime ${plan.runtime}? If it runs the same programs now it is changed online where it can be; otherwise it restarts warm.`
   );
-  lines.push(`Runtime ${plan.runtime} will run:`);
-  for (const p of plan.running) lines.push(`- ${p.name}: version ${p.version} to load; runs now: ${p.runs}`);
+  if (plan.unattributed !== null) {
+    // The runtimes the controller lists name no project: nothing of them is said as this one's.
+    lines.push(`Saved into this project's runtimes, runtime ${plan.runtime} will run:`);
+    for (const p of plan.running) lines.push(`- ${p.name}: version ${p.version} to load`);
+    lines.push(`${sentenceOf(plan.unattributed)} What runs now, and in which mode, is not shown.`);
+  } else {
+    lines.push(`Runtime ${plan.runtime} will run:`);
+    for (const p of plan.running) lines.push(`- ${p.name}: version ${p.version} to load; runs now: ${p.runs}`);
+  }
   const mode = plan.modes[plan.runtime];
   if (mode !== undefined) lines.push(`Runtime ${plan.runtime}: ${mode}`);
   for (const r of plan.replaced) lines.push(`Taken out, replaced by runtime ${r.by}: ${r.instance.id} (ran ${namesOf(r.instance)}).`);

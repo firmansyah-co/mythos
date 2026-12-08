@@ -47,6 +47,9 @@ const pending = () => {
 beforeEach(() => {
   resetStores();
   store().reset();
+  // A watch is read only of a runtime of the project the controller is known to run.
+  usePrograms.setState({ projectId: 'plant' });
+  useController.setState({ activeProjectId: 'plant' });
 });
 
 afterEach(() => {

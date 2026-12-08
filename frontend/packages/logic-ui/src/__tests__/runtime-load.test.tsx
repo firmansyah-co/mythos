@@ -719,7 +719,10 @@ describe('the runtime card', () => {
 
     const asked = answering(calls, true);
     await load(container);
-    expect(asked[0]?.question).toContain('- Tank: version v-Tank to load; runs now: none: the controller runs another project (other)');
+    // Nothing of what the controller lists is said as this project's: what runs now is not shown.
+    expect(asked[0]?.question).toContain('- Tank: version v-Tank to load\n');
+    expect(asked[0]?.question).toContain('The controller runs another project (other). What runs now, and in which mode, is not shown.');
+    expect(asked[0]?.question).not.toContain('runs now:');
     expect(byTestId(container, 'runtime-loaded-said')?.textContent).toBe(
       "Saved into the project's runtimes. The controller runs another project, so nothing was started."
     );
