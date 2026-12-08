@@ -5,8 +5,9 @@
 //
 // - names the open project on every command and watch it sends;
 // - takes a runtime as the open project's from the project the core lists it as started for,
-//   compared ignoring ASCII letter case, and from the project the controller runs only when the
-//   core lists none for it (`null`, or a core before the field);
+//   compared exactly; a runtime listed with `null` as nobody's known (the core refuses every
+//   command naming a project for it); and from the project the controller runs only for a core
+//   before the field;
 // - shows a refusal in the core's words.
 //
 // Every assertion reads a rendered element by its test id, or the requests sent.
@@ -157,18 +158,42 @@ describe('the program editor names the open project, and takes a runtime as its 
     expect(writes(calls)).toEqual([]);
   });
 
-  it("falls back to the project the controller runs for a runtime it lists with no known project, and shows the core's refusal in its words", async () => {
+  it("takes a runtime listed with no project as nobody's known though the controller runs the open project: nothing shown, no Run, Force or watch, and the core's refusal of a Stop in its words", async () => {
+    const why = "The controller does not say which project runtime Tank is of, so it is not taken as this project's.";
     const { calls, container } = await opened(null, 'plant');
-    expect(button(container, 'runtime-run')?.disabled).toBe(false);
+
+    expect(byTestId(container, 'runtime-mode')?.textContent).toBe('UNKNOWN');
+    expect(byTestId(container, 'runtime-project-unsaid')?.textContent).toBe(why);
+    for (const id of ['runtime-version', 'runtime-forced-badge', 'runtime-forced', 'runtime-active-unknown']) expect(byTestId(container, id)).toBeNull();
+    expect(button(container, 'runtime-run')?.disabled).toBe(true);
+    expect(button(container, 'runtime-run')?.title).toBe(why);
+    expect(button(container, 'runtime-release-all')?.disabled).toBe(true);
+    expect(watches(calls)).toEqual([]);
 
     calls.length = 0;
-    vi.stubGlobal('confirm', () => true);
-    click(button(container, 'runtime-run'));
-    await settle();
-    expect(writes(calls)).toEqual(['POST /runtimes/Tank/run?project_id=plant']);
-    expect(byTestId(container, 'program-error')?.textContent).toBe(
-      "Runtime Tank was not asked to run: 409 Conflict: runtime 'Tank' runs no known project, so it was not asked to run as project 'plant''s: nothing changed"
+    await doing(() => usePrograms.getState().command('Tank', true));
+    expect(usePrograms.getState().error).toBe(`Runtime Tank was not asked to run: ${why.charAt(0).toLowerCase()}${why.slice(1)}`);
+    expect(await usePrograms.getState().force('Tank', 'level', 7)).toBe(false);
+    expect(writes(calls)).toEqual([]);
+
+    // Stop, the safe direction, as while whose a runtime is is not known: it names no project, as the core refuses one that does.
+    expect(button(container, 'runtime-stop')?.disabled).toBe(false);
+    expect(button(container, 'runtime-stop')?.title).toBe(
+      "Put the program in STOP. Its outputs are written their safe values. The controller does not say which project runtime Tank is of, so this page cannot tell whether it is this project's or another's: Stop, the safe direction, is offered, and is sent naming no project, as the controller refuses one that names a project for such a runtime."
     );
+    click(button(container, 'runtime-stop'));
+    await settle();
+    expect(writes(calls)).toEqual(['POST /runtimes/Tank/stop']);
+    expect(byTestId(container, 'program-error')).toBeNull();
+  });
+
+  it('takes a runtime of a core that lists no project at all as the open project\'s while the controller runs it', async () => {
+    const { calls, container } = await opened(undefined, 'plant');
+    expect(byTestId(container, 'runtime-mode')?.textContent).toBe('RUN');
+    expect(button(container, 'runtime-run')?.disabled).toBe(false);
+    expect(byTestId(container, 'runtime-project-unsaid')).toBeNull();
+    await until('a watch is asked', () => watches(calls).length > 0);
+    expect(new Set(watches(calls))).toEqual(new Set(['/runtimes/Tank/watch?project_id=plant']));
   });
 
   it('falls back to the project the controller runs for a core that lists no project at all', async () => {
@@ -258,16 +283,37 @@ describe("a configured runtime's card names the open project, and takes the runt
     expect(writes(calls)).toEqual([]);
   });
 
-  it("shows the core's refusal of a Run in its words", async () => {
+  it("takes a runtime listed with no project as nobody's known though the controller runs this one: no Run, and the core's refusal of a Stop in its words", async () => {
+    const why = "the controller does not say which project runtime Line is of, so it is not taken as this project's";
     const { calls, card } = await opened(null, 'plant');
-    calls.length = 0;
-    vi.stubGlobal('confirm', () => true);
-    click(button(card, 'runtime-card-run'));
+    expect(byTestId(card, 'runtime-status-mode')?.textContent).toBe('UNKNOWN');
+    expect(byTestId(card, 'runtime-status-version')).toBeNull();
+    expect(byTestId(card, 'runtime-status-why')?.textContent).toBe(`Whether runtime Line of this project is loaded is not known: ${why}.`);
+    expect(byTestId(card, 'runtime-status-project')).toBeNull();
+    expect(button(card, 'runtime-card-run')?.disabled).toBe(true);
+    expect(button(card, 'runtime-card-run')?.title).toBe("The controller does not say which project runtime Line is of, so it is not taken as this project's.");
+
+    const asked: string[] = [];
+    vi.stubGlobal('confirm', (question: string) => {
+      asked.push(question);
+      return false;
+    });
+    click(button(card, 'runtime-card-unload'));
     await settle();
-    expect(writes(calls)).toEqual(['POST /runtimes/Line/run?project_id=plant']);
-    expect(byTestId(card, 'command-refused-error')?.textContent).toBe(
-      "runtime 'Line' runs no known project, so it was not asked to run as project 'plant''s: nothing changed"
+    expect(asked).toEqual([
+      "Take runtime Line out of the project's runtimes? The controller does not say which project runtime Line is of, so it is not taken as this project's. What it runs now is not shown; its configuration names Tank, Pump. Whatever it runs stops, and the outputs go to their safe values. Its configuration in the logic module is kept.",
+    ]);
+
+    calls.length = 0;
+    await doing(() => useRuntimes.getState().command('Line', true));
+    expect(writes(calls)).toEqual([]);
+    expect(button(card, 'runtime-card-stop')?.title).toBe(
+      "Put the runtime in STOP, every program it runs. Their outputs are written their safe values. The controller does not say which project runtime Line is of, so this page cannot tell whether it is this project's or another's: Stop, the safe direction, is offered, and is sent naming no project, as the controller refuses one that names a project for such a runtime."
     );
+    click(button(card, 'runtime-card-stop'));
+    await settle();
+    expect(writes(calls)).toEqual(['POST /runtimes/Line/stop']);
+    expect(byTestId(card, 'command-refused-error')).toBeNull();
   });
 });
 
@@ -276,5 +322,15 @@ describe('two stored projects that differ only in letter case', () => {
     expect(attributionOf(undefined, 'plant', 'Plant')).toBe('elsewhere');
     expect(attributionOf('plant', 'plant', 'Plant')).toBe('elsewhere');
     expect(attributionOf(undefined, 'plant', 'plant')).toBe('mine');
+  });
+});
+
+describe('a runtime listed with no project, and one of a core that does not give the field', () => {
+  it("takes the first as nobody's known whatever the controller runs, and only the second by the project the controller runs", () => {
+    for (const active of ['plant', 'other', null, undefined]) expect(attributionOf(active, 'plant', null)).toBe('unknown');
+    expect(attributionOf('plant', 'plant', undefined)).toBe('mine');
+    expect(attributionOf('plant', 'plant')).toBe('mine');
+    expect(attributionOf('other', 'plant', undefined)).toBe('elsewhere');
+    expect(attributionOf(undefined, 'plant', undefined)).toBe('unknown');
   });
 });

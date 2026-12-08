@@ -237,22 +237,40 @@ export function loadOf(answer: ApplyAnswer | null, name: string): RuntimeLoad | 
 }
 
 /**
+ * Why the values kept for a load's runtime were not read, in the core's words (`retain_unread`);
+ * `null` when it gave none.
+ */
+export const retainUnreadOf = (load: RuntimeLoad | null): string | null =>
+  typeof load?.retain_unread === 'string' ? load.retain_unread : null;
+
+/**
  * How a loaded program started, in one sentence that claims what the controller said and
- * nothing more: changed online only when it says so.
+ * nothing more: changed online only when it says so, and given the values kept for its RETAIN
+ * variables only when they were read (`retain_unread` absent).
  */
 export function describeStart(load: RuntimeLoad | null): string {
   if (load === null) return 'The controller did not say how it started.';
   const notCarried = load.dropped.length + load.initialized.length;
+  const unread = retainUnreadOf(load) !== null;
+  const notGiven = (load.not_given ?? []).length > 0;
   switch (load.start) {
     case 'online':
+      // A variable that took no value of the running version has its initial value, or a RETAIN
+      // one the value kept for it (runtime-vm `start`: the carried values go over both), unless
+      // none was read.
       return (
         `Changed online: it took over the running version's variables (${load.carried ?? 'UNKNOWN'} carried over) and scans on without a restart.` +
         (notCarried > 0
-          ? ` ${load.dropped.length} of the running version's did not carry over, and ${load.initialized.length} of its own started from their initial values.`
+          ? ` ${load.dropped.length} of the running version's did not carry over, and ${load.initialized.length} of its own took none of its values: each its initial value${
+              unread ? ', as the values kept were not read' : `, or a RETAIN one the value kept for it${notGiven ? ' unless listed as not given' : ''}`
+            }.`
           : '')
       );
     case 'warm':
-      return `Not changed online${load.why ? `: ${load.why}` : ''}. Its RETAIN variables start from the values kept for them${(load.not_given ?? []).length > 0 ? ', except those listed as not given' : ''}, every other variable from its initial value.`;
+      if (unread) {
+        return `Not changed online${load.why ? `: ${load.why}` : ''}. The values kept for its RETAIN variables were not read, so none was given: every variable starts from its initial value, RETAIN ones included.`;
+      }
+      return `Not changed online${load.why ? `: ${load.why}` : ''}. Its RETAIN variables start from the values kept for them${notGiven ? ', except those listed as not given' : ''}, every other variable from its initial value.`;
     case 'cold':
       return 'Loaded cold: every variable starts from its initial value, RETAIN ones included.';
     case 'unknown':
@@ -721,7 +739,8 @@ export const usePrograms = create<ProgramsState>((set, get) => {
   /**
    * Whether a command, a force or a release addressed to runtime `runtime` is refused before it is
    * sent, and said so: it is not known to be the open project's, by the project the controller
-   * lists it as started for or, when it lists none, the project it runs (Stop is refused only while
+   * lists it as started for (never one listed with `null`) or, from a core that does not give the
+   * field, the project it runs (Stop is refused only while
    * the runtime is known to be another project's). Refused too while no project is open: every
    * command names the project it is for.
    */
@@ -1021,7 +1040,9 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       if (refusedElsewhere(name, what) || refusedUnattributed(name, what, !run)) return;
       set({ busy: 'commanding', error: null });
       try {
-        await (run ? api.run(projectOf(), name) : api.stop(projectOf(), name));
+        // A Stop to a runtime the core lists with no project names none: the core refuses one that does.
+        const unsaid = listedProjectOf(get().runtimes.runtimes, name) === null;
+        await (run ? api.run(projectOf(), name) : api.stop(unsaid ? null : projectOf(), name));
         set({ busy: null });
         log.info(`Runtime ${name} was asked to ${run ? 'run' : 'stop'}.`);
         void get().readRuntimes();

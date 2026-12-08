@@ -296,6 +296,12 @@ export const LIVE_NOTE =
 /** Said instead of any value while the project the controller runs is not known. */
 export const ACTIVE_NOT_KNOWN = 'The project the controller runs is not known: no value of this block is shown.';
 
+/** Said of the loaded runtimes `ids` the core lists with no project (`project: null`): whose they are is not said. */
+export const projectUnsaid = (ids: readonly string[]) =>
+  `The controller does not say which project ${ids.length === 1 ? `runtime ${ids[0]} is` : `runtimes ${ids.join(', ')} are`} of, so ${
+    ids.length === 1 ? 'it is' : 'they are'
+  } not read as this project's.`;
+
 /** Said instead of a value when the watch answered of other programs than its names were built for. */
 export const PROGRAMS_CHANGED =
   "The runtime's programs changed since its names were read: no value is shown until its runtimes are read again.";
@@ -534,6 +540,22 @@ function liveGate(loaded: readonly LoadedRuntime[], active: string | null | unde
 }
 
 /**
+ * Why no loaded runtime shows block `name` while one of this project's is loaded: none of this
+ * project's holds it, and the others are not read, each kind said for what it is.
+ */
+function notMine(loaded: readonly LoadedRuntime[], active: string | null | undefined, projectId: string | null): string {
+  const others = loaded.filter((runtime) => projectId === null || whoseRuntime(runtime, active, projectId) !== 'mine');
+  if (others.length === 0) return 'No loaded runtime holds this block, so it has no value: a data block has values only in a runtime whose programs declare it.';
+  const unsaid = others.filter((runtime) => runtime.project === null).map((runtime) => runtime.id);
+  const elsewhere = others.length > unsaid.length;
+  return [
+    'No loaded runtime of this project holds this block, so it has no value here: a data block has values only in a runtime whose programs declare it.',
+    ...(elsewhere ? ["Runtimes the controller lists as another project's are not read."] : []),
+    ...(unsaid.length > 0 ? [projectUnsaid(unsaid)] : []),
+  ].join(' ');
+}
+
+/**
  * The live values of block `name` in each runtime the controller has loaded that holds it: read
  * only, for every role. Nothing is shown of a runtime of another project, nor of any runtime while
  * the project the controller runs is not known, and nothing is written.
@@ -567,12 +589,14 @@ function LiveValues({ name, saved }: { name: string; saved: BlockAnswer | null }
         </p>
       );
   } else if (gate === 'unknown') {
-    // Whose a runtime is, is said by the project the core lists it as started for or, when it
-    // lists none, by the project the controller runs. Without either, nothing is watched and
-    // nothing is shown.
+    // Whose a runtime is, is said by the project the core lists it as started for or, for a list
+    // that does not give it (a core older than the field), by the project the controller runs.
+    // Listed with no project, or without the field while the project it runs is not known,
+    // nothing is watched and nothing is shown.
+    const unsaid = loaded.filter((runtime) => runtime.project === null).map((runtime) => runtime.id);
     body = (
       <p className="muted editor__footnote" data-testid="live-none">
-        {ACTIVE_NOT_KNOWN}
+        {unsaid.length > 0 ? `${projectUnsaid(unsaid)} No value of this block is shown.` : ACTIVE_NOT_KNOWN}
       </p>
     );
   } else if (gate === 'elsewhere') {
@@ -591,9 +615,7 @@ function LiveValues({ name, saved }: { name: string; saved: BlockAnswer | null }
     body =
       holders.length === 0 ? (
         <p className="muted editor__footnote" data-testid="live-none">
-          {loaded.some((runtime) => projectId === null || whoseRuntime(runtime, active, projectId) !== 'mine')
-            ? "No loaded runtime of this project holds this block, so it has no value here: a data block has values only in a runtime whose programs declare it. Runtimes the controller lists as another project's are not read."
-            : 'No loaded runtime holds this block, so it has no value: a data block has values only in a runtime whose programs declare it.'}
+          {notMine(loaded, active, projectId)}
         </p>
       ) : (
         <>

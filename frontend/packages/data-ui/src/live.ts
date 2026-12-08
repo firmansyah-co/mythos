@@ -27,8 +27,11 @@ export const noSingleValue = (type: string) => `A ${type} has no single value to
 
 /**
  * Whether loaded runtime `runtime` is project `projectId`'s: by the project the core lists it as
- * started for, compared exactly (both are stored directory names, and two that differ only in case are two projects); when it lists none (`null`, or a core before
- * the field), by the project the controller runs (`active`), `unknown` while that is not known.
+ * started for, compared exactly (both are stored directory names, and two that differ only in case
+ * are two projects). Listed with `null`, no project was known when it was started and the core
+ * refuses every watch naming a project for it: `unknown`, whatever the controller runs. Only when
+ * the list does not give the field (a core older than it) does the project the controller runs
+ * (`active`) say so, `unknown` while that is not known.
  */
 export function whoseRuntime(
   runtime: Pick<LoadedRuntime, 'project'>,
@@ -36,6 +39,7 @@ export function whoseRuntime(
   projectId: string
 ): 'mine' | 'elsewhere' | 'unknown' {
   if (typeof runtime.project === 'string') return runtime.project === projectId ? 'mine' : 'elsewhere';
+  if (runtime.project === null) return 'unknown';
   if (active === undefined) return 'unknown';
   return active === projectId ? 'mine' : 'elsewhere';
 }
