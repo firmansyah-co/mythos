@@ -438,7 +438,7 @@ mod tests {
         let (told, why) = told_by(404);
         assert!(!told);
         assert!(why.unwrap().contains("404"));
-        for status in [401, 403, 500, 502] {
+        for status in [201, 204, 401, 403, 500, 502] {
             let (told, why) = told_by(status);
             assert!(!told, "{status}");
             assert_eq!(why.unwrap(), format!("it answered {status}"));

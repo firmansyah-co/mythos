@@ -1041,7 +1041,8 @@ mod tests {
                             enum_constants: vec!["OFF".into(), "ON".into()],
                             base_type: None,
                         };
-                        let made = crate::api::datatypes::changing(&storage, "plant_a", |store| {
+                        // Asked in another case than the directory's: the same project, so the same lock.
+                        let made = crate::api::datatypes::changing(&storage, "PLANT_A", |store| {
                             store.create_type(definition)
                         })
                         .map(|entry| entry.definition.name)
