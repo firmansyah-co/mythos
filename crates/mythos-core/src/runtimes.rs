@@ -1912,6 +1912,15 @@ impl RuntimeDriver {
         }
     }
 
+    /// What the module just answered, kept as its last state and then reported from it: the
+    /// mode listed and the scan figures, tasks and forces beside it are of one answer. (Reported
+    /// first, a stop would be listed with the forces and figures of the exchange before it.)
+    fn take(&mut self, state: RuntimeState) {
+        let (mode, fault) = (mode_name(state.mode), state.fault.clone());
+        self.last = Some(state);
+        self.report(mode, fault);
+    }
+
     fn report(&self, mode: &str, reason: Option<String>) {
         let Some(instance) = &self.instance else {
             return;
@@ -2409,8 +2418,7 @@ impl ProtocolDriver for RuntimeDriver {
         } else {
             self.make_safe().await;
         }
-        self.last = Some(reply.state.clone());
-        self.report(mode_name(reply.state.mode), reply.state.fault.clone());
+        self.take(reply.state.clone());
 
         // What an engineer asked for, if it is not what the program is doing. It takes effect
         // by the next exchange.
@@ -2428,10 +2436,7 @@ impl ProtocolDriver for RuntimeDriver {
                             .map_err(|e| PluginError::CommunicationError(e.to_string()))
                     }) {
                     // What it says it now does is what is reported, at once.
-                    Ok(state) => {
-                        self.report(mode_name(state.mode), state.fault.clone());
-                        self.last = Some(state);
-                    }
+                    Ok(state) => self.take(state),
                     Err(e) => {
                         tracing::warn!("{}: mode change not taken: {e}", Self::owner(&id));
                         if cold {
@@ -2470,8 +2475,7 @@ impl ProtocolDriver for RuntimeDriver {
             };
             if let Ok(state) = &answer {
                 // What it now holds is reported at once, not at the next exchange.
-                self.last = Some(state.clone());
-                self.report(mode_name(state.mode), state.fault.clone());
+                self.take(state.clone());
             }
             let _ = pending.reply.send(answer);
         }
@@ -4306,5 +4310,90 @@ mod tests {
                 data: Vec::new()
             })
         );
+    }
+
+    /// No tags: a driver that is never started reads none.
+    struct NoTags;
+
+    #[async_trait]
+    impl TagSource for NoTags {
+        async fn read(&self, _tags: &[String]) -> Vec<WireInput> {
+            Vec::new()
+        }
+    }
+
+    /// A driver of the instance `t`, loaded but never started: no module process.
+    fn driver_of_t(states: &RuntimeStates) -> RuntimeDriver {
+        let manifest: mythos_module::ModuleManifest = serde_json::from_value(json!({
+            "protocol": 1, "id": "org.mythos.runtime.vm", "name": "VM", "version": "0.1.0",
+            "kind": "runtime", "provides": "vm", "description": "a runtime"
+        }))
+        .unwrap();
+        let module = Arc::new(ModuleBinary {
+            path: PathBuf::from("vm"),
+            manifest,
+            fingerprint: mythos_module::Fingerprint {
+                len: 0,
+                modified_unix_ns: 0,
+                file_id: 0,
+            },
+        });
+        let env = RuntimeEnv {
+            tags: Arc::new(NoTags),
+            io: IoStatusHandle::default(),
+            states: states.clone(),
+            retain: None,
+        };
+        let mut driver = RuntimeDriver::new(module, env);
+        driver.instance = Some(parsed(instance("t")));
+        driver
+    }
+
+    fn state(mode: &str, scans: u64, forced: Value, tasks: Value) -> RuntimeState {
+        serde_json::from_value(json!({
+            "mode": mode, "program": "P", "version": "1",
+            "scans": scans, "last_scan_us": 7, "max_scan_us": 9, "overruns": 0,
+            "forced": forced, "tasks": tasks
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_change_of_mode_is_listed_with_the_figures_tasks_and_forces_of_the_answer_that_said_it() {
+        let states = RuntimeStates::default();
+        let mut driver = driver_of_t(&states);
+        let task = |scans: u64| {
+            json!([{"name": "P", "kind": {"type": "cyclic", "interval_ms": 20}, "priority": 255,
+                    "programs": ["P"], "watchdog_ms": 100, "runs": scans, "overruns": 0,
+                    "preemptions": 0, "last_run_us": null, "longest_run_us": null,
+                    "run_age_us": null}])
+        };
+        // An exchange while it runs, a variable forced.
+        driver.take(state(
+            "run",
+            500,
+            json!([{"variable": "c", "value": 40}]),
+            task(500),
+        ));
+        // A stop: the module answers that it stopped, with nothing forced.
+        driver.take(state("stop", 501, json!([]), task(501)));
+        let listed = states.snapshot();
+        assert_eq!(listed.len(), 1);
+        let t = &listed[0];
+        assert_eq!(t.mode, "stop");
+        assert_eq!(
+            t.scans,
+            Some(501),
+            "the scans of the stop, not of the run before"
+        );
+        assert_eq!(t.forced, Some(Vec::new()), "a stop lists nothing forced");
+        assert_eq!(t.forced_tags, Vec::<String>::new());
+        assert_eq!(t.tasks.len(), 1);
+        assert_eq!(t.tasks[0].runs, 501);
+        // And a run again: counted from 0, as the module says.
+        driver.take(state("run", 0, json!([]), task(0)));
+        let t = &states.snapshot()[0];
+        assert_eq!((t.mode.as_str(), t.scans), ("run", Some(0)));
+        assert_eq!(t.last_scan_us, None, "no scan yet: no scan time");
     }
 }
