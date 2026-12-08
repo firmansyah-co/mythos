@@ -10,16 +10,13 @@ import { canonical, usePrograms } from './programs';
 import {
   api,
   bodyOf,
-  elsewhereOf,
   listedNameOf,
   loadQuestion,
   planLoad,
   sameId,
   sentOf,
   unattributedWhy,
-  attributionOf,
   listedProjectOf,
-  PROJECT_NOT_KNOWN,
   newRuntime,
   type Instance,
   type LoadAnswer,
@@ -373,12 +370,7 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
     // again for it, each configured runtime built once.
     const view = usePrograms.getState().runtimes;
     const active = useController.getState().activeProjectId;
-    const status = {
-      runtimes: view.runtimes,
-      error: view.error,
-      elsewhere: elsewhereOf(active, projectId),
-      notKnown: attributionOf(active, projectId) === 'unknown' ? PROJECT_NOT_KNOWN : null,
-    };
+    const status = { runtimes: view.runtimes, error: view.error, active, projectId };
     const rebuilt: RuntimeBuild[] = [];
     const tried = new Set<string>();
     let list: RuntimesList | null = null;
@@ -652,8 +644,9 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
       const at = opening;
       if (!get().docs[id]) return;
       // A runtime of this id is this project's when the controller lists it as started for this
-      // project; when it lists no project for it, only while the controller is known to run this
-      // project. Stop is refused only while it is known not to be. Every command names the open
+      // project; listed with no project (`null`), never; from a core that does not give the field,
+      // only while the controller is known to run this project. Stop is refused only while it is
+      // known not to be. Every command names the open
       // project, and the core refuses it (409, its words shown) when the runtime runs another.
       const projectId = get().projectId;
       const listed = listedProjectOf(usePrograms.getState().runtimes.runtimes, id);

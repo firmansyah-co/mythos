@@ -68,13 +68,14 @@ import { readSfc, type Sfc } from './sfc';
 import { SfcEditor } from './SfcEditor';
 import { SFC_KIT } from './SfcInstructions';
 import { SfcView } from './SfcView';
-import { attributionOf, describeKind, listedProjectOf, RUNTIME_EDITOR, sentenceOf, stopNotKnown, unattributedWhy, type TaskConfig } from './runtimes';
+import { attributionOf, describeKind, listedProjectOf, projectUnsaid, RUNTIME_EDITOR, sentenceOf, stopNotKnown, unattributedWhy, type TaskConfig } from './runtimes';
 import {
   answeredVersion,
   assignmentOf,
   checkIsCurrent,
   currencyOf,
   describeStart,
+  retainUnreadOf,
   inOtherRuntime,
   isDirty,
   loadOf,
@@ -247,8 +248,8 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
   const held = inOtherRuntime(state, name);
   const owner = state.kind === 'loaded' ? state.owner : undefined;
   // A runtime is this program's project's when the controller lists it as started for this
-  // project; when it lists no project for it, only while the controller is known to run this
-  // project. Until then nothing of it is shown as the program's, and nothing is sent to it but
+  // project; listed with no project (`null`), never; from a core that does not give the field,
+  // only while the controller is known to run this project. Until then nothing of it is shown as the program's, and nothing is sent to it but
   // Stop, and Stop only while whose it is is not known.
   const projectId = project?.id ?? null;
   // The runtime the program is configured in, also while nothing listed under its id is shown.
@@ -458,6 +459,11 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
           {owner !== undefined && !reportsNoTasks(state.runtime) && <OwnTask runtime={state.runtime} owner={owner} stale={state.stale} />}
         </>
       )}
+      {state.kind === 'loaded' && attribution === 'unknown' && listed === null && (
+        <p className="muted" data-testid="runtime-project-unsaid">
+          {sentenceOf(projectUnsaid(runtimeId))}
+        </p>
+      )}
       {elsewhere && (
         <p className="muted" data-testid="runtime-elsewhere">
           {active ? `The controller runs another project (${active}).` : 'The controller runs no project.'} Loading saves the program into this
@@ -501,7 +507,7 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
             (stopWhy !== null
               ? sentenceOf(stopWhy)
               : attribution === 'unknown'
-                ? `Put the program in STOP. Its outputs are written their safe values. ${stopNotKnown(runtimeId)}`
+                ? `Put the program in STOP. Its outputs are written their safe values. ${stopNotKnown(runtimeId, listed)}`
                 : 'Put the program in STOP. Its outputs are written their safe values.')
           }
           onClick={() => void command(name, false)}
@@ -1721,6 +1727,11 @@ function StartFacts({ load }: { load: ReturnType<typeof loadOf> }) {
   return (
     <>
       <p data-testid="program-start">{describeStart(load)}</p>
+      {retainUnreadOf(load) !== null && (
+        <p className="form__error" data-testid="program-retain-unread">
+          {retainUnreadOf(load)}
+        </p>
+      )}
       {load !== null && load.dropped.length > 0 && (
         <p>
           Not carried over:{' '}
@@ -1916,9 +1927,9 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   // (`watchPrefix`), the one the last good check declared.
   const variablesProgram = doc?.variablesProgram ?? null;
   const variablesVersion = doc?.variablesVersion ?? null;
-  // A runtime is this project's when the controller lists it as started for this project, or, when
-  // it lists no project for it, while the controller is known to run this project. While that is
-  // not known, or it is another project's, nothing is watched.
+  // A runtime is this project's when the controller lists it as started for this project, or, from
+  // a core that does not give the field, while the controller is known to run this project. Listed
+  // with no project, while that is not known, or another project's, nothing is watched.
   const projectId = useProject((s) => s.project?.id ?? null);
   const active = useController((s) => s.activeProjectId);
   const watchRuntime = usePrograms((s) => {

@@ -412,6 +412,13 @@ export interface RuntimeLoad {
   initialized: NotCarried[];
   /** The RETAIN values kept under its id that it was not given, and why. */
   not_given?: NotCarried[];
+  /**
+   * Why the values kept under its id were not read, in the core's words naming the file (a retain
+   * file that cannot be read, is of no form known, or holds serde_json's own key): no value kept
+   * was given to it. Started warm, its RETAIN variables took their initial values; changed online,
+   * they kept the running build's. `null` (or left out, by a core older than the field) otherwise.
+   */
+  retain_unread?: string | null;
 }
 
 /** One problem of a runtimes configuration the core refused to save: which connection, and why. */
