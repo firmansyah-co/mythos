@@ -554,7 +554,8 @@ async fn a_slice_whose_file_says_another_id_is_installed_and_the_answer_says_so(
     assert_eq!(status, StatusCode::OK, "{project}");
     assert_eq!(project["id_problem"], body["id_problem"], "{project}");
 
-    // Its one device downloaded to this node says it too.
+    // Its one device downloaded to this node says it too. This server has no I/O manager, so
+    // nothing of it runs: installed and active, never done.
     let (status, done) = send_json(
         &router,
         "POST",
@@ -562,8 +563,13 @@ async fn a_slice_whose_file_says_another_id_is_installed_and_the_answer_says_so(
         Some(json!({ "confirm": true })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{done}");
-    assert_eq!(done["state"], "done", "{done}");
+    assert_ne!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["state"], "not_in_force", "{done}");
+    assert_eq!(
+        done["why_not_in_force"],
+        "this server has no field I/O manager, so nothing of the project is put in force",
+        "{done}"
+    );
     assert_eq!(done["id_problem"], words, "{done}");
 
     // A slice whose file says the name it is installed as has none.

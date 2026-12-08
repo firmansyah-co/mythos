@@ -308,29 +308,71 @@ pub struct Confirm {
 const UNCONFIRMED: &str =
     "a download changes what a node runs: send {\"confirm\": true} to say it is meant";
 
+/// Why nothing of a project made active here is put in force when this server has no I/O
+/// manager: in the words the I/O save gives for the same case.
+const NO_IO_MANAGER: &str =
+    "this server has no field I/O manager, so nothing of the project is put in force";
+
 /// Make `project` what this node runs: activate it and apply its I/O and its programs. An error
 /// when a connection or a program did not start, naming each: what was asked does not run.
+///
+/// `Ok(None)`: what the project configures is in force (a project that configures nothing is in
+/// force as it is). `Ok(Some(why))`: the project is installed and active, but nothing of it runs,
+/// and why, in the words the I/O status gives ([`crate::io::IoManager::reload_or_why`]): field
+/// I/O off on this node, the tag bus unavailable, its I/O configuration refused, or no I/O
+/// manager. Never answered as done.
 async fn run_here<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     project: &str,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     state
         .storage
         .activate_project(project)
         .map_err(|e| e.to_string())?;
-    if let Some(io) = &state.io_manager {
-        if let Some(report) = io.reload().await {
-            if !report.failed.is_empty() {
-                let each: Vec<String> = report
-                    .failed
-                    .iter()
-                    .map(|(id, why)| format!("{id}: {why}"))
-                    .collect();
-                return Err(format!("not everything started: {}", each.join("; ")));
-            }
+    let Some(io) = &state.io_manager else {
+        return Ok(Some(NO_IO_MANAGER.to_string()));
+    };
+    match io.reload_or_why(false).await {
+        Ok(Some(report)) if !report.failed.is_empty() => {
+            let each: Vec<String> = report
+                .failed
+                .iter()
+                .map(|(id, why)| format!("{id}: {why}"))
+                .collect();
+            Err(format!("not everything started: {}", each.join("; ")))
+        }
+        Ok(_) => Ok(None),
+        Err(why) => Ok(Some(why)),
+    }
+}
+
+/// A download's report of `device` once its node installed the slice and made it active:
+/// `done` only when it was put in force (`in_force: true`); `not_in_force` with
+/// `why_not_in_force` when nothing of it runs. `in_force` is `null` when the node did not say
+/// (a node of an earlier version, which answers only that it installed it).
+fn installed(
+    device: &Device,
+    hash: &str,
+    node: &str,
+    in_force: Option<Result<(), String>>,
+) -> Value {
+    match in_force {
+        Some(Err(why)) => json!({
+            "device": device.id,
+            "state": "not_in_force",
+            "hash": hash,
+            "node": node,
+            "in_force": false,
+            "why_not_in_force": why,
+            "error": format!("installed and made active, but nothing of it runs: {why}"),
+        }),
+        Some(Ok(())) => {
+            json!({ "device": device.id, "state": "done", "hash": hash, "node": node, "in_force": true })
+        }
+        None => {
+            json!({ "device": device.id, "state": "done", "hash": hash, "node": node, "in_force": null })
         }
     }
-    Ok(())
 }
 
 /// What this node could not run of `slice`, asked before anything is installed (ADR-012
@@ -407,8 +449,12 @@ async fn download_one<S: PlatformShm + 'static>(
             }
             let was_active = state.storage.get_active_project().ok().flatten();
             match run_here(state, &device.project).await {
-                Ok(()) => {
-                    let mut done = json!({ "device": device.id, "state": "done", "hash": slice.hash, "node": "this" });
+                Ok(why_not) => {
+                    let in_force = match why_not {
+                        Some(why) => Err(why),
+                        None => Ok(()),
+                    };
+                    let mut done = installed(device, &slice.hash, "this", Some(in_force));
                     if let Some(problem) = super::id_problem_of(&state.storage, &device.project) {
                         done["id_problem"] = json!(problem);
                     }
@@ -439,7 +485,16 @@ async fn download_one<S: PlatformShm + 'static>(
                 Ok(answer) if answer.status == 200 => {
                     let there = answer.body["hash"].as_str().unwrap_or_default();
                     if there == slice.hash {
-                        let mut done = json!({ "device": device.id, "state": "done", "hash": there, "node": peer.name });
+                        // What the node said of whether it runs it, in its words.
+                        let in_force = match answer.body.get("in_force").and_then(Value::as_bool) {
+                            Some(true) => Some(Ok(())),
+                            Some(false) => Some(Err(answer.body["why_not_in_force"]
+                                .as_str()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("{} did not say why", peer.name)))),
+                            None => None,
+                        };
+                        let mut done = installed(device, there, &peer.name, in_force);
                         // What the node said of the file's id, in its words.
                         if let Some(problem) = answer.body.get("id_problem") {
                             done["id_problem"] = problem.clone();
@@ -527,7 +582,8 @@ pub struct SliceUpload {
 }
 
 /// `PUT /api/v1/slices/:project`: install `slice` as `project` and run it; on failure, run what
-/// ran before.
+/// ran before. `in_force` says whether what it configures was put in force; when not, the slice
+/// is installed and active and `why_not_in_force` says why (`run_here`).
 pub async fn put_slice<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
@@ -578,19 +634,22 @@ pub async fn put_slice<S: PlatformShm + 'static>(
     };
     // The directory it was installed as: the name resolved again under the storage's lock.
     let project = previous.project.clone();
-    if let Err(e) = run_here(&state, &project).await {
-        // Back to what ran before, as it ran.
-        let _ = plant::restore(&state.storage, &project, &previous);
-        if let Some(active) = was_active {
-            let _ = run_here(&state, &active).await;
+    let why_not = match run_here(&state, &project).await {
+        Ok(why_not) => why_not,
+        Err(e) => {
+            // Back to what ran before, as it ran.
+            let _ = plant::restore(&state.storage, &project, &previous);
+            if let Some(active) = was_active {
+                let _ = run_here(&state, &active).await;
+            }
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "the slice was installed but could not run, so the previous one runs again: {e}"
+                ),
+            );
         }
-        return error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!(
-                "the slice was installed but could not run, so the previous one runs again: {e}"
-            ),
-        );
-    }
+    };
     let hash = plant::hash_here(&state.storage, &project).ok().flatten();
     tracing::info!("Downloaded project '{project}' and made it current ({hash:?})");
     let mut answer = json!({
@@ -598,7 +657,12 @@ pub async fn put_slice<S: PlatformShm + 'static>(
         "hash": hash,
         "previous_kept": previous.dir.is_some(),
         "io": state.io_status.snapshot(),
+        // Installed and active either way; in force only when what it configures runs.
+        "in_force": why_not.is_none(),
     });
+    if let Some(why) = why_not {
+        answer["why_not_in_force"] = json!(why);
+    }
     // The directory it is installed as is its id, as for a folder copied in: a file saying
     // another is installed as sent and said here, as `GET /api/v1/projects/:id` says it.
     if let Some(problem) = super::id_problem_of(&state.storage, &project) {
