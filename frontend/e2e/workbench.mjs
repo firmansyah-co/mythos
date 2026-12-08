@@ -486,6 +486,65 @@ try {
   const ticksCell = `(() => { const row = [...document.querySelectorAll('[data-testid="variable-row"]')].find((tr) => tr.querySelector('td').textContent.trim().toLowerCase() === 'ticks');
     const v = row?.querySelector('[data-testid="variable-value"]'); return v ? { state: v.getAttribute('data-state'), forced: v.getAttribute('data-forced'), text: v.textContent } : null; })()`;
   const liveCells = `[...document.querySelectorAll('[data-testid="variable-value"][data-state="live"]')].length`;
+  // C8d-2b: each task's figures as the page shows them (the items `item` inside `scope`), and where
+  // they disagree with the controller's two answers read around the page's read (`a` before, `b`
+  // after; the page reads the controller once a second, so a figure that moves lies between them).
+  const cardTasks = '[data-testid="runtime-status"]', cardItem = '[data-testid="runtime-task-state"]';
+  const panel = '[data-testid="program-runtime"]', panelItem = '[data-testid="runtime-task"]';
+  const pageTasks = (scope, item) => evaluate(`[...document.querySelectorAll(${JSON.stringify(`${scope} ${item}`)})].map((t) => {
+    const f = (id) => { const el = t.querySelector('[data-testid="' + id + '"]'); return el ? { text: el.textContent.trim(), missing: el.getAttribute('data-missing') === 'true' } : null; };
+    return { name: t.getAttribute('data-task'), title: t.querySelector('[data-testid="runtime-task-title"]')?.textContent.trim() ?? null,
+      stale: t.closest('[data-stale]')?.getAttribute('data-stale') ?? null,
+      kind: f('task-state-kind'), priority: f('task-state-priority'), programs: f('task-state-programs'), runs: f('task-runs'), overruns: f('task-overruns'),
+      preemptions: f('task-preemptions'), last: f('task-last-run'), longest: f('task-longest-run'), age: f('task-run-age'), watchdog: f('task-state-watchdog') }; })`);
+  const kindWords = (k) => (k?.type === 'cyclic' ? `cyclic, every ${k.interval_ms} ms${k.phase_ms > 0 ? `, phase ${k.phase_ms} ms` : ''}` : `not cyclic: ${JSON.stringify(k)}`);
+  const disagree = (p, a, b) => {
+    if (!p) return ['the task is not on the page'];
+    if (!a || !b) return [`the controller lists no task ${p.name}`];
+    const out = [];
+    const same = (key, fig, want) => { if (fig?.text !== want || fig.missing) out.push(`${key}: page "${fig?.text}", controller ${JSON.stringify(want)}`); };
+    same('kind', p.kind, kindWords(a.kind));
+    same('priority', p.priority, String(a.priority));
+    same('programs', p.programs, Array.isArray(a.programs) ? (a.programs.length === 0 ? 'none' : a.programs.join(', ')) : undefined);
+    same('watchdog_ms', p.watchdog, `${a.watchdog_ms} ms`);
+    const figure = (key, fig, re, between) => {
+      const va = a[key], vb = b[key];
+      if (!fig) { out.push(`${key}: no element`); return; }
+      if (typeof va !== 'number' && typeof vb !== 'number') {
+        if (!fig.missing || /\d/.test(fig.text)) out.push(`${key}: the controller has none, the page reads "${fig.text}"`);
+        return;
+      }
+      const n = Number(re.exec(fig.text)?.[1]);
+      if (fig.missing || !Number.isFinite(n)) { out.push(`${key}: the controller has ${va} / ${vb}, the page reads "${fig.text}"`); return; }
+      if (between && typeof va === 'number' && typeof vb === 'number' && (n < Math.min(va, vb) || n > Math.max(va, vb))) out.push(`${key}: page ${n}, not within the controller's ${va}..${vb}`);
+    };
+    figure('runs', p.runs, /^(\d+)$/, true);
+    figure('overruns', p.overruns, /^(\d+)$/, true);
+    figure('preemptions', p.preemptions, /^(\d+) times$/, true);
+    figure('last_run_us', p.last, /^(\d+) µs$/, false);
+    figure('longest_run_us', p.longest, /^(\d+) µs$/, true);
+    figure('run_age_us', p.age, /^(\d+(?:\.\d+)?) ms before the controller's report$/, false);
+    return out;
+  };
+  // The tasks' layout in a narrow card: every figure's text box (each dd, and the text in it) inside
+  // the card left and right, each task below the one before it, a rule or space between two tasks,
+  // and the first task below what comes before it in the card.
+  const taskLayout = (cardSel, itemSel) => evaluate(`(() => { const card = document.querySelector(${JSON.stringify(cardSel)}); if (!card) return null;
+    const items = [...card.querySelectorAll(${JSON.stringify(itemSel)})]; if (items.length === 0) return { items: 0 };
+    items[0].scrollIntoView({ block: 'start', inline: 'nearest' });
+    const c = card.getBoundingClientRect(); const past = [];
+    const dds = items.flatMap((i) => [...i.querySelectorAll('dd')]);
+    for (const dd of dds) { const box = dd.getBoundingClientRect(); const range = document.createRange(); range.selectNodeContents(dd); const tx = range.getBoundingClientRect();
+      const left = Math.min(box.left, tx.left), right = Math.max(box.right, tx.right);
+      if (box.width === 0 || left < c.left - 0.5 || right > c.right + 0.5 || dd.scrollWidth > dd.clientWidth + 1)
+        past.push({ id: dd.getAttribute('data-testid'), task: dd.closest('[data-task]')?.getAttribute('data-task'), left: Math.round(left), right: Math.round(right), text: dd.textContent.trim().slice(0, 50) }); }
+    const boxes = items.map((el) => { const b = el.getBoundingClientRect(); return { top: Math.round(b.top * 10) / 10, bottom: Math.round(b.bottom * 10) / 10 }; });
+    const prev = items[0].previousElementSibling;
+    return { card: { left: Math.round(c.left), right: Math.round(c.right), width: Math.round(c.width) }, items: items.length, dds: dds.length, past, boxes,
+      before: prev ? Math.round(prev.getBoundingClientRect().bottom * 10) / 10 : null,
+      seps: items.slice(1).map((el) => { const s = getComputedStyle(el); return { border: s.borderTopWidth + ' ' + s.borderTopStyle, margin: s.marginTop, padding: s.paddingTop }; }) }; })()`);
+  const stacked = (l) => !!l && l.boxes.every((b, i) => i === 0 || b.top >= l.boxes[i - 1].bottom - 0.5) && (l.before === null || l.boxes[0].top >= l.before - 0.5);
+  const divided = (l) => !!l && l.seps.every((s) => (parseFloat(s.border) > 0 && !s.border.endsWith('none')) || parseFloat(s.margin) > 0);
 
   await newProgram('Twice', 'st');
   await evaluate(`__e2e.set('textarea[aria-label="Structured Text source"]', ${JSON.stringify('PROGRAM Twice\nVAR n : DINT; END_VAR\n  n := n + 2;\nEND_PROGRAM\n')})`); await sleep(300);
@@ -517,6 +576,37 @@ try {
     JSON.stringify(both) === '["Counter","Twice"]' && line1Both?.mode === 'run' && JSON.stringify(listedPrograms) === '["Counter","Twice"]',
     `${JSON.stringify(both)} / api ${JSON.stringify(line1Both && { mode: line1Both.mode, program: line1Both.program, programs: listedPrograms })} / ${await textOf('runtime-loaded-said')} ${await textOf('load-refused')}`);
 
+  // C8d-2b, case 1: the runtime card lists line1's tasks in the runtime's order, each with its
+  // figures as the controller lists them; runs grow; the list fits the narrow card.
+  await until(`document.querySelectorAll('${cardTasks} ${cardItem}').length === 2 && /^\\d+$/.test(document.querySelector('${cardTasks} ${cardItem} [data-testid="task-runs"]')?.textContent ?? '')`);
+  const cardA = await listed(); await sleep(1600);
+  const card1 = await pageTasks(cardTasks, cardItem);
+  const cardB = await listed();
+  const apiOrder = (cardA?.tasks ?? []).map((t) => t.name);
+  check('C8d-2b: the runtime card lists line1’s two tasks in the runtime’s order, fast then slow: cyclic every 100 ms at priority 1 running Counter, cyclic every 500 ms at priority 5 running Twice',
+    JSON.stringify(card1.map((t) => t.name)) === JSON.stringify(apiOrder) && JSON.stringify(apiOrder) === '["fast","slow"]'
+      && card1.every((t) => t.title === `Task ${t.name}` && t.stale === 'false')
+      && card1[0].kind?.text === 'cyclic, every 100 ms' && card1[0].priority?.text === '1' && card1[0].programs?.text === 'Counter'
+      && card1[1].kind?.text === 'cyclic, every 500 ms' && card1[1].priority?.text === '5' && card1[1].programs?.text === 'Twice',
+    JSON.stringify({ page: card1.map((t) => [t.name, t.title, t.stale, t.kind?.text, t.priority?.text, t.programs?.text]), api: apiOrder }));
+  const cardOff = card1.map((p, i) => [p.name, disagree(p, cardA?.tasks?.[i], cardB?.tasks?.[i])]);
+  check('C8d-2b: each task on the card agrees with GET /api/v1/runtimes field by field: kind, priority, programs, runs, overruns, preemptions, last and longest run, last ended, watchdog; none reads a number the controller does not send',
+    cardOff.length === 2 && cardOff.every(([, d]) => d.length === 0), JSON.stringify({ off: cardOff, page: card1, api: cardA?.tasks }));
+  check('C8d-2b: running, each task on the card has its last and longest run measured in µs and its watchdog in ms',
+    card1.length === 2 && card1.every((t) => /^\d+ µs$/.test(t.last?.text ?? '') && /^\d+ µs$/.test(t.longest?.text ?? '') && /^\d+ ms$/.test(t.watchdog?.text ?? '')),
+    JSON.stringify(card1.map((t) => [t.name, t.last?.text, t.longest?.text, t.watchdog?.text])));
+  await sleep(1600);
+  const card2 = await pageTasks(cardTasks, cardItem);
+  check('C8d-2b: on the card, the runs of each task grow between two reads',
+    card2.length === 2 && card2.every((t, i) => Number(t.runs?.text) > Number(card1[i]?.runs?.text)),
+    JSON.stringify(card2.map((t, i) => [t.name, card1[i]?.runs?.text, t.runs?.text])));
+  const cardLayout = await taskLayout(cardTasks, cardItem);
+  check('C8d-2b: in the narrow runtime card, every figure of both tasks lies inside the card left and right',
+    cardLayout?.items === 2 && cardLayout.dds === 20 && cardLayout.past.length === 0, JSON.stringify(cardLayout && { card: cardLayout.card, dds: cardLayout.dds, past: cardLayout.past }));
+  check('C8d-2b: on the card the second task begins below the first’s end, and a rule or space divides them',
+    stacked(cardLayout) && divided(cardLayout), JSON.stringify(cardLayout && { boxes: cardLayout.boxes, seps: cardLayout.seps }));
+  await shot('e2e_11h_runtime_card_tasks');
+
   // Case 2: Counter's editor shows RUN, its task and runtime, and a value that moves, live.
   await tabTo('Counter'); await sleep(500);
   const counterMode = await until(`__t.text('[data-testid="program-runtime"] [data-testid="runtime-mode"]')[0] === 'RUN' && 'RUN'`);
@@ -539,6 +629,34 @@ try {
       && counterAsks.every((v) => v.length > 0 && v.every((x) => /^(counter|twice)\./i.test(x))) && !watched.some((w) => w.startsWith('Counter ')),
     `${JSON.stringify(perf)} / ${JSON.stringify(watched).slice(0, 400)}`);
   await shot('e2e_11d_configured_program_live');
+
+  // C8d-2b, case 2: Counter's Runtime panel shows its task fast with its figures, not the whole
+  // runtime's, as the controller lists that task; they grow; the block fits the card.
+  await until(`__t.has('${panel} ${panelItem}') && /^\\d+$/.test(document.querySelector('${panel} ${panelItem} [data-testid="task-runs"]')?.textContent ?? '')`);
+  const fastOf = (r) => r?.tasks?.find((t) => t.name === 'fast');
+  const ownA = await listed(); await sleep(1600);
+  const own1 = await pageTasks(panel, panelItem);
+  const ownB = await listed();
+  const wholeRows = await evaluate(`({ ids: ['runtime-scans', 'runtime-scan-time', 'runtime-overruns', 'runtime-no-tasks', 'runtime-task-unknown'].filter((id) => __t.has('${panel} [data-testid="' + id + '"]')),
+    dts: [...document.querySelectorAll('${panel} dt')].filter((dt) => !dt.closest('[data-testid="task-facts"]')).map((dt) => dt.textContent.trim()) })`);
+  check('C8d-2b: Counter’s Runtime panel shows task fast of runtime line1, current, and no Interval, Scans, Scan time or Overruns row of the whole runtime',
+    own1.length === 1 && own1[0].name === 'fast' && own1[0].title === 'Task fast of runtime line1' && own1[0].stale === 'false'
+      && !(await evaluate(`__t.has('[data-testid="runtime-task-other"]')`))
+      && wholeRows.ids.length === 0 && !wholeRows.dts.some((d) => ['Interval', 'Scans', 'Scan time', 'Overruns'].includes(d)),
+    JSON.stringify({ task: own1.map((t) => [t.name, t.title, t.stale]), whole: wholeRows }));
+  const ownOff = disagree(own1[0], fastOf(ownA), fastOf(ownB));
+  check('C8d-2b: the panel’s figures of task fast agree with what GET /api/v1/runtimes lists for fast, field by field, within what moves between two reads',
+    ownOff.length === 0 && /^\d+ µs$/.test(own1[0]?.last?.text ?? '') && /^\d+ µs$/.test(own1[0]?.longest?.text ?? ''),
+    JSON.stringify({ off: ownOff, page: own1[0], api: fastOf(ownA) }));
+  await sleep(1600);
+  const own2 = await pageTasks(panel, panelItem);
+  check('C8d-2b: in the panel, the runs of task fast grow between two reads', Number(own2[0]?.runs?.text) > Number(own1[0]?.runs?.text),
+    `${own1[0]?.runs?.text} -> ${own2[0]?.runs?.text}`);
+  const panelLayout = await taskLayout(panel, panelItem);
+  check('C8d-2b: in the Runtime panel, every figure of task fast lies inside the card left and right, below the runtime’s own facts',
+    panelLayout?.items === 1 && panelLayout.dds === 10 && panelLayout.past.length === 0 && stacked(panelLayout),
+    JSON.stringify(panelLayout));
+  await shot('e2e_11i_program_task_panel');
 
   // Case 3: a force from Counter's editor; Twice's editor lists none; Release all keeps Twice's.
   const forceAt = await inCard('[data-testid="variable-force"][aria-label="Force ticks"]', 'section, details');
@@ -591,16 +709,40 @@ try {
     `${otherBuild} / ${JSON.stringify(otherView)}`);
   const otherAt = await inCard('[data-testid="runtime-other-build"]', '[data-testid="program-runtime"]');
   check('C8d-2a: the line that says another build runs lies inside the Runtime card', fits(otherAt), JSON.stringify(otherAt));
+  const otherTask = { words: await textOf('runtime-task-other'), at: await inCard('[data-testid="runtime-task-other"]', panel), tasks: await pageTasks(panel, panelItem) };
+  check('C8d-2b: with another text checked, the panel says task fast’s figures are what line1 runs as PROGRAM Counter, not this text’s build, inside the card',
+    otherTask.words === 'These are the figures of what runtime line1 runs as PROGRAM Counter, which is not the build of this text.'
+      && fits(otherTask.at) && otherTask.tasks.length === 1 && otherTask.tasks[0].name === 'fast' && /^\d+$/.test(otherTask.tasks[0].runs?.text ?? ''),
+    JSON.stringify(otherTask));
   await shot('e2e_11f_configured_program_other_build');
   await evaluate(`[...document.querySelectorAll('.editor__tools button')].find((b) => b.textContent.trim().includes('Discard')).click(); true`); await sleep(300);
   await evaluate(`[...document.querySelectorAll('.editor__tools button')].find((b) => b.textContent.trim() === 'Check').click(); true`);
   const backLive = await until(`!__t.has('[data-testid="runtime-other-build"]') && (() => { const c = ${ticksCell}; return c && c.state === 'live' ? c : null; })()`);
   check('C8d-2a: its text put back and checked, Counter’s values are live again', !!backLive, `${await textOf('runtime-other-build')} / ${JSON.stringify(await evaluate(ticksCell))}`);
+  check('C8d-2b: its text put back, the panel no longer says the figures are of another build', !(await evaluate(`__t.has('[data-testid="runtime-task-other"]')`)), await textOf('runtime-task-other'));
 
   // Case 5: Stop on the card; Counter's values are not shown as live.
   await tabTo('line1'); await sleep(500);
   await evaluate(`__e2e.click('[data-testid="runtime-card-stop"]')`);
   await until(`__t.text('[data-testid="runtime-status-mode"]')[0] === 'STOP'`);
+  // C8d-2b, case 4: stopped, the card still lists both tasks, their runs no longer grow, and
+  // nothing in the list says more than the card says of a stopped runtime.
+  await sleep(1600);
+  const stopA = await listed();
+  const stop1 = await pageTasks(cardTasks, cardItem);
+  await sleep(1600);
+  const stop2 = await pageTasks(cardTasks, cardItem);
+  const stopB = await listed();
+  const stopCard = { mode: await textOf('runtime-status-mode'), why: await textOf('runtime-status-why'), list: (await evaluate(`__t.text('${cardTasks} [data-testid="runtime-tasks"]')[0]`)) ?? '' };
+  check('C8d-2b: after Stop on the card both tasks stay listed, fast then slow, and their runs no longer grow between two reads, as the controller lists them',
+    JSON.stringify(stop2.map((t) => t.name)) === '["fast","slow"]' && stop1.length === 2
+      && stop2.every((t, i) => /^\d+$/.test(t.runs?.text ?? '') && t.runs.text === stop1[i].runs?.text && Number(t.runs.text) === stopB?.tasks?.[i]?.runs)
+      && (stopA?.tasks ?? []).every((t, i) => t.runs === stopB?.tasks?.[i]?.runs),
+    JSON.stringify({ page: stop2.map((t, i) => [t.name, stop1[i]?.runs?.text, t.runs?.text]), api: [stopA?.tasks?.map((t) => [t.name, t.runs]), stopB?.tasks?.map((t) => [t.name, t.runs])] }));
+  check('C8d-2b: stopped, the card says STOP as the controller lists it, and nothing in its task list says the tasks run, are live or are current',
+    stopCard.mode === 'STOP' && stopCard.why === 'As the controller lists it.' && stop2.every((t) => t.title === `Task ${t.name}` && t.stale === 'false')
+      && !/\b(running|live|current|now)\b/i.test(stopCard.list),
+    JSON.stringify({ ...stopCard, titles: stop2.map((t) => t.title) }));
   await tabTo('Counter'); await sleep(500);
   await until(`__t.text('[data-testid="program-runtime"] [data-testid="runtime-mode"]')[0] === 'STOP'`);
   await sleep(1200);
@@ -608,6 +750,11 @@ try {
   check('C8d-2a: Stop on the card: Counter’s editor says STOP, no value is shown as live and no Force is offered',
     stopped.mode === 'STOP' && stopped.live === 0 && !stopped.force && !!stopped.cell && stopped.cell.state !== 'live',
     JSON.stringify(stopped));
+  const ownStop1 = await pageTasks(panel, panelItem); await sleep(1600);
+  const ownStop2 = await pageTasks(panel, panelItem);
+  check('C8d-2b: stopped, Counter’s panel still shows task fast and its runs no longer grow between two reads',
+    ownStop2.length === 1 && ownStop2[0].name === 'fast' && /^\d+$/.test(ownStop2[0].runs?.text ?? '') && ownStop2[0].runs.text === ownStop1[0]?.runs?.text,
+    JSON.stringify([ownStop1.map((t) => [t.name, t.runs?.text]), ownStop2.map((t) => [t.name, t.runs?.text])]));
   await shot('e2e_11g_configured_program_stopped');
   await tabTo('line1'); await sleep(500);
   await evaluate(`window.__asked = []; __e2e.click('[data-testid="runtime-card-run"]')`);

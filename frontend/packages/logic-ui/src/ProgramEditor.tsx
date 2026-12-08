@@ -46,6 +46,8 @@ import {
   type CheckResult,
   type Diagnostic,
   type ProgramEntry,
+  type RuntimeStatus,
+  type TaskState,
   type Variable,
   type ValueProbe,
   type WatchedValue,
@@ -87,6 +89,7 @@ import {
   WATCH_POLL_MS,
   watchKey,
   type Currency,
+  type Owner,
   type ProgramDoc,
   type RunState,
   type StaleCause,
@@ -94,6 +97,7 @@ import {
 } from './programs';
 import { forceable, formatVariable, hasOneValue, parseForced, shownForced } from './values';
 import { SourceEditor, type SourceEditorHandle } from './SourceEditor';
+import { TASKS_UNKNOWN, TaskFacts } from './TaskFacts';
 
 /** How often the controller's runtimes are read while an editor is open. */
 export const RUNTIMES_POLL_MS = 1000;
@@ -179,6 +183,48 @@ function ForcedFacts({ state }: { state: RunState & { kind: 'loaded' } }) {
         </div>
       ))}
     </dd>
+  );
+}
+
+/** The tasks a runtime lists, in its order; none when it lists none. */
+const listedTasks = (runtime: RuntimeStatus): TaskState[] => (Array.isArray(runtime.tasks) ? runtime.tasks : []);
+
+/**
+ * A runtime that answers and lists no task at all (a module that reports none): its own figures are
+ * the only ones there are, and are shown as for a program that runs alone.
+ */
+const reportsNoTasks = (runtime: RuntimeStatus) => listedTasks(runtime).length === 0 && runtime.scans !== null;
+
+/**
+ * The task of a configured runtime that runs this program's PROGRAM, as the runtime last reported
+ * it: its figures, not the whole runtime's. When the runtime runs another build of the PROGRAM
+ * (`owner.other`), they are said to be of what the runtime runs, not of this text. Not shown for a
+ * runtime that reports no tasks (`reportsNoTasks`).
+ */
+function OwnTask({ runtime, owner, stale }: { runtime: RuntimeStatus; owner: Owner; stale: boolean }) {
+  const tasks = listedTasks(runtime);
+  const wanted = owner.program.trim().toLowerCase();
+  const task = tasks.find((t) => Array.isArray(t.programs) && t.programs.some((p) => p.trim().toLowerCase() === wanted));
+  if (task === undefined) {
+    return (
+      <p className="muted" data-testid="runtime-task-unknown" data-stale={stale ? 'true' : 'false'}>
+        {tasks.length === 0 ? TASKS_UNKNOWN : `The runtime does not say which of its tasks runs ${owner.program}.`}
+      </p>
+    );
+  }
+  return (
+    <div data-testid="runtime-task" data-task={task.name} data-stale={stale ? 'true' : 'false'}>
+      <p data-testid="runtime-task-title">
+        Task <span className="mono">{task.name}</span> of runtime <span className="mono">{owner.id}</span>
+        {stale ? ', as last known' : ''}
+      </p>
+      {owner.other !== null && (
+        <p className="muted" data-testid="runtime-task-other">
+          These are the figures of what runtime {owner.id} runs as PROGRAM {owner.program}, which is not the build of this text.
+        </p>
+      )}
+      <TaskFacts task={task} />
+    </div>
   );
 }
 
@@ -326,24 +372,31 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
           <dl className="logic-facts">
             <dt>Module</dt>
             <dd className="mono">{state.runtime.module}</dd>
-            <dt>Interval</dt>
-            <dd className="mono">{state.runtime.interval_ms === null ? 'none: it has no cyclic task' : `${state.runtime.interval_ms} ms`}</dd>
-            <dt>Scans</dt>
-            <dd className="mono" data-testid="runtime-scans">
-              {state.runtime.scans ?? 'NOT MEASURED'}
-            </dd>
-            <dt>Scan time</dt>
-            <dd className="mono" data-testid="runtime-scan-time">
-              {/* The controller sends no time before the first scan, nor while its module does
-                  not answer: there is nothing measured to show. */}
-              {state.runtime.last_scan_us !== null && state.runtime.max_scan_us !== null
-                ? `last ${state.runtime.last_scan_us} µs · longest ${state.runtime.max_scan_us} µs`
-                : 'NOT MEASURED'}
-            </dd>
-            <dt>Overruns</dt>
-            <dd className="mono" data-testid="runtime-overruns">
-              {state.runtime.overruns ?? 'NOT MEASURED'}
-            </dd>
+            {/* A program in a configured runtime is shown its own task's figures below: the
+                runtime's are the sums and the longest of all its tasks, not this program's. A
+                runtime that reports no tasks has only its own figures, and they are shown. */}
+            {(owner === undefined || reportsNoTasks(state.runtime)) && (
+              <>
+                <dt>Interval</dt>
+                <dd className="mono">{state.runtime.interval_ms === null ? 'none: it has no cyclic task' : `${state.runtime.interval_ms} ms`}</dd>
+                <dt>Scans</dt>
+                <dd className="mono" data-testid="runtime-scans">
+                  {state.runtime.scans ?? 'NOT MEASURED'}
+                </dd>
+                <dt>Scan time</dt>
+                <dd className="mono" data-testid="runtime-scan-time">
+                  {/* The controller sends no time before the first scan, nor while its module does
+                      not answer: there is nothing measured to show. */}
+                  {state.runtime.last_scan_us !== null && state.runtime.max_scan_us !== null
+                    ? `last ${state.runtime.last_scan_us} µs · longest ${state.runtime.max_scan_us} µs`
+                    : 'NOT MEASURED'}
+                </dd>
+                <dt>Overruns</dt>
+                <dd className="mono" data-testid="runtime-overruns">
+                  {state.runtime.overruns ?? 'NOT MEASURED'}
+                </dd>
+              </>
+            )}
             <dt>Outputs</dt>
             <dd data-testid="runtime-outputs">
               {state.runtime.outputs.length === 0
@@ -359,6 +412,12 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
             </dt>
             <ForcedFacts state={state} />
           </dl>
+          {owner !== undefined && reportsNoTasks(state.runtime) && (
+            <p className="muted" data-testid="runtime-no-tasks">
+              Runtime {owner.id} reports no tasks, so these are the figures of the whole runtime.
+            </p>
+          )}
+          {owner !== undefined && !reportsNoTasks(state.runtime) && <OwnTask runtime={state.runtime} owner={owner} stale={state.stale} />}
         </>
       )}
       {elsewhere && (

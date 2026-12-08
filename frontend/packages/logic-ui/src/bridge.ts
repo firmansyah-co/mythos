@@ -290,14 +290,14 @@ export interface RuntimeStatus {
   forced_tags?: string[];
   /** Only for a runtime with its tasks written out (ADR-013 §2.19): each program and its version. */
   programs?: Array<{ name: string; version: string }>;
-  /** Only for a runtime with its tasks written out: what it says of each task. Not shown yet (C8d-2). */
+  /** Only for a runtime with its tasks written out: what it says of each task, in its order. */
   tasks?: TaskState[];
   data?: unknown;
 }
 
 /**
  * What a runtime says of one of its tasks (`TaskState` of crates/mythos-module/src/protocol.rs).
- * A time not measured is absent, never 0. Not shown in C8d-1.
+ * A time not measured is absent, never 0.
  */
 export interface TaskState {
   name: string;
@@ -356,7 +356,7 @@ export interface WatchAnswer {
     scans: number;
     max_scan_us?: number;
     scan_age_us?: number | null;
-    /** A runtime with its tasks written out: its programs and tasks. Not read yet (C8d-2). */
+    /** A runtime with its tasks written out: its programs and tasks. */
     programs?: Array<{ name: string; version: string }>;
     tasks?: TaskState[];
   };
