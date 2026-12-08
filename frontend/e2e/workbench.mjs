@@ -1733,6 +1733,50 @@ END_FUNCTION_BLOCK
     stopButton.width > 0 && stopButton.x >= 0 && stopButton.x + stopButton.width <= pageWidth, `${JSON.stringify(stopButton)} in ${pageWidth}`);
   await shot('e2e_8a_runtime_running');
 
+  // C8d-2c. A runtime of tasks beside it: its tasks are listed under its row, and the task table,
+  // eleven columns that do not wrap, scrolls by itself and pushes no command off the screen.
+  {
+    const lined = { id: 'lined', module: 'vm', run: true,
+      programs: [{ name: fanProgram.name, version: 'e2e-t', interval_ms: 50, code: fanProgram.code, symbols: fanProgram.symbols }],
+      tasks: [{ name: 'a_task_with_a_long_name_to_measure', kind: { type: 'cyclic', interval_ms: 200, phase_ms: 50 }, priority: 3,
+        programs: [fanProgram.name] }] };
+    const both = await put('/api/v1/projects/plant_a/runtimes', { instances: [fan, lined] });
+    const bothSaid = await both.json();
+    check('a runtime of one task is loaded beside the first, which is left running',
+      both.ok && bothSaid.applied === true && JSON.stringify(bothSaid.changes?.started) === '["runtime:lined"]', JSON.stringify(bothSaid).slice(0, 300));
+    const tasksRow = await until(`(() => {
+      const row = document.querySelector('[data-testid="runtime-tasks"]');
+      const task = row?.querySelector('[data-testid="runtime-task"]');
+      if (!task || !/^\\d+$/.test(task.querySelector('[data-testid="task-runs"]')?.textContent ?? '')) return null;
+      const t = (id) => task.querySelector('[data-testid="' + id + '"]')?.textContent.trim() ?? null;
+      const box = (el) => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }; };
+      const scroll = row.querySelector('[data-testid="runtime-tasks-scroll"]');
+      const outer = row.closest('table');
+      const panel = document.querySelector('[data-testid="settings-view"]');
+      return { name: t('task-name'), kind: t('task-kind'), priority: t('task-priority'), runs: t('task-runs'), longest: t('task-longest-run'),
+        watchdog: t('task-watchdog'), stale: row.getAttribute('data-stale'), under: row.previousElementSibling?.querySelector('[data-testid="runtime-id"]')?.textContent.trim(),
+        scroll: scroll && { ...box(scroll), needs: scroll.scrollWidth, shows: scroll.clientWidth }, outer: box(outer), panel: box(panel),
+        commands: [...document.querySelectorAll('button[aria-label^="Stop "], button[aria-label^="Run "], button[aria-label^="Release all"]')].map((b) => ({ label: b.getAttribute('aria-label'), ...box(b) })),
+        window: window.innerWidth };
+    })()`);
+    check('Settings → Runtimes lists the task under its runtime, with its kind, priority and measured runs',
+      tasksRow?.under === 'lined' && tasksRow.name === 'a_task_with_a_long_name_to_measure' && /^cyclic every 200 ms/.test(tasksRow.kind ?? '')
+        && tasksRow.priority === '3' && Number(tasksRow.runs) > 0 && tasksRow.stale === 'false', JSON.stringify(tasksRow));
+    check('the task table scrolls by itself: it is no wider than the Runtimes table, which is no wider than the panel',
+      !!tasksRow?.scroll && tasksRow.scroll.width > 0 && tasksRow.scroll.right <= tasksRow.outer.right + 1 && tasksRow.outer.right <= tasksRow.panel.right + 1,
+      JSON.stringify(tasksRow && { scroll: tasksRow.scroll, outer: tasksRow.outer, panel: tasksRow.panel }));
+    check('with the task table shown, every Run, Stop and Release all is on the screen',
+      (tasksRow?.commands.length ?? 0) >= 2 && tasksRow.commands.every((b) => b.width > 0 && b.left >= 0 && b.right <= tasksRow.window),
+      JSON.stringify(tasksRow && { commands: tasksRow.commands, window: tasksRow.window }));
+    await shot('e2e_8a2_runtime_tasks');
+    const one = await put('/api/v1/projects/plant_a/runtimes', { instances: [fan] });
+    const oneSaid = await one.json();
+    check('the runtime of tasks is unloaded again and its task row goes with it',
+      one.ok && oneSaid.applied === true && !!(await until(`!document.querySelector('[data-testid="runtime-tasks"]')`)), JSON.stringify(oneSaid).slice(0, 300));
+    const still = await untilRow((r) => r.id === 'fan' && r.mode === 'run');
+    check('the first runtime is still the one listed, in RUN', still?.id === 'fan' && still.mode === 'run', JSON.stringify(still));
+  }
+
   // The controller stops answering (the browser is taken off the network): the page must say
   // so and stop presenting what it last read as what the runtime does now.
   await send('Network.enable');
