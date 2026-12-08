@@ -108,8 +108,10 @@ pub async fn get_config<S: PlatformShm + 'static>(
 /// A configuration with any problem is refused whole and nothing is written: a file that the
 /// runtime would reject at start is not something to store. On success `applied` says whether
 /// the running field I/O was replaced, which happens only when the project is the active one
-/// (by the one rule for ids, [`crate::storage::ControllerStorage::same_project`]); when it was
-/// not, `why_not_applied` says why.
+/// (by the one rule for ids, [`crate::storage::ControllerStorage::same_project`]) and the
+/// reload put a configuration in force; when it was not, `why_not_applied` says why: another
+/// project runs or none does, this server has no I/O manager, or the reload left field I/O idle
+/// (switched off on this node, the tag bus unavailable), in the words the status gives.
 pub async fn put_config<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
@@ -156,9 +158,14 @@ pub async fn put_config<S: PlatformShm + 'static>(
         ),
         (Some(_), None) => None,
     };
-    let (applied, changes) = match (&state.io_manager, &why_not) {
-        (Some(io), None) => (true, io.reload().await),
-        _ => (false, None),
+    // Applied only when a configuration was put in force: a reload that leaves field I/O idle
+    // (off on this node, the tag bus unavailable…) is not, and says why in the status's words.
+    let (applied, changes, why_not) = match (&state.io_manager, why_not) {
+        (Some(io), None) => match io.reload_or_why(false).await {
+            Ok(report) => (true, report, None),
+            Err(why) => (false, None, Some(why)),
+        },
+        (_, why) => (false, None, why),
     };
 
     let mut answer = json!({ "config": config, "applied": applied, "changes": changes });

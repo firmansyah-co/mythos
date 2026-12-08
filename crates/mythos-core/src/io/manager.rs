@@ -351,30 +351,42 @@ impl<S: PlatformShm + 'static> IoManager<S> {
     /// [`Self::reload`]; with `cold`, every runtime it starts or replaces starts cold: every
     /// variable its initial value, RETAIN ones included, and none carried from a running build.
     pub async fn reload_with(&self, cold: bool) -> Option<ApplyReport> {
+        self.reload_or_why(cold).await.ok().flatten()
+    }
+
+    /// [`Self::reload_with`], saying whether what the active project configures is in force.
+    ///
+    /// * `Ok(Some(report))`: its configuration runs; what changed.
+    /// * `Ok(None)`: it configures nothing (no I/O configuration, no runtime), and nothing runs:
+    ///   that is what it says.
+    /// * `Err(why)`: what it configures does not run: field I/O is off on this node, no project
+    ///   is active, the active project cannot be used, its I/O configuration is refused, or the
+    ///   tag bus is unavailable. The words are the ones the status says.
+    pub async fn reload_or_why(&self, cold: bool) -> Result<Option<ApplyReport>, String> {
         let mut running = self.running.lock().await;
 
         let off = self.field_io_off.read().unwrap().clone();
         if let Some(reason) = off {
-            return self.idle(&mut running, reason).await;
+            return Err(self.idle(&mut running, reason).await);
         }
 
         let active = match self.storage.get_active_project() {
             Ok(Some(name)) => name,
             Ok(None) => {
-                return self
+                return Err(self
                     .idle(
                         &mut running,
                         "no project is active, so no I/O configuration is loaded".to_string(),
                     )
-                    .await;
+                    .await);
             }
             Err(e) => {
-                return self
+                return Err(self
                     .idle(
                         &mut running,
                         format!("the active project could not be resolved: {e}"),
                     )
-                    .await;
+                    .await);
             }
         };
 
@@ -400,12 +412,12 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         let path = match project_dir {
             Ok(dir) => dir.join(IO_CONFIG_FILE),
             Err(e) => {
-                return self
+                return Err(self
                     .idle(
                         &mut running,
                         format!("the active project cannot be used: {e}"),
                     )
-                    .await
+                    .await)
             }
         };
 
@@ -418,17 +430,18 @@ impl<S: PlatformShm + 'static> IoManager<S> {
             Ok(None) if !runtimes.instances.is_empty() => IoConfig {
                 connections: runtimes.connections_of(&active),
             },
+            // Nothing configured, and nothing runs: what the project says is in force.
             Ok(None) => {
-                return self
-                    .idle(
-                        &mut running,
-                        format!("active project '{active}' has no {IO_CONFIG_FILE}"),
-                    )
-                    .await;
+                self.idle(
+                    &mut running,
+                    format!("active project '{active}' has no {IO_CONFIG_FILE}"),
+                )
+                .await;
+                return Ok(None);
             }
             Err(e) => {
                 error!("Field I/O configuration rejected: {}", e);
-                return self.idle(&mut running, e.to_string()).await;
+                return Err(self.idle(&mut running, e.to_string()).await);
             }
         };
 
@@ -445,7 +458,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
             report.stopped,
             report.failed
         );
-        Some(report)
+        Ok(Some(report))
     }
 
     /// Switch field I/O off on this node, saying why (`Some`), or on again (`None`). Takes
@@ -498,9 +511,10 @@ impl<S: PlatformShm + 'static> IoManager<S> {
 
         let mut running = self.running.lock().await;
         let applied = match running.config.clone() {
-            Some((config, source)) if running.runtime.is_some() => {
-                self.apply_locked(&mut running, config, source, false).await
-            }
+            Some((config, source)) if running.runtime.is_some() => self
+                .apply_locked(&mut running, config, source, false)
+                .await
+                .ok(),
             _ => None,
         };
         drop(running);
@@ -561,7 +575,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         config: IoConfig,
         source: Option<String>,
         cold: bool,
-    ) -> Option<ApplyReport> {
+    ) -> Result<ApplyReport, String> {
         let registry = self.registry();
         // How each runtime it starts begins is recorded as it starts, under this lock: no other
         // load runs beside it.
@@ -580,7 +594,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         config: IoConfig,
         source: Option<String>,
         registry: &DriverRegistry,
-    ) -> Option<ApplyReport> {
+    ) -> Result<ApplyReport, String> {
         let report = match running.runtime.as_mut() {
             Some(runtime) => {
                 runtime
@@ -595,12 +609,12 @@ impl<S: PlatformShm + 'static> IoManager<S> {
                             "Field I/O cannot open the tag bus '{}': {}",
                             self.shm_name, e
                         );
-                        self.idle(
-                            running,
-                            format!("the tag bus '{}' is unavailable: {e}", self.shm_name),
-                        )
-                        .await;
-                        return None;
+                        return Err(self
+                            .idle(
+                                running,
+                                format!("the tag bus '{}' is unavailable: {e}", self.shm_name),
+                            )
+                            .await);
                     }
                 };
                 let (runtime, report) = IoRuntime::start_with_report(
@@ -617,16 +631,17 @@ impl<S: PlatformShm + 'static> IoManager<S> {
             }
         };
         running.config = Some((config, source));
-        Some(report)
+        Ok(report)
     }
 
-    async fn idle(&self, running: &mut Running, note: String) -> Option<ApplyReport> {
+    /// Stop field I/O, saying why in the status; returns those words.
+    async fn idle(&self, running: &mut Running, note: String) -> String {
         if let Some(runtime) = running.runtime.take() {
             runtime.shutdown().await;
         }
         running.config = None;
         info!("Field I/O is not running: {}", note);
-        self.status.set_not_running(note);
-        None
+        self.status.set_not_running(note.clone());
+        note
     }
 }

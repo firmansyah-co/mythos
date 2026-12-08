@@ -610,10 +610,14 @@ pub async fn put_config<S: PlatformShm + 'static>(
         .atomic_write_file(&path, &bytes)
         .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let not_active = super::not_active_because(&state.storage, &project);
-    let (applied, changes) = match &not_active {
-        None => (true, io.reload_with(cold).await),
-        Some(_) => (false, None),
+    // Applied only when a configuration was put in force: a reload that leaves field I/O idle
+    // (off on this node, the tag bus unavailable…) is not, and says why in the status's words.
+    let (applied, changes, not_active) = match super::not_active_because(&state.storage, &project) {
+        None => match io.reload_or_why(cold).await {
+            Ok(report) => (true, report, None),
+            Err(why) => (false, None, Some(why)),
+        },
+        why => (false, None, why),
     };
     let mut answer = json!({
         "config": config,
