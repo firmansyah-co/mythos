@@ -1,7 +1,8 @@
 //! The query of a command to a runtime (`?project_id=`), over the API, on a server with no field
 //! I/O manager: what is refused before any runtime is asked, and that a command without the key
 //! is answered as it was before the key existed. Whether a runtime of another project refuses a
-//! command naming the project is `mythos-module-tests/tests/runtime_api.rs`'s, which runs one.
+//! command naming the project is `mythos-module-tests/tests/runtime_api.rs`'s, which runs one;
+//! what the audit log is written, `runtime_command_audit_tests.rs`'s.
 //!
 //! The router is the real one, in a temporary directory, with no port.
 
@@ -17,8 +18,7 @@ use mythos_core::{
 };
 use mythos_pal::DefaultShm;
 use serde_json::{json, Value};
-use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
@@ -135,78 +135,5 @@ async fn a_command_without_project_id_is_answered_as_before() {
                 "{command}{query}"
             );
         }
-    }
-}
-
-/// What the audit log was written, as text.
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// A refused run, stop, cold start, force or release is written to the audit log, with who
-/// asked, what and why; a watch, which changes nothing, is not.
-#[tokio::test]
-async fn a_refused_command_that_would_change_the_program_is_written_to_the_audit_log() {
-    let captured = Captured::default();
-    let writer = captured.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .with_env_filter("mythos::audit=info")
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-
-    let dir = tempfile::tempdir().unwrap();
-    let router = router(&dir);
-    for (command, body, asked) in commands() {
-        captured.0.lock().unwrap().clear();
-        let (status, _) = post(
-            &router,
-            &format!("/api/v1/runtimes/tank/{command}?project=plant_a"),
-            body.clone(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (status, _) = post(
-            &router,
-            &format!("/api/v1/runtimes/tank/{command}?project_id=plant_a"),
-            body.clone(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-        if command == "watch" {
-            assert_eq!(log, "", "a watch changes nothing and is not audited");
-            continue;
-        }
-        let lines: Vec<&str> = log.lines().collect();
-        assert_eq!(lines.len(), 2, "{command}: {log}");
-        let refused = |why: &str| {
-            if matches!(command, "force" | "release") {
-                format!("an unauthenticated caller could not {asked} in runtime 'tank': {why}")
-            } else {
-                format!("an unauthenticated caller could not {asked} runtime 'tank': {why}")
-            }
-        };
-        assert!(
-            lines[0].contains("mythos::audit")
-                && lines[0].contains(&refused(
-                    "'project' is not something this command takes, so nothing was asked: it takes project_id"
-                )),
-            "{command}: {log}"
-        );
-        assert!(
-            lines[1].contains(&refused("no runtime 'tank' is loaded on this node")),
-            "{command}: {log}"
-        );
     }
 }
