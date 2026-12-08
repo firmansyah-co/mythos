@@ -2239,7 +2239,7 @@ follows from them. Before C8 a runtime ran one program on one interval.
   `DELETE`, `GET`, check and build), not one per change. A program is in one runtime: the
   module refuses a second one (T9) and the core refuses a save in which two instances name one
   project program (`built_from`), which holds for instances built since 0.8.0.
-  Settings → Runtimes goes on showing what runs and shows no tasks until C8d-2 (C8d-1 did not
+  Settings → Runtimes goes on showing what runs and lists each runtime's tasks since C8d-2c (C8d-1 did not
   change that page).
 - **Not in C8, by name:** CONFIGURATION, RESOURCE, TASK and `PROGRAM … WITH` written as text
   (the configuration is data of the project; reading and writing the standard's text for it
