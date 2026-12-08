@@ -1,6 +1,7 @@
 // The predicates of judge.mjs, fed samples: each passes what the page shows when the behaviour is
-// right, and fails each way the behaviour can be wrong. Run: node --test frontend/e2e/judge.test.mjs
-import { test } from 'node:test';
+// right, and fails each way the behaviour can be wrong. Run with the workbench's tests (`pnpm test`, from frontend/), so CI and scripts/check.sh
+// run it: a predicate weakened here turns the gate red.
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { busyFollowsRun, stepMs, taskHasRun } from './judge.mjs';
 

@@ -64,7 +64,8 @@ echo "=== build ==="
     || cannot_run "the server or the simulator did not build"
 ( cd "$ROOT/frontend" && pnpm build ) >/dev/null || cannot_run "the workbench did not build"
 
-WORK="$(mktemp -d -t mythos-e2e-XXXXXX)"
+WORK="$(mktemp -d -t mythos-e2e-XXXXXX)" && [ -d "$WORK" ] \
+    || cannot_run "no temporary directory could be made for the run"
 SHM="mythos_tagbus_e2e_$$"
 # Chromium's profile, which workbench.mjs gives the browser.
 PROFILE="$WORK/chromium-profile"

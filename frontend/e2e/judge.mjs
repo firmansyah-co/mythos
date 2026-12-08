@@ -1,5 +1,5 @@
 // What two checks of workbench.mjs decide, kept apart from the page so that each can be fed
-// samples and seen to fail (`node --test frontend/e2e/judge.test.mjs`).
+// samples and seen to fail (`e2e/judge.test.mjs`, run by `pnpm test`).
 
 /** The time a step has been active, from the "T <n> ms" drawn on it; null for any other text. */
 export const stepMs = (text) => {

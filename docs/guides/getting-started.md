@@ -76,7 +76,7 @@ state, stops it and sees its output confirmed at its safe value, and runs it aga
 A run keeps nothing in the temporary directory after a pass. After a failure or an interrupt it
 keeps its screenshots, logs and storage and prints where; the copies of the executables and the
 browser's profile are removed either way. `MYTHOS_E2E_KEEP=1` keeps all of it. The decisions of
-two of its timing-sensitive checks are in `frontend/e2e/judge.mjs`, tested on their own with
-`node --test frontend/e2e/judge.test.mjs`.
+two of its timing-sensitive checks are in `frontend/e2e/judge.mjs`, tested by
+`frontend/e2e/judge.test.mjs`, which `pnpm test` runs with the workbench's tests.
 
 See [`CLAUDE.md`](../../CLAUDE.md) and [`CONTRIBUTING.md`](../../CONTRIBUTING.md) for the working rules.
