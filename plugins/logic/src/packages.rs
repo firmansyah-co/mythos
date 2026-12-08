@@ -1285,6 +1285,11 @@ fn users_of(data: &Path, entry: &PackageEntry) -> Use {
                         .collect();
                     found.library.push((source.clone(), used));
                 }
+                // The library stops checking without the package and no diagnostic names one of
+                // its sources: the remove is still one that would stop every program compiling.
+                if found.library.is_empty() {
+                    found.library.push(("logic/library".to_string(), Vec::new()));
+                }
             }
         }
         Err(diagnostics) => found.unknown.push(json!({
