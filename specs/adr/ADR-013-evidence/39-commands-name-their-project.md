@@ -36,6 +36,8 @@ machine was loaded.
   `runtime:<module>` runs with no project; a new driver that fails after it reported takes the
   running runtime's asks with it (older than this slice); for one exchange the old driver can
   answer an ask admitted for the new project.
-- The project ids are compared as text until #213's rule is used here.
+- After the merge of #213 the project a command names is resolved to the directory it is
+  stored as before it is compared (`stored_name`, unit test), so ids that differ only in case
+  are one here too. Not executed against a loaded runtime.
 - The workbench sends no `project_id` yet (the callers slice).
 - Not run: Windows and macOS other than by CI; the workbench in a browser (it does not change).

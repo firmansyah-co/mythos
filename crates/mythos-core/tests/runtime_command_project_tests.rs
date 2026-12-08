@@ -72,7 +72,7 @@ async fn post(router: &Router, uri: &str, body: Option<Value>) -> (StatusCode, V
     )
 }
 
-const INVALID: &str = "is not a valid project id: use 1 to 128 ASCII letters, digits, '_' or '-' (and not the reserved name 'active')";
+const INVALID: &str = "is not a valid project id: use 1 to 128 ASCII letters, digits, '_' or '-'; not the reserved name 'active', and no new project in any letter case of it (one stored under such a name before is reached by its exact name only)";
 
 #[tokio::test]
 async fn a_query_a_command_does_not_take_is_refused_before_any_runtime_is_asked() {

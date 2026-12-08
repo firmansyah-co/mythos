@@ -122,6 +122,18 @@ impl CommandQuery {
     }
 }
 
+/// The project a command names, as the directory it is stored as: a runtime's own project is
+/// that name, and ids that differ only in letter case are one id
+/// ([`crate::storage::ControllerStorage::resolve_project_id`]). An id that names no stored
+/// project, or two of them, is left as given, so it is compared as text and equals no runtime's
+/// project unless it is exactly that.
+fn stored_name(
+    storage: &crate::storage::ControllerStorage,
+    project: Option<String>,
+) -> Option<String> {
+    project.map(|id| storage.resolve_project_id(&id).unwrap_or(id))
+}
+
 /// The answer to an ask `refused`: 404 when the runtime is not loaded, 409 when it runs another
 /// project or the watch is past its bounds.
 fn refusal(id: &str, refused: Refused) -> ApiError {
@@ -157,7 +169,10 @@ async fn command<S: PlatformShm + 'static>(
         );
         (status, body)
     };
-    let project = CommandQuery::from_pairs(pairs).map_err(refuse)?;
+    let project = stored_name(
+        &state.storage,
+        CommandQuery::from_pairs(pairs).map_err(refuse)?,
+    );
     let project = project.as_deref();
     let asked_it = match &state.io_manager {
         Some(io) if cold => io.runtimes().cold_start(id, project),
@@ -245,7 +260,7 @@ pub async fn watch<S: PlatformShm + 'static>(
     Query(pairs): Query<Vec<(String, String)>>,
     Json(body): Json<WatchBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let project = CommandQuery::from_pairs(pairs)?;
+    let project = stored_name(&state.storage, CommandQuery::from_pairs(pairs)?);
     if body.variables.is_empty() || body.variables.len() > WATCH_LIMIT {
         return Err(failure(
             StatusCode::BAD_REQUEST,
@@ -344,6 +359,7 @@ async fn forcing<S: PlatformShm + 'static>(
             body["error"].as_str().unwrap_or_default().to_string(),
         )
     })?;
+    let project = stored_name(&state.storage, project);
     let answer = match &state.io_manager {
         Some(io) => io.runtimes().force(id, ask.clone(), project.as_deref()),
         None => Err(Refused::NotLoaded),
@@ -609,4 +625,23 @@ pub async fn put_config<S: PlatformShm + 'static>(
         answer["why_not_applied"] = json!(why);
     }
     Ok(Json(answer))
+}
+
+#[cfg(test)]
+mod stored_name_tests {
+    use super::stored_name;
+    use crate::storage::ControllerStorage;
+
+    #[test]
+    fn a_command_names_its_project_by_the_directory_it_is_stored_as() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("plant_a")).unwrap();
+        let storage = ControllerStorage::new(root.path()).unwrap();
+        let named = |id: &str| stored_name(&storage, Some(id.to_string()));
+        assert_eq!(named("Plant_A").as_deref(), Some("plant_a"));
+        assert_eq!(named("plant_a").as_deref(), Some("plant_a"));
+        // Not stored: left as given, so it equals no runtime's project.
+        assert_eq!(named("Plant_B").as_deref(), Some("Plant_B"));
+        assert_eq!(stored_name(&storage, None), None);
+    }
 }
