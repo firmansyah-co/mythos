@@ -12,7 +12,7 @@ import { vi } from 'vitest';
 import { activate, MODULE_ID } from '../entry';
 import { useLdPalette } from '../LdInstructions';
 import { usePrograms } from '../programs';
-import type { CheckResult, ConfigProblem, Diagnostic, ProgramEntry, RuntimeLoad, RuntimesAnswer, RuntimeStatus, WatchAnswer, WatchedValue } from '../bridge';
+import type { CheckResult, ConfigProblem, Diagnostic, ForcedValue, ProgramEntry, RuntimeLoad, RuntimesAnswer, RuntimeStatus, WatchAnswer, WatchedValue } from '../bridge';
 import type { LibraryCheck } from '../library';
 import type { ProgramCheck, RuntimeEntry, TaskConfig } from '../runtimes';
 import { createHost } from '../../../ui-shell/src/modules/host';
@@ -178,6 +178,11 @@ export interface Backend {
    * `'hangs'` never answers, as a request left hanging.
    */
   watch?: ((variables: string[], runtime: string) => WatchAnswer) | 'fails' | 'hangs';
+  /**
+   * Every force and release asked, in order: the runtime of the path and the variable of the body
+   * (`null`: release every force). Filled by the fake; a test may set it to `[]` to start.
+   */
+  forcing?: Array<{ what: 'force' | 'release'; runtime: string; variable: string | null }>;
   /** Answer a call before the fake does, to make one fail: a response, or one that comes later. */
   intercept?: (call: Call) => Response | Promise<Response> | undefined;
   /** The project's library by stem: each source's text, or `{ unreadable }`, a file that is not UTF-8. */
@@ -774,6 +779,37 @@ function runtimesRoute(backend: Backend, projectId: string, method: string, id: 
   return refusal(404, `the logic module has no route ${method} /runtimes/:runtime${action ? `/${action}` : ''}`);
 }
 
+/** The PROGRAM names a listed runtime runs: its `programs`, else its joined `program`. */
+const programsListed = (runtime: RuntimeStatus): string[] =>
+  Array.isArray(runtime.programs) && runtime.programs.length > 0 ? runtime.programs.map((p) => p.name) : runtime.program.split(', ');
+
+/**
+ * How the VM splits a variable's name in a runtime of `programs` (`Layout::split`,
+ * plugins/runtime-vm/src/tasks.rs), its refusals word for word: with one program the name is the
+ * path; with several it is `<program>.<path>`, split at the first `.`, the program compared
+ * without case and trimmed.
+ */
+export function vmSplit(programs: string[], name: string): { program: string; path: string } | { refused: string } {
+  if (programs.length <= 1) return { program: programs[0] ?? '', path: name };
+  const dot = name.indexOf('.');
+  if (dot < 0) return { refused: `name the program first, as in ${programs[0]}.${name.trim()} (this runtime runs ${programs.join(', ')})` };
+  const wanted = name.slice(0, dot).trim();
+  const program = programs.find((p) => p.toLowerCase() === wanted.toLowerCase());
+  if (program === undefined) return { refused: `the runtime has no program ${wanted}; it runs ${programs.join(', ')}` };
+  return { program, path: name.slice(dot + 1) };
+}
+
+/** Which variable of which program a name is, as the VM compares it: case and spaces do not count. */
+const forceKey = (split: { program: string; path: string }) => `${split.program.toLowerCase()}\u0000${split.path.replace(/\s+/g, '').toLowerCase()}`;
+
+/**
+ * A runtime with its tasks written out (it lists `programs` or `tasks`): the fake keeps its forces
+ * as the VM does, by program and path, each under the name it was last forced by, and the core's
+ * list reports them. A runtime of a program alone keeps the fake's older answer (nothing kept).
+ */
+const keepsForces = (runtime: RuntimeStatus | undefined): runtime is RuntimeStatus =>
+  runtime !== undefined && (Array.isArray(runtime.programs) || Array.isArray(runtime.tasks));
+
 /** A controller with `backend`'s programs. Returns the calls made to it, in order. */
 export function server(backend: Backend): Call[] {
   const calls: Call[] = [];
@@ -804,8 +840,40 @@ export function server(backend: Backend): Call[] {
         if (!listed) return refusal(404, `no runtime '${id}' is loaded on this node`);
         return Response.json({ id, asked: commanded[2] });
       }
-      if (/\/api\/v1\/runtimes\/[^/]+\/(force|release)$/.test(path)) {
-        return Response.json({ id: path.split('/').at(-2), state: { mode: 'run', forced: [] } });
+      const forcing = /\/api\/v1\/runtimes\/([^/]+)\/(force|release)$/.exec(path);
+      if (forcing) {
+        const id = decodeURIComponent(forcing[1] ?? '');
+        const what = forcing[2] as 'force' | 'release';
+        const asked = (body ?? {}) as { variable?: string; value?: unknown };
+        (backend.forcing ??= []).push({ what, runtime: id, variable: asked.variable ?? null });
+        const listed = typeof backend.runtimes === 'object' ? backend.runtimes.runtimes.find((r) => r.id === id) : undefined;
+        if (!keepsForces(listed)) return Response.json({ id: path.split('/').at(-2), state: { mode: 'run', forced: [] } });
+        // As the VM (`force`/`unforce`, plugins/runtime-vm/src/lib.rs) and the core's 409 for its refusals.
+        const kept: ForcedValue[] = Array.isArray(listed.forced) ? [...listed.forced] : [];
+        const programs = programsListed(listed);
+        if (what === 'force' && listed.mode !== 'run') {
+          return refusal(409, 'the program is not running: a variable is forced only while it runs, and stopping it releases every force');
+        }
+        if (asked.variable === undefined) {
+          kept.length = 0;
+        } else {
+          const split = vmSplit(programs, asked.variable);
+          if ('refused' in split) return refusal(409, split.refused);
+          const key = forceKey(split);
+          const at = kept.findIndex((f) => {
+            const other = vmSplit(programs, f.variable);
+            return !('refused' in other) && forceKey(other) === key;
+          });
+          if (what === 'force') {
+            if (at >= 0) kept[at] = { variable: asked.variable, value: asked.value };
+            else kept.push({ variable: asked.variable, value: asked.value });
+          } else {
+            if (at < 0) return refusal(409, `${asked.variable} is not forced`);
+            kept.splice(at, 1);
+          }
+        }
+        listed.forced = kept;
+        return Response.json({ id, state: { mode: listed.mode, forced: kept } });
       }
       const watched = /\/api\/v1\/runtimes\/([^/]+)\/watch$/.exec(path);
       if (watched) {
@@ -813,9 +881,28 @@ export function server(backend: Backend): Call[] {
         // The runtime asked, from the path as the core takes it: a fake that answered any runtime
         // could not tell a watch sent to the wrong one.
         const runtime = decodeURIComponent(watched[1] ?? '');
-        return typeof backend.watch === 'function'
-          ? Response.json(backend.watch((body as { variables: string[] }).variables, runtime))
-          : new Response('{"error":"the runtime\'s module does not answer"}', { status: 502, statusText: 'Bad Gateway' });
+        if (typeof backend.watch !== 'function') {
+          return new Response('{"error":"the runtime\'s module does not answer"}', { status: 502, statusText: 'Bad Gateway' });
+        }
+        const answer = backend.watch((body as { variables: string[] }).variables, runtime);
+        const listed = typeof backend.runtimes === 'object' ? backend.runtimes.runtimes.find((r) => r.id === runtime) : undefined;
+        if (!keepsForces(listed)) return Response.json(answer);
+        // A runtime with its tasks written out answers each name as the VM splits it, and marks
+        // forced what it keeps forced.
+        const programs = programsListed(listed);
+        const kept = (Array.isArray(listed.forced) ? listed.forced : []).flatMap((f) => {
+          const split = vmSplit(programs, f.variable);
+          return 'refused' in split ? [] : [forceKey(split)];
+        });
+        const values = answer.values.map((value): WatchedValue => {
+          const split = vmSplit(programs, value.variable);
+          if ('refused' in split) return { variable: value.variable, type: null, value: null, error: split.refused, forced: false };
+          if (value.error !== null && value.error.startsWith('the program has no variable')) {
+            return { ...value, error: `the program has no variable ${split.path.trim()}`, forced: false };
+          }
+          return { ...value, forced: value.error === null && kept.includes(forceKey(split)) };
+        });
+        return Response.json({ ...answer, values });
       }
       const coreRuntimes = /\/projects\/[^/]+\/runtimes(?:\?(.*))?$/.exec(path);
       if (coreRuntimes) {

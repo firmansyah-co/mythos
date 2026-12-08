@@ -897,19 +897,21 @@ describe('what the runtime is doing', () => {
     expect((byTestId(container, 'runtime-stop') as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('a program running in a runtime of several programs is not said to be not loaded', async () => {
-    const line = runtimeOf('Line', { program: 'Pump, Tank', version: 'bbbbbbbbbbbb, cccccccccccc' });
+  it('a program running in a runtime of several programs is loaded in it, and its runtime commands are that runtime\'s', async () => {
+    const line = runtimeOf('Line', { program: 'Pump, Tank', version: 'bbbbbbbbbbbb, cccccccccccc', forced: [] });
     const backend = tank({
+      // Its source declares PROGRAM Tank, which runtime Line runs.
+      check: (source) => ({ ...check(source), program: 'Tank' }),
       runtimes: runtimesOf(line),
       config: { instances: [{ id: 'Line' }] },
       configured: [{ id: 'Line', programs: ['Pump', 'Tank'] }],
     });
     const { calls, container } = await opened(backend);
-    const why = 'program Tank runs in runtime Line with other programs, which this editor does not show yet';
-    expect(mode(container)).toBe('UNKNOWN');
-    expect(byTestId(container, 'runtime-unknown-why')?.textContent).toBe(why);
-    // Every command acts on the runtime named like the program: none is offered, and each says why.
-    for (const id of ['program-load', 'program-load-cold', 'runtime-run', 'runtime-stop', 'runtime-unload', 'runtime-release-all']) {
+    const why = 'Program Tank runs in runtime Line: run, stop, load and unload it there.';
+    expect(mode(container)).toBe('RUN');
+    expect(byTestId(container, 'runtime-open')?.textContent).toBe('Open runtime Line');
+    // Load, Run, Stop and Unload act on a runtime as a whole: they are runtime Line's, and each says so.
+    for (const id of ['program-load', 'program-load-cold', 'runtime-run', 'runtime-stop', 'runtime-unload']) {
       const command = byTestId(container, id) as HTMLButtonElement;
       expect(command.disabled, id).toBe(true);
       expect(command.title, id).toBe(why);
@@ -917,14 +919,19 @@ describe('what the runtime is doing', () => {
     // Nor is any sent when asked for another way: nothing claims an effect it did not have.
     calls.length = 0;
     expect(await state().download('Tank')).toBe(false);
-    expect(state().error).toBe(`Program Tank was not loaded: ${why}.`);
+    expect(state().error).toBe(`Program Tank was not loaded: ${why}`);
     expect(await state().unload('Tank')).toBe(false);
-    expect(state().error).toBe(`Program Tank was not unloaded: ${why}.`);
+    expect(state().error).toBe(`Program Tank was not unloaded: ${why}`);
     await state().command('Tank', false);
-    expect(await state().force('Tank', 'speed', 1)).toBe(false);
+    expect(state().error).toBe(`Runtime Tank was not asked to stop: ${why}`);
+    // A release of every force of Line would release Pump's too: refused, never sent.
     expect(await state().release('Tank', null)).toBe(false);
     expect(writes(calls)).toEqual([]);
     expect(backend.config?.instances).toEqual([{ id: 'Line' }]);
+    // Forcing a variable of its own is not refused: it goes to Line, by its PROGRAM.
+    expect(await state().force('Tank', 'speed', 1)).toBe(true);
+    expect(writes(calls)).toEqual(['POST /runtimes/Line/force']);
+    expect(calls.find((call) => call.path.endsWith('/runtimes/Line/force'))?.body).toEqual({ variable: 'Tank.speed', value: 1 });
 
     // Which runtime runs it is the logic module's configuration, whatever PROGRAM the runtimes
     // report: taken out of Line, it is the runtime of its own name that runs it.
@@ -938,24 +945,35 @@ describe('what the runtime is doing', () => {
   it('a program alone in a configured runtime is not said to be not loaded, whatever PROGRAM its source declares', async () => {
     // Its source declares PROGRAM Other: the controller reports runtime R running 'Other'.
     const { container } = await opened(
-      tank({ runtimes: runtimesOf(runtimeOf('R', { program: 'Other' })), configured: [{ id: 'R', programs: ['Tank'] }] })
-    );
-    expect(mode(container)).toBe('UNKNOWN');
-    expect(byTestId(container, 'runtime-unknown-why')?.textContent).toBe(
-      'program Tank runs in runtime R, which this editor does not show yet'
-    );
-    expect((byTestId(container, 'program-load') as HTMLButtonElement).disabled).toBe(true);
-    // The same, read as a view.
-    expect(
-      runState('Tank', {
-        runtimes: [runtimeOf('R', { program: 'Other' })],
-        modules: ['vm'],
-        error: null,
-        readAtMs: 0,
-        configured: { tank: 'R' },
-        configuredError: null,
+      tank({
+        check: (source) => ({ ...check(source), program: 'Other' }),
+        runtimes: runtimesOf(runtimeOf('R', { program: 'Other' })),
+        configured: [{ id: 'R', programs: ['Tank'] }],
       })
-    ).toEqual({ kind: 'unknown', runtime: 'R', why: 'program Tank runs in runtime R, which this editor does not show yet' });
+    );
+    expect(mode(container)).toBe('RUN');
+    expect((byTestId(container, 'program-load') as HTMLButtonElement).disabled).toBe(true);
+    // The same, read as a view: loaded in R as the PROGRAM its check declared; before a check
+    // has compiled, which of R's programs it is is not known.
+    const view = {
+      runtimes: [runtimeOf('R', { program: 'Other' })],
+      modules: ['vm'],
+      error: null,
+      readAtMs: 0,
+      configured: { tank: 'R' },
+      configuredError: null,
+    };
+    expect(runState('Tank', view, 'Other')).toEqual({
+      kind: 'loaded',
+      runtime: runtimeOf('R', { program: 'Other' }),
+      stale: false,
+      owner: { id: 'R', program: 'Other' },
+    });
+    expect(runState('Tank', view)).toEqual({
+      kind: 'unknown',
+      runtime: 'R',
+      why: 'program Tank runs in runtime R; which of its programs it is, is known once this text has compiled',
+    });
   });
 
   it('a program not loaded is said to be not loaded when another program running alone declares its PROGRAM name', async () => {
@@ -974,7 +992,7 @@ describe('what the runtime is doing', () => {
     const backend = tank({ runtimes: runtimesOf(runtimeOf('Tank')), configured: [{ id: 'Line', programs: ['Tank'] }] });
     const { calls, container } = await opened(backend);
     const why =
-      'program Tank is in runtime Line, which is not loaded and which this editor does not show yet; its build alone, loaded before, still runs as runtime Tank';
+      'program Tank is in runtime Line, which is not loaded; its build alone, loaded before, still runs as runtime Tank';
     expect(mode(container)).toBe('UNKNOWN');
     expect(byTestId(container, 'runtime-unknown-why')?.textContent).toBe(why);
     for (const id of ['program-load', 'program-load-cold']) {

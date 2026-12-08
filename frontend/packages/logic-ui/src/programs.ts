@@ -17,10 +17,11 @@ import {
   type ProgramEntry,
   type RuntimeLoad,
   type RuntimeStatus,
+  type TaskState,
   type Variable,
   type WatchAnswer,
 } from './bridge';
-import type { TaskConfig } from './runtimes';
+import { describeKind, type TaskConfig, type TaskKind } from './runtimes';
 
 export interface ProgramDoc {
   /** The settings being edited. */
@@ -49,6 +50,11 @@ export interface ProgramDoc {
   /** The variables of the last text that compiled, and that text. */
   variables: Variable[] | null;
   variablesSource: string | null;
+  /**
+   * The PROGRAM name that check declared (its `program`): what a runtime of several programs
+   * names these variables by. `null` when the check that gave them did not say.
+   */
+  variablesProgram: string | null;
   /**
    * What changed since the check that gave the variables, other than the text: the library, the
    * project's types and data blocks, or both. `null` while they are of the library and types now.
@@ -134,11 +140,31 @@ export const monotonicNow = (): number => performance.now();
  */
 export const RUNTIMES_STALE_AFTER_MS = 3000;
 
-/** Whether the values of a watch answer are the program's current ones, and until when. */
-export type Currency = { current: true; untilMs: number } | { current: false; why: string };
+/**
+ * Whether the values of a watch answer are the program's current ones, and until when. `note`:
+ * what the view's line adds of a task that has no cadence to judge it by (startup, event).
+ */
+export type Currency = { current: true; untilMs: number; note?: string } | { current: false; why: string };
 
 const isAmount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const millis = (us: number) => `${(us / 1000).toFixed(3).replace(/\.?0+$/, '')} ms`;
+
+/** The read is recent: within `fresh_ms` and one interval of asking. The first rule of both judges. */
+function readIsRecent(answer: WatchAnswer, sentAtMs: number, nowMs: number): Currency {
+  const age: unknown = answer.age_ms;
+  const fresh: unknown = answer.fresh_ms;
+  if (!isAmount(age)) return { current: false, why: 'The controller does not say how old these values are.' };
+  if (!isAmount(fresh)) return { current: false, why: 'The controller does not say for how long its values are current.' };
+  const allowed = fresh + WATCH_POLL_MS;
+  const read = age + Math.max(0, nowMs - sentAtMs);
+  if (read > allowed) {
+    return {
+      current: false,
+      why: `They were read ${Math.round(read)} ms ago and no newer answer has come: an answer is current for ${fresh} ms, and one is asked for every ${WATCH_POLL_MS} ms.`,
+    };
+  }
+  return { current: true, untilMs: sentAtMs + allowed - age };
+}
 
 /**
  * Whether the values of `answer`, asked for at `sentAtMs`, are what the program does at `nowMs`
@@ -161,18 +187,8 @@ const millis = (us: number) => `${(us / 1000).toFixed(3).replace(/\.?0+$/, '')} 
  * What it needs and is not told makes the values not current, never current.
  */
 export function currencyOf(answer: WatchAnswer, sentAtMs: number, runtime: RuntimeStatus, nowMs: number): Currency {
-  const age: unknown = answer.age_ms;
-  const fresh: unknown = answer.fresh_ms;
-  if (!isAmount(age)) return { current: false, why: 'The controller does not say how old these values are.' };
-  if (!isAmount(fresh)) return { current: false, why: 'The controller does not say for how long its values are current.' };
-  const allowed = fresh + WATCH_POLL_MS;
-  const read = age + Math.max(0, nowMs - sentAtMs);
-  if (read > allowed) {
-    return {
-      current: false,
-      why: `They were read ${Math.round(read)} ms ago and no newer answer has come: an answer is current for ${fresh} ms, and one is asked for every ${WATCH_POLL_MS} ms.`,
-    };
-  }
+  const recent = readIsRecent(answer, sentAtMs, nowMs);
+  if (!recent.current) return recent;
   if (answer.state.mode === 'run') {
     const scan: unknown = answer.state.scan_age_us;
     const longest: unknown = answer.state.max_scan_us;
@@ -194,7 +210,67 @@ export function currencyOf(answer: WatchAnswer, sentAtMs: number, runtime: Runti
       };
     }
   }
-  return { current: true, untilMs: sentAtMs + allowed - age };
+  return recent;
+}
+
+/** The kind of a task as the runtime said it, when it is one this editor knows; `null` otherwise. */
+function kindOf(kind: unknown): TaskKind | null {
+  if (kind === null || typeof kind !== 'object') return null;
+  const type = (kind as { type?: unknown }).type;
+  return type === 'cycle' || type === 'cyclic' || type === 'startup' || type === 'event' ? (kind as TaskKind) : null;
+}
+
+/**
+ * Whether the values of `answer` are what PROGRAM `program` does at `nowMs`, in a runtime with its
+ * tasks written out (ADR-013 §2.19): judged by the answer's own task that runs it, never by the
+ * runtime's smallest interval nor its `scan_age_us`, which a runtime of two tasks does not send.
+ * The read is recent as in {@link currencyOf}; in RUN, the task ended a run within:
+ *
+ * - cyclic: two of its intervals and its longest run, as a program alone;
+ * - cycle: its watchdog and its longest run (past its watchdog the runtime faults);
+ * - startup and event: no bound, since nothing says when it should run again: current while the
+ *   read is recent, with how long before the read it last ended a run in `note`.
+ *
+ * No figure is invented for what the runtime does not say: it makes the values not current.
+ */
+export function taskCurrencyOf(answer: WatchAnswer, program: string, sentAtMs: number, nowMs: number): Currency {
+  const recent = readIsRecent(answer, sentAtMs, nowMs);
+  if (!recent.current || answer.state.mode !== 'run') return recent;
+  const wanted = program.trim().toLowerCase();
+  const tasks: TaskState[] = Array.isArray(answer.state.tasks) ? answer.state.tasks : [];
+  const task = tasks.find((t) => Array.isArray(t.programs) && t.programs.some((p) => p.trim().toLowerCase() === wanted));
+  if (task === undefined) return { current: false, why: `The runtime does not say which of its tasks runs ${program}.` };
+  const age: unknown = task.run_age_us;
+  const longest: unknown = task.longest_run_us;
+  if (!isAmount(age)) return { current: false, why: `Task ${task.name} has not ended a run since the runtime was put in RUN.` };
+  if (!isAmount(longest)) return { current: false, why: `The runtime does not say how long task ${task.name}'s longest run took.` };
+  const kind = kindOf(task.kind);
+  if (kind === null) return { current: false, why: `The runtime does not say what kind of task ${task.name} is.` };
+  if (kind.type === 'cyclic') {
+    const interval: unknown = kind.interval_ms;
+    if (!isAmount(interval) || interval === 0) return { current: false, why: `The interval of task ${task.name} is not known.` };
+    const bound = 2 * interval * 1000 + longest;
+    if (age > bound) {
+      return {
+        current: false,
+        why: `When read, task ${task.name} had ended no run for ${millis(age)}, past the ${millis(bound)} within which a task run every ${interval} ms ends one (two intervals and its longest run): it is not running on time.`,
+      };
+    }
+    return recent;
+  }
+  if (kind.type === 'cycle') {
+    const watchdog: unknown = task.watchdog_ms;
+    if (!isAmount(watchdog) || watchdog === 0) return { current: false, why: `The watchdog of task ${task.name} is not known.` };
+    const bound = watchdog * 1000 + longest;
+    if (age > bound) {
+      return {
+        current: false,
+        why: `When read, task ${task.name} had ended no run for ${millis(age)}, past the ${millis(bound)} within which a cycle task under a watchdog of ${watchdog} ms ends one (its watchdog and its longest run): it is not running on time.`,
+      };
+    }
+    return recent;
+  }
+  return { ...recent, note: `Task ${task.name} last ended a run ${millis(age)} before the read; it runs ${describeKind(kind)}.` };
 }
 
 export interface ProgramsState {
@@ -250,6 +326,11 @@ export interface ProgramsState {
   /** Release one forced variable of the running program, or every one with `null`. */
   release: (name: string, variable: string | null) => Promise<boolean>;
   readRuntimes: () => Promise<void>;
+  /**
+   * The project's configured runtimes changed (`LOGIC_RUNTIMES_CHANGED`): a program's version in
+   * its runtime depends on its task, so every program read is checked again, quietly.
+   */
+  runtimesChanged: () => void;
   /** Read this list of names of a runtime, kept under `watchKey(runtime, names)`. */
   readWatch: (runtime: string, names: string[]) => Promise<void>;
   /**
@@ -336,15 +417,79 @@ export function staleCause(doc: ProgramDoc): StaleCause | null {
 /**
  * How what the controller runs compares with this program, in words that claim no more than
  * is known. The runtime of a program running alone has the program's name as its id. A program
- * that the logic module's configuration puts in a runtime (ADR-013 §2.19) is `unknown` with that
- * runtime's id in `runtime`, whether that runtime is loaded or not: this editor does not show
- * such a runtime, and its commands, which act on the runtime named like the program, are not
- * offered for it (Load of such a program is refused by the logic module).
+ * that the logic module's configuration puts in a runtime (ADR-013 §2.19) is `loaded` in it with
+ * `owner` (that runtime's id and the PROGRAM it runs this program as) when the controller lists
+ * that runtime and it runs the PROGRAM the program's last good check declared; otherwise it is
+ * `unknown` with that runtime's id in `runtime`. Either way the commands that act on a runtime as
+ * a whole (Load, Run, Stop, Unload) are not offered for it: they are the runtime's own editor's.
  */
 export type RunState =
   | { kind: 'unknown'; why: string; runtime?: string }
   | { kind: 'not-loaded' }
-  | { kind: 'loaded'; runtime: RuntimeStatus; stale: boolean };
+  | { kind: 'loaded'; runtime: RuntimeStatus; stale: boolean; owner?: { id: string; program: string } };
+
+/** The PROGRAM names a runtime runs: its `programs`, else its joined `program`. */
+export function programsIn(runtime: RuntimeStatus): string[] {
+  if (Array.isArray(runtime.programs) && runtime.programs.length > 0) return runtime.programs.map((p) => p.name);
+  return runtime.program === '' ? [] : runtime.program.split(', ');
+}
+
+/**
+ * The version of PROGRAM `program` among `programs` (each name and version), else the one at its
+ * place in the joined `version`; `null` when it is not among them.
+ */
+function versionAmong(
+  programs: Array<{ name: string; version: string }> | undefined,
+  joinedProgram: string,
+  joinedVersion: string,
+  program: string
+): string | null {
+  const wanted = program.trim().toLowerCase();
+  if (Array.isArray(programs) && programs.length > 0) {
+    return programs.find((p) => p.name.trim().toLowerCase() === wanted)?.version ?? null;
+  }
+  const at = joinedProgram.split(', ').findIndex((p) => p.trim().toLowerCase() === wanted);
+  return at < 0 ? null : (joinedVersion.split(', ')[at] ?? null);
+}
+
+/** The version of this program that the runtime of `state` runs: its own in a configured runtime. */
+export function runningVersion(state: RunState & { kind: 'loaded' }): string | null {
+  const { runtime, owner } = state;
+  return owner === undefined ? runtime.version : versionAmong(runtime.programs, runtime.program, runtime.version, owner.program);
+}
+
+/** The version of this program a watch answered of: its own in a configured runtime. */
+export function answeredVersion(state: RunState & { kind: 'loaded' }, answer: WatchAnswer): string | null {
+  const { owner } = state;
+  return owner === undefined
+    ? answer.state.version
+    : versionAmong(answer.state.programs, answer.state.program, answer.state.version, owner.program);
+}
+
+/**
+ * The PROGRAM a variable's name starts with in the runtime of `state`: the owner's PROGRAM when the
+ * runtime lists two programs or more, `null` otherwise (with one program a name is its bare path,
+ * even in a configured runtime, as the VM splits it).
+ */
+export function prefixOf(state: RunState): string | null {
+  if (state.kind !== 'loaded' || state.owner === undefined) return null;
+  const runs = programsIn(state.runtime);
+  return runs.length > 1 ? state.owner.program : null;
+}
+
+/** A variable's name as the runtime takes it: `<program>.<path>`, or the bare path when `program` is `null`. */
+export const runtimeName = (program: string | null, path: string): string => (program === null ? path : `${program}.${path}`);
+
+/**
+ * The path in the program of a name the runtime gave back, when it is of `program` (`null`: the
+ * name is the path); `null` when it is another program's. Case and spaces do not count.
+ */
+export function pathIn(program: string | null, name: string): string | null {
+  if (program === null) return name;
+  const dot = name.indexOf('.');
+  if (dot < 0) return null;
+  return name.slice(0, dot).trim().toLowerCase() === program.trim().toLowerCase() ? name.slice(dot + 1) : null;
+}
 
 /** The configured runtime that runs program `name`, if the logic module says one does. */
 const configuredOf = (name: string, view: RuntimesView): string | undefined => {
@@ -353,7 +498,11 @@ const configuredOf = (name: string, view: RuntimesView): string | undefined => {
   return configured && Object.hasOwn(configured, key) ? configured[key] : undefined;
 };
 
-export function runState(name: string, view: RuntimesView): RunState {
+/**
+ * What runs program `name`. `program` is the PROGRAM name its last good check declared
+ * (`variablesProgram`): which of a configured runtime's programs it is, matched without case.
+ */
+export function runState(name: string, view: RuntimesView, program: string | null = null): RunState {
   if (view.runtimes === null) {
     return { kind: 'unknown', why: view.error ?? 'the runtimes have not been read yet' };
   }
@@ -361,18 +510,25 @@ export function runState(name: string, view: RuntimesView): RunState {
   // Which runtime runs a program is the logic module's configuration, never a guess from the
   // controller's runtimes: those name the PROGRAM a source declares, which need not be the
   // program's name (a program alone may declare any, and a copy of another's text declares that
-  // one's).
-  const owner = view.error === null ? configuredOf(name, view) : undefined;
+  // one's). After a failed read, the configuration and the runtimes read last are the last known.
+  const owner = configuredOf(name, view);
   if (owner !== undefined) {
     const running = view.runtimes.find((r) => r.id === owner);
-    let why = running
-      ? running.program.split(', ').length > 1
-        ? `program ${name} runs in runtime ${owner} with other programs, which this editor does not show yet`
-        : `program ${name} runs in runtime ${owner}, which this editor does not show yet`
-      : `program ${name} is in runtime ${owner}, which is not loaded and which this editor does not show yet`;
     // Its build alone, loaded before it was put in the runtime: it runs, and Load cannot replace it.
-    if (runtime) why += `; its build alone, loaded before, still runs as runtime ${name}`;
-    return { kind: 'unknown', runtime: owner, why };
+    const alone = runtime ? `; its build alone, loaded before, still runs as runtime ${name}` : '';
+    const unknown = (why: string): RunState =>
+      // What was read before the failure is not what is.
+      ({ kind: 'unknown', runtime: owner, why: view.error ?? `${why}${alone}` });
+    if (!running) return unknown(`program ${name} is in runtime ${owner}, which is not loaded`);
+    if (program === null) {
+      return unknown(`program ${name} runs in runtime ${owner}; which of its programs it is, is known once this text has compiled`);
+    }
+    const runs = programsIn(running);
+    const matched = runs.find((p) => p.trim().toLowerCase() === program.trim().toLowerCase());
+    if (matched === undefined) {
+      return unknown(`program ${name} runs in runtime ${owner}, which runs ${runs.join(', ')} and no PROGRAM ${program}: load runtime ${owner} to run this text`);
+    }
+    return { kind: 'loaded', runtime: running, stale: view.error !== null, owner: { id: owner, program: matched } };
   }
   if (view.error !== null) {
     // What was read before the failure is not what is: it is shown only as the last known.
@@ -391,10 +547,15 @@ export function runState(name: string, view: RuntimesView): RunState {
 }
 
 /**
- * Why no command for the program is offered, when it runs in a runtime of another id: every
- * command of the editor acts on the runtime named like the program. `null` otherwise.
+ * Why no command for the runtime as a whole (Load, Load cold, Run, Stop, Unload) is offered, when
+ * the program runs in a runtime of another id: those are that runtime's, in its own editor. `null`
+ * otherwise. Forcing and releasing this program's own variables stay offered in a runtime it is
+ * known to run in.
  */
-export function inOtherRuntime(state: RunState): string | null {
+export function inOtherRuntime(state: RunState, name: string): string | null {
+  if (state.kind === 'loaded' && state.owner !== undefined) {
+    return `Program ${name} runs in runtime ${state.owner.id}: run, stop, load and unload it there.`;
+  }
   return state.kind === 'unknown' && state.runtime !== undefined ? state.why : null;
 }
 
@@ -412,6 +573,7 @@ const docOf = (entry: ProgramEntry): ProgramDoc => ({
   dataStale: false,
   variables: null,
   variablesSource: null,
+  variablesProgram: null,
   variablesStale: null,
   built: null,
   loaded: null,
@@ -430,7 +592,7 @@ const checked = (doc: ProgramDoc, result: CheckResult, source: string): ProgramD
   libraryStale: false,
   dataStale: false,
   ...(result.ok && result.variables
-    ? { variables: result.variables, variablesSource: source, variablesStale: null }
+    ? { variables: result.variables, variablesSource: source, variablesProgram: result.program ?? null, variablesStale: null }
     : {}),
 });
 
@@ -625,11 +787,28 @@ export const usePrograms = create<ProgramsState>((set, get) => {
    * program (Load and Unload replace or drop that instance; Run, Stop and the forces address it),
    * so none would have the effect it reports.
    */
+  const stateOf = (name: string): RunState => runState(name, get().runtimes, find(name)?.variablesProgram ?? null);
   const refusedElsewhere = (name: string, what: string): boolean => {
-    const why = inOtherRuntime(runState(name, get().runtimes));
+    const why = inOtherRuntime(stateOf(name), name);
     if (why === null) return false;
-    set({ error: `${what}: ${why}.` });
+    set({ error: `${what}: ${why.replace(/\.$/, '')}.` });
     return true;
+  };
+
+  /**
+   * Where a force or a release of program `name`'s variable goes, and by which name: the runtime
+   * that runs it, the name prefixed by its PROGRAM in a runtime of several. Refused, and said so,
+   * while the program is in a configured runtime that is not known to run it.
+   */
+  const forceTarget = (name: string, what: string): { runtime: string; prefix: string | null } | null => {
+    const state = stateOf(name);
+    if (state.kind === 'unknown' && state.runtime !== undefined) {
+      set({ error: `${what}: ${state.why}.` });
+      return null;
+    }
+    const owner = state.kind === 'loaded' ? state.owner : undefined;
+    const prefix = prefixOf(state);
+    return { runtime: owner?.id ?? name, prefix };
   };
 
   /** Save what changed. Resolves with whether everything is saved. */
@@ -906,10 +1085,11 @@ export const usePrograms = create<ProgramsState>((set, get) => {
     },
 
     force: async (name, variable, value) => {
-      if (refusedElsewhere(name, `${variable} of ${name} was not forced`)) return false;
+      const target = forceTarget(name, `${variable} of ${name} was not forced`);
+      if (target === null) return false;
       set({ busy: 'forcing', error: null });
       try {
-        await api.force(name, variable, value);
+        await api.force(target.runtime, runtimeName(target.prefix, variable), value);
         set({ busy: null });
         log.info(`${variable} of ${name} is forced to ${String(value)}.`);
         void get().readRuntimes();
@@ -922,10 +1102,16 @@ export const usePrograms = create<ProgramsState>((set, get) => {
 
     release: async (name, variable) => {
       const what = variable === null ? `The forces of ${name} were` : `${variable} of ${name} was`;
-      if (refusedElsewhere(name, `${what} not released`)) return false;
+      const target = forceTarget(name, `${what} not released`);
+      if (target === null) return false;
+      // Every force of a runtime of several programs is theirs too: released one by one instead.
+      if (variable === null && target.prefix !== null) {
+        set({ error: `${what} not released: runtime ${target.runtime} runs other programs too, and releasing every force would release theirs.` });
+        return false;
+      }
       set({ busy: 'forcing', error: null });
       try {
-        await api.release(name, variable);
+        await api.release(target.runtime, variable === null ? null : runtimeName(target.prefix, variable));
         set({ busy: null });
         log.info(`${what} released.`);
         void get().readRuntimes();
@@ -967,6 +1153,12 @@ export const usePrograms = create<ProgramsState>((set, get) => {
         if (!newest()) return;
         // What was read before stays, marked by the error: it is no longer what is.
         set((state) => ({ runtimes: { ...state.runtimes, error: message(cause) } }));
+      }
+    },
+
+    runtimesChanged: () => {
+      for (const doc of get().programs) {
+        if (doc.source !== null) void get().check(doc.entry.name, true);
       }
     },
 
