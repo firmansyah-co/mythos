@@ -526,6 +526,58 @@ async fn plant_and_slice_routes_store_and_answer_the_directory_name_not_the_requ
     );
 }
 
+#[tokio::test]
+async fn a_slice_whose_file_says_another_id_is_installed_and_the_answer_says_so() {
+    let (dir, storage, router) = server(&[("plant_x", "Plant X")]);
+    let slice = mythos_core::plant::pack(&storage, "plant_x").unwrap();
+    let words = "the project file says id 'plant_x', but the project is stored as 'plant_y' \
+                 and is addressed by that";
+
+    // Installed as the name it was sent under, as a folder copied in is kept: the directory
+    // name is the id, and the file is neither refused nor rewritten.
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/slices/plant_y",
+        Some(json!({ "slice": slice, "confirm": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project"], "plant_y", "{body}");
+    assert_eq!(body["id_problem"], words, "{body}");
+    assert_eq!(
+        std::fs::read(dir.path().join("plant_y").join("project.active.json")).unwrap(),
+        std::fs::read(dir.path().join("plant_x").join("project.active.json")).unwrap(),
+        "the file is installed as it was sent"
+    );
+    let (status, project) = get_json(&router, "/api/v1/projects/plant_y").await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    assert_eq!(project["id_problem"], body["id_problem"], "{project}");
+
+    // Its one device downloaded to this node says it too.
+    let (status, done) = send_json(
+        &router,
+        "POST",
+        "/api/v1/projects/plant_y/plant/devices/this/download",
+        Some(json!({ "confirm": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["id_problem"], words, "{done}");
+
+    // A slice whose file says the name it is installed as has none.
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/slices/plant_x",
+        Some(json!({ "slice": slice, "confirm": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("id_problem").is_none(), "{body}");
+}
+
 /// Two directories differing only in case, made by hand as on Linux before the rule; `None`
 /// where the filesystem folds case and cannot hold them.
 fn twins() -> Option<(tempfile::TempDir, Arc<ControllerStorage>, Router)> {

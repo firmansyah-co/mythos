@@ -774,7 +774,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "download_device",
         title: "Download a device to its node",
-        description: "Send a device's configuration to the node it is assigned to and make it what that node runs; on failure the node runs what it ran before. Changes what a running controller reads and shows: confirm must be true.",
+        description: "Send a device's configuration to the node it is assigned to and make it what that node runs; on failure the node runs what it ran before. Changes what a running controller reads and shows: confirm must be true. A device's project is installed under the name of its directory, which is its id: when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten.",
         method: "POST",
         path: "/api/v1/projects/:id/plant/devices/:device/download",
         query: &[],
@@ -785,7 +785,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "download_plant",
         title: "Download every device",
-        description: "Download every assigned device of a plant, each reported: done, refused (and why), unreachable, or skipped (assigned to no node). confirm must be true.",
+        description: "Download every assigned device of a plant, each reported: done, refused (and why), unreachable, or skipped (assigned to no node). confirm must be true. A device's project is installed under the name of its directory, which is its id: when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten.",
         method: "POST",
         path: "/api/v1/projects/:id/plant/download",
         query: &[],
@@ -2256,6 +2256,11 @@ mod tests {
         assert!(tool("set_plant_device").description.contains(
             "Changes of one plant made at once are made one after the other, each checked against the plant as the one before left it: none is lost."
         ));
+        for name in ["download_device", "download_plant"] {
+            assert!(tool(name).description.contains(
+                "when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten."
+            ), "{name}");
+        }
     }
 
     #[test]

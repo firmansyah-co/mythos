@@ -563,13 +563,36 @@ fn project_answer(
 ) -> Result<serde_json::Value, serde_json::Error> {
     let mut answer = serde_json::to_value(config)?;
     answer["project_id"] = json!(dir);
-    if config.id != dir {
-        answer["id_problem"] = json!(format!(
-            "the project file says id '{}', but the project is stored as '{dir}' and is addressed by that",
-            config.id
-        ));
+    if let Some(problem) = id_problem(&config.id, dir) {
+        answer["id_problem"] = json!(problem);
     }
     Ok(answer)
+}
+
+/// What is wrong when a project's file says id `file_id` and the project is stored as `dir`:
+/// `None` when they are the same. The directory name is the id; the file is reported, never
+/// renamed or rewritten.
+pub(crate) fn id_problem(file_id: &str, dir: &str) -> Option<String> {
+    (file_id != dir).then(|| {
+        format!(
+            "the project file says id '{file_id}', but the project is stored as '{dir}' and is \
+             addressed by that"
+        )
+    })
+}
+
+/// [`id_problem`] of the project stored as `dir`, as its file reads; when the file cannot be
+/// read, that it cannot, so whether it says `dir` is not known.
+pub(crate) fn id_problem_of(
+    storage: &crate::storage::ControllerStorage,
+    dir: &str,
+) -> Option<String> {
+    match storage.get_project(dir) {
+        Ok(config) => id_problem(&config.id, dir),
+        Err(e) => Some(format!(
+            "the project file of '{dir}' could not be read ({e}), so which id it says is UNKNOWN"
+        )),
+    }
 }
 
 /// `GET /api/v1/projects/active` — which project the controller runs, or `null` when none is.
