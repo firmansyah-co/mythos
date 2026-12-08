@@ -289,7 +289,15 @@ export interface StatusView {
   runtimes: RuntimeStatus[] | null;
   error: string | null;
   elsewhere?: string | null;
+  /**
+   * Why which project the controller runs is not known, when it is not: the runtimes it lists
+   * name no project, so none of them is then said to be this project's.
+   */
+  notKnown?: string | null;
 }
+
+/** Said when which project the controller runs is not known. */
+export const PROJECT_NOT_KNOWN = 'the project the controller runs is not known';
 
 /**
  * Why the runtimes the controller lists are not project `projectId`'s, from the project the
@@ -299,6 +307,40 @@ export function elsewhereOf(active: string | null | undefined, projectId: string
   if (active === undefined || projectId === null || active === projectId) return null;
   return active === null ? 'the controller runs no project' : `the controller runs another project (${active})`;
 }
+
+/**
+ * Whether the runtimes the controller lists are project `projectId`'s. They name no project: only
+ * the project the workbench last read as active says so. `unknown` before the workbench's first
+ * poll of the controller and after one failed; `elsewhere` while it runs another project or none.
+ */
+export type Attribution = 'mine' | 'elsewhere' | 'unknown';
+
+export function attributionOf(active: string | null | undefined, projectId: string | null): Attribution {
+  if (projectId === null || active === undefined) return 'unknown';
+  return active === projectId ? 'mine' : 'elsewhere';
+}
+
+/**
+ * Why nothing is sent to runtime `runtime` as project `projectId`'s (Run, a force, a release),
+ * after a colon; `null` when it is the project's. With `stop`, why Stop is not sent: only while the
+ * controller is known to run another project or none. While which one it runs is not known, a
+ * runtime of that id may be the project's, and Stop, the safe direction, is still sent.
+ */
+export function unattributedWhy(active: string | null | undefined, projectId: string | null, runtime: string, stop = false): string | null {
+  const attribution = attributionOf(active, projectId);
+  if (attribution === 'mine') return null;
+  if (attribution === 'unknown') {
+    return stop ? null : `the project the controller runs is not known, so a runtime ${runtime} it lists may be another project's`;
+  }
+  return `${elsewhereOf(active, projectId) ?? 'the controller runs another project'}, so a runtime ${runtime} it lists is not this project's`;
+}
+
+/** Said, as a sentence, on Stop while the project the controller runs is not known. */
+export const stopNotKnown = (runtime: string) =>
+  `The project the controller runs is not known, so this page cannot tell whether runtime ${runtime} is this project's or another's: Stop, the safe direction, is offered.`;
+
+/** A reason that follows a colon, as a sentence of its own. */
+export const sentenceOf = (why: string) => `${why.charAt(0).toUpperCase()}${why.slice(1)}.`;
 
 /**
  * The name the core lists program `entry` of `instance` under: the PROGRAM its source declares,
@@ -319,6 +361,7 @@ export function listedNameOf(instance: Instance, entry: string): string {
  */
 export function runningOf(status: StatusView, saved: readonly Instance[], built: Instance, program: string): string {
   if (status.elsewhere) return `none: ${status.elsewhere}`;
+  if (status.notKnown) return `not known (${status.notKnown})`;
   if (status.runtimes === null) return `not known (${status.error ?? 'the runtimes have not been read'})`;
   const last = status.error === null ? '' : ', last known';
   /** Runtime `runtime`'s program listed as `name`: its version, or `undefined`. */
@@ -356,18 +399,27 @@ export function runningOf(status: StatusView, saved: readonly Instance[], built:
  * otherwise), with the mode the controller lists it in now when that is known.
  */
 export function modeAfter(instance: Instance, status: StatusView): string {
-  const listed = status.elsewhere || status.runtimes === null ? undefined : status.runtimes.find((r) => r.id === instance.id);
+  const unattributed = Boolean(status.elsewhere) || Boolean(status.notKnown);
+  const listed = unattributed || status.runtimes === null ? undefined : status.runtimes.find((r) => r.id === instance.id);
   const now =
-    status.elsewhere || status.runtimes === null
+    unattributed || status.runtimes === null
       ? ''
       : listed !== undefined
         ? ` (it is in ${listed.mode.toUpperCase()} now${status.error === null ? '' : ', last known'})`
         : status.error === null
           ? ' (the controller does not list it now)'
           : '';
-  if (instance.run === true) return `It is put in RUN${now}, and its programs write their outputs.`;
-  if (instance.run === false) return `It is loaded in STOP${now}, and writes no output until it is put in RUN.`;
-  return `Whether it is put in RUN is not known: its build does not say${now}.`;
+  // The core starts a runtime of a save only for the project it runs: said, so that "it is put in
+  // RUN" is never read as a fact about a controller that runs another project.
+  const when = status.elsewhere
+    ? 'This save starts nothing now. Once the controller runs this project: '
+    : status.notKnown
+      ? 'If the controller runs this project: '
+      : '';
+  const lower = (text: string) => (when === '' ? text : text.charAt(0).toLowerCase() + text.slice(1));
+  if (instance.run === true) return when + lower(`It is put in RUN${now}, and its programs write their outputs.`);
+  if (instance.run === false) return when + lower(`It is loaded in STOP${now}, and writes no output until it is put in RUN.`);
+  return when + lower(`Whether it is put in RUN is not known: its build does not say${now}.`);
 }
 
 /** What a load of a configured runtime will send to the core, and what it changes. */
@@ -395,6 +447,11 @@ export interface LoadPlan {
   running: Array<{ name: string; version: string; runs: string }>;
   /** For this runtime, then each rebuilt one: whether it is put in RUN, in words. */
   modes: Record<string, string>;
+  /**
+   * Why the runtimes the controller lists are not taken as this project's (it runs another
+   * project or none, or which one is not known): then nothing of what runs now is said.
+   */
+  unattributed: string | null;
 }
 
 /**
@@ -448,6 +505,7 @@ export function planLoad(saved: readonly Instance[], build: RuntimeBuild, rebuil
     mayAlsoRun: instances.flatMap((instance) => mayAlsoRun(kept, instance).map((m) => ({ ...m, beside: instance.id }))),
     running: build.programs.map((p) => ({ name: p.name, version: p.version, runs: runningOf(status, saved, built, p.name) })),
     modes: Object.fromEntries(instances.map((instance) => [instance.id, modeAfter(instance, status)])),
+    unattributed: status.elsewhere || status.notKnown || null,
   };
 }
 
@@ -469,8 +527,15 @@ export function loadQuestion(plan: LoadPlan): string {
       ? `Load runtime ${plan.runtime} cold? Every runtime this save starts or replaces starts from its initial values, RETAIN variables included.`
       : `Load runtime ${plan.runtime}? If it runs the same programs now it is changed online where it can be; otherwise it restarts warm.`
   );
-  lines.push(`Runtime ${plan.runtime} will run:`);
-  for (const p of plan.running) lines.push(`- ${p.name}: version ${p.version} to load; runs now: ${p.runs}`);
+  if (plan.unattributed !== null) {
+    // The runtimes the controller lists name no project: nothing of them is said as this one's.
+    lines.push(`Saved into this project's runtimes, runtime ${plan.runtime} will run:`);
+    for (const p of plan.running) lines.push(`- ${p.name}: version ${p.version} to load`);
+    lines.push(`${sentenceOf(plan.unattributed)} What runs now, and in which mode, is not shown.`);
+  } else {
+    lines.push(`Runtime ${plan.runtime} will run:`);
+    for (const p of plan.running) lines.push(`- ${p.name}: version ${p.version} to load; runs now: ${p.runs}`);
+  }
   const mode = plan.modes[plan.runtime];
   if (mode !== undefined) lines.push(`Runtime ${plan.runtime}: ${mode}`);
   for (const r of plan.replaced) lines.push(`Taken out, replaced by runtime ${r.by}: ${r.instance.id} (ran ${namesOf(r.instance)}).`);

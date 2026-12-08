@@ -3,7 +3,7 @@
 // The views' own tests (ladder, fbd, sfc, programs) prove each draws what this decides.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type TaskState, type WatchAnswer } from '../bridge';
+import { api, useController, type TaskState, type WatchAnswer } from '../bridge';
 import { currencyOf, taskCurrencyOf, usePrograms, WATCH_POLL_MS, watchKey } from '../programs';
 import { runtimeOf, watchOf, type Ages } from './harness';
 
@@ -175,6 +175,9 @@ describe('what the editor keeps of a watch', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => clock);
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
     usePrograms.getState().reset();
+    // A watch is read only of a runtime of the project the controller is known to run.
+    usePrograms.setState({ projectId: 'plant' });
+    useController.setState({ activeProjectId: 'plant' });
   });
   afterEach(() => {
     vi.restoreAllMocks();

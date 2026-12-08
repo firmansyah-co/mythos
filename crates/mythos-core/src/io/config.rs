@@ -29,6 +29,10 @@ pub enum IoConfigError {
 
     #[error("invalid I/O configuration: {0}")]
     Invalid(String),
+
+    /// The file is not read: it holds serde_json's own key (`crate::api::raw_value`).
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// One connection to a field device or gateway, served by one driver instance.
@@ -87,6 +91,8 @@ impl IoConfig {
             }
         };
 
+        crate::api::raw_value::refuse_in_file(&path.display().to_string(), text.as_bytes())
+            .map_err(IoConfigError::Refused)?;
         let config: Self = serde_json::from_str(&text).map_err(|source| IoConfigError::Parse {
             path: path.display().to_string(),
             source,

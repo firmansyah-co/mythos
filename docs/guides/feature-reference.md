@@ -62,7 +62,7 @@ Everything that runs today, piece by piece, with where it lives in the tree. Thi
   tasks and builds a runtime of several programs (the Logic module row above), over the API and
   MCP. The workbench edits and loads a configured runtime and its tasks (C8d-1) and shows each
   task's state as the controller lists it, on the runtime's card and in the Runtime panel of a
-  program's editor (C8d-2b); it watches and forces a program of a configured runtime (C8d-2a). Settings →
+  program's editor (C8d-2b); it watches and forces a program of a configured runtime (C8d-2a). It shows a runtime's state and offers Run, Force and Release only while the controller is known to run the open project; while that is not known only Stop is offered, and nothing when another project runs. Settings →
   Runtimes lists each runtime's tasks with their figures (C8d-2c).
 - **Writes to field devices from the HMI.** The API has one (`PUT /api/v1/tags/<uri>/value`,
   see the table above); no screen element writes yet.
