@@ -61,6 +61,9 @@ pub async fn get<S: PlatformShm + 'static>(State(state): State<ApiState<S>>) -> 
     }
 }
 
+/// Held by [`update`] across the node's change and what follows from it.
+static NODE_CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// `PUT /api/v1/node`: `{"name"?, "site"?, "role"?}`
 pub async fn update<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
@@ -69,6 +72,11 @@ pub async fn update<S: PlatformShm + 'static>(
     let Some(node) = node_of(&state) else {
         return no_node();
     };
+    // One change at a time, from reading what the node says to putting it in force: of two
+    // changes made at once, each is applied after the other's, so what the I/O manager does is
+    // what the node's file says last. (Unlocked, one turning field I/O off could be put in
+    // force after one turning it on was written: devices read while the node says they are not.)
+    let _one_at_a_time = NODE_CHANGES.lock().await;
     let before = node.identity().field_io();
     match node.update(change) {
         Ok(after) => {

@@ -272,3 +272,65 @@ async fn a_download_nothing_of_which_runs_says_so_and_why_and_is_not_done() {
 
     io.shutdown().await;
 }
+
+/// Two changes of the node made at once, one turning field I/O off and one turning it on: what
+/// the I/O manager does afterwards is what the node says, whichever was made last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_node_changes_at_once_leave_field_io_as_the_node_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    storage
+        .create_project(&ProjectConfig::new("plant", "Plant"))
+        .unwrap();
+    std::fs::write(
+        dir.path().join("plant").join("io.json"),
+        json!({"connections": []}).to_string(),
+    )
+    .unwrap();
+    storage.activate_project("plant").unwrap();
+    let guard = Segment(format!(
+        "mythos_node_io_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = DefaultShm::unlink(&guard.0);
+    let catalog = Arc::new(RwLock::new(TagCatalog::new()));
+    let io = IoManager::<DefaultShm>::new(
+        Arc::clone(&storage),
+        Arc::clone(&catalog),
+        guard.0.clone(),
+        64,
+        DriverRegistry::empty(),
+    );
+    let node = Arc::new(Node::open(&storage.system_dir(), NodeRole::Edge).unwrap());
+    let app = create_router(
+        ApiState::<DefaultShm>::new(Arc::clone(&storage), catalog, None)
+            .with_io_manager(Arc::clone(&io))
+            .with_node(node),
+    );
+
+    for round in 0..150 {
+        let put = |on: bool| {
+            let app = app.clone();
+            tokio::spawn(async move {
+                send(&app, "PUT", "/api/v1/node", Some(json!({"field_io": on}))).await
+            })
+        };
+        let (off, on) = (put(false), put(true));
+        assert_eq!(off.await.unwrap().0, StatusCode::OK);
+        assert_eq!(on.await.unwrap().0, StatusCode::OK);
+
+        let (_, node) = send(&app, "GET", "/api/v1/node", None).await;
+        let says_on = node["field_io"]["on"].as_bool().unwrap();
+        let (_, status) = send(&app, "GET", "/api/v1/io/status", None).await;
+        let note = status["note"].as_str().unwrap_or_default().to_string();
+        let io_off = note.contains("field I/O is switched off on this node");
+        assert_eq!(
+            io_off,
+            !says_on,
+            "round {round}: the node says field I/O is {}, the I/O status says {note:?}",
+            if says_on { "on" } else { "off" }
+        );
+    }
+    io.shutdown().await;
+}
