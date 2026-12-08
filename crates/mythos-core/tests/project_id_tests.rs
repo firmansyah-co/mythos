@@ -14,7 +14,10 @@ use axum::{
 };
 use mythos_core::{
     api::{create_router, ApiState},
-    storage::{is_valid_project_id, ControllerStorage, ProjectConfig, StorageError},
+    storage::{
+        is_valid_new_project_id, is_valid_project_id, ControllerStorage, ProjectConfig,
+        StorageError,
+    },
     tag::TagCatalog,
 };
 use serde_json::json;
@@ -257,4 +260,382 @@ async fn a_project_planted_outside_the_root_can_be_neither_read_nor_activated() 
     );
     let marker = std::fs::read_to_string(sandbox.storage.active_marker_path()).unwrap();
     assert_eq!(marker, "plant_a", "the active-project marker was rewritten");
+}
+
+// ---- One rule for ids: ids that differ only in ASCII letter case are one id, on every OS ----
+
+/// Whether the filesystem under `dir` keeps two names differing only in case apart. Probed in a
+/// directory of its own beside the storage root, so the root sees nothing of it.
+fn keeps_case_twins_apart(dir: &Path) -> bool {
+    let probe = dir.join("case_probe");
+    std::fs::create_dir(&probe).unwrap();
+    let apart = !dir.join("CASE_PROBE").exists();
+    std::fs::remove_dir(&probe).unwrap();
+    apart
+}
+
+/// A project directory made by hand, as one copied in or made by an earlier version would be.
+fn plant_by_hand(root: &Path, dir: &str, file_id: &str) {
+    let pdir = root.join(dir);
+    std::fs::create_dir(&pdir).unwrap();
+    std::fs::write(
+        pdir.join("project.active.json"),
+        serde_json::to_vec(&ProjectConfig::new(file_id, dir)).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_id_in_another_letter_case_resolves_to_the_directory_on_every_os() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+
+    for asked in ["plant_a", "Plant_A", "PLANT_A", "pLaNt_A"] {
+        assert_eq!(
+            sandbox.storage.resolve_project_id(asked).unwrap(),
+            "plant_a",
+            "{asked}"
+        );
+        assert_eq!(
+            sandbox.storage.project_dir(asked).unwrap(),
+            sandbox.root().join("plant_a"),
+            "{asked}"
+        );
+        assert_eq!(sandbox.storage.get_project(asked).unwrap().id, "plant_a");
+    }
+    assert!(matches!(
+        sandbox.storage.resolve_project_id("plant_b"),
+        Err(StorageError::ProjectNotFound(id)) if id == "plant_b"
+    ));
+    assert!(matches!(
+        sandbox.storage.resolve_project_id("../plant_a"),
+        Err(StorageError::InvalidProjectId(_))
+    ));
+    // An id naming no project is still where a new one would go, spelled as asked.
+    assert_eq!(
+        sandbox.storage.project_dir("Plant_B").unwrap(),
+        sandbox.root().join("Plant_B")
+    );
+    assert!(sandbox.storage.same_project("PLANT_A", "plant_a"));
+    assert!(!sandbox.storage.same_project("plant_a", "plant_b"));
+}
+
+#[test]
+fn the_reserved_marker_name_is_refused_in_every_letter_case_for_a_new_project() {
+    for id in ["active", "Active", "ACTIVE", "aCtIvE"] {
+        assert!(!is_valid_new_project_id(id), "{id}");
+    }
+    // `active` itself never names a project; another case of it may name one stored before
+    // the rule, reached by its exact name only.
+    assert!(!is_valid_project_id("active"));
+    assert!(is_valid_project_id("Active"));
+    assert!(is_valid_project_id("active_line"));
+    assert!(is_valid_new_project_id("active_line"));
+}
+
+#[test]
+fn between_directories_differing_only_in_case_the_exact_one_wins_and_nothing_is_renamed() {
+    let sandbox = Sandbox::new();
+    if !keeps_case_twins_apart(sandbox.outer.path()) {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so two directories differing only in \
+             case cannot exist here"
+        );
+        return;
+    }
+    plant_by_hand(&sandbox.root(), "Plant", "Plant");
+    plant_by_hand(&sandbox.root(), "plant", "plant");
+    let before = entries(&sandbox.root());
+
+    assert_eq!(
+        sandbox.storage.resolve_project_id("Plant").unwrap(),
+        "Plant"
+    );
+    assert_eq!(
+        sandbox.storage.resolve_project_id("plant").unwrap(),
+        "plant"
+    );
+    assert_eq!(sandbox.storage.get_project("Plant").unwrap().id, "Plant");
+    assert_eq!(sandbox.storage.get_project("plant").unwrap().id, "plant");
+    assert!(!sandbox.storage.same_project("Plant", "plant"));
+
+    let err = sandbox.storage.resolve_project_id("PLANT").unwrap_err();
+    assert!(
+        matches!(&err, StorageError::ProjectIdAmbiguous { id, matches }
+            if id == "PLANT" && *matches == ["Plant", "plant"]),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "no project is stored as 'PLANT' exactly, and 2 are stored under it in other letter \
+         case: 'Plant', 'plant'; project ids that differ only in case are one id, so name one \
+         of these exactly"
+    );
+    assert!(sandbox.storage.activate_project("PLANT").is_err());
+    assert!(!sandbox.storage.active_marker_path().exists());
+    assert_eq!(entries(&sandbox.root()), before, "nothing renamed or made");
+}
+
+#[tokio::test]
+async fn a_new_project_whose_id_differs_only_in_case_from_one_stored_is_refused() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+    let before = entries(&sandbox.root());
+
+    let err = sandbox
+        .storage
+        .create_project(&ProjectConfig::new("Plant_A", "Twin"))
+        .unwrap_err();
+    let words = "'Plant_A' differs only in letter case from project 'plant_a': project ids \
+                 that differ only in case are one id";
+    assert_eq!(err.to_string(), words);
+    assert!(matches!(
+        sandbox
+            .storage
+            .create_project(&ProjectConfig::new("plant_a", "Again")),
+        Err(StorageError::ProjectAlreadyExists(_))
+    ));
+
+    let response = sandbox
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/projects")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({"id": "PLANT_A", "name": "Twin", "description": "", "author": ""}),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body["error"],
+        "'PLANT_A' differs only in letter case from project 'plant_a': project ids that differ \
+         only in case are one id"
+    );
+
+    assert_eq!(entries(&sandbox.root()), before, "no second directory");
+    assert_eq!(
+        sandbox.storage.get_project("plant_a").unwrap().name,
+        "Plant A",
+        "the stored project is untouched"
+    );
+}
+
+impl Sandbox {
+    async fn send_json(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut request = Request::builder().method(method).uri(uri);
+        let body = match body {
+            Some(json) => {
+                request = request.header(header::CONTENT_TYPE, "application/json");
+                Body::from(serde_json::to_vec(&json).unwrap())
+            }
+            None => Body::empty(),
+        };
+        let response = self
+            .router
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_project_stored_as_active_in_another_case_stays_listed_reachable_and_runnable() {
+    let sandbox = Sandbox::new();
+    if !keeps_case_twins_apart(sandbox.outer.path()) {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so a directory 'Active' is the path of \
+             the active-project marker and cannot be a project beside it"
+        );
+        return;
+    }
+    // Made on Linux by a version that refused only `active` itself.
+    plant_by_hand(&sandbox.root(), "Active", "Active");
+    sandbox
+        .storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+
+    let (status, list) = sandbox.send_json("GET", "/api/v1/projects", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!(["Active", "plant_a"]));
+
+    let (status, body) = sandbox
+        .send_json("GET", "/api/v1/projects/Active", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project_id"], "Active", "{body}");
+
+    let (status, body) = sandbox
+        .send_json("POST", "/api/v1/projects/Active/activate", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project_id"], "Active", "{body}");
+    let (status, body) = sandbox
+        .send_json("GET", "/api/v1/projects/active", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "project_id": "Active" }));
+
+    // A restart reads the marker back.
+    let again = ControllerStorage::new(sandbox.root()).unwrap();
+    assert_eq!(
+        again.get_active_project().unwrap().as_deref(),
+        Some("Active")
+    );
+
+    // Only its exact name reaches it: a folded `ACTIVE` is refused as before.
+    let (status, body) = sandbox
+        .send_json("GET", "/api/v1/projects/ACTIVE", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn a_new_project_named_active_in_any_letter_case_is_refused() {
+    let sandbox = Sandbox::new();
+    for id in ["active", "Active", "ACTIVE", "aCtIvE"] {
+        let (status, body) = sandbox
+            .send_json(
+                "POST",
+                "/api/v1/projects",
+                Some(json!({"id": id, "name": "x", "description": "", "author": ""})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert!(
+            matches!(
+                sandbox.storage.create_project(&ProjectConfig::new(id, "x")),
+                Err(StorageError::InvalidProjectId(_))
+            ),
+            "{id}"
+        );
+    }
+    assert!(entries(&sandbox.root()).is_empty(), "nothing was made");
+
+    // Also beside an `Active` stored before the rule, where the filesystem keeps it apart.
+    if keeps_case_twins_apart(sandbox.outer.path()) {
+        plant_by_hand(&sandbox.root(), "Active", "Active");
+        for id in ["active", "Active", "ACTIVE"] {
+            assert!(
+                sandbox
+                    .storage
+                    .create_project(&ProjectConfig::new(id, "x"))
+                    .is_err(),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            entries(&sandbox.root()),
+            BTreeSet::from(["Active".to_string()])
+        );
+    }
+}
+
+#[test]
+fn a_directory_where_the_marker_belongs_is_reported_and_left_as_it_is() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+    std::fs::create_dir(sandbox.storage.active_marker_path()).unwrap();
+
+    assert_eq!(sandbox.storage.list_projects().unwrap(), vec!["plant_a"]);
+    let words = format!(
+        "the active-project marker {} is a directory, not a file naming a project; it is left \
+         as it is: move it away to activate a project",
+        sandbox.storage.active_marker_path().display()
+    );
+    let err = sandbox.storage.get_active_project().unwrap_err();
+    assert_eq!(err.to_string(), words);
+    let err = sandbox.storage.activate_project("plant_a").unwrap_err();
+    assert_eq!(err.to_string(), words);
+    assert!(
+        sandbox.storage.active_marker_path().is_dir(),
+        "never deleted"
+    );
+}
+
+/// Two creates at once, released together by a barrier: how many succeeded, and what the root
+/// holds after.
+fn race_creates(a: &str, b: &str) -> (usize, BTreeSet<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let handles: Vec<_> = [a.to_string(), b.to_string()]
+        .into_iter()
+        .map(|id| {
+            let storage = Arc::clone(&storage);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                storage.create_project(&ProjectConfig::new(id, "x")).is_ok()
+            })
+        })
+        .collect();
+    let succeeded = handles
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .filter(|ok| *ok)
+        .count();
+    (succeeded, entries(dir.path()))
+}
+
+#[test]
+fn of_two_creates_at_once_differing_only_in_case_exactly_one_succeeds() {
+    let probe = tempfile::tempdir().unwrap();
+    if !keeps_case_twins_apart(probe.path()) {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so it refuses the second directory \
+             itself and the race cannot leave two"
+        );
+        return;
+    }
+    for round in 0..200 {
+        let (succeeded, root) = race_creates("Plant", "plant");
+        assert_eq!(succeeded, 1, "round {round}: {root:?}");
+        assert_eq!(root.len(), 1, "round {round}: {root:?}");
+    }
+}
+
+#[test]
+fn of_two_creates_at_once_of_one_id_exactly_one_succeeds() {
+    for round in 0..200 {
+        let (succeeded, root) = race_creates("plant", "plant");
+        assert_eq!(succeeded, 1, "round {round}: {root:?}");
+        assert_eq!(root, BTreeSet::from(["plant".to_string()]), "round {round}");
+    }
 }

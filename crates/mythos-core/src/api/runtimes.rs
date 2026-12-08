@@ -24,7 +24,11 @@ fn failure(status: StatusCode, message: impl ToString) -> ApiError {
 }
 
 /// The path of an existing project's `runtimes.json`.
+///
+/// The id is resolved at the door ([`super::project_at_door`]): the path is the directory's,
+/// however the request spelled it.
 fn config_path<S: PlatformShm>(state: &ApiState<S>, project: &str) -> Result<PathBuf, ApiError> {
+    let project = &super::project_at_door(&state.storage, project)?;
     let dir = state
         .storage
         .project_dir(project)
@@ -590,19 +594,19 @@ pub async fn put_config<S: PlatformShm + 'static>(
         .atomic_write_file(&path, &bytes)
         .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let is_active = matches!(
-        state.storage.get_active_project(),
-        Ok(Some(active)) if active == project
-    );
-    let (applied, changes) = if is_active {
-        (true, io.reload_with(cold).await)
-    } else {
-        (false, None)
+    let not_active = super::not_active_because(&state.storage, &project);
+    let (applied, changes) = match &not_active {
+        None => (true, io.reload_with(cold).await),
+        Some(_) => (false, None),
     };
-    Ok(Json(json!({
+    let mut answer = json!({
         "config": config,
         "applied": applied,
         "changes": changes,
         "revision": revision_of(&bytes),
-    })))
+    });
+    if let Some(why) = not_active {
+        answer["why_not_applied"] = json!(why);
+    }
+    Ok(Json(answer))
 }

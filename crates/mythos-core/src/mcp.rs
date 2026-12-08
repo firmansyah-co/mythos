@@ -730,7 +730,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_plant",
         title: "The devices of a plant",
-        description: "A plant project's devices: each one's name, the project holding its configuration, and the node it is assigned to. A project with no plant of its own is one device, this controller (implicit: true).",
+        description: "A plant project's devices: each one's name, the project holding its configuration, and the node it is assigned to. A project with no plant of its own is one device, this controller (implicit: true). problems names two devices whose projects are one directory (neither is downloaded until one is removed); nothing is renamed or deleted.",
         method: "GET",
         path: "/api/v1/projects/:id/plant",
         query: &[],
@@ -741,7 +741,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "set_plant_device",
         title: "Add or change a device",
-        description: "Add a device to a plant (it gets a project of its own, <plant>--<device>), or rename it, or assign it to a node: this node's id or a paired node's (list_pairings), or null.",
+        description: "Add a device to a plant (it gets a project of its own, <plant>--<device>), or rename it, or assign it to a node: this node's id or a paired node's (list_pairings), or null. A new device whose id differs only in letter case from a device of the plant, or whose project would be another device's project, is refused (422) naming that device.",
         method: "PUT",
         path: "/api/v1/projects/:id/plant/devices/:device",
         query: &[],
@@ -1071,7 +1071,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "list_projects",
         title: "List projects",
-        description: "Every project stored on the controller.",
+        description: "Every project stored on the controller, by the name of the directory it is stored as: its id. Ids that differ only in letter case are one id: any route given an id in another case reaches the same project, and uses and answers its directory name. An id that matches two directories only by letter case (made on a case-sensitive filesystem before the rule) is refused (409) by every project route, naming both; each is reached by its exact name.",
         method: "GET",
         path: "/api/v1/projects",
         query: &[],
@@ -1082,7 +1082,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "create_project",
         title: "Create a project",
-        description: "Create an empty project. It is not made active.",
+        description: "Create an empty project. It is not made active. An id that differs only in letter case from a project's id is refused (400), with words naming that project: ids that differ only in case are one id.",
         method: "POST",
         path: "/api/v1/projects",
         query: &[],
@@ -1093,7 +1093,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_active_project",
         title: "Active project",
-        description: "The project the controller is running, or null.",
+        description: "The project the controller is running, or null: project_id is the name of the directory it is stored as, however it was spelled when activated.",
         method: "GET",
         path: "/api/v1/projects/active",
         query: &[],
@@ -1104,7 +1104,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_project",
         title: "Get a project",
-        description: "One project's configuration.",
+        description: "One project's configuration, as its file stores it, plus project_id: the name of the directory it is stored as, which is the id every route addresses it by (an id in another letter case reaches it too). When the file's own id says something else (a copied folder, a file edited by hand), id_problem says so; nothing is renamed or rewritten.",
         method: "GET",
         path: "/api/v1/projects/:id",
         query: &[],
@@ -1115,7 +1115,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "activate_project",
         title: "Activate a project",
-        description: "Make this the project the controller runs. Field I/O switches to its configuration at once: the previous project's connections stop.",
+        description: "Make this the project the controller runs. Field I/O switches to its configuration at once: the previous project's connections stop. The answer's project_id is the name of the directory the id resolves to (ids that differ only in letter case are one id), and that is what get_active_project answers from then on.",
         method: "POST",
         path: "/api/v1/projects/:id/activate",
         query: &[],
@@ -1247,7 +1247,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "save_io_config",
         title: "Save a project's I/O configuration",
-        description: "Check and save a project's whole I/O configuration. A configuration with any problem is refused whole, naming every problem. For the active project it is applied at once, changing only the connections that differ; the answer's changes says which.",
+        description: "Check and save a project's whole I/O configuration. A configuration with any problem is refused whole, naming every problem. For the active project it is applied at once, changing only the connections that differ; the answer's changes says which. When applied is false, why_not_applied says why (another project runs, none does, or this server has no field I/O manager).",
         method: "PUT",
         path: "/api/v1/projects/:id/io",
         query: &[],

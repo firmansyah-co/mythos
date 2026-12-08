@@ -13,7 +13,7 @@
 //! **hash** (SHA-256 over every file's path and content, in order) is how a plant compares what
 //! a node runs with what the project says.
 
-use crate::storage::{is_valid_project_id, ControllerStorage, StorageError};
+use crate::storage::{is_valid_new_project_id, ControllerStorage, StorageError};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -107,8 +107,12 @@ pub fn read(
     }
 }
 
+/// Write a plant's `plant.json` into its project: one that is stored. A project that does not
+/// exist is [`StorageError::ProjectNotFound`]; no directory is made for it.
 pub fn write(storage: &ControllerStorage, project: &str, plant: &Plant) -> Result<(), PlantError> {
-    let dir = storage.project_dir(project)?;
+    let dir = storage
+        .root_dir()
+        .join(storage.resolve_project_id(project)?);
     let bytes = serde_json::to_vec_pretty(plant).map_err(|e| PlantError::Invalid(e.to_string()))?;
     storage.atomic_write_file(&dir.join(PLANT_FILE), &bytes)?;
     Ok(())
@@ -140,19 +144,55 @@ pub fn set_device(
             device.clone()
         }
         None => {
+            // Device ids that differ only in case are one id, as project ids are: the device's
+            // project would be the other one's directory.
+            if let Some(twin) = plant
+                .devices
+                .iter()
+                .find(|d| d.id.eq_ignore_ascii_case(device_id))
+            {
+                return Err(PlantError::Invalid(format!(
+                    "'{device_id}' differs only in letter case from device '{}' of this plant: \
+                     device ids that differ only in case are one id, so this device is not added",
+                    twin.id
+                )));
+            }
             let project = device_project(plant_id, device_id);
-            if !is_valid_project_id(&project) {
+            if !is_valid_new_project_id(&project) {
                 return Err(PlantError::Invalid(format!(
                     "'{project}' cannot be a project id"
                 )));
             }
-            if storage.get_project(&project).is_err() {
-                let base = storage.get_project(plant_id)?;
-                let mut config = base.clone();
-                config.id = project.clone();
-                config.name = format!("{} — {name}", base.name);
-                storage.create_project(&config)?;
-            }
+            // The project is the directory the name resolves to: a project kept from a device
+            // removed before is the new one's again, by its directory name. A directory that is
+            // another device's project is never shared.
+            let project = match storage.resolve_project_id(&project) {
+                Ok(dir) => {
+                    if let Some(holder) = plant
+                        .devices
+                        .iter()
+                        .find(|d| storage.same_project(&d.project, &dir))
+                    {
+                        return Err(PlantError::Invalid(format!(
+                            "device '{device_id}' would hold project '{dir}', which is the \
+                             project of device '{}' of this plant: two devices with one project \
+                             would download one program to two controllers, so this device is \
+                             not added",
+                            holder.id
+                        )));
+                    }
+                    dir
+                }
+                Err(StorageError::ProjectNotFound(_)) => {
+                    let base = storage.get_project(plant_id)?;
+                    let mut config = base.clone();
+                    config.id = project.clone();
+                    config.name = format!("{} — {name}", base.name);
+                    storage.create_project(&config)?;
+                    project
+                }
+                Err(e) => return Err(e.into()),
+            };
             let device = Device {
                 id: device_id.to_string(),
                 name: name.to_string(),
@@ -165,6 +205,61 @@ pub fn set_device(
     };
     write(storage, plant_id, &plant)?;
     Ok(device)
+}
+
+/// What is wrong with a plant as stored, each in words: two devices whose projects are one
+/// directory ([`devices_sharing_a_project`]). A plant file can hold such a pair when it was
+/// written by hand or before device ids were one rule (on a filesystem that folds case, two
+/// device ids differing only in case always made one directory). Reported only: nothing is
+/// renamed, deleted or rewritten.
+pub fn problems(storage: &ControllerStorage, plant: &Plant) -> Vec<String> {
+    devices_sharing_a_project(storage, plant)
+        .into_iter()
+        .map(|(_, _, words)| words)
+        .collect()
+}
+
+/// Each pair of devices of `plant` whose projects are one directory by the one rule for ids
+/// ([`ControllerStorage::same_project`]), with words saying so. Neither of such a pair is
+/// downloaded: it would send one program to two controllers.
+pub fn devices_sharing_a_project(
+    storage: &ControllerStorage,
+    plant: &Plant,
+) -> Vec<(String, String, String)> {
+    let mut pairs = Vec::new();
+    for (i, a) in plant.devices.iter().enumerate() {
+        for b in &plant.devices[i + 1..] {
+            if storage.same_project(&a.project, &b.project) {
+                let dir = storage
+                    .resolve_project_id(&a.project)
+                    .unwrap_or_else(|_| a.project.clone());
+                pairs.push((
+                    a.id.clone(),
+                    b.id.clone(),
+                    format!(
+                        "devices '{}' and '{}' of this plant hold one project, '{dir}': they \
+                         would download one program to two controllers, so neither is \
+                         downloaded until one of them is removed from the plant (nothing was \
+                         renamed or deleted)",
+                        a.id, b.id
+                    ),
+                ));
+            }
+        }
+    }
+    pairs
+}
+
+/// Why `device` of `plant` is not downloaded, when it shares its project with another device.
+pub fn shares_a_project(
+    storage: &ControllerStorage,
+    plant: &Plant,
+    device: &str,
+) -> Option<String> {
+    devices_sharing_a_project(storage, plant)
+        .into_iter()
+        .find(|(a, b, _)| a == device || b == device)
+        .map(|(_, _, words)| words)
 }
 
 /// Take a device out of the plant. Its project is kept.
@@ -370,6 +465,9 @@ fn inside(path: &str) -> Option<PathBuf> {
 /// What a node keeps of the slice it ran before a download, to return to.
 pub struct Previous {
     pub dir: Option<PathBuf>,
+    /// The directory name the slice was installed as ([`ControllerStorage::resolve_project_id`]
+    /// of the name it was sent under, or that name for a new project).
+    pub project: String,
 }
 
 /// The content of the file at `path` in `slice`, if it holds one.
@@ -410,12 +508,22 @@ pub fn refuse_raw_value_keys(slice: &Slice) -> Result<(), PlantError> {
 
 /// Install `slice` as `project` on this node: checked and written beside the project first,
 /// then put in its place, the project it replaces kept to return to ([`restore`]).
+///
+/// Under [`ControllerStorage::creating_projects`] from resolving `project` to the slice being
+/// in place: a slice that makes a new project cannot race a create of the same id, or of one
+/// differing only in case.
 pub fn install(
     storage: &ControllerStorage,
     project: &str,
     slice: &Slice,
 ) -> Result<Previous, PlantError> {
+    let _creating = storage.creating_projects();
     let target = storage.project_dir(project)?;
+    let project = &target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| project.to_string());
     let engine = base64::engine::general_purpose::STANDARD;
     let mut files = Vec::with_capacity(slice.files.len());
     for file in &slice.files {
@@ -476,7 +584,10 @@ pub fn install(
         }
         return Err(e.into());
     }
-    Ok(Previous { dir: previous })
+    Ok(Previous {
+        dir: previous,
+        project: project.clone(),
+    })
 }
 
 /// Put back what `project` was before [`install`].
@@ -485,6 +596,7 @@ pub fn restore(
     project: &str,
     previous: &Previous,
 ) -> Result<(), PlantError> {
+    let _creating = storage.creating_projects();
     let target = storage.project_dir(project)?;
     if target.exists() {
         std::fs::remove_dir_all(&target)?;
