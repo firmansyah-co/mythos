@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { LockOpen, Play, Square } from 'lucide-react';
 import {
   api,
@@ -8,6 +8,7 @@ import {
   type RuntimeModule,
   type RuntimeOutput,
   type RuntimeStatus,
+  type TaskStatus,
 } from '../../api/client';
 import { useSession } from '../../data/session';
 import { describeError } from './format';
@@ -106,6 +107,9 @@ function Scan({ runtime }: { runtime: RuntimeStatus }) {
   const answered = runtime.mode !== 'unreachable';
   const scans: unknown = runtime.scans;
   const scanned = answered && isNumber(scans) && scans > 0;
+  // With tasks, the figures are the runtime's own sums over them: runs and overruns added, the
+  // longest run of any task (what the module sends at its top level).
+  const tasked = hasTasks(runtime);
   const micros = (value: unknown, testId: string) =>
     scanned && isNumber(value) ? (
       <span className="settings__whole" data-testid={testId}>
@@ -117,17 +121,31 @@ function Scan({ runtime }: { runtime: RuntimeStatus }) {
   return (
     <>
       <div>
-        every{' '}
         {isNumber(runtime.interval_ms) ? (
-          <span className="settings__whole" data-testid="runtime-interval">
-            <span className="mono">{runtime.interval_ms}</span> ms
-          </span>
+          <>
+            every{' '}
+            <span className="settings__whole" data-testid="runtime-interval">
+              <span className="mono">{runtime.interval_ms}</span> ms
+            </span>
+          </>
+        ) : runtime.interval_ms === null ? (
+          // The controller says so: none of its tasks runs at an interval.
+          <span data-testid="runtime-interval">no cyclic task</span>
         ) : (
-          <Missing testId="runtime-interval" />
+          <>
+            every <Missing testId="runtime-interval" />
+          </>
         )}
       </div>
+      {!tasked && (!answered || !isNumber(scans)) && (
+        // The controller leaves out the tasks of a runtime it knows nothing of now: whether it has
+        // any is not known, so this is not "none".
+        <div className="muted" data-testid="runtime-tasks-unknown" data-missing="true">
+          tasks {UNKNOWN}
+        </div>
+      )}
       <div className="muted">
-        scans{' '}
+        {tasked ? 'all tasks: runs' : 'scans'}{' '}
         {answered && isNumber(scans) ? (
           <span className="mono" data-testid="runtime-scans">
             {scans}
@@ -146,9 +164,152 @@ function Scan({ runtime }: { runtime: RuntimeStatus }) {
       </div>
       <div className="muted">
         last {micros(runtime.last_scan_us, 'runtime-last-scan')}
-        {' · '}max {micros(runtime.max_scan_us, 'runtime-max-scan')}
+        {' · '}
+        {tasked ? 'longest' : 'max'} {micros(runtime.max_scan_us, 'runtime-max-scan')}
       </div>
     </>
+  );
+}
+
+/** Whether the controller sent this runtime's tasks: a runtime it configures with tasks, and knows of now. */
+const hasTasks = (runtime: RuntimeStatus): boolean => Array.isArray(runtime.tasks) && runtime.tasks.length > 0;
+
+/** A task's kind in words, from what the runtime sent; a kind this page does not know is UNKNOWN. */
+function kindWords(kind: unknown): string | null {
+  if (typeof kind !== 'object' || kind === null) return null;
+  const k = kind as { type?: unknown; min_cycle_ms?: unknown; interval_ms?: unknown; phase_ms?: unknown; tag?: unknown };
+  switch (k.type) {
+    case 'cycle':
+      return isNumber(k.min_cycle_ms) && k.min_cycle_ms > 0 ? `cycle, at least ${k.min_cycle_ms} ms` : 'cycle';
+    case 'cyclic':
+      if (!isNumber(k.interval_ms)) return null;
+      return `cyclic every ${k.interval_ms} ms${isNumber(k.phase_ms) && k.phase_ms > 0 ? `, phase ${k.phase_ms} ms` : ''}`;
+    case 'startup':
+      return 'startup';
+    case 'event':
+      return isText(k.tag) ? `event on ${k.tag}` : null;
+    default:
+      return null;
+  }
+}
+
+/** A count the runtime sent, or UNKNOWN. */
+function Count({ value, testId, unit = '', title }: { value: unknown; testId: string; unit?: string; title?: string }) {
+  if (!isNumber(value)) return <Missing testId={testId} />;
+  return (
+    <span className="settings__whole" data-testid={testId} title={title}>
+      <span className="mono">{value}</span>
+      {unit}
+    </span>
+  );
+}
+
+/** A time the runtime measured, or NOT MEASURED: before a task's first run ended there is none, and it is never 0. */
+function Measured({ value, testId, words }: { value: unknown; testId: string; words: (value: number) => string }) {
+  if (!isNumber(value)) return <Missing word={NOT_MEASURED} testId={testId} />;
+  return (
+    <span className="settings__whole" data-testid={testId}>
+      {words(value)}
+    </span>
+  );
+}
+
+/**
+ * The tasks of a runtime, each as the runtime last said, under its row. A last known reading is
+ * marked so here too: no task figure is shown as what the task is doing now.
+ */
+function Tasks({ runtime, stale, age }: { runtime: RuntimeStatus; stale: boolean; age: string }) {
+  const id = isText(runtime.id) ? runtime.id : UNKNOWN;
+  const tasks = (runtime.tasks ?? []) as unknown[];
+  return (
+    <tr data-testid="runtime-tasks" data-stale={stale ? 'true' : 'false'}>
+      <td colSpan={6}>
+        {stale && (
+          <span className="tagvalue__flag" data-testid="runtime-tasks-stale">
+            LAST KNOWN · {age} ago
+          </span>
+        )}
+        <table className="grid" aria-label={`Tasks of ${id}`}>
+          <thead>
+            <tr>
+              <th>Task</th>
+              <th>Kind</th>
+              <th>Priority</th>
+              <th>Programs</th>
+              <th>Runs</th>
+              <th>Overruns</th>
+              <th>Preempted</th>
+              <th>Last run</th>
+              <th>Longest run</th>
+              <th>Last ended</th>
+              <th>Watchdog</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tasks.map((entry, index) => {
+              const task = (typeof entry === 'object' && entry !== null ? entry : {}) as Partial<Record<keyof TaskStatus, unknown>>;
+              const name = isText(task.name) ? task.name : undefined;
+              const kind = kindWords(task.kind);
+              const programs: unknown = task.programs;
+              return (
+                <tr
+                  key={`${index}:${name ?? ''}`}
+                  data-testid="runtime-task"
+                  data-task={name ?? 'unknown'}
+                  data-stale={stale ? 'true' : 'false'}
+                >
+                  <td>
+                    <Name value={task.name} testId="task-name" mono />
+                  </td>
+                  <td>{kind === null ? <Missing testId="task-kind" /> : <span data-testid="task-kind">{kind}</span>}</td>
+                  <td>
+                    <Count value={task.priority} testId="task-priority" />
+                  </td>
+                  <td>
+                    {Array.isArray(programs) && programs.every(isText) ? (
+                      <span className="mono" data-testid="task-programs">
+                        {shown(programs)}
+                      </span>
+                    ) : (
+                      <Missing testId="task-programs" />
+                    )}
+                  </td>
+                  <td>
+                    <Count value={task.runs} testId="task-runs" />
+                  </td>
+                  <td>
+                    <Count
+                      value={task.overruns}
+                      testId="task-overruns"
+                      title="Runs not made because the task was due or triggered again before its last run ended"
+                    />
+                  </td>
+                  <td>
+                    <Count value={task.preemptions} testId="task-preemptions" unit=" times" />
+                  </td>
+                  <td>
+                    <Measured value={task.last_run_us} testId="task-last-run" words={(us) => `${us} µs`} />
+                  </td>
+                  <td>
+                    <Measured value={task.longest_run_us} testId="task-longest-run" words={(us) => `${us} µs`} />
+                  </td>
+                  <td>
+                    <Measured
+                      value={task.run_age_us}
+                      testId="task-run-age"
+                      words={(us) => `${us / 1000} ms before the controller's report`}
+                    />
+                  </td>
+                  <td>
+                    <Count value={task.watchdog_ms} testId="task-watchdog" unit=" ms" />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </td>
+    </tr>
   );
 }
 
@@ -574,114 +735,117 @@ export function RuntimesSettings() {
                   const id: unknown = runtime.id;
                   const named = isText(id);
                   return (
-                    <tr key={`${index}:${named ? id : ''}`} data-testid="runtime-row" data-stale={stale ? 'true' : 'false'}>
-                      <td>
-                        <strong>
-                          <Name value={id} testId="runtime-id" mono />
-                        </strong>
-                        {stale && (
-                          <span className="tagvalue__flag" data-testid="runtime-stale">
-                            LAST KNOWN · {age} ago
-                          </span>
-                        )}
-                        <div className="muted">
-                          in <Name value={runtime.module} testId="runtime-module-of" mono />
-                        </div>
-                        <div className="muted">
-                          process{' '}
-                          {isNumber(runtime.pid) ? (
-                            <span className="mono" data-testid="runtime-pid">
-                              {runtime.pid}
+                    <Fragment key={`${index}:${named ? id : ''}`}>
+                      <tr data-testid="runtime-row" data-stale={stale ? 'true' : 'false'}>
+                        <td>
+                          <strong>
+                            <Name value={id} testId="runtime-id" mono />
+                          </strong>
+                          {stale && (
+                            <span className="tagvalue__flag" data-testid="runtime-stale">
+                              LAST KNOWN · {age} ago
                             </span>
-                          ) : runtime.pid === null ? (
-                            // The controller says its module has no process now.
-                            <span data-testid="runtime-pid">no process</span>
-                          ) : (
-                            <Missing testId="runtime-pid" />
                           )}
-                          {' · '}restarts{' '}
-                          {isNumber(runtime.restarts) ? (
-                            <span className="mono" data-testid="runtime-restarts">
-                              {runtime.restarts}
-                            </span>
-                          ) : (
-                            <Missing testId="runtime-restarts" />
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <Name value={runtime.program} testId="runtime-program" />
-                        <div className="muted">
-                          version <Name value={runtime.version} testId="runtime-version" mono />
-                        </div>
-                      </td>
-                      <td>
-                        <Mode runtime={runtime} stale={stale} />
-                        <Forced runtime={runtime} stale={stale} />
-                      </td>
-                      <td>
-                        <Scan runtime={runtime} />
-                      </td>
-                      <td>
-                        <Outputs runtime={runtime} stale={stale} />
-                      </td>
-                      <td>
-                        {/* A runtime the controller did not name cannot be commanded by name. Stop is
-                            never held back by a command still unanswered: it is the safe direction. */}
-                        <div className="settings__row-actions settings__whole">
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={!mayCommand || !named || asking?.id === id}
-                            aria-label={`Run ${named ? id : UNKNOWN}`}
-                            title="Put the program in RUN. From STOP or FAULT that is a warm restart: its RETAIN variables keep their values, the others take their initial values."
-                            onClick={() => {
-                              if (
-                                named &&
-                                window.confirm(
-                                  `Put ${id} in RUN? From STOP or FAULT that is a warm restart: its RETAIN variables keep the values they had, the others take their initial values, and the program writes its outputs.`
-                                )
-                              ) {
-                                void command(id, 'run');
-                              }
-                            }}
-                          >
-                            <Play size={13} aria-hidden /> Run
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={!mayCommand || !named}
-                            aria-label={`Stop ${named ? id : UNKNOWN}`}
-                            title="Put the program in STOP. Its outputs are written their safe values."
-                            onClick={() => named && void command(id, 'stop')}
-                          >
-                            <Square size={13} aria-hidden /> Stop
-                          </button>
-                          {Array.isArray(runtime.forced) && runtime.forced.length > 0 && (
+                          <div className="muted">
+                            in <Name value={runtime.module} testId="runtime-module-of" mono />
+                          </div>
+                          <div className="muted">
+                            process{' '}
+                            {isNumber(runtime.pid) ? (
+                              <span className="mono" data-testid="runtime-pid">
+                                {runtime.pid}
+                              </span>
+                            ) : runtime.pid === null ? (
+                              // The controller says its module has no process now.
+                              <span data-testid="runtime-pid">no process</span>
+                            ) : (
+                              <Missing testId="runtime-pid" />
+                            )}
+                            {' · '}restarts{' '}
+                            {isNumber(runtime.restarts) ? (
+                              <span className="mono" data-testid="runtime-restarts">
+                                {runtime.restarts}
+                              </span>
+                            ) : (
+                              <Missing testId="runtime-restarts" />
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <Name value={runtime.program} testId="runtime-program" />
+                          <div className="muted">
+                            version <Name value={runtime.version} testId="runtime-version" mono />
+                          </div>
+                        </td>
+                        <td>
+                          <Mode runtime={runtime} stale={stale} />
+                          <Forced runtime={runtime} stale={stale} />
+                        </td>
+                        <td>
+                          <Scan runtime={runtime} />
+                        </td>
+                        <td>
+                          <Outputs runtime={runtime} stale={stale} />
+                        </td>
+                        <td>
+                          {/* A runtime the controller did not name cannot be commanded by name. Stop is
+                              never held back by a command still unanswered: it is the safe direction. */}
+                          <div className="settings__row-actions settings__whole">
                             <button
                               type="button"
                               className="btn"
-                              disabled={!mayCommand || !named || stale || asking?.id === id}
-                              aria-label={`Release the forces of ${named ? id : UNKNOWN}`}
-                              title="Release every forced variable: the program decides their values again from its next scan."
+                              disabled={!mayCommand || !named || asking?.id === id}
+                              aria-label={`Run ${named ? id : UNKNOWN}`}
+                              title="Put the program in RUN. From STOP or FAULT that is a warm restart: its RETAIN variables keep their values, the others take their initial values."
                               onClick={() => {
                                 if (
                                   named &&
                                   window.confirm(
-                                    `Release every forced variable of ${id}? The program decides their values again from its next scan, so an output bound to one may change at once.`
+                                    `Put ${id} in RUN? From STOP or FAULT that is a warm restart: its RETAIN variables keep the values they had, the others take their initial values, and the program writes its outputs.`
                                   )
                                 ) {
-                                  void command(id, 'release');
+                                  void command(id, 'run');
                                 }
                               }}
                             >
-                              <LockOpen size={13} aria-hidden /> Release all
+                              <Play size={13} aria-hidden /> Run
                             </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={!mayCommand || !named}
+                              aria-label={`Stop ${named ? id : UNKNOWN}`}
+                              title="Put the program in STOP. Its outputs are written their safe values."
+                              onClick={() => named && void command(id, 'stop')}
+                            >
+                              <Square size={13} aria-hidden /> Stop
+                            </button>
+                            {Array.isArray(runtime.forced) && runtime.forced.length > 0 && (
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={!mayCommand || !named || stale || asking?.id === id}
+                                aria-label={`Release the forces of ${named ? id : UNKNOWN}`}
+                                title="Release every forced variable: the program decides their values again from its next scan."
+                                onClick={() => {
+                                  if (
+                                    named &&
+                                    window.confirm(
+                                      `Release every forced variable of ${id}? The program decides their values again from its next scan, so an output bound to one may change at once.`
+                                    )
+                                  ) {
+                                    void command(id, 'release');
+                                  }
+                                }}
+                              >
+                                <LockOpen size={13} aria-hidden /> Release all
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                      {hasTasks(runtime) && <Tasks runtime={runtime} stale={stale} age={age} />}
+                    </Fragment>
                   );
                 })}
               </tbody>

@@ -273,7 +273,8 @@ export interface RuntimeStatus {
   module: string;
   program: string;
   version: string;
-  interval_ms: number;
+  /** The smallest interval of its cyclic tasks; `null` when it has no cyclic task. */
+  interval_ms: number | null;
   /** `run`, `stop`, `fault`, or `unreachable` when its module does not answer. As reported. */
   mode: string;
   /** Why it is in `fault`, or why it is `unreachable`. */
@@ -301,6 +302,43 @@ export interface RuntimeStatus {
    * (`forced` is `null` then). Absent from a server without forcing.
    */
   forced_tags?: string[];
+  /**
+   * What it says of each of its tasks, in its order (ADR-013 §2.19). Absent for a program alone,
+   * and absent too while nothing is known of it (its module does not answer, or no exchange yet).
+   */
+  tasks?: TaskStatus[];
+  /** Its programs and the version of each that runs. Absent when `tasks` is. */
+  programs?: Array<{ name: string; version: string }>;
+}
+
+/**
+ * What a runtime says of one of its tasks (`TaskState` in crates/mythos-module/src/protocol.rs).
+ * A time not measured is absent or `null`, never 0.
+ */
+export interface TaskStatus {
+  name: string;
+  /**
+   * `{type:"cycle", min_cycle_ms}`, `{type:"cyclic", interval_ms, phase_ms}`, `{type:"startup"}`
+   * or `{type:"event", tag}`; a kind this page does not know is shown UNKNOWN.
+   */
+  kind: unknown;
+  /** 0 is the highest, 31 the lowest. */
+  priority: number;
+  /** Its PROGRAMs, in the order they run. */
+  programs: string[];
+  /** The watchdog's limit in force, in ms: the one set, or the default. */
+  watchdog_ms: number;
+  /** Runs ended since the runtime was last put in RUN. */
+  runs: number;
+  /** Runs not made because the task was due or triggered again before its last run ended. */
+  overruns: number;
+  /** Times a task of higher priority began while this one ran. */
+  preemptions: number;
+  /** Start to end of its last run, preemptions included. */
+  last_run_us?: number | null;
+  longest_run_us?: number | null;
+  /** How long before the controller's report its last run ended. */
+  run_age_us?: number | null;
 }
 
 /** A variable an engineer forces, and the value it is held at. */
