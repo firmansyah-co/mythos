@@ -218,7 +218,8 @@ export interface PlantDevice {
   /** The project holding its configuration. */
   project: string;
   /** The node it is assigned to; `null` when none yet. */
-  node: { id: string; name: string | null; this?: boolean; paired?: boolean } | null;
+  /** `id` is `null` only for this node when it does not know its own id (`this: true`). */
+  node: { id: string | null; name: string | null; this?: boolean; paired?: boolean } | null;
 }
 
 /** What compare says of a device. Unreachable is never reported as the same. */
@@ -241,7 +242,19 @@ export interface RemoteLink {
 
 export interface DeviceDownload {
   device: string;
-  state: 'done' | 'refused' | 'unreachable' | 'skipped';
+  /**
+   * `done`: installed, active and (when `in_force` is true) running. `not_in_force`: installed
+   * and active, but nothing of it runs on that node.
+   */
+  state: 'done' | 'not_in_force' | 'refused' | 'unreachable' | 'skipped';
+  /** The name of the node it went to. */
+  node?: string;
+  hash?: string;
+  /** Whether that node runs it now; `null` when the node did not say (an earlier version). */
+  in_force?: boolean | null;
+  why_not_in_force?: string;
+  /** The project file names another id than the directory it is installed under. */
+  id_problem?: string;
   error?: string;
 }
 
