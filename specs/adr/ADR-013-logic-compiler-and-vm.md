@@ -351,9 +351,12 @@ runtime whatever it executes:
   that runtime the I/O runtime still holds, not against the one reporting at that instant: a
   module update whose new build starts while the running one is between the stop and the
   start of a start in place is no save, and a Stop asked before it holds. A driver replaced by
-  another project's runtime of the same id, which already reports for it, carries out nothing
-  asked of the id (Run, Stop, a cold start, a force or release, a watch) in the exchanges it
-  still makes before the swap: that was admitted for the new runtime. An `io.json` connection
+  another project's runtime of the same id takes nothing asked of the id (Run, Stop, a cold
+  start, a force or release, a watch) once that runtime reports for it, in the exchanges it
+  still makes before the swap, and a watch answer it gives then is not kept: that was admitted
+  for the new runtime, and is left for it. Whose an ask is is decided under the same lock as
+  each take, so a report made while the driver waits on its exchange counts. What it took
+  before that report, admitted for its own project, it carries out in that exchange. An `io.json` connection
   whose driver names a runtime module (`runtime:<module>`) is refused, naming it: a runtime is
   configured in `runtimes.json`, with its project.
   Evidence: [`39-commands-name-their-project.md`](ADR-013-evidence/39-commands-name-their-project.md),

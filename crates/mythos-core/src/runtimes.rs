@@ -962,6 +962,20 @@ struct Asked {
 }
 
 impl StatesInner {
+    /// Whether what is asked of instance `id` is another project's than `project`: another
+    /// project's runtime of that id has started and reports for it. What is asked then was
+    /// admitted for that runtime ([`may_ask`] compares the project of the one that reports),
+    /// and the driver it replaces, which the I/O runtime still exchanges with until it swaps
+    /// them, takes none of it: it is left for the one that reports. A newer driver of the same
+    /// project, or none reporting, leaves it to a driver of `project`. Decided under the same
+    /// lock as each take, so an ask admitted for the new runtime while the driver it replaces
+    /// waits on its exchange is never taken by that driver.
+    fn asked_of_another(&self, id: &str, project: Option<&str>) -> bool {
+        self.statuses
+            .get(id)
+            .is_some_and(|(_, status)| status.project.as_deref() != project)
+    }
+
     /// The number of an ask of a run, a stop or a cold start, now made.
     fn next_ask(&mut self) -> u64 {
         let ask = self.asks;
@@ -1017,13 +1031,15 @@ impl RuntimeStates {
         Ok(())
     }
 
-    /// The cold start asked of the instance and not yet taken, by the number of its ask.
-    fn take_cold(&self, id: &str) -> Option<u64> {
-        self.0
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .cold
-            .remove(id)
+    /// The cold start asked of the instance and not yet taken, by the number of its ask, for a
+    /// driver of `project`: nothing, and nothing taken, when it is another project's
+    /// ([`StatesInner::asked_of_another`]).
+    fn take_cold_for(&self, id: &str, project: Option<&str>) -> Option<u64> {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return None;
+        }
+        inner.cold.remove(id)
     }
 
     /// A cold start taken and not carried out, asked again as it was.
@@ -1191,9 +1207,13 @@ impl RuntimeStates {
     }
 
     /// The forces and releases asked of the instance, in the order they were asked, and still
-    /// waited for.
-    fn forcing_wanted(&self, id: &str) -> Vec<PendingForce> {
+    /// waited for, taken by a driver of `project`: none, and none taken, when they are another
+    /// project's ([`StatesInner::asked_of_another`]).
+    fn forcing_wanted_for(&self, id: &str, project: Option<&str>) -> Vec<PendingForce> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return Vec::new();
+        }
         inner
             .forcing
             .remove(id)
@@ -1333,9 +1353,13 @@ impl RuntimeStates {
     /// The variables to ask the instance's module for now, if anybody still watches: every
     /// name of every list still asked for, each once, in the order of the names, so one runtime
     /// is asked the same way every time. Lists nobody asked for within [`WATCH_KEPT`] are let go
-    /// here.
-    fn watch_wanted(&self, id: &str) -> Option<Vec<String>> {
+    /// here. For a driver of `project`: `None` when the watches are another project's
+    /// ([`StatesInner::asked_of_another`]).
+    fn watch_wanted_for(&self, id: &str, project: Option<&str>) -> Option<Vec<String>> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return None;
+        }
         let watching = inner.watches.get_mut(id)?;
         watching.let_go(); // at the exchange
         if watching.lists.is_empty() {
@@ -1346,8 +1370,16 @@ impl RuntimeStates {
     }
 
     /// The module's answer to the names `sent`, kept once for every list of the instance: each
-    /// list takes its own names from it when it is read ([`RuntimeStates::watched`]).
-    fn watch_answer(&self, id: &str, sent: &[String], answer: Result<WatchReply, String>) {
+    /// list takes its own names from it when it is read ([`RuntimeStates::watched`]). Given by a
+    /// driver of `project`: not kept when another project's runtime reports for the id by then,
+    /// since its watches are that runtime's.
+    fn watch_answer(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        sent: &[String],
+        answer: Result<WatchReply, String>,
+    ) {
         // Made ready before the lock is taken: under it, only what is kept is replaced.
         let sent: HashSet<String> = sent.iter().cloned().collect();
         let answer = answer.map(|reply| {
@@ -1358,6 +1390,9 @@ impl RuntimeStates {
             (reply, places)
         });
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return;
+        }
         if let Some(watching) = inner.watches.get_mut(id) {
             watching.keep(Some(sent), answer);
         }
@@ -1365,30 +1400,30 @@ impl RuntimeStates {
     }
 
     /// The module does not answer: every list of the instance is told why, and none keeps a
-    /// value.
-    fn watch_failed(&self, id: &str, why: String) {
+    /// value. Not when the watches are another project's, as for [`Self::watch_answer`].
+    fn watch_failed(&self, id: &str, project: Option<&str>, why: String) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return;
+        }
         if let Some(watching) = inner.watches.get_mut(id) {
             watching.keep(None, Err(why));
         }
         inner.answered.notify_waiters();
     }
 
-    /// Whether a driver of `project` is the one to carry out what is asked of instance `id`: not
-    /// when another project's runtime of that id has started and reports for it. What is asked
-    /// then was admitted for that runtime ([`may_ask`] compares the project of the one that
-    /// reports), and the driver it replaces, which the I/O runtime still exchanges with until it
-    /// swaps them, answers none of it. A newer driver of the same project, or none reporting,
-    /// leaves it to this one, as before.
-    fn answers_for(&self, id: &str, project: Option<&str>) -> bool {
-        self.0
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .statuses
-            .get(id)
-            .is_none_or(|(_, status)| status.project.as_deref() == project)
+    /// The run or stop asked of the instance, for a driver of `project`: `None` when it is
+    /// another project's ([`StatesInner::asked_of_another`]).
+    fn wanted_for(&self, id: &str, project: Option<&str>) -> Option<bool> {
+        let inner = self.0.read().unwrap_or_else(|e| e.into_inner());
+        if inner.asked_of_another(id, project) {
+            return None;
+        }
+        inner.wanted.get(id).map(|(run, _)| *run)
     }
 
+    /// The run or stop asked of the instance, whoever it is for.
+    #[cfg(test)]
     fn wanted(&self, id: &str) -> Option<bool> {
         let inner = self.0.read().unwrap_or_else(|e| e.into_inner());
         inner.wanted.get(id).map(|(run, _)| *run)
@@ -2131,7 +2166,7 @@ impl RuntimeDriver {
             .last
             .as_ref()
             .is_some_and(|s| s.mode == RuntimeMode::Run)
-            && self.env.states.wanted(id) != Some(false);
+            && self.env.states.wanted_for(id, self.project.as_deref()) != Some(false);
         let program = self
             .instance
             .as_ref()
@@ -2823,9 +2858,12 @@ impl ProtocolDriver for RuntimeDriver {
         if let Some(mark) = self.statement.take() {
             self.env.states.stated(&id, mark);
         }
-        // Replaced by another project's runtime of this id, which reports for it now: what is
-        // asked of the id is that runtime's, and this one carries out none of it.
-        let answers = self.env.states.answers_for(&id, self.project.as_deref());
+        // What is asked of the id is taken below by the project it was made for, each take
+        // under the lock that decides whose it is: replaced by another project's runtime of this
+        // id, which reports for it by then, this one takes and carries out none of it, even when
+        // that runtime reported while this exchange waited on the tags or the module.
+        let project = self.project.clone();
+        let project = project.as_deref();
         let inputs = self.env.tags.read(&self.reads).await;
         let answer = match tokio::time::timeout(
             EXCHANGE_DEADLINE,
@@ -2858,27 +2896,23 @@ impl ProtocolDriver for RuntimeDriver {
                         "the running build's module does not answer: {e}"
                     )));
                 }
-                if answers {
-                    for pending in self.env.states.forcing_wanted(&id) {
-                        let _ = pending.reply.send(Err(ForceRefusal::Unreachable(format!(
-                            "the runtime's module does not answer: {e}"
-                        ))));
-                    }
-                    self.env
-                        .states
-                        .watch_failed(&id, format!("the runtime's module does not answer: {e}"));
+                for pending in self.env.states.forcing_wanted_for(&id, project) {
+                    let _ = pending.reply.send(Err(ForceRefusal::Unreachable(format!(
+                        "the runtime's module does not answer: {e}"
+                    ))));
                 }
+                self.env.states.watch_failed(
+                    &id,
+                    project,
+                    format!("the runtime's module does not answer: {e}"),
+                );
                 return Err(e);
             }
         };
 
         // A program an engineer stopped does not get to write, even for the one exchange after
         // its module was restarted with a configuration that says run.
-        let wanted = if answers {
-            self.env.states.wanted(&id)
-        } else {
-            None
-        };
+        let wanted = self.env.states.wanted_for(&id, project);
         if reply.state.mode == RuntimeMode::Run && wanted != Some(false) {
             self.write_outputs(&reply).await;
         } else {
@@ -2891,7 +2925,7 @@ impl ProtocolDriver for RuntimeDriver {
         let mut changed = false;
         if let Some(run) = wanted {
             let asked_cold = if run {
-                self.env.states.take_cold(&id)
+                self.env.states.take_cold_for(&id, project)
             } else {
                 None
             };
@@ -2928,12 +2962,7 @@ impl ProtocolDriver for RuntimeDriver {
 
         // What an engineer asked to force or release, in the order asked: after a mode change,
         // so a force asked after a stop is refused by a program that no longer runs.
-        let forcing = if answers {
-            self.env.states.forcing_wanted(&id)
-        } else {
-            Vec::new()
-        };
-        for pending in forcing {
+        for pending in self.env.states.forcing_wanted_for(&id, project) {
             let call = match pending.ask {
                 ForceAsk::Force { variable, value } => Call::Force { variable, value },
                 ForceAsk::Release { variable } => Call::Unforce { variable },
@@ -2959,7 +2988,7 @@ impl ProtocolDriver for RuntimeDriver {
         // The variables somebody watches, as this scan left them: one call for every list
         // watched, each list answered from it by its own names. Reading changes nothing in the
         // program, and a module that cannot be watched says so.
-        if let Some(union) = answers.then(|| self.env.states.watch_wanted(&id)).flatten() {
+        if let Some(union) = self.env.states.watch_wanted_for(&id, project) {
             let answer = self
                 .process
                 .call(
@@ -2977,7 +3006,7 @@ impl ProtocolDriver for RuntimeDriver {
                     })
                 })
                 .map_err(|e| e.to_string());
-            self.env.states.watch_answer(&id, &union, answer);
+            self.env.states.watch_answer(&id, project, &union, answer);
         }
 
         Ok(reply.samples.into_iter().map(Into::into).collect())
@@ -3437,7 +3466,7 @@ mod tests {
         assert_eq!(recorded(&states), everything);
 
         // A cold start taken and put back is the ask it was: older than a save after it.
-        let ask = states.take_cold("t").unwrap();
+        let ask = states.take_cold_for("t", Some("plant_a")).unwrap();
         let mark = states.started("t", 6, &saved).expect("a save's statement");
         states.put_back_cold("t", ask);
         loaded_for(&states, "t", 6, Some("plant_a"));
@@ -3476,11 +3505,14 @@ mod tests {
         let abandoned = states.force("t", ask(), None).unwrap();
         drop(abandoned);
         assert_eq!(
-            states.forcing_wanted("t").len(),
+            states.forcing_wanted_for("t", None).len(),
             1,
             "an ask whose caller stopped waiting is not carried out"
         );
-        assert!(states.forcing_wanted("t").is_empty(), "taken once");
+        assert!(
+            states.forcing_wanted_for("t", None).is_empty(),
+            "taken once"
+        );
         drop(waited);
 
         // Unloading answers whoever waits, at once.
@@ -3507,14 +3539,14 @@ mod tests {
             Err(Refused::NotLoaded),
             "nothing is loaded"
         );
-        assert_eq!(states.watch_wanted("tank"), None);
+        assert_eq!(states.watch_wanted_for("tank", None), None);
 
         loaded(&states, "tank", 1);
         assert_eq!(states.watch("tank", &a, None), Ok(()));
-        assert_eq!(states.watch_wanted("tank"), Some(a.clone()));
+        assert_eq!(states.watch_wanted_for("tank", None), Some(a.clone()));
         assert!(states.watched("tank", &a).is_none(), "asked, not answered");
 
-        states.watch_answer("tank", &a, Ok(reply("a")));
+        states.watch_answer("tank", None, &a, Ok(reply("a")));
         let (_, answer) = states.watched("tank", &a).expect("answered");
         assert_eq!(answer.unwrap().values[0].variable, "a");
         assert!(states.watched("tank", &b).is_none(), "not an answer for b");
@@ -3523,11 +3555,11 @@ mod tests {
         // stays the first's, and an answer to the first's names is not taken for the second.
         assert_eq!(states.watch("tank", &b, None), Ok(()));
         assert!(states.watched("tank", &b).is_none());
-        states.watch_answer("tank", &a, Ok(reply("a")));
+        states.watch_answer("tank", None, &a, Ok(reply("a")));
         assert!(states.watched("tank", &b).is_none(), "b was not read");
         let (_, answer) = states.watched("tank", &a).expect("a keeps its own answer");
         assert_eq!(answer.unwrap().values[0].variable, "a");
-        states.watch_answer("tank", &b, Err("the module does not answer".into()));
+        states.watch_answer("tank", None, &b, Err("the module does not answer".into()));
         let (_, answer) = states.watched("tank", &b).expect("answered");
         assert_eq!(answer.unwrap_err(), "the module does not answer");
         assert!(
@@ -3564,14 +3596,18 @@ mod tests {
         loaded(&states, "tank", 1);
         assert_eq!(states.watch("tank", &a, None), Ok(()));
         asked_back(&states, "tank", &a, LONG_AGO);
-        assert_eq!(states.watch_wanted("tank"), None, "nobody watches any more");
+        assert_eq!(
+            states.watch_wanted_for("tank", None),
+            None,
+            "nobody watches any more"
+        );
         assert!(states.watched("tank", &a).is_none(), "and it is gone");
 
         // Renewed, it is asked for again; unloaded, it is forgotten with the instance.
         assert_eq!(states.watch("tank", &a, None), Ok(()));
-        assert_eq!(states.watch_wanted("tank"), Some(a.clone()));
+        assert_eq!(states.watch_wanted_for("tank", None), Some(a.clone()));
         states.forget("tank", 1);
-        assert_eq!(states.watch_wanted("tank"), None);
+        assert_eq!(states.watch_wanted_for("tank", None), None);
         assert_eq!(states.watch("tank", &a, None), Err(Refused::NotLoaded));
     }
 
@@ -3618,9 +3654,10 @@ mod tests {
         let (first, second) = (names(&["b", "a"]), names(&["c"]));
         assert_eq!(states.watch("tank", &first, None), Ok(()));
         assert_eq!(states.watch("tank", &second, None), Ok(()));
-        let union = states.watch_wanted("tank").unwrap();
+        let union = states.watch_wanted_for("tank", None).unwrap();
         states.watch_answer(
             "tank",
+            None,
             &union,
             Ok(replying(&[("a", 1), ("b", 2), ("c", 3)])),
         );
@@ -3651,7 +3688,7 @@ mod tests {
         }
         asked_back(&states, "tank", &names(&["e"]), LONG_AGO);
         assert_eq!(
-            states.watch_wanted("tank"),
+            states.watch_wanted_for("tank", None),
             Some(names(&["a", "b", "c", "d"])),
             "every name of every live list, each once, none of the list let go"
         );
@@ -3663,9 +3700,9 @@ mod tests {
         loaded(&states, "tank", 1);
         let list = names(&["x", "a", "A"]);
         assert_eq!(states.watch("tank", &list, None), Ok(()));
-        let union = states.watch_wanted("tank").unwrap();
+        let union = states.watch_wanted_for("tank", None).unwrap();
         // The module gives a value for "a" only: "A" is another name, and "x" has none.
-        states.watch_answer("tank", &union, Ok(replying(&[("a", 7)])));
+        states.watch_answer("tank", None, &union, Ok(replying(&[("a", 7)])));
         let none = |name: &str| (name.to_string(), None, Some(NOT_GIVEN.to_string()));
         assert_eq!(
             answered(&states, &list),
@@ -3686,19 +3723,19 @@ mod tests {
         loaded(&states, "tank", 1);
         let (a, ab) = (names(&["a"]), names(&["a", "b"]));
         assert_eq!(states.watch("tank", &a, None), Ok(()));
-        let sent = states.watch_wanted("tank").unwrap();
+        let sent = states.watch_wanted_for("tank", None).unwrap();
         // Asked for while the runtime was read for the names sent.
         assert_eq!(states.watch("tank", &ab, None), Ok(()));
-        states.watch_answer("tank", &sent, Ok(replying(&[("a", 1)])));
+        states.watch_answer("tank", None, &sent, Ok(replying(&[("a", 1)])));
         assert_eq!(answered(&states, &a), vec![given("a", 1)]);
         assert!(
             states.watched("tank", &ab).is_none(),
             "b was not read: no answer, not a's value with b missing"
         );
 
-        let sent = states.watch_wanted("tank").unwrap();
+        let sent = states.watch_wanted_for("tank", None).unwrap();
         assert_eq!(sent, ab);
-        states.watch_answer("tank", &sent, Ok(replying(&[("a", 2), ("b", 3)])));
+        states.watch_answer("tank", None, &sent, Ok(replying(&[("a", 2), ("b", 3)])));
         assert_eq!(answered(&states, &ab), vec![given("a", 2), given("b", 3)]);
         assert_eq!(answered(&states, &a), vec![given("a", 2)]);
     }
@@ -3711,9 +3748,9 @@ mod tests {
         assert_eq!(states.watch("tank", &a, None), Ok(()));
         assert_eq!(states.watch("tank", &b, None), Ok(()));
         asked_back(&states, "tank", &a, LONG_AGO);
-        assert_eq!(states.watch_wanted("tank"), Some(b.clone()));
+        assert_eq!(states.watch_wanted_for("tank", None), Some(b.clone()));
         assert!(states.watched("tank", &a).is_none(), "a is let go");
-        states.watch_answer("tank", &b, Ok(replying(&[("b", 1)])));
+        states.watch_answer("tank", None, &b, Ok(replying(&[("b", 1)])));
         assert_eq!(answered(&states, &b), vec![given("b", 1)]);
     }
 
@@ -3725,10 +3762,13 @@ mod tests {
         let (twice, other) = (names(&["a", "a", "b"]), names(&["c"]));
         assert_eq!(states.watch("tank", &twice, None), Ok(()));
         assert_eq!(states.watch("tank", &other, None), Ok(()));
-        assert_eq!(states.watch_wanted("tank"), Some(names(&["a", "b", "c"])));
+        assert_eq!(
+            states.watch_wanted_for("tank", None),
+            Some(names(&["a", "b", "c"]))
+        );
         asked_back(&states, "tank", &twice, LONG_AGO);
         assert_eq!(
-            states.watch_wanted("tank"),
+            states.watch_wanted_for("tank", None),
             Some(other),
             "no name of the list is read once it is let go"
         );
@@ -3754,7 +3794,7 @@ mod tests {
             states.watch("tank", &third, None),
             Err(Refused::Bounds("runtime 'tank' would be read for 257 variables at every exchange, and at most 256 are: other watches name 256 of them; a watch nobody asks for again within 5 s is let go".to_string()))
         );
-        let wanted = states.watch_wanted("tank").unwrap();
+        let wanted = states.watch_wanted_for("tank", None).unwrap();
         assert_eq!(wanted.len(), 256);
         assert!(
             !wanted.contains(&"new".to_string()),
@@ -3832,11 +3872,11 @@ mod tests {
         let (a, b) = (names(&["a"]), names(&["b"]));
         assert_eq!(states.watch("tank", &a, None), Ok(()));
         assert_eq!(states.watch("tank", &b, None), Ok(()));
-        let union = states.watch_wanted("tank").unwrap();
-        states.watch_answer("tank", &union, Ok(replying(&[("a", 1), ("b", 2)])));
+        let union = states.watch_wanted_for("tank", None).unwrap();
+        states.watch_answer("tank", None, &union, Ok(replying(&[("a", 1), ("b", 2)])));
 
         let why = "the runtime's module does not answer: gone";
-        states.watch_failed("tank", why.to_string());
+        states.watch_failed("tank", None, why.to_string());
         for list in [&a, &b] {
             let (_, answer) = states.watched("tank", list).expect("answered");
             assert_eq!(answer.unwrap_err(), why, "{list:?} keeps no value");
@@ -3886,8 +3926,8 @@ mod tests {
         }
         let mut union = all.clone();
         union.sort();
-        assert_eq!(one.watch_wanted("tank"), Some(union.clone()));
-        assert_eq!(many.watch_wanted("tank"), Some(union.clone()));
+        assert_eq!(one.watch_wanted_for("tank", None), Some(union.clone()));
+        assert_eq!(many.watch_wanted_for("tank", None), Some(union.clone()));
         let values: Vec<(&str, i64)> = all.iter().map(|n| (n.as_str(), 1)).collect();
         let reply = replying(&values);
 
@@ -3896,7 +3936,7 @@ mod tests {
             fastest(&|| assert_eq!(states.watch("tank", &first, None), Ok(())))
         };
         let keeping = |states: &RuntimeStates| {
-            fastest(&|| states.watch_answer("tank", &union, Ok(reply.clone())))
+            fastest(&|| states.watch_answer("tank", None, &union, Ok(reply.clone())))
         };
         let (renew_one, renew_many) = (renewal(&one), renewal(&many));
         let (keep_one, keep_many) = (keeping(&one), keeping(&many));
@@ -5556,22 +5596,63 @@ mod tests {
         assert!(states.started("t", 2, &config).is_some(), "nothing held");
     }
 
-    /// Once another project's runtime of an id reports for it, the driver it replaces carries
-    /// out nothing asked of the id: that was admitted for the new runtime.
-    #[test]
-    fn a_driver_replaced_by_another_projects_runtime_answers_none_of_its_asks() {
+    /// The race of evidence 41, F1, at the level of the states: driver 1 of plant_a reports and
+    /// is in the middle of an exchange; driver 2, of plant_b's runtime of the same id, reports;
+    /// asks naming plant_b are admitted. Each take by driver 1, which decides whose an ask is
+    /// under the lock it takes it with, gives nothing and takes nothing, and a watch answer it
+    /// gives is not kept: every ask is still there for driver 2. A newer driver of the same
+    /// project takes what is asked, as before.
+    #[tokio::test]
+    async fn an_ask_admitted_for_another_projects_runtime_is_left_for_it_by_the_driver_it_replaces()
+    {
         let states = RuntimeStates::default();
-        assert!(states.answers_for("t", Some("plant_a")), "none reports");
-        loaded_for(&states, "t", 1, Some("plant_a"));
-        assert!(states.answers_for("t", Some("plant_a")));
-        loaded_for(&states, "t", 2, Some("plant_a"));
+        let (a, b) = (Some("plant_a"), Some("plant_b"));
+        let release = || ForceAsk::Release {
+            variable: Some("x".into()),
+        };
+        let watched = vec!["x".to_string()];
+
+        // A newer driver of the same project takes what is asked of the id.
+        loaded_for(&states, "t", 1, a);
+        loaded_for(&states, "t", 2, a);
+        let _waiting = states.force("t", release(), a).unwrap();
+        assert_eq!(states.forcing_wanted_for("t", a).len(), 1, "its project's");
+
+        // Driver 3, of plant_b, reports while driver 2 of plant_a still exchanges.
+        loaded_for(&states, "t", 3, b);
+        states.command("t", false, b).unwrap();
+        let mut forced = states.force("t", release(), b).unwrap();
+        states.watch("t", &watched, b).unwrap();
+
+        // Driver 2 takes nothing.
+        assert!(states.forcing_wanted_for("t", a).is_empty());
+        assert_eq!(states.wanted_for("t", a), None);
+        assert_eq!(states.watch_wanted_for("t", a), None);
+        states.watch_answer("t", a, &watched, Ok(reply("x")));
+        assert_eq!(states.watched("t", &watched), None, "plant_a's values");
+        states.watch_failed("t", a, "plant_a's module".into());
+        assert_eq!(states.watched("t", &watched), None, "plant_a's failure");
         assert!(
-            states.answers_for("t", Some("plant_a")),
-            "a newer build of its project"
+            states.forcing_wanted_for("t", None).is_empty(),
+            "no project"
         );
-        loaded_for(&states, "t", 3, Some("plant_b"));
-        assert!(!states.answers_for("t", Some("plant_a")));
-        assert!(!states.answers_for("t", None));
-        assert!(states.answers_for("t", Some("plant_b")));
+        assert!(
+            matches!(forced.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "still waiting, not answered by plant_a's driver"
+        );
+
+        // Everything is still there for driver 3.
+        assert_eq!(states.wanted_for("t", b), Some(false));
+        assert_eq!(states.forcing_wanted_for("t", b).len(), 1);
+        assert_eq!(states.watch_wanted_for("t", b), Some(watched.clone()));
+        states.watch_answer("t", b, &watched, Ok(reply("x")));
+        assert!(states.watched("t", &watched).is_some());
+
+        // A cold start asked of plant_b's runtime is left for it too.
+        states.cold_start("t", b).unwrap();
+        assert_eq!(states.take_cold_for("t", a), None);
+        assert_eq!(states.wanted_for("t", a), None);
+        assert!(states.take_cold_for("t", b).is_some());
+        assert_eq!(states.wanted_for("t", b), Some(true));
     }
 }
