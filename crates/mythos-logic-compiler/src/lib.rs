@@ -137,6 +137,11 @@ pub struct Compiled {
     /// Each data block the program declares in `VAR_EXTERNAL`, in the order of the project's
     /// declaration ([`Sources::data`]). Empty for a program that declares none.
     pub data: Vec<DataUse>,
+    /// The name of every POU compiled in, as declared, in the order of the compiled unit: the
+    /// program's own, each of the library's that it uses (directly or through another), and
+    /// each of the standard library's it calls. A library POU the program does not use is not
+    /// compiled in and is not named (ADR-015 §2.5: what a build was built with).
+    pub pous: Vec<String>,
 }
 
 impl Compiled {
@@ -465,6 +470,7 @@ fn compile_unit(
         call_depth: out.call_depth,
         probes: Vec::new(),
         data,
+        pous: unit.pous.iter().map(|p| p.name.clone()).collect(),
     })
 }
 
