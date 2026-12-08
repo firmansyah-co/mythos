@@ -25,6 +25,22 @@ export const PAST_THE_BOUND = `A watch reads at most ${WATCH_BOUND} names: this 
 /** Why a member of a type with no single value (a structure, an array, …) is not asked for. */
 export const noSingleValue = (type: string) => `A ${type} has no single value to show; its members are not listed here.`;
 
+/**
+ * Whether loaded runtime `runtime` is project `projectId`'s: by the project the core lists it as
+ * started for, compared ignoring ASCII letter case; when it lists none (`null`, or a core before
+ * the field), by the project the controller runs (`active`), `unknown` while that is not known.
+ */
+export function whoseRuntime(
+  runtime: Pick<LoadedRuntime, 'project'>,
+  active: string | null | undefined,
+  projectId: string
+): 'mine' | 'elsewhere' | 'unknown' {
+  const fold = (id: string) => id.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  if (typeof runtime.project === 'string') return fold(runtime.project) === fold(projectId) ? 'mine' : 'elsewhere';
+  if (active === undefined) return 'unknown';
+  return active === projectId ? 'mine' : 'elsewhere';
+}
+
 /** One member of a block in a runtime, and how its value is read. */
 export interface LiveRow {
   member: string;

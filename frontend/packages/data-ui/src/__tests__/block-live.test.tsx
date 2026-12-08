@@ -137,7 +137,7 @@ const shown = (container: HTMLElement, m: string, id = 'line1') => {
   const value = valueOf(container, m, id);
   return value === null ? null : { text: value.textContent, state: value.getAttribute('data-state'), title: value.getAttribute('title') };
 };
-const watchCalls = (calls: Call[]) => calls.filter((c) => c.path.endsWith('/watch'));
+const watchCalls = (calls: Call[]) => calls.filter((c) => /\/watch(\?|$)/.test(c.path));
 const loadedCalls = (calls: Call[]) => calls.filter((c) => c.path === '/api/v1/runtimes');
 const asked = (call: Call | undefined) => (call?.body as { variables?: string[] } | undefined)?.variables;
 /** Let `ms` of real time pass, inside `act`. */
@@ -155,7 +155,7 @@ describe('where and in which runtime a data block shows live values (R1, R2, R6)
     // Runtime tank holds no block Line: it has no table, and is never watched.
     expect(table(container, 'tank')).toBeNull();
     expect(table(container)?.querySelector('[data-testid="live-caption"]')?.textContent).toBe('Runtime line1, RUN');
-    expect(watchCalls(calls).every((c) => c.path === '/api/v1/runtimes/line1/watch')).toBe(true);
+    expect(watchCalls(calls).every((c) => c.path === '/api/v1/runtimes/line1/watch?project_id=plant')).toBe(true);
     // Columns, writer, and the value of the writer's copy.
     expect([...(table(container)?.querySelectorAll('th') ?? [])].map((th) => th.textContent)).toEqual(['Member', 'Type', 'Writer', 'Value']);
     expect(allByTestId(table(container)!, 'live-writer').map((w) => w.textContent)).toEqual(['Writer', 'none: initial or kept value']);
@@ -173,6 +173,24 @@ describe('where and in which runtime a data block shows live values (R1, R2, R6)
     const { container, calls } = await opened(plant({ active: 'other' }));
     await until('the runtimes read', () => byTestId(container, 'live-none') !== null);
     expect(byTestId(container, 'live-none')?.textContent).toBe('The controller runs another project (other): no value of this block is shown.');
+    expect(allByTestId(container, 'live-value')).toEqual([]);
+    await settle();
+    expect(watchCalls(calls)).toEqual([]);
+  });
+
+  it("shows a runtime the controller lists as this project's (letter case aside) while which project it runs is not known, and asks it naming the project", async () => {
+    const { container, calls } = await opened(plant({ active: undefined, loaded: [line1({ project: 'PLANT' }), { ...tank, project: 'other' }] }));
+    await until('n live', live(container, 'n'));
+    expect(shown(container, 'n')).toEqual({ text: '7', state: 'live', title: null });
+    expect(byTestId(container, 'live-none')).toBeNull();
+    expect(watchCalls(calls).length).toBeGreaterThan(0);
+    expect(watchCalls(calls).every((c) => c.path === '/api/v1/runtimes/line1/watch?project_id=plant')).toBe(true);
+  });
+
+  it("shows no value of a runtime the controller lists as another project's although it runs this one, and asks nothing of it", async () => {
+    const { container, calls } = await opened(plant({ active: 'plant', loaded: [line1({ project: 'other' })] }));
+    await until('the runtimes read', () => byTestId(container, 'live-none') !== null);
+    expect(byTestId(container, 'live-none')?.textContent).toBe("The runtimes the controller lists are another project's: no value of this block is shown.");
     expect(allByTestId(container, 'live-value')).toEqual([]);
     await settle();
     expect(watchCalls(calls)).toEqual([]);
@@ -616,7 +634,7 @@ describe('asking only while shown (R11)', () => {
     const { container } = await opened(
       plant({
         intercept: (call) => {
-          if (!call.path.endsWith('/watch')) return undefined;
+          if (!/\/watch(\?|$)/.test(call.path)) return undefined;
           watches += 1;
           return watches === 1 ? first.response : Response.json(later((call.body as { variables: string[] }).variables, 'line1'));
         },

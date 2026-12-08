@@ -585,7 +585,7 @@ export const useData = create<DataState>((set, get) => {
         return true;
       };
       try {
-        const answer = await api.watch(runtime, names);
+        const answer = await api.watch(projectId, runtime, names);
         if (!newest()) return;
         set((state) => ({ live: { ...state.live, [key]: { answer, error: null, sentAtMs } } }));
       } catch (cause) {

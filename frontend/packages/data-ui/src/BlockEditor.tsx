@@ -26,7 +26,7 @@ import {
   type LoadedRuntime,
   type RuntimeBlock,
 } from './bridge';
-import { answeredOfBuilt, blockWatch, heldBlock, WATCH_BOUND, type LiveRow } from './live';
+import { answeredOfBuilt, blockWatch, heldBlock, WATCH_BOUND, whoseRuntime, type LiveRow } from './live';
 import {
   carried,
   compareBlock,
@@ -521,6 +521,19 @@ function RuntimeLive({
 }
 
 /**
+ * Whether any loaded runtime is project `projectId`'s (`mine`); else whether one may be, which is
+ * not known (`unknown`); else none is (`elsewhere`). With no runtime loaded, the project the
+ * controller runs says it, as before the core listed each runtime's project.
+ */
+function liveGate(loaded: readonly LoadedRuntime[], active: string | null | undefined, projectId: string | null): 'mine' | 'unknown' | 'elsewhere' {
+  if (projectId === null) return 'unknown';
+  if (loaded.length === 0) return active === undefined ? 'unknown' : active === projectId ? 'mine' : 'elsewhere';
+  const whose = loaded.map((runtime) => whoseRuntime(runtime, active, projectId));
+  if (whose.includes('mine')) return 'mine';
+  return whose.includes('unknown') ? 'unknown' : 'elsewhere';
+}
+
+/**
  * The live values of block `name` in each runtime the controller has loaded that holds it: read
  * only, for every role. Nothing is shown of a runtime of another project, nor of any runtime while
  * the project the controller runs is not known, and nothing is written.
@@ -540,6 +553,7 @@ function LiveValues({ name, saved }: { name: string; saved: BlockAnswer | null }
   const stale = loaded !== null && (staleAtMs === null || monotonicNow() > staleAtMs);
   useJudgeAt(stale ? null : staleAtMs);
 
+  const gate = loaded === null ? null : liveGate(loaded, active, projectId);
   let body;
   if (loaded === null) {
     body =
@@ -552,24 +566,28 @@ function LiveValues({ name, saved }: { name: string; saved: BlockAnswer | null }
           Reading the controller&apos;s runtimes…
         </p>
       );
-  } else if (active === undefined || projectId === null) {
-    // The runtime status names no project: the project the controller runs is the only proof
-    // that a runtime is this project's. Without it, nothing is watched and nothing is shown.
+  } else if (gate === 'unknown') {
+    // Whose a runtime is, is said by the project the core lists it as started for or, when it
+    // lists none, by the project the controller runs. Without either, nothing is watched and
+    // nothing is shown.
     body = (
       <p className="muted editor__footnote" data-testid="live-none">
         {ACTIVE_NOT_KNOWN}
       </p>
     );
-  } else if (active !== projectId) {
+  } else if (gate === 'elsewhere') {
     body = (
       <p className="muted editor__footnote" data-testid="live-none">
-        {active === null
-          ? 'The controller runs no project: this block has no value.'
-          : `The controller runs another project (${active}): no value of this block is shown.`}
+        {active !== undefined && active !== projectId
+          ? active === null
+            ? 'The controller runs no project: this block has no value.'
+            : `The controller runs another project (${active}): no value of this block is shown.`
+          : "The runtimes the controller lists are another project's: no value of this block is shown."}
       </p>
     );
   } else {
-    const holders = loaded.filter((runtime) => heldBlock(runtime, name) !== null);
+    // Only this project's runtimes: nothing of another project's is shown.
+    const holders = loaded.filter((runtime) => projectId !== null && whoseRuntime(runtime, active, projectId) === 'mine' && heldBlock(runtime, name) !== null);
     body =
       holders.length === 0 ? (
         <p className="muted editor__footnote" data-testid="live-none">
