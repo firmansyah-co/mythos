@@ -315,6 +315,34 @@ async fn a_body_with_the_key_serde_json_keeps_for_itself_is_never_forwarded_to_a
     );
     assert!(!note.exists(), "the module was given nothing");
 
+    // Written with an escape, as serde_json reads it too (`\u0024` is `$`): the forwarded
+    // route reads its body whole before its handler runs, and the handler is not called.
+    let escaped = r#"{"text": {"\u0024serde_json::private::RawValue": "\"evil\""}}"#;
+    let response = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(NOTE)
+                .header(header::COOKIE, format!("mythos_session={}", rig.engineer))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(escaped))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body["error"],
+        "the key '$serde_json::private::RawValue' is not taken: a JSON reader may read its object as another value"
+    );
+    assert!(!note.exists(), "the module was given nothing");
+
     // Its text as a string value is an ordinary note.
     let (status, body) = rig
         .send(

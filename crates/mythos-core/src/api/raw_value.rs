@@ -1,5 +1,5 @@
 //! The door every request body passes: a JSON body that holds the key serde_json keeps for
-//! itself, [`RAW_VALUE_KEY`], is refused before any route reads it.
+//! itself, [`RAW_VALUE_KEY`], is refused, and no route's handler is called with it.
 //!
 //! axum and tauri turn on serde_json's feature `raw_value`, and cargo gives every crate of one
 //! build the same serde_json. With it, a `serde_json::Value` reads an object whose one key is
@@ -9,20 +9,24 @@
 //! them) would be given something other than what was sent. No body of this server's API has
 //! that key, so a body that holds it is refused, naming it.
 //!
-//! The body is parsed, not searched: the key can be written with JSON's escapes
-//! (`"$serde_json::private::RawValue"`), and its text inside a string value is not a key.
-//! A body that is not a JSON document is let through as it is: no route reads it as JSON, and
-//! a module package (a zip) is not looked at.
+//! The body is scanned, not parsed. A route's reader skips what it does not know without
+//! checking it (serde_json's `ignore_value` has no depth limit and checks no number's range, no
+//! UTF-8 and no surrogate), so a check that parses the body and lets through what it cannot
+//! parse is stricter than the route and is passed by putting a `1e400` before the key. The
+//! [`Scanner`] checks nothing a reader could skip: it follows only where strings begin and end,
+//! undoes JSON's escapes in each as far as it can still be the key, and finds the key where such
+//! a string is followed by `:`. It can find the key in a body no reader takes; it cannot miss
+//! one a reader takes as a key. Its text inside a string value is not a key.
+//! A body whose first byte that is not JSON whitespace is not `{` or `[` holds no object (a
+//! module package, a form, a bare string or number) and is not looked at.
 //!
-//! What it costs. A body is read here, as every route that takes one reads it: up to
-//! [`AT_THE_DOOR`] bytes at once, then parsed once with nothing kept but the depth serde_json
-//! tracks (no `Value` is built, no key copied), and handed on as the same bytes. No route of
-//! this server streams its request body; each one buffers it, under its own limit. A body
-//! longer than [`AT_THE_DOOR`] (only a route with a larger limit takes one: a device's files,
-//! a call-home answer, a module package) is handed on as it arrives, under that route's limit,
-//! and a copy of it is kept when it begins as a JSON object or array: it is parsed when it has
-//! all arrived, and the route's reading of it then ends in an error instead of its end, so the
-//! route's handler is never called with it. Such a body is held twice while it is read.
+//! What it costs. Nothing is read at the door: the body is handed on as it arrives, and every
+//! chunk is scanned as the route reads it, with a few bytes of state kept between chunks and no
+//! copy of the body. When the key is found the body ends in an error instead of that chunk, so
+//! the route's extractor fails, its handler is not called, and its answer is replaced with this
+//! one. Every route of this server reads its whole body before its handler runs (an extractor of
+//! `Json`, `Bytes`, `String` or `Form`). A route that never reads its body is not refused:
+//! nobody read the key.
 
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -30,18 +34,17 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{BoxError, Json};
-use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::json;
-use std::collections::VecDeque;
-use std::fmt;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use tokio_stream::{Stream, StreamExt};
+use tokio_stream::Stream;
 
 /// The key serde_json keeps for itself (its `raw_value` feature).
 pub const RAW_VALUE_KEY: &str = "$serde_json::private::RawValue";
+
+const KEY: &[u8] = RAW_VALUE_KEY.as_bytes();
 
 /// What a body that holds [`RAW_VALUE_KEY`] is answered.
 pub fn refusal_words() -> String {
@@ -50,66 +53,169 @@ pub fn refusal_words() -> String {
     )
 }
 
-/// How much of a body is read before any route is given it: axum's own default body limit,
-/// so every route without a larger limit of its own is checked here, whole.
-pub const AT_THE_DOOR: usize = 2 * 1024 * 1024;
-
-/// Whether `bytes` is a JSON document with [`RAW_VALUE_KEY`] as the key of an object anywhere
-/// in it. Bytes that are not one JSON document are not (no route reads them as JSON).
+/// Whether `bytes`, as one body, holds [`RAW_VALUE_KEY`] as an object's key, as the
+/// [`Scanner`] finds it.
 pub fn holds_raw_value_key(bytes: &[u8]) -> bool {
-    let mut de = serde_json::Deserializer::from_slice(bytes);
-    match Walk.deserialize(&mut de) {
-        Ok(()) => false,
-        Err(e) => e.to_string().starts_with(FOUND),
+    Scanner::new().feed(bytes)
+}
+
+/// Finds [`RAW_VALUE_KEY`] as an object's key in a body given to it chunk by chunk, however the
+/// chunks fall. It validates nothing else.
+#[derive(Clone, Debug, Default)]
+pub struct Scanner {
+    phase: Phase,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Phase {
+    /// Nothing but JSON whitespace yet.
+    #[default]
+    Start,
+    /// The body begins otherwise than `{` or `[`: it holds no object and is not looked at.
+    Passed,
+    /// Outside a string; `after_key` when the last string equalled the key and only whitespace
+    /// has followed it.
+    Outside { after_key: bool },
+    /// Inside a string: how many bytes of the key its text equals so far, `None` once it cannot
+    /// be the key; and the escape being read.
+    Inside {
+        matched: Option<usize>,
+        escape: Escape,
+    },
+    /// The key, followed by `:`.
+    Found,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Escape {
+    None,
+    /// After a `\`.
+    Backslash,
+    /// After `\u` and `digits` of its four hex digits, whose value so far is `code`.
+    Unicode {
+        digits: u8,
+        code: u32,
+    },
+}
+
+fn is_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+/// The key matched one byte further, if `c` is its next byte.
+fn advance(matched: Option<usize>, c: u8) -> Option<usize> {
+    match matched {
+        Some(n) if n < KEY.len() && KEY[n] == c => Some(n + 1),
+        _ => None,
+    }
+}
+
+/// One byte inside a string.
+fn in_string(matched: Option<usize>, escape: Escape, b: u8) -> Phase {
+    match escape {
+        Escape::None => match b {
+            b'"' => Phase::Outside {
+                after_key: matched == Some(KEY.len()),
+            },
+            b'\\' => Phase::Inside {
+                matched,
+                escape: Escape::Backslash,
+            },
+            _ => Phase::Inside {
+                matched: advance(matched, b),
+                escape: Escape::None,
+            },
+        },
+        Escape::Backslash => match b {
+            b'u' => Phase::Inside {
+                matched,
+                escape: Escape::Unicode { digits: 0, code: 0 },
+            },
+            b'"' | b'\\' | b'/' => Phase::Inside {
+                matched: advance(matched, b),
+                escape: Escape::None,
+            },
+            // `\b \f \n \r \t` stand for control characters, which the key has none of; any
+            // other byte is a malformed escape. Either way the string is not the key.
+            _ => Phase::Inside {
+                matched: None,
+                escape: Escape::None,
+            },
+        },
+        Escape::Unicode { digits, code } => match (b as char).to_digit(16) {
+            Some(digit) => {
+                let code = code * 16 + digit;
+                if digits == 3 {
+                    Phase::Inside {
+                        // The key is ASCII: a code from 0x80 up is never one of its bytes.
+                        matched: if code < 0x80 {
+                            advance(matched, code as u8)
+                        } else {
+                            None
+                        },
+                        escape: Escape::None,
+                    }
+                } else {
+                    Phase::Inside {
+                        matched,
+                        escape: Escape::Unicode {
+                            digits: digits + 1,
+                            code,
+                        },
+                    }
+                }
+            }
+            // A malformed `\u`: not the key, and the byte is read as the string's next one (it
+            // may be the closing quote).
+            None => in_string(None, Escape::None, b),
+        },
+    }
+}
+
+impl Scanner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Scans the body's next chunk; whether the key has been found in what was given so far.
+    pub fn feed(&mut self, chunk: &[u8]) -> bool {
+        for &b in chunk {
+            self.phase = match self.phase {
+                Phase::Passed | Phase::Found => break,
+                Phase::Start if is_whitespace(b) => Phase::Start,
+                Phase::Start if b == b'{' || b == b'[' => Phase::Outside { after_key: false },
+                Phase::Start => Phase::Passed,
+                Phase::Outside { .. } if b == b'"' => Phase::Inside {
+                    matched: Some(0),
+                    escape: Escape::None,
+                },
+                Phase::Outside { after_key: true } if b == b':' => Phase::Found,
+                Phase::Outside { after_key } if is_whitespace(b) => Phase::Outside { after_key },
+                Phase::Outside { .. } => Phase::Outside { after_key: false },
+                Phase::Inside { matched, escape } => in_string(matched, escape, b),
+            };
+        }
+        self.found()
+    }
+
+    /// Whether the key has been found.
+    pub fn found(&self) -> bool {
+        self.phase == Phase::Found
     }
 }
 
 /// The layer: refuses a body that holds [`RAW_VALUE_KEY`] with 400 and words naming it.
 pub async fn refuse(request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
-    let mut stream = body.into_data_stream();
-    let mut read: Vec<Bytes> = Vec::new();
-    let mut length = 0usize;
-    let mut ended = true;
-    while let Some(chunk) = stream.next().await {
-        match chunk {
-            Ok(chunk) => {
-                length += chunk.len();
-                read.push(chunk);
-                if length > AT_THE_DOOR {
-                    ended = false;
-                    break;
-                }
-            }
-            Err(e) => {
-                return refused(format!("the request body could not be read: {e}"));
-            }
-        }
-    }
-    if ended {
-        let whole = match read.len() {
-            0 => Bytes::new(),
-            1 => read.remove(0),
-            _ => Bytes::from(read.concat()),
-        };
-        if holds_raw_value_key(&whole) {
-            return refused(refusal_words());
-        }
-        return next
-            .run(Request::from_parts(parts, Body::from(whole)))
-            .await;
-    }
-    // Longer than the door reads: handed on as it arrives, checked when it has all arrived.
     let found = Arc::new(AtomicBool::new(false));
-    let checked = Checked {
-        read: read.into(),
-        rest: Box::pin(stream),
-        kept: Kept::Undecided,
+    let scanned = Scanned {
+        body: Box::pin(body.into_data_stream()),
+        scanner: Scanner::new(),
         found: Arc::clone(&found),
         done: false,
     };
     let response = next
-        .run(Request::from_parts(parts, Body::from_stream(checked)))
+        .run(Request::from_parts(parts, Body::from_stream(scanned)))
         .await;
     if found.load(Ordering::SeqCst) {
         return refused(refusal_words());
@@ -121,163 +227,41 @@ fn refused(message: String) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))).into_response()
 }
 
-/// What is kept of a long body while it is handed on.
-enum Kept {
-    /// Only JSON whitespace so far.
-    Undecided,
-    /// It begins as a JSON object or array: every byte, to be parsed at its end.
-    Json(Vec<u8>),
-    /// It begins otherwise: it holds no object, nothing is kept.
-    Not,
-}
-
-/// A long body, handed on chunk by chunk; its end is given as an error instead when the whole
-/// holds [`RAW_VALUE_KEY`], so whoever reads it to its end never has it whole.
-struct Checked {
-    read: VecDeque<Bytes>,
-    rest: Pin<Box<dyn Stream<Item = Result<Bytes, axum::Error>> + Send>>,
-    kept: Kept,
+/// A body handed on chunk by chunk, each one scanned; the chunk in which the key is found is
+/// given as an error instead, so whoever reads the body never has it whole.
+struct Scanned {
+    body: Pin<Box<dyn Stream<Item = Result<Bytes, axum::Error>> + Send>>,
+    scanner: Scanner,
     found: Arc<AtomicBool>,
     done: bool,
 }
 
-impl Checked {
-    fn keep(&mut self, chunk: &[u8]) {
-        if let Kept::Undecided = self.kept {
-            match chunk
-                .iter()
-                .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-            {
-                Some(b'{' | b'[') => self.kept = Kept::Json(Vec::new()),
-                Some(_) => self.kept = Kept::Not,
-                None => {}
-            }
-        }
-        if let Kept::Json(kept) = &mut self.kept {
-            kept.extend_from_slice(chunk);
-        }
-    }
-}
-
-impl Stream for Checked {
+impl Stream for Scanned {
     type Item = Result<Bytes, BoxError>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         if self.done {
             return Poll::Ready(None);
         }
-        let next = match self.read.pop_front() {
-            Some(chunk) => Some(Ok(chunk)),
-            None => match self.rest.as_mut().poll_next(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(next) => next,
-            },
-        };
-        match next {
-            Some(Ok(chunk)) => {
-                self.keep(&chunk);
+        match self.body.as_mut().poll_next(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(chunk))) => {
+                if self.scanner.feed(&chunk) {
+                    self.done = true;
+                    self.found.store(true, Ordering::SeqCst);
+                    return Poll::Ready(Some(Err(refusal_words().into())));
+                }
                 Poll::Ready(Some(Ok(chunk)))
             }
-            Some(Err(e)) => {
+            Poll::Ready(Some(Err(e))) => {
                 self.done = true;
                 Poll::Ready(Some(Err(e.into())))
             }
-            None => {
+            Poll::Ready(None) => {
                 self.done = true;
-                if let Kept::Json(kept) = &self.kept {
-                    if holds_raw_value_key(kept) {
-                        self.found.store(true, Ordering::SeqCst);
-                        return Poll::Ready(Some(Err(refusal_words().into())));
-                    }
-                }
                 Poll::Ready(None)
             }
         }
-    }
-}
-
-/// The start of the error a walk stops with when it meets [`RAW_VALUE_KEY`].
-const FOUND: &str = "found the key serde_json keeps for itself";
-
-/// A JSON value walked only to meet [`RAW_VALUE_KEY`] as a key: nothing is built or kept.
-struct Walk;
-
-impl<'de> DeserializeSeed<'de> for Walk {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_any(Walk)
-    }
-}
-
-impl<'de> Visitor<'de> for Walk {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a JSON value")
-    }
-
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        while seq.next_element_seed(Walk)?.is_some() {}
-        Ok(())
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while map.next_key_seed(Key)?.is_some() {
-            map.next_value_seed(Walk)?;
-        }
-        Ok(())
-    }
-}
-
-/// An object's key, compared with [`RAW_VALUE_KEY`] as serde_json decoded it (its escapes
-/// undone), without copying it.
-struct Key;
-
-impl<'de> DeserializeSeed<'de> for Key {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_str(Key)
-    }
-}
-
-impl<'de> Visitor<'de> for Key {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("an object's key")
-    }
-
-    fn visit_str<E: de::Error>(self, key: &str) -> Result<(), E> {
-        if key == RAW_VALUE_KEY {
-            return Err(E::custom(FOUND));
-        }
-        Ok(())
     }
 }
 
@@ -286,29 +270,41 @@ mod tests {
     use super::*;
     use axum::routing::{get, post};
     use axum::Router;
+    use std::sync::atomic::AtomicUsize;
     use tower::ServiceExt;
 
-    /// A route that answers what it was given, and one with a larger limit, behind the layer.
-    fn app() -> Router {
+    /// axum's default body limit.
+    const DEFAULT_LIMIT: usize = 2 * 1024 * 1024;
+
+    /// A route that answers what it was given, one with a larger limit that counts the calls of
+    /// its handler, and one that reads no body, behind the layer.
+    fn app(calls: Arc<AtomicUsize>) -> Router {
         let echo = |body: Bytes| async move { body };
+        let counted = move |body: Bytes| {
+            let calls = Arc::clone(&calls);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                body
+            }
+        };
         Router::new()
             .route("/echo", post(echo))
             .route(
                 "/large",
-                post(echo).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+                post(counted).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
             )
             .route("/nothing", get(|| async { "nothing read" }))
             .layer(axum::middleware::from_fn(refuse))
     }
 
-    async fn post_to(path: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
-        let response = app()
+    async fn send(app: Router, path: &str, body: Body) -> (StatusCode, Vec<u8>) {
+        let response = app
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri(path)
                     .header("content-type", "application/json")
-                    .body(Body::from(body))
+                    .body(body)
                     .unwrap(),
             )
             .await
@@ -320,37 +316,15 @@ mod tests {
         (status, bytes.to_vec())
     }
 
+    async fn post_to(path: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
+        send(app(Arc::default()), path, Body::from(body)).await
+    }
+
     fn refused_naming_the_key(status: StatusCode, body: &[u8]) {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let body: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(body["error"], refusal_words());
         assert!(refusal_words().contains("'$serde_json::private::RawValue'"));
-    }
-
-    #[test]
-    fn the_key_is_found_where_it_is_a_key_whatever_its_spelling_and_nowhere_else() {
-        for holds in [
-            r#"{"$serde_json::private::RawValue": "1"}"#,
-            r#"{"a": {"b": {"$serde_json::private::RawValue": "\"x\""}}}"#,
-            r#"[1, {"$serde_json::private::RawValue": "2"}]"#,
-            r#"{"a": 1, "$serde_json::private::RawValue": "2"}"#,
-            r#"{"$serde_json::private::RawValue": "1"}"#,
-            r#"{"$serde_json::private::RawValue": "1"}"#,
-            r#"{"$serde_json::private::RawValue": {"a": 1}}"#,
-        ] {
-            assert!(holds_raw_value_key(holds.as_bytes()), "{holds}");
-        }
-        for holds_not in [
-            r#"{"text": "$serde_json::private::RawValue"}"#,
-            r#"["$serde_json::private::RawValue"]"#,
-            r#""$serde_json::private::RawValue""#,
-            r#"{"$serde_json::private::RawValue ": "1"}"#,
-            r#"{"a": 1}"#,
-            "",
-            "PK\u{3}\u{4} {\"$serde_json::private::RawValue\": \"1\"}",
-        ] {
-            assert!(!holds_raw_value_key(holds_not.as_bytes()), "{holds_not}");
-        }
     }
 
     /// What the feature does: the reason for the layer. axum turns it on, and this crate is
@@ -363,15 +337,201 @@ mod tests {
         assert_eq!(read["text"], json!("x"), "{read}");
     }
 
-    #[tokio::test]
-    async fn a_body_with_the_key_is_refused_at_the_top_nested_in_an_array_and_escaped() {
-        for body in [
-            r#"{"$serde_json::private::RawValue": "\"x\""}"#,
+    /// What a route's reader skips without checking it, before the key.
+    fn pads() -> Vec<(&'static str, Vec<u8>)> {
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        vec![
+            ("a number out of range", b"1e400".to_vec()),
+            ("an array 200 deep", deep.into_bytes()),
+            ("a string of invalid UTF-8", b"\"\xff\xfe\xc3\"".to_vec()),
+            ("a string of a lone surrogate", br#""\ud800""#.to_vec()),
+        ]
+    }
+
+    fn padded(pad: &[u8], tail: &[u8]) -> Vec<u8> {
+        let mut body = br#"{"pad": "#.to_vec();
+        body.extend_from_slice(pad);
+        body.extend_from_slice(br#", "value": "#);
+        body.extend_from_slice(tail);
+        body.push(b'}');
+        body
+    }
+
+    const KEYED: &[u8] = br#"{"$serde_json::private::RawValue": "true"}"#;
+
+    #[test]
+    fn the_key_is_found_after_whatever_a_route_s_reader_skips_unchecked() {
+        for (what, pad) in pads() {
+            assert!(holds_raw_value_key(&padded(&pad, KEYED)), "{what}");
+            assert!(!holds_raw_value_key(&padded(&pad, b"true")), "{what}");
+        }
+        // The pad is what a strict parse stops at: serde_json refuses each of these bodies whole,
+        // and a typed reader skipping the pad does not (the route reads `value` as `true`).
+        #[derive(serde::Deserialize)]
+        struct Typed {
+            value: serde_json::Value,
+        }
+        for (what, pad) in pads() {
+            let body = padded(&pad, KEYED);
+            assert!(
+                serde_json::from_slice::<serde_json::Value>(&body).is_err(),
+                "{what}"
+            );
+            let typed: Typed = serde_json::from_slice(&body).unwrap();
+            assert_eq!(typed.value, json!(true), "{what}");
+        }
+    }
+
+    #[test]
+    fn the_key_is_found_at_the_top_nested_in_an_array_and_after_three_mib_of_whitespace() {
+        for holds in [
+            r#"{"$serde_json::private::RawValue": "1"}"#,
             r#"{"a": {"b": {"$serde_json::private::RawValue": "\"x\""}}}"#,
-            r#"[{"$serde_json::private::RawValue": "\"x\""}]"#,
-            r#"{"a": {"$serde_json::private::RawValue": "\"x\""}}"#,
+            r#"[1, {"$serde_json::private::RawValue": "2"}]"#,
+            r#"{"a": 1, "$serde_json::private::RawValue": "2"}"#,
+            r#"{"$serde_json::private::RawValue": {"a": 1}}"#,
+            "{\"$serde_json::private::RawValue\" \t\r\n : \"1\"}",
         ] {
-            let (status, answer) = post_to("/echo", body.as_bytes().to_vec()).await;
+            assert!(holds_raw_value_key(holds.as_bytes()), "{holds}");
+        }
+        let space = " \t\r\n".repeat(3 * 1024 * 1024 / 4);
+        let mut body = space.clone().into_bytes();
+        body.extend_from_slice(br#"{"a": 1,"#);
+        body.extend_from_slice(space.as_bytes());
+        body.extend_from_slice(br#""$serde_json::private::RawValue""#);
+        body.extend_from_slice(space.as_bytes());
+        body.extend_from_slice(br#": "1"}"#);
+        assert!(holds_raw_value_key(&body));
+    }
+
+    /// Spellings of the key with JSON's escapes, written escaped in the bytes: each one a reader
+    /// takes as the key.
+    const ESCAPED: [&str; 4] = [
+        r#"{"a": {"\u0024serde_json::private::RawValue": "1"}}"#,
+        r#"{"a": {"$serde_json::private::\u0052awValue": "1"}}"#,
+        r#"{"a": {"$serde\u005fjson\u003A\u003aprivate::RawValu\u0065": "1"}}"#,
+        r#"{"a": {"\u0024\u0073\u0065\u0072\u0064\u0065_json::private::RawValue": "1"}}"#,
+    ];
+
+    #[test]
+    fn the_key_is_found_written_with_escapes() {
+        for body in ESCAPED {
+            assert!(
+                body.as_bytes().contains(&b'\\'),
+                "escaped in the bytes: {body}"
+            );
+            assert!(!body.contains(RAW_VALUE_KEY), "not the plain key: {body}");
+            let read: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(read["a"], json!(1), "a reader takes it as the key: {body}");
+            assert!(holds_raw_value_key(body.as_bytes()), "{body}");
+        }
+        for body in [
+            // `\/` is a `/`, which the key has none of.
+            r#"{"$serde_json::private::Raw\/Value": "1"}"#,
+            // A code of 0x80 or more is never a byte of the key.
+            r#"{"\u0124serde_json::private::RawValue": "1"}"#,
+            // A malformed escape: no reader takes the string as the key.
+            r#"{"\x24serde_json::private::RawValue": "1"}"#,
+            r#"{"$serde_json::private::RawValue\n": "1"}"#,
+        ] {
+            assert!(!holds_raw_value_key(body.as_bytes()), "{body}");
+        }
+    }
+
+    #[test]
+    fn the_key_is_found_however_the_chunks_fall() {
+        let mut bodies: Vec<Vec<u8>> = ESCAPED.iter().map(|b| b.as_bytes().to_vec()).collect();
+        bodies.push(br#"{"a": "x\\", "$serde_json::private::RawValue" : "1"}"#.to_vec());
+        bodies.push(padded(b"1e400", KEYED));
+        bodies.push(b"  \n[\"\\u0024serde_json::private::RawValue\"]".to_vec());
+        for body in &bodies {
+            let whole = holds_raw_value_key(body);
+            for at in 0..=body.len() {
+                let mut scanner = Scanner::new();
+                let first = scanner.feed(&body[..at]);
+                let second = scanner.feed(&body[at..]);
+                assert_eq!(
+                    first || second,
+                    whole,
+                    "split at {at}: {}",
+                    String::from_utf8_lossy(body)
+                );
+            }
+            let mut scanner = Scanner::new();
+            let one_by_one = body.iter().any(|b| scanner.feed(&[*b]));
+            assert_eq!(one_by_one, whole, "{}", String::from_utf8_lossy(body));
+        }
+        // The last body holds the key only as an array's string value.
+        assert!(!holds_raw_value_key(bodies.last().unwrap()));
+        assert!(bodies[..bodies.len() - 1]
+            .iter()
+            .all(|b| holds_raw_value_key(b)));
+    }
+
+    #[test]
+    fn the_key_s_text_as_a_value_or_inside_a_string_is_not_the_key() {
+        for holds_not in [
+            r#"{"text": "$serde_json::private::RawValue"}"#,
+            r#"{"text": "$serde_json::private::RawValue", "b": 1}"#,
+            r#"["$serde_json::private::RawValue", 1]"#,
+            r#"{"$serde_json::private::RawValue ": "1"}"#,
+            r#"{"$serde_json::private::RawValu": "1"}"#,
+            r#"{"$serde_json::private::RawValueX": "1"}"#,
+            // The key's text inside a string, between escaped quotes.
+            r#"{"a": "x\", \"$serde_json::private::RawValue\": 1"}"#,
+            r#"{"a": "x\\\", \"$serde_json::private::RawValue\": 1"}"#,
+            r#"{"a": 1}"#,
+            "",
+            // Not an object or an array: not looked at.
+            r#""$serde_json::private::RawValue": 1, {"$serde_json::private::RawValue": 1}"#,
+            "PK\u{3}\u{4} {\"$serde_json::private::RawValue\": \"1\"}",
+            "\u{feff}{\"$serde_json::private::RawValue\": \"1\"}",
+        ] {
+            assert!(!holds_raw_value_key(holds_not.as_bytes()), "{holds_not}");
+        }
+        for holds in [
+            // A string that ends in an escaped quote, then the key.
+            r#"{"say \"": "\"", "$serde_json::private::RawValue": "1"}"#,
+            // An escaped backslash just before a string's closing quote, then the key.
+            r#"{"a": "x\\", "$serde_json::private::RawValue": "1"}"#,
+            r#"{"a\\": "\\\\", "$serde_json::private::RawValue": "1"}"#,
+        ] {
+            let read: serde_json::Value = serde_json::from_str(holds).unwrap();
+            // The string before ends where a reader ends it: the key that follows is a key to
+            // it too (not first in its object, so kept as an ordinary key).
+            assert!(read.get(RAW_VALUE_KEY).is_some(), "{read}");
+            assert!(holds_raw_value_key(holds.as_bytes()), "{holds}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_with_the_key_is_refused_however_written_and_after_any_pad() {
+        let mut bodies: Vec<Vec<u8>> = vec![
+            br#"{"$serde_json::private::RawValue": "\"x\""}"#.to_vec(),
+            br#"[{"$serde_json::private::RawValue": "\"x\""}]"#.to_vec(),
+        ];
+        bodies.extend(ESCAPED.iter().map(|b| b.as_bytes().to_vec()));
+        bodies.extend(pads().into_iter().map(|(_, pad)| padded(&pad, KEYED)));
+        for body in bodies {
+            let (status, answer) = post_to("/echo", body).await;
+            refused_naming_the_key(status, &answer);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_with_the_key_split_across_chunks_is_refused() {
+        let body = ESCAPED[0].as_bytes();
+        for at in [1, 9, 10, 12, 20, body.len() - 2] {
+            let chunks: Vec<Result<Bytes, std::io::Error>> = vec![
+                Ok(Bytes::copy_from_slice(&body[..at])),
+                Ok(Bytes::copy_from_slice(&body[at..])),
+            ];
+            let (status, answer) = send(
+                app(Arc::default()),
+                "/echo",
+                Body::from_stream(tokio_stream::iter(chunks)),
+            )
+            .await;
             refused_naming_the_key(status, &answer);
         }
     }
@@ -390,9 +550,11 @@ mod tests {
         }
     }
 
+    /// Nothing is read at the door: a route that reads no body is not refused, as nobody read
+    /// the key.
     #[tokio::test]
-    async fn a_route_that_reads_no_body_is_not_given_one_with_the_key() {
-        let response = app()
+    async fn a_route_that_reads_no_body_answers_as_it_does_whatever_the_body_holds() {
+        let response = app(Arc::default())
             .oneshot(
                 Request::builder()
                     .uri("/nothing")
@@ -401,13 +563,13 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
-    /// A JSON body longer than the door reads: `{"pad": "aaa…", <tail>}`.
+    /// A JSON body longer than the default limit: `{"pad": 1e400, "big": "aaa…", <tail>}`.
     fn long(tail: &str) -> Vec<u8> {
-        let mut body = br#"{"pad": ""#.to_vec();
-        body.extend(vec![b'a'; AT_THE_DOOR + 1024]);
+        let mut body = br#"{"pad": 1e400, "big": ""#.to_vec();
+        body.extend(vec![b'a'; DEFAULT_LIMIT + 1024]);
         body.extend_from_slice(b"\", ");
         body.extend_from_slice(tail.as_bytes());
         body.push(b'}');
@@ -415,23 +577,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_long_body_is_checked_whole_under_its_route_s_limit() {
-        let (status, answer) = post_to(
+    async fn a_long_body_is_scanned_under_its_route_s_limit_and_its_handler_never_called() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (status, answer) = send(
+            app(Arc::clone(&calls)),
             "/large",
-            long(r#""z": {"$serde_json::private::RawValue": "1"}"#),
+            Body::from(long(r#""a": {"$serde_json::private::RawValue": "1"}"#)),
         )
         .await;
         refused_naming_the_key(status, &answer);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the handler was not called"
+        );
 
         let ordinary = long(r#""z": "$serde_json::private::RawValue""#);
-        let (status, answer) = post_to("/large", ordinary.clone()).await;
+        let (status, answer) = send(
+            app(Arc::clone(&calls)),
+            "/large",
+            Body::from(ordinary.clone()),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(answer, ordinary);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // Not JSON: handed on, nothing kept, whatever it holds further on.
+        // Not JSON: handed on, not looked at, whatever it holds further on.
         let mut zip = b"PK\x03\x04".to_vec();
         zip.extend(long(r#""z": {"$serde_json::private::RawValue": "1"}"#));
-        let (status, answer) = post_to("/large", zip.clone()).await;
+        let (status, answer) =
+            send(app(Arc::clone(&calls)), "/large", Body::from(zip.clone())).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(answer, zip);
 
