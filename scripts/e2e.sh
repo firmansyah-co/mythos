@@ -11,6 +11,12 @@
 #   MYTHOS_E2E_HTTP_PORT  server port          (default 18084)
 #   MYTHOS_E2E_SIM_PORT   simulated device port (default 1504)
 #   CHROMIUM              browser binary        (default: chromium, then chromium-browser, then google-chrome)
+#   MYTHOS_E2E_KEEP=1     keep the screenshots, logs, storage and Chromium profile after a pass
+#
+# The temporary directory (often RAM) keeps nothing of a run unless it is asked to: after a pass
+# the run's directory goes; after a failure or an interrupt its screenshots, logs and storage stay
+# for whoever reads them and its path is printed, while the copies of the executables and the
+# Chromium profile go.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -58,22 +64,42 @@ echo "=== build ==="
     || cannot_run "the server or the simulator did not build"
 ( cd "$ROOT/frontend" && pnpm build ) >/dev/null || cannot_run "the workbench did not build"
 
-WORK="$(mktemp -d -t mythos-e2e-XXXXXX)"
+WORK="$(mktemp -d -t mythos-e2e-XXXXXX)" && [ -d "$WORK" ] \
+    || cannot_run "no temporary directory could be made for the run"
 SHM="mythos_tagbus_e2e_$$"
-SRV=""; SIM=""
+# Chromium's profile, which workbench.mjs gives the browser.
+PROFILE="$WORK/chromium-profile"
+SRV=""; SIM=""; DRIVER=""
 # What a run leaves behind is what somebody will read: nothing after a pass (set
 # MYTHOS_E2E_KEEP=1 to keep the screenshots), the screenshots, logs and storage after a failure.
-# The copies of the built executables go either way: they are the bulk, and can be built again.
+# The copies of the built executables and the Chromium profile go either way: they are the bulk,
+# and nobody reads them (MYTHOS_E2E_KEEP=1 keeps the profile too).
 KEEP_WORK=1
 cleanup() {
+    # A second interrupt does not cut the cleanup short.
+    trap '' INT TERM HUP
+    # workbench.mjs stops Chromium when it is stopped; a browser left by one that was killed
+    # outright is found by its profile, which is this run's alone.
+    [ -n "$DRIVER" ] && kill "$DRIVER" 2>/dev/null
     [ -n "$SRV" ] && kill "$SRV" 2>/dev/null
     [ -n "$SIM" ] && kill "$SIM" 2>/dev/null
     wait 2>/dev/null
+    pkill -KILL -f -- "--user-data-dir=$PROFILE" 2>/dev/null
     rm -f "/dev/shm/$SHM"
     rm -rf "$WORK/install"
+    if [ "${MYTHOS_E2E_KEEP:-0}" = 1 ] && [ -d "$PROFILE" ]; then
+        echo "chromium profile kept: $PROFILE"
+    else
+        rm -rf "$PROFILE"
+    fi
     [ "$KEEP_WORK" = 1 ] || rm -rf "$WORK"
+    return 0
 }
 trap cleanup EXIT
+# An interrupt ends the run through the cleanup above, as a failure does.
+trap 'echo "e2e interrupted (SIGINT); screenshots and logs: $WORK"; echo "VERDICT: FAIL"; exit 130' INT
+trap 'echo "e2e interrupted (SIGTERM); screenshots and logs: $WORK"; echo "VERDICT: FAIL"; exit 143' TERM
+trap 'echo "e2e interrupted (SIGHUP); screenshots and logs: $WORK"; echo "VERDICT: FAIL"; exit 129' HUP
 
 mkdir -p "$WORK/data" "$WORK/shots"
 # The modules this server runs, laid out as an installation lays them out: the executables in
@@ -180,10 +206,14 @@ curl -fsS -o /dev/null "${AUTH[@]}" -X PUT "$API/api/v1/projects/plant_a/notes/n
     || cannot_run "the control program frontend/e2e/fan.st did not compile"
 
 echo "=== workbench, in $BROWSER ==="
+# In the background and waited for, so that an interrupt is acted on at once rather than when
+# the browser run ends.
 MYTHOS_E2E_USER="$E2E_USER" MYTHOS_E2E_PASSWORD="$E2E_PASSWORD" MYTHOS_E2E_TOKEN="$TOKEN" \
-MYTHOS_E2E_PROGRAM="$WORK/fan.json" \
-    node "$ROOT/frontend/e2e/workbench.mjs" "$WORK/shots" "$API" "$SIM_PORT" "$BROWSER"
+MYTHOS_E2E_PROGRAM="$WORK/fan.json" MYTHOS_E2E_PROFILE="$PROFILE" \
+    node "$ROOT/frontend/e2e/workbench.mjs" "$WORK/shots" "$API" "$SIM_PORT" "$BROWSER" & DRIVER=$!
+wait "$DRIVER"
 status=$?
+DRIVER=""
 
 echo
 if [ "$status" -ne 0 ]; then

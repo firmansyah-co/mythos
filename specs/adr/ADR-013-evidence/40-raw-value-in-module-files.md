@@ -87,9 +87,9 @@ run on this machine (loaded and throttled); CI is the wide gate.
 
 - LIVE: the workbench does not show `retain_unread`. `programs.ts` still writes "Its RETAIN
   variables start from the values kept for them" for a warm start that read none.
-- LATENT: the core reads a module's stdout (answers, events, `--manifest`) into `Value`s
+- ~~LATENT: the core reads a module's stdout (answers, events, `--manifest`) into `Value`s
   without the scanner. A module of ours has no source for the key once what it reads is
-  checked, but a third-party module could.
+  checked, but a third-party module could.~~ Closed below, "A module's output".
 - The first keep after an unread retain file writes the module's values over it, as before.
   The words in the answer and the log are all that is left of what the file held.
 
@@ -128,3 +128,42 @@ one the value kept for it"). The fake core answers `retain_unread` in the core's
 Tests, by test id with `toBe`: `programs.test.tsx` (warm, online, and `null` as before) and
 `runtime-load.test.tsx` (warm, online, and `null`). Against the parent commit's source the four
 warm/online tests and the changed online sentence went red; the two `null` controls stayed green.
+
+**A module's output (branch `fix/module-stdout-scanner-and-e2e-hygiene`, cut from `dev` at
+`965e431`).** The LATENT item above is closed. What a module process prints is scanned before it
+is parsed, as a body is at the door:
+
+| Host-side parse | Reads | Now |
+| :--- | :--- | :--- |
+| `host.rs` `read_manifest` → `manifest_of` | `--manifest` output (`config_schema`, `profile` are `Value`s) | guarded: the module is a problem of the discovery, "its manifest is refused: " + `refusal_words()`, as a manifest that is not valid already is |
+| `host.rs` `Session` reader → `read_responses`/`response_of` | each line a driver or runtime module writes (`Response.result`) | guarded: the line ends the stream, as a line that is not a response already does; nothing is taken from it, the waiting calls fail with "module <label> wrote a line that is refused: " + `refusal_words()` and the driver starts the process again as after any such end |
+| `service.rs` `ServiceSession` reader → `read_outgoing`/`outgoing_of` | each line a service module writes (answers forwarded to a client, events' `data`) | guarded the same way; a forwarded request is answered 502 "module '<name>' did not answer: …" |
+| `host.rs` `from_value` (hello, `start`, `describe`, `poll`) and `service.rs` `from_value` (greeting, `http`) | a `Value` taken from a line above | read after the line was scanned |
+| `protocol.rs` `DataSupport::of`, `TaskSupport::of` | a manifest's `profile` | read after the manifest was scanned (or `module.json`, refused in the file since #215) |
+| `serve.rs`, `service.rs` `from_str::<Request>` | the core's request, on the module's side | not module output |
+| `mythos-core` `modules.rs` (`modules.json`, `module.json`, `checksums.json`) | files of the core | not module output; the package files are refused in the file (#215), `modules.json` is typed with no `Value` |
+
+What the core sends a module needs no scan: the `Value`s of `Call` are a configuration (from a
+file read with `refuse_in_file` or a body passed at the door), a write's or a force's value and an
+HTTP body (bodies passed at the door), and module answers, now scanned; `params` and `query` are
+`String` to `String` maps, read typed, where the key means nothing.
+
+Cost: one pass of the byte scanner per line before the parse. Measured with a throwaway `Instant`
+loop (release, 2000 lines each, three runs, on the throttled dev machine, so the ratio is the
+figure that carries): an exchange answer of 100 samples (7.8 KB) scans in 67 µs beside a 102 µs
+parse; 10 samples (0.8 KB) 8 µs beside 11 µs; 1000 samples (79 KB) 0.67 ms beside 1.06 ms. The
+scan costs about two thirds of the parse it guards. A watch was not measured on its own (NOT
+MEASURED); its answer is a line of the same kind.
+
+Tests, each seen red with the reader parsing unguarded and green with the guard:
+`a_manifest_printed_with_serde_json_s_key_is_refused_and_an_ordinary_one_is_read` (it also shows
+the unguarded read takes the profile the string holds),
+`a_response_line_with_serde_json_s_key_ends_the_stream_and_nothing_is_taken_from_it` (the answer
+before is given, the keyed one and the one after are not; written out, all three are given),
+`a_line_with_serde_json_s_key_from_a_service_ends_the_stream_and_nothing_is_taken` (a keyed event
+and a keyed answer; written out, both events and the answer pass). End to end in
+`mythos-module-tests` (feature on), with the existing `module-fixture` printing the manifest:
+`a_module_printing_serde_json_s_key_in_its_manifest_is_reported_not_adopted`, red with the
+manifest guard made `if false && …` (the module was adopted), green with it. No end-to-end test
+of a serving line: the fixture prints only a manifest, and one that serves would be a new binary.
+

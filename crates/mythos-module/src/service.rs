@@ -248,6 +248,53 @@ async fn write_line<W: AsyncWrite + Unpin>(
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Response>>>>;
 
+/// Reads what a service module (`label`) writes, handing each response to the call waiting for
+/// it and each event to `events`, until its output ends or holds a line that is not taken; why
+/// it stopped. The caller then ends the session, and every call still waiting fails with this
+/// reason.
+async fn read_outgoing<R: AsyncRead + Unpin>(
+    output: R,
+    pending: &Pending,
+    events: &mpsc::UnboundedSender<WireEvent>,
+    label: &str,
+) -> String {
+    let mut lines = BufReader::new(output).lines();
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => match outgoing_of(&line, label) {
+                Ok(Outgoing::Event { event }) => {
+                    let _ = events.send(event);
+                }
+                Ok(Outgoing::Response(response)) => {
+                    let waiter = pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&response.id);
+                    if let Some(waiter) = waiter {
+                        let _ = waiter.send(response);
+                    }
+                }
+                Err(why) => return why,
+            },
+            Ok(None) => return "the module process closed its output".to_string(),
+            Err(e) => return format!("the module output could not be read: {e}"),
+        }
+    }
+}
+
+/// One line a service module (`label`) wrote, read as a response or an event. A line holding
+/// serde_json's own key is refused before it is parsed (`crate::raw_value`): an answer's
+/// `result` (an HTTP reply forwarded to a client) and an event's `data` are `Value`s. It is taken
+/// as a line that is neither is: the stream ends.
+fn outgoing_of(line: &str, label: &str) -> Result<Outgoing, String> {
+    if crate::raw_value::holds_raw_value_key(line.as_bytes()) {
+        return Err(crate::host::refused_line(label));
+    }
+    serde_json::from_str(line).map_err(|e| {
+        format!("the module wrote something that is neither a response nor an event: {e}")
+    })
+}
+
 /// One running service module process. Calls may overlap.
 pub struct ServiceSession {
     label: String,
@@ -308,30 +355,7 @@ impl ServiceSession {
                 label.clone(),
             );
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
-                let reason = loop {
-                    match lines.next_line().await {
-                        Ok(Some(line)) => match serde_json::from_str::<Outgoing>(&line) {
-                            Ok(Outgoing::Event { event }) => {
-                                let _ = events.send(event);
-                            }
-                            Ok(Outgoing::Response(response)) => {
-                                let waiter = pending
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .remove(&response.id);
-                                if let Some(waiter) = waiter {
-                                    let _ = waiter.send(response);
-                                }
-                            }
-                            Err(e) => {
-                                break format!("the module wrote something that is neither a response nor an event: {e}")
-                            }
-                        },
-                        Ok(None) => break "the module process closed its output".to_string(),
-                        Err(e) => break format!("the module output could not be read: {e}"),
-                    }
-                };
+                let reason = read_outgoing(stdout, &pending, &events, &label).await;
                 if closing.load(Ordering::SeqCst) {
                     tracing::debug!("module {label}: {reason}");
                 } else {
@@ -572,5 +596,55 @@ mod tests {
             lines.iter().any(|l| l.contains(r#""id":2"#)),
             "and answered the stop first: {lines:?}"
         );
+    }
+
+    /// Reads `output` with a call (id 1) waiting; why the reader stopped, what the call was
+    /// given and the events passed on.
+    async fn read_with_one_call(output: &str) -> (String, Option<Value>, Vec<WireEvent>) {
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, mut rx) = oneshot::channel();
+        pending.lock().unwrap().insert(1, tx);
+        let (events, mut passed) = mpsc::unbounded_channel();
+        let reason = read_outgoing(output.as_bytes(), &pending, &events, "org.test.svc (m)").await;
+        let mut sent = Vec::new();
+        while let Ok(event) = passed.try_recv() {
+            sent.push(event);
+        }
+        (reason, rx.try_recv().ok().and_then(|r| r.result), sent)
+    }
+
+    #[tokio::test]
+    async fn a_line_with_serde_json_s_key_from_a_service_ends_the_stream_and_nothing_is_taken() {
+        let refused = format!(
+            "module org.test.svc (m) wrote a line that is refused: {}",
+            crate::raw_value::refusal_words()
+        );
+        let event = r#"{"event":{"name":"tick","data":{"n":1}}}"#;
+        let answer = r#"{"id":1,"result":{"status":200,"body":{"ok":true}}}"#;
+        let keyed_event =
+            r#"{"event":{"name":"tick","data":{"$serde_json::private::RawValue":"{\"n\":2}"}}}"#;
+        let keyed_answer = r#"{"id":1,"result":{"status":200,"body":{"$serde_json::private::RawValue":"{\"ok\":true}"}}}"#;
+
+        // An event holding the key: the event before it is passed on, it and the answer after
+        // it are not.
+        let (reason, given, sent) =
+            read_with_one_call(&format!("{event}\n{keyed_event}\n{answer}\n")).await;
+        assert_eq!(reason, refused);
+        assert_eq!(given, None);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].data, json!({"n": 1}));
+
+        // An answer holding the key: the call is not given it.
+        let (reason, given, sent) = read_with_one_call(&format!("{event}\n{keyed_answer}\n")).await;
+        assert_eq!(reason, refused);
+        assert_eq!(given, None);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+
+        // The same lines written out: the events are passed on and the call is answered.
+        let (reason, given, sent) =
+            read_with_one_call(&format!("{event}\n{event}\n{answer}\n")).await;
+        assert_eq!(reason, "the module process closed its output");
+        assert_eq!(given, Some(json!({"status": 200, "body": {"ok": true}})));
+        assert_eq!(sent.len(), 2, "{sent:?}");
     }
 }

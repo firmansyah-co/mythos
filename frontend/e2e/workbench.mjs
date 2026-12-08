@@ -5,10 +5,16 @@
 // is what the page shows and what the controller reports. Nothing is stubbed.
 //
 // usage: node workbench.mjs <screenshot dir> <server base URL> <simulator port> [chromium]
+//
+// Chromium's profile is the directory MYTHOS_E2E_PROFILE names, which e2e.sh removes when the run
+// ends. Without it, the script makes one of its own in the system's temporary directory and
+// removes it however the run ends (a pass, a failure, SIGINT, SIGTERM or SIGHUP), unless
+// MYTHOS_E2E_KEEP=1, when it says where it is.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { busyFollowsRun, stepMs, taskHasRun } from './judge.mjs';
 
 const [outDir, base, simPort, chromium = 'chromium'] = process.argv.slice(2);
 if (!outDir || !base || !simPort) {
@@ -31,9 +37,30 @@ const fanProgram = JSON.parse(readFileSync(process.env.MYTHOS_E2E_PROGRAM, 'utf8
 const api = (url, init = {}) =>
   fetch(url, { ...init, headers: { ...(init.headers ?? {}), Authorization: `Bearer ${token}` } });
 const port = 9400 + Math.floor(Math.random() * 400);
+const ownProfile = !process.env.MYTHOS_E2E_PROFILE;
+const profile = process.env.MYTHOS_E2E_PROFILE || mkdtempSync(join(tmpdir(), 'e2e-'));
+// Chromium's own temporary files (its singleton socket's directory, which a browser stopped by
+// SIGKILL leaves behind) go inside the profile, and with it.
+const chromeTmp = join(profile, 'tmp');
+mkdirSync(chromeTmp, { recursive: true });
 const chrome = spawn(chromium, ['--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
-  `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'e2e-'))}`,
-  '--window-size=1440,900', 'about:blank'], { stdio: 'ignore' });
+  `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
+  '--window-size=1440,900', 'about:blank'], { stdio: 'ignore', env: { ...process.env, TMPDIR: chromeTmp } });
+const chromeGone = new Promise((r) => chrome.once('exit', r));
+// Chromium is stopped, and the profile this script made removed, however the run ends.
+const removeOwnProfile = () => {
+  if (!ownProfile) return;
+  if (process.env.MYTHOS_E2E_KEEP === '1') { console.log(`chromium profile kept: ${profile}`); return; }
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch (e) { console.log(`the chromium profile ${profile} could not be removed: ${e.message}`); }
+};
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+  process.on(signal, () => {
+    console.log(`FAIL  the run was interrupted (${signal})`);
+    chrome.kill('SIGKILL');
+    chromeGone.then(() => { removeOwnProfile(); process.exit(code); });
+    setTimeout(() => { removeOwnProfile(); process.exit(code); }, 3000).unref();
+  });
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function http(path, init) {
   for (let i = 0; i < 50; i++) { try { return await fetch(`http://127.0.0.1:${port}${path}`, init); } catch { await sleep(200); } }
@@ -1990,17 +2017,22 @@ END_FUNCTION_BLOCK
   const saved = await (await api(`${base}/api/v1/projects/plant_a/logic/programs/Steps`)).json().catch(() => null);
   check('what was saved is the editor’s TC6 document, read back over the API', typeof saved?.source === 'string' && saved.source.includes('<selectionDivergence') && saved.source.includes('urn:mythos:logic:ld-editor'),
     JSON.stringify(saved).slice(0, 200));
-  const stepsLive = () => evaluate(`(() => { const st = (n) => document.querySelector('[data-testid="sfc-element"][data-kind="step"][data-name="' + n + '"]')?.getAttribute('data-state');
+  // One reading of the page: each step's state and drawn time and busy's Q, all drawn from one
+  // answer of the runtime, so of one scan.
+  const stepsLive = async () => { const s = await evaluate(`(() => { const el = (n) => document.querySelector('[data-testid="sfc-element"][data-kind="step"][data-name="' + n + '"]');
+    const st = (n) => el(n)?.getAttribute('data-state'); const t = (n) => el(n)?.querySelector('[data-testid="sfc-step-time"]')?.textContent ?? null;
     const busy = [...document.querySelectorAll('[data-testid="sfc-action"]')].map((r) => r.querySelector('[data-testid="sfc-action-value"]')?.textContent ?? null)[0] ?? null;
-    return { live: document.querySelector('[data-testid="sfc-live"]')?.getAttribute('data-live'), start: st('Start'), run: st('Run'), pause: st('Pause'), busy }; })()`);
+    return { live: document.querySelector('[data-testid="sfc-live"]')?.getAttribute('data-live'), start: st('Start'), run: st('Run'), pause: st('Pause'), runT: t('Run'), pauseT: t('Pause'), busy }; })()`);
+    return { ...s, runT: stepMs(s.runT), pauseT: stepMs(s.pauseT) }; };
   await sleep(1000);
   const seen = [];
   for (let i = 0; i < 16; i++) { seen.push(await stepsLive()); await sleep(500); }
   const which = (s) => ['start', 'run', 'pause'].filter((k) => s[k] === 'active').join('+');
   check('the chart built in the editor runs live: one step active at a time', seen.every((s) => s.live === 'live' && which(s).split('+').length === 1 && which(s) !== ''), JSON.stringify(seen.map(which)));
   check('Start, Run and Pause each become active: the right branch of the selection is the one taken', ['start', 'run', 'pause'].every((k) => seen.some((s) => s[k] === 'active')), JSON.stringify(seen.map(which)));
-  check('busy is on while Run is active, off while Pause is', seen.filter((s) => s.pause === 'active').every((s) => s.busy === 'FALSE') && seen.some((s) => s.run === 'active' && s.busy === 'TRUE'),
-    JSON.stringify(seen.map((s) => `${which(s)} ${s.busy}`)));
+  // Judged where the step has been active longer than the scan that activated it (judge.mjs).
+  check('busy is on while Run is active, off while Pause is', busyFollowsRun(seen),
+    JSON.stringify(seen.map((s) => `${which(s)}${s[which(s) + 'T'] === undefined ? '' : ' ' + s[which(s) + 'T'] + 'ms'} ${s.busy}`)));
   await shot('e2e_6m_sfc_editor_live');
   await evaluate(`__t.clickTestId('runtime-stop')`); await sleep(2500);
   await evaluate(`__t.clickTestId('runtime-unload')`); await sleep(2500);
@@ -2201,10 +2233,11 @@ END_FUNCTION_BLOCK
     const bothSaid = await both.json();
     check('a runtime of one task is loaded beside the first, which is left running',
       both.ok && bothSaid.applied === true && JSON.stringify(bothSaid.changes?.started) === '["runtime:lined"]', JSON.stringify(bothSaid).slice(0, 300));
-    const tasksRow = await until(`(() => {
+    // Waited for until the task shows a run measured (judge.mjs: "0" is read before its first).
+    const taskRow = () => evaluate(`(() => {
       const row = document.querySelector('[data-testid="runtime-tasks"]');
       const task = row?.querySelector('[data-testid="runtime-task"]');
-      if (!task || !/^\\d+$/.test(task.querySelector('[data-testid="task-runs"]')?.textContent ?? '')) return null;
+      if (!task) return null;
       const t = (id) => task.querySelector('[data-testid="' + id + '"]')?.textContent.trim() ?? null;
       const box = (el) => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }; };
       const scroll = row.querySelector('[data-testid="runtime-tasks-scroll"]');
@@ -2216,9 +2249,11 @@ END_FUNCTION_BLOCK
         commands: [...document.querySelectorAll('button[aria-label^="Stop "], button[aria-label^="Run "], button[aria-label^="Release all"]')].map((b) => ({ label: b.getAttribute('aria-label'), ...box(b) })),
         window: window.innerWidth };
     })()`);
+    let tasksRow = null;
+    for (const end = Date.now() + 20000; Date.now() < end; await sleep(250)) { tasksRow = await taskRow(); if (taskHasRun(tasksRow)) break; }
     check('Settings → Runtimes lists the task under its runtime, with its kind, priority and measured runs',
       tasksRow?.under === 'lined' && tasksRow.name === 'a_task_with_a_long_name_to_measure' && /^cyclic every 200 ms/.test(tasksRow.kind ?? '')
-        && tasksRow.priority === '3' && Number(tasksRow.runs) > 0 && tasksRow.stale === 'false', JSON.stringify(tasksRow));
+        && tasksRow.priority === '3' && taskHasRun(tasksRow) && tasksRow.stale === 'false', JSON.stringify(tasksRow));
     check('the task table scrolls by itself: it is no wider than the Runtimes table, which is no wider than the panel',
       !!tasksRow?.scroll && tasksRow.scroll.width > 0 && tasksRow.scroll.right <= tasksRow.outer.right + 1 && tasksRow.outer.right <= tasksRow.panel.right + 1,
       JSON.stringify(tasksRow && { scroll: tasksRow.scroll, outer: tasksRow.outer, panel: tasksRow.panel }));
@@ -2312,6 +2347,8 @@ END_FUNCTION_BLOCK
   console.log('FAIL  the script itself failed —', e.message); failures++;
 } finally {
   chrome.kill('SIGKILL');
+  await Promise.race([chromeGone, sleep(3000)]);
+  removeOwnProfile();
 }
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
