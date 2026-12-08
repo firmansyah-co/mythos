@@ -67,3 +67,6 @@ AGENTS.local.md
 
 # Local MCP server declarations (machine-specific)
 .mcp.json
+
+# Python byte code, made beside a script when it is compiled or imported.
+__pycache__/
