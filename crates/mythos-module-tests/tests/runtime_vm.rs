@@ -1815,7 +1815,19 @@ struct Alone {
     _modules: tempfile::TempDir,
 }
 
-async fn alone(runtimes: RuntimesConfig) -> Alone {
+/// What a driver of a runtime is made with, as a reload makes it: projects `plant_a` and
+/// `plant_b`, `plant_a` active, the server's RETAIN store (no file yet), and a registry of the VM
+/// module whose runtimes claim their outputs in `io`.
+struct Bench {
+    storage: Arc<mythos_core::storage::ControllerStorage>,
+    retain: RetainStore,
+    states: RuntimeStates,
+    registry: DriverRegistry,
+    root: tempfile::TempDir,
+    modules: tempfile::TempDir,
+}
+
+async fn bench(io: IoStatusHandle) -> Bench {
     use mythos_core::storage::{ControllerStorage, ProjectConfig};
     let root = tempfile::tempdir().unwrap();
     let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
@@ -1826,20 +1838,6 @@ async fn alone(runtimes: RuntimesConfig) -> Alone {
     }
     storage.switch_active_project("plant_a").unwrap();
     let retain = RetainStore::new(Arc::clone(&storage));
-    for (project, total) in [("plant_a", KEPT_A), ("plant_b", KEPT_B)] {
-        let path = retain.file_in(project, "counter");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let bytes = hex::encode((total as i32).to_le_bytes());
-        std::fs::write(
-            &path,
-            json!({"programs": [{"name": "Counter", "values": [
-                {"path": "total", "type": "DINT", "bytes": bytes}
-            ]}]})
-            .to_string(),
-        )
-        .unwrap();
-    }
-
     let modules = tempfile::tempdir().unwrap();
     std::fs::copy(
         UNDER_TEST,
@@ -1853,23 +1851,93 @@ async fn alone(runtimes: RuntimesConfig) -> Alone {
     let mut registry = DriverRegistry::discover(&[modules.path().to_path_buf()]).await;
     registry.set_runtime_env(RuntimeEnv {
         tags: Arc::new(NoTags),
-        io: IoStatusHandle::default(),
+        io,
         states: states.clone(),
         retain: Some(retain.clone()),
     });
-    let connection = runtimes.connections_of("plant_a").remove(0);
-    let mut driver = registry.create_for(&connection).expect("vm is a runtime");
-    let ctx = mythos_plugin_sdk::PluginContext::new(
-        format!("io.{}", connection.id),
-        std::collections::HashSet::new(),
-        String::new(),
-    );
-    driver.init(&ctx).await.unwrap();
-    driver.start(&ctx, &connection.config).await.unwrap();
+    Bench {
+        storage,
+        retain,
+        states,
+        registry,
+        root,
+        modules,
+    }
+}
+
+impl Bench {
+    /// A driver of `project`'s runtime of `runtimes`, made by the registry and initialised, not
+    /// started; with its context and configuration.
+    async fn driver(
+        &self,
+        runtimes: &RuntimesConfig,
+        project: &str,
+    ) -> (
+        Box<dyn mythos_plugin_sdk::ProtocolDriver>,
+        mythos_plugin_sdk::PluginContext,
+        Value,
+    ) {
+        let connection = runtimes.connections_of(project).remove(0);
+        let mut driver = self
+            .registry
+            .create_for(&connection)
+            .expect("vm is a runtime");
+        let ctx = mythos_plugin_sdk::PluginContext::new(
+            format!("io.{}", connection.id),
+            std::collections::HashSet::new(),
+            String::new(),
+        );
+        driver.init(&ctx).await.unwrap();
+        (driver, ctx, connection.config)
+    }
+
+    /// The names in the directory of `project`'s retain files, sorted.
+    fn retain_names(&self, project: &str) -> Vec<String> {
+        let dir = self.retain.file_in(project, "x");
+        let mut names: Vec<String> = std::fs::read_dir(dir.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// `text` written as `project`'s retain file of runtime `id`.
+    fn put_retain(&self, project: &str, id: &str, text: &str) -> std::path::PathBuf {
+        let path = self.retain.file_in(project, id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+}
+
+async fn alone(runtimes: RuntimesConfig) -> Alone {
+    let bench = bench(IoStatusHandle::default()).await;
+    for (project, total) in [("plant_a", KEPT_A), ("plant_b", KEPT_B)] {
+        let bytes = hex::encode((total as i32).to_le_bytes());
+        bench.put_retain(
+            project,
+            "counter",
+            &json!({"programs": [{"name": "Counter", "values": [
+                {"path": "total", "type": "DINT", "bytes": bytes}
+            ]}]})
+            .to_string(),
+        );
+    }
+    let (mut driver, ctx, config) = bench.driver(&runtimes, "plant_a").await;
+    driver.start(&ctx, &config).await.unwrap();
+    let Bench {
+        storage,
+        retain,
+        states,
+        registry,
+        root,
+        modules,
+    } = bench;
     Alone {
         driver,
         ctx,
-        config: connection.config,
+        config,
         states,
         storage,
         retain,
@@ -2152,4 +2220,80 @@ async fn a_dropped_driver_s_configuration_is_let_go_and_a_later_change_is_a_save
          the swap; the mode of the save after a Stop asked before it; held once every driver \
          is dropped"
     );
+}
+
+/// A retain file that does not read, for the tests below.
+const NOT_READ: &str = "not json";
+
+/// Review of #217, F4: a start that fails moves nothing. Its outputs cannot be claimed (another
+/// runtime holds one), so the start fails after it read the retain file, which it did not read:
+/// that file is still in its place, untouched, and nothing is set aside beside it.
+#[tokio::test]
+async fn a_start_refused_at_the_claim_of_its_outputs_leaves_a_retain_file_not_read_as_it_was() {
+    let io = IoStatusHandle::default();
+    let bench = bench(io.clone()).await;
+    io.claim("runtime 'other'", &[PUMP.to_string()]).unwrap();
+    let path = bench.put_retain("plant_a", "tank", NOT_READ);
+    let (mut driver, ctx, config) = bench.driver(&runtimes(TANK, true), "plant_a").await;
+
+    let refused = driver.start(&ctx, &config).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("is already an output of runtime 'other'"),
+        "{refused}"
+    );
+    // The I/O runtime stops a driver whose start failed (`prepare`), and drops it.
+    let _ = driver.stop(&ctx).await;
+    drop(driver);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), NOT_READ);
+    assert_eq!(bench.retain_names("plant_a"), ["tank.json"]);
+}
+
+/// Review of #217, F4: a driver the I/O runtime throws away after its start succeeded (the tag
+/// bus full, a tag already provided: `IoRuntime::add` stops it before any exchange) has moved a
+/// retain file it did not read aside, and keeps nothing at its stop: before, it wrote its
+/// initial values in that file's place, which the next load gave as kept values. A driver that
+/// has exchanged keeps its values at its stop, as before.
+#[tokio::test]
+async fn a_driver_thrown_away_before_its_first_exchange_writes_no_retain_file_at_its_stop() {
+    let bench = bench(IoStatusHandle::default()).await;
+    let path = bench.put_retain("plant_a", "counter", NOT_READ);
+    let runtimes = counting(true);
+
+    let (mut thrown, ctx, config) = bench.driver(&runtimes, "plant_a").await;
+    thrown.start(&ctx, &config).await.unwrap();
+    let names = bench.retain_names("plant_a");
+    assert_eq!(names.len(), 1, "{names:?}");
+    let aside = path.with_file_name(&names[0]);
+    assert!(names[0].starts_with("counter.json.unread-"), "{names:?}");
+    thrown.stop(&ctx).await.unwrap();
+    drop(thrown);
+    assert!(
+        !path.exists(),
+        "a driver that never exchanged wrote {:?}",
+        std::fs::read_to_string(&path)
+    );
+    assert_eq!(std::fs::read_to_string(&aside).unwrap(), NOT_READ);
+
+    // One that exchanges keeps its values at its stop.
+    let (mut taken, ctx, config) = bench.driver(&runtimes, "plant_a").await;
+    taken.start(&ctx, &config).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let _ = taken.poll_cycle(&ctx).await;
+        let counter = bench
+            .states
+            .snapshot()
+            .into_iter()
+            .find(|s| s.id == "counter")
+            .unwrap();
+        if counter.mode == "run" && counter.scans.is_some_and(|n| n > 0) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never counts: {counter:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    taken.stop(&ctx).await.unwrap();
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(kept["programs"][0]["name"], "Counter", "{kept}");
+    assert_eq!(std::fs::read_to_string(&aside).unwrap(), NOT_READ);
 }

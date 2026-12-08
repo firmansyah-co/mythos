@@ -398,7 +398,11 @@ runtime whatever it executes:
   `retain_unread` says why and that the runtime's RETAIN values are not kept on disk while that
   build runs. When it is no longer there at the move (another start of the runtime moved it, or
   it was removed, since it was read), the values are kept in its place as usual and
-  `retain_unread` says it is no longer there, naming no place for it. The core writes a retain file only over one that reads (evidence
+  `retain_unread` says it is no longer there, naming no place for it. Such a file is moved
+  only once the outputs are claimed, so a start that fails moves nothing. A driver keeps nothing
+  at its stop until an exchange with its module has completed since its start: one the I/O
+  runtime throws away after its start (the tag bus full, a tag already provided) writes no
+  initial values in place of a file it moved aside, for a later load to give as kept. The core writes a retain file only over one that reads (evidence
   [`41-retain-aside-and-asks.md`](ADR-013-evidence/41-retain-aside-and-asks.md)). A cold load
   gives no value kept, and its first keep replaces a file that reads, as a cold start means;
   one that does not read is said and moved aside the same way.

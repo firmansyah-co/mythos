@@ -1987,6 +1987,13 @@ pub struct RuntimeDriver {
     retain_due: Instant,
     /// Its module said it keeps no RETAIN values: it is not asked again.
     retain_unsupported: bool,
+    /// Whether an exchange with its module has completed since its last start: the I/O runtime
+    /// took it and its program ran under it. Until then its stop keeps nothing: what its RETAIN
+    /// variables hold is only what it was given, or their initial values after a file it did not
+    /// read, and a driver the I/O runtime throws away after its start (the tag bus full, a tag
+    /// already provided) would write those initial values in place of a file it moved aside, for
+    /// the next load to give as kept.
+    exchanged: bool,
     /// The configuration its module was started with, the kept values in it.
     sent: Option<Value>,
     /// Started by a save that says whether it runs: the mark of the asks before that save,
@@ -2023,6 +2030,7 @@ impl RuntimeDriver {
             kept: None,
             retain_due: Instant::now(),
             retain_unsupported: false,
+            exchanged: false,
             sent: None,
             statement: None,
             asked: Asked::default(),
@@ -2769,6 +2777,7 @@ impl MythosPlugin for RuntimeDriver {
         };
         self.sent = Some(sent);
         self.retain_due = Instant::now();
+        self.exchanged = false;
         let outputs: Vec<String> = instance
             .outputs()
             .iter()
@@ -2827,8 +2836,9 @@ impl MythosPlugin for RuntimeDriver {
     async fn stop(&mut self, ctx: &PluginContext) -> Result<(), PluginError> {
         // What its RETAIN variables hold now is kept before the process goes, unless a new
         // build that keeps them in the same file has replaced it: they are then that build's to
-        // write.
-        if self.keeps_at_stop() {
+        // write. Nothing is kept by a driver that has not exchanged since its start
+        // (`exchanged`).
+        if self.exchanged && self.keeps_at_stop() {
             self.keep_retained(true).await;
         }
         if self.instance.is_some() {
@@ -2910,7 +2920,10 @@ impl ProtocolDriver for RuntimeDriver {
             ))),
         };
         let reply = match answer {
-            Ok(reply) => reply,
+            Ok(reply) => {
+                self.exchanged = true;
+                reply
+            }
             Err(e) => {
                 // Not answering is not running: whatever the program last asked for no longer
                 // stands.
