@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { LoadedMember, LoadedRuntime } from '../bridge';
-import { blockWatch, heldBlock, memberName, NOBODY_WRITES, PAST_THE_BOUND, programsOf, WATCH_BOUND } from '../live';
+import { answeredOfBuilt, blockWatch, heldBlock, memberName, NOBODY_WRITES, PAST_THE_BOUND, programsOf, WATCH_BOUND } from '../live';
 import { vmWatch, type Copy } from './harness';
 
 const member = (name: string, type: string, writer: string | null): LoadedMember => ({ name, type, writer });
@@ -107,9 +107,33 @@ describe('what is asked of a member by its type, and the bound of a watch', () =
 
   it('reads the runtime’s own members and no block it does not hold; a member of another shape is left out', () => {
     expect(heldBlock(runtime([]), 'Other')).toBeNull();
-    expect(blockWatch(runtime([]), 'Other')).toEqual({ names: [], rows: [], unread: 0 });
+    expect(blockWatch(runtime([]), 'Other')).toEqual({ names: [], rows: [], unread: 0, programs: ['Writer', 'Reader'] });
     expect(heldBlock({ ...runtime([]), data: undefined }, 'Line')).toBeNull();
     const odd = runtime([member('n', 'DINT', 'Writer'), { name: 'x', type: 'INT' } as unknown as LoadedMember]);
     expect(blockWatch(odd, 'Line').rows.map((row) => row.member)).toEqual(['n']);
+  });
+});
+
+describe('whether a watch answered of the programs its names were built for', () => {
+  const answerOf = (copies: Record<string, Copy>, tasks = false) =>
+    vmWatch(copies, tasks ? { tasks: [{ name: 't', kind: { type: 'cyclic', interval_ms: 100 }, priority: 1, programs: Object.keys(copies), watchdog_ms: 500, runs: 1, overruns: 0, preemptions: 0, last_run_us: 1, longest_run_us: 1, run_age_us: 1 }] } : {})(['x'], 'line1');
+
+  it('takes the same programs, without case and in any order, from `program` or from `programs`', () => {
+    const { programs } = blockWatch(runtime([member('n', 'DINT', 'Writer')]), 'Line');
+    expect(programs).toEqual(['Writer', 'Reader']);
+    expect(answeredOfBuilt(programs, answerOf({ reader: {}, WRITER: {} }))).toBe(true);
+    const listed = answerOf({ Writer: {}, Reader: {} }, true);
+    expect(listed.state.programs?.map((p) => p.name)).toEqual(['Writer', 'Reader']);
+    expect(answeredOfBuilt(programs, listed)).toBe(true);
+  });
+
+  it('refuses an answer of more, fewer or other programs, and one that names none', () => {
+    expect(answeredOfBuilt(['Writer'], answerOf({ Line: {}, Writer: {} }))).toBe(false);
+    expect(answeredOfBuilt(['Writer', 'Reader'], answerOf({ Writer: {} }))).toBe(false);
+    expect(answeredOfBuilt(['Writer'], answerOf({ Other: {} }))).toBe(false);
+    const none = answerOf({ Writer: {} });
+    delete none.state.program;
+    expect(answeredOfBuilt(['Writer'], none)).toBe(false);
+    expect(answeredOfBuilt([], none)).toBe(false);
   });
 });

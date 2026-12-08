@@ -168,10 +168,19 @@ export interface LoadedRuntime {
   data?: unknown;
 }
 
-/** `POST /api/v1/runtimes/<id>/watch`: the values, and the runtime's state with what is forced. */
+/**
+ * `POST /api/v1/runtimes/<id>/watch`: the values, and the runtime's state (`RuntimeState`,
+ * crates/mythos-module/src/protocol.rs) with the programs it ran when read and what is forced.
+ */
 export interface LiveAnswer extends WatchAnswer {
   id: string;
-  state: WatchAnswer['state'] & { forced?: ForcedValue[] };
+  state: WatchAnswer['state'] & {
+    /** The PROGRAM names it runs, joined by `, `. */
+    program?: string;
+    /** Only for a runtime with its tasks written out: each program and its version. */
+    programs?: Array<{ name: string; version: string }>;
+    forced?: ForcedValue[];
+  };
 }
 
 /** `DATA_CHANGED`: after each write the module made, never after a refused one. */

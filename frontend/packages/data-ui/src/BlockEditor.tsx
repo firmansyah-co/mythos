@@ -26,7 +26,7 @@ import {
   type LoadedRuntime,
   type RuntimeBlock,
 } from './bridge';
-import { blockWatch, heldBlock, WATCH_BOUND, type LiveRow } from './live';
+import { answeredOfBuilt, blockWatch, heldBlock, WATCH_BOUND, type LiveRow } from './live';
 import {
   carried,
   compareBlock,
@@ -296,6 +296,10 @@ export const LIVE_NOTE =
 /** Said instead of any value while the project the controller runs is not known. */
 export const ACTIVE_NOT_KNOWN = 'The project the controller runs is not known: no value of this block is shown.';
 
+/** Said instead of a value when the watch answered of other programs than its names were built for. */
+export const PROGRAMS_CHANGED =
+  "The runtime's programs changed since its names were read: no value is shown until its runtimes are read again.";
+
 /** Draw again at `atMs` (`monotonicNow`), when something judged now stops holding then; never when `null`. */
 function useJudgeAt(atMs: number | null): void {
   const [turn, judgeAgain] = useReducer((n: number) => n + 1, 0);
@@ -334,18 +338,22 @@ function LiveValue({
   watch,
   currency,
   stale,
+  changed,
 }: {
   row: LiveRow;
   answer: LiveAnswer | null;
   watch: LiveWatch | undefined;
   currency: Currency | null;
   stale: boolean;
+  /** The watch answered of other programs than its names were built for. */
+  changed: boolean;
 }) {
   if (row.asked === null) {
     return hasOneValue(row.type) ? cell('none', 'NOT READ', row.why ?? undefined) : cell('none', '—', row.why ?? undefined);
   }
   // What the runtimes last said is no longer known to be so: neither are its values.
   if (stale) return cell('unknown', 'UNKNOWN', 'The runtimes can no longer be read.');
+  if (changed) return cell('unknown', 'UNKNOWN', PROGRAMS_CHANGED);
   if (!watch) return cell('none', '—', 'Not read yet.');
   if (answer === null) return cell('unknown', 'UNKNOWN', watch.error?.words);
   if (currency === null || !currency.current) {
@@ -411,7 +419,7 @@ function RuntimeLive({
   const projectId = useData((state) => state.projectId);
   const readLive = useData((state) => state.readLive);
   const holdLive = useData((state) => state.holdLive);
-  const { names, rows, unread } = useMemo(() => blockWatch(runtime, name), [runtime, name]);
+  const { names, rows, unread, programs } = useMemo(() => blockWatch(runtime, name), [runtime, name]);
   const held = useMemo(() => heldBlock(runtime, name), [runtime, name]);
   const id = runtime.id;
   // The list as the core keys it: the same names asked again are the same watch.
@@ -431,8 +439,12 @@ function RuntimeLive({
   }, [projectId, id, key, readLive, holdLive]);
 
   const nowMs = monotonicNow();
-  const answer = watch?.answer ?? null;
-  const currencies = rows.map((row) => currencyFor(runtime, watch, row, nowMs));
+  // An answer of other programs than the names were built for is not read by them: the list of
+  // runtimes is older than the answer, and the next read of it builds the names again.
+  const changed = watch?.answer != null && !answeredOfBuilt(programs, watch.answer);
+  const answer = changed ? null : (watch?.answer ?? null);
+  const used = changed ? undefined : watch;
+  const currencies = rows.map((row) => currencyFor(runtime, used, row, nowMs));
   const untils = currencies.flatMap((c) => (c?.current ? [c.untilMs] : []));
   useJudgeAt(untils.length === 0 ? null : Math.min(...untils));
 
@@ -445,6 +457,12 @@ function RuntimeLive({
         <p className="notice notice--warn" data-testid="live-layout-differs">
           Runtime {id} runs this block laid out as {held.layout}; the saved block is laid out as {saved?.layout}. Build and
           load its programs again to run the saved one.
+        </p>
+      )}
+      {changed && (
+        <p className="notice notice--warn" data-testid="live-programs-changed">
+          Runtime {id} now runs {watch?.answer?.state.program ?? 'programs it does not name'}; its names were read for{' '}
+          {programs.length === 0 ? 'no program' : programs.join(', ')}. {PROGRAMS_CHANGED}
         </p>
       )}
       {watch?.answer === null && watch.error !== null && (
@@ -477,7 +495,7 @@ function RuntimeLive({
                 <td className="mono">{row.type}</td>
                 <td data-testid="live-writer">{row.writer ?? 'none: initial or kept value'}</td>
                 <td>
-                  <LiveValue row={row} answer={answer} watch={watch} currency={currency} stale={stale} />
+                  <LiveValue row={row} answer={answer} watch={used} currency={currency} stale={stale} changed={changed} />
                 </td>
               </tr>,
               ...elsewhere.map((f) => (

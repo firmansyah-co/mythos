@@ -11,7 +11,7 @@
 // program writes has no program known to declare it, and is not read.
 
 import { hasOneValue } from '@mythos/workbench-sdk';
-import type { LoadedBlock, LoadedMember, LoadedRuntime } from './bridge';
+import type { LiveAnswer, LoadedBlock, LoadedMember, LoadedRuntime } from './bridge';
 import { sameName } from './model';
 
 /** The most names one watch takes (`POST /api/v1/runtimes/:id/watch`, crates/mythos-core/src/api/runtimes.rs). */
@@ -43,12 +43,29 @@ export interface LiveRow {
 export const memberName = (several: boolean, program: string, block: string, member: string) =>
   several ? `${program}.${block}.${member}` : `${block}.${member}`;
 
-/** The PROGRAM names a runtime runs: its `programs` when it lists them, else its `program` split at `, `. */
-export function programsOf(runtime: LoadedRuntime): string[] {
+/**
+ * The PROGRAM names a runtime runs, as the runtimes list or a watch's `state` says them: its
+ * `programs` when it lists them, else its `program` split at `, `.
+ */
+export function programsOf(runtime: Pick<LoadedRuntime, 'program' | 'programs'> | LiveAnswer['state']): string[] {
   if (Array.isArray(runtime.programs) && runtime.programs.length > 0) {
     return runtime.programs.flatMap((p) => (typeof p?.name === 'string' ? [p.name] : []));
   }
   return typeof runtime.program === 'string' ? runtime.program.split(', ').filter((p) => p !== '') : [];
+}
+
+/**
+ * Whether a watch answered of the programs its names were built for (`built`, from the runtimes
+ * list): the same PROGRAM names, without case and in any order. A name means another variable in
+ * a runtime of other programs (`Line.n` is block Line's member in a runtime of one program, and
+ * program Line's variable `n` in one of several), so an answer of others is not read by them.
+ * An answer that names no program cannot be told to be of them.
+ */
+export function answeredOfBuilt(built: readonly string[], answer: LiveAnswer): boolean {
+  const key = (names: readonly string[]) => names.map((n) => n.trim().toLowerCase()).sort();
+  const answered = key(programsOf(answer.state));
+  const wanted = key(built);
+  return answered.length > 0 && answered.length === wanted.length && answered.every((n, k) => n === wanted[k]);
 }
 
 const isText = (value: unknown): value is string => typeof value === 'string';
@@ -86,13 +103,17 @@ export function heldBlock(runtime: LoadedRuntime, block: string): LoadedBlock | 
 
 /**
  * What a watch of block `block` in `runtime` asks: the names, at most {@link WATCH_BOUND}, each
- * row's name and the copy it reads, and how many members with a value are past the bound.
+ * row's name and the copy it reads, how many members with a value are past the bound, and the
+ * programs the names were built for (an answer of others is not read by them: `answeredOfBuilt`).
  * The rows are the runtime's members, in its order, never the saved block's.
  */
-export function blockWatch(runtime: LoadedRuntime, block: string): { names: string[]; rows: LiveRow[]; unread: number } {
-  const held = heldBlock(runtime, block);
-  if (held === null) return { names: [], rows: [], unread: 0 };
+export function blockWatch(
+  runtime: LoadedRuntime,
+  block: string
+): { names: string[]; rows: LiveRow[]; unread: number; programs: string[] } {
   const programs = programsOf(runtime);
+  const held = heldBlock(runtime, block);
+  if (held === null) return { names: [], rows: [], unread: 0, programs };
   const several = programs.length >= 2;
   // A member nobody writes is read from a program that declares the block: the first writer of
   // any of its members, or the runtime's one program.
@@ -112,5 +133,5 @@ export function blockWatch(runtime: LoadedRuntime, block: string): { names: stri
     names.push(asked);
     return { ...base, asked, readFrom: from, why: null };
   });
-  return { names, rows, unread };
+  return { names, rows, unread, programs };
 }

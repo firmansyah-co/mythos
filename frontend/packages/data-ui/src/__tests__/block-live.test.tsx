@@ -6,7 +6,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskState } from '@mythos/workbench-sdk';
-import { ACTIVE_NOT_KNOWN, BlockEditor, LIVE_HEADING, LIVE_NOTE } from '../BlockEditor';
+import { ACTIVE_NOT_KNOWN, BlockEditor, LIVE_HEADING, LIVE_NOTE, PROGRAMS_CHANGED } from '../BlockEditor';
 import { useController } from '../../../ui-shell/src/data/controller';
 import type { LiveAnswer, LoadedMember, LoadedRuntime } from '../bridge';
 import { BLOCK_EDITOR } from '../entry';
@@ -411,6 +411,52 @@ describe('which copy each value is read from (R5)', () => {
       });
     }
     expect(watchCalls(calls)).toEqual([]);
+  });
+});
+
+describe('a watch answered of other programs than its names were built for (R5)', () => {
+  it('shows no value, and says the programs changed, when the runtime runs more programs than the list it was named from', async () => {
+    // The list read last: runtime solo runs Writer alone, so member n of Line is asked as Line.n.
+    const solo: LoadedRuntime = {
+      id: 'solo',
+      program: 'Writer',
+      version: 'v1',
+      interval_ms: 100,
+      mode: 'run',
+      data: [{ name: 'Line', type: 'LineT', layout: SAVED_LAYOUT, retain: false, members: [member('n', 'DINT', 'Writer')] }],
+    };
+    // The VM now runs a program Line too: Line.n is program Line's variable n.
+    const copies: Record<string, Copy> = { Line: { n: { type: 'DINT', value: 99 } }, Writer: { 'Line.n': { type: 'DINT', value: 7 } } };
+    const { container, calls } = await opened(plant({ loaded: [solo], watch: vmWatch(copies, { version: 'v1' }) }));
+    await until('a watch answered', () => watchCalls(calls).length > 0);
+    await pass(300);
+    expect(asked(watchCalls(calls)[0])).toEqual(['Line.n']);
+    expect(shown(container, 'n', 'solo')).toEqual({ text: 'UNKNOWN', state: 'unknown', title: PROGRAMS_CHANGED });
+    expect(byTestId(container, 'live-programs-changed')?.textContent).toBe(
+      "Runtime solo now runs Line, Writer; its names were read for Writer. The runtime's programs changed since its names were read: no value is shown until its runtimes are read again."
+    );
+    expect(allByTestId(container, 'live-value').filter((v) => v.textContent?.includes('99'))).toEqual([]);
+  });
+
+  it('reads the values again once the runtimes list says the programs the watch answered of', async () => {
+    const solo: LoadedRuntime = {
+      id: 'solo',
+      program: 'Writer',
+      version: 'v1',
+      interval_ms: 100,
+      mode: 'run',
+      data: [{ name: 'Line', type: 'LineT', layout: SAVED_LAYOUT, retain: false, members: [member('n', 'DINT', 'Writer')] }],
+    };
+    const copies: Record<string, Copy> = { Line: { n: { type: 'DINT', value: 99 } }, Writer: { 'Line.n': { type: 'DINT', value: 7 } } };
+    const backend = plant({ loaded: [solo], watch: vmWatch(copies, { version: 'v1, v1' }) });
+    const { container, calls } = await opened(backend);
+    await until('programs changed said', () => byTestId(container, 'live-programs-changed') !== null);
+    // The list now says both programs: the names are built for them, and Writer's copy is read.
+    backend.loaded = [{ ...solo, program: 'Line, Writer', version: 'v1, v1' }];
+    await until('n live', () => shown(container, 'n', 'solo')?.state === 'live');
+    expect(asked(watchCalls(calls).at(-1))).toEqual(['Writer.Line.n']);
+    expect(shown(container, 'n', 'solo')?.text).toBe('7');
+    expect(byTestId(container, 'live-programs-changed')).toBeNull();
   });
 });
 

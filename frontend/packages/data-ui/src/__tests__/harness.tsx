@@ -152,8 +152,10 @@ const DEFAULT_STATE: VmState = { mode: 'run', version: 'v1', scan_age_us: 1000, 
  * A watch answered as the VM answers it (plugins/runtime-vm/src/tasks.rs `split`, lib.rs
  * `locate`), its words verbatim: the programs are the keys of `copies`, in their order; with one
  * program a name is the path, with several `<Program>.<path>`, the program without case, and a
- * path is looked up without case. `state` is the runtime's, every field as given (an absent one
- * is left out of the answer).
+ * path is looked up without case. `state` has the fields of the module's `RuntimeState`
+ * (crates/mythos-module/src/protocol.rs) and no others, each as given (an absent optional one is
+ * left out of the answer): `programs`, each program and its version, only beside `tasks`, as the
+ * VM gives them only for a runtime with its tasks written out (tasks.rs `state`).
  */
 export function vmWatch(copies: Record<string, Copy>, state: VmState = {}) {
   const programs = Object.keys(copies);
@@ -184,17 +186,25 @@ export function vmWatch(copies: Record<string, Copy>, state: VmState = {}) {
       }
       return { variable, type: held.type, value: held.value, error: null, forced: held.forced === true };
     });
+    // Each program's version: the joined `version` split, one per program, else the whole of it.
+    const versions = String(merged.version).split(', ');
+    const versionOf = (k: number) => (versions.length === programs.length ? versions[k]! : String(merged.version));
     const answer = {
       id: runtime,
       state: {
         mode: merged.mode,
+        fault: null,
         program: programs.join(', '),
         version: merged.version,
         scans: 10,
+        last_scan_us: merged.max_scan_us,
         max_scan_us: merged.max_scan_us,
+        overruns: 0,
         scan_age_us: merged.scan_age_us,
         forced: merged.forced ?? [],
-        ...(merged.tasks === undefined ? {} : { tasks: merged.tasks }),
+        ...(merged.tasks === undefined || merged.tasks.length === 0
+          ? {}
+          : { tasks: merged.tasks, programs: programs.map((name, k) => ({ name, version: versionOf(k) })) }),
       },
       values,
       age_ms: merged.age_ms,
