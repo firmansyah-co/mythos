@@ -330,6 +330,24 @@ runtime whatever it executes:
   that slice, not a published figure, and the size of a name in bytes is not bounded. A module
   that does not answer fails every list of the runtime (502). Evidence:
   [`33-c8d-core.md`](ADR-013-evidence/33-c8d-core.md).
+- **A command names its project.** Every runtime of `GET /api/v1/runtimes` says the project it
+  was started for (`project`, or `null` when the core does not know it). `run`, `stop`,
+  `cold-start`, `force`, `release` and `watch` take an optional `?project_id=` (MCP argument
+  `project_id`): when it is given and is not the project the runtime was started for, the
+  command is refused with 409 and nothing is recorded or sent; the two are compared while the
+  runtime's state is held, so a change of project between the comparison and the command is not
+  possible. A command naming no project acts as before. A runtime that is not loaded is said so
+  before any project is compared. What was asked of a runtime (Run, Stop, a cold start) is not
+  carried to a runtime of the same id that another project starts, and a runtime identical in
+  two projects is still replaced when the active project changes, with its own RETAIN file; the
+  runtime of the project before saves its RETAIN values a last time unless its replacement
+  writes the same file.
+- **A save states whether its runtime runs.** A save whose instance differs from the one that
+  runs replaces a Run, Stop or cold start asked before the save's answer: the instance's `run`
+  decides. A save that leaves the instance as it is keeps the runtime and what was asked of it.
+  A start in place (after a write timeout or an overrun) and a module process started again
+  are not saves and keep what was asked: a runtime an operator stopped stays stopped.
+  Evidence: [`39-commands-name-their-project.md`](ADR-013-evidence/39-commands-name-their-project.md).
 - **RETAIN, warm and cold restarts** (C7b; IEC 61131-3 §6.5.6). `run` from STOP or FAULT is
   a *warm restart*: a variable the compiler marks RETAIN (`"retain": true` in the symbol table)
   keeps the value it had, every other variable takes its initial value. `POST
