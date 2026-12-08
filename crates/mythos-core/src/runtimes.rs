@@ -482,8 +482,19 @@ impl RuntimesConfig {
                 poll_interval_ms: i.exchange_ms(),
                 cycle_timeout_ms: Some(CYCLE_TIMEOUT_MS),
                 config: serde_json::to_value(i).unwrap_or(Value::Null),
+                project: None,
             })
             .collect()
+    }
+
+    /// [`RuntimesConfig::connections`], of `project`: a runtime running for another project is
+    /// never taken as unchanged by them, whatever its configuration.
+    pub fn connections_of(&self, project: &str) -> Vec<ConnectionConfig> {
+        let mut connections = self.connections();
+        for connection in &mut connections {
+            connection.project = Some(project.to_string());
+        }
+        connections
     }
 }
 
@@ -3479,6 +3490,26 @@ mod tests {
         );
         assert!(is_runtime_connection(&c.id) && !is_runtime_connection("plc1"));
         assert_eq!(c.config["program"]["name"], "P");
+    }
+
+    /// The same instance in two projects is two connections, so an activation replaces it; the
+    /// project is the reload's, never read from or written to a file.
+    #[test]
+    fn an_instance_of_another_project_is_another_connection() {
+        let config: RuntimesConfig =
+            serde_json::from_value(json!({ "instances": [instance("tank")] })).unwrap();
+        let (a, b) = (
+            &config.connections_of("plant_a")[0],
+            &config.connections_of("plant_b")[0],
+        );
+        assert_eq!(a.project.as_deref(), Some("plant_a"));
+        assert_ne!(a, b);
+        assert_eq!(a, &config.connections_of("plant_a")[0]);
+        assert_eq!((&a.config, &a.id), (&b.config, &b.id));
+        let written = serde_json::to_value(a).unwrap();
+        assert_eq!(written.get("project"), None, "{written}");
+        let read: crate::io::ConnectionConfig = serde_json::from_value(written).unwrap();
+        assert_eq!(read.project, None);
     }
 
     #[test]

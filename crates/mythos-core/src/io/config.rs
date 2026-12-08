@@ -49,6 +49,12 @@ pub struct ConnectionConfig {
     pub cycle_timeout_ms: Option<u64>,
     /// Driver-specific configuration, validated by the driver.
     pub config: serde_json::Value,
+    /// The project a runtime's connection is of (ADR-013): set by the reload that loads the
+    /// active project's runtimes, never read from or written to a file. A runtime configured the
+    /// same in two projects is then two connections, so an activation never keeps the project
+    /// before's runtime running as the new project's. `None` for a field connection.
+    #[serde(skip)]
+    pub project: Option<String>,
 }
 
 impl ConnectionConfig {

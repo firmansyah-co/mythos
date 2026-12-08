@@ -411,12 +411,12 @@ impl<S: PlatformShm + 'static> IoManager<S> {
 
         let config = match IoConfig::load(&path) {
             Ok(Some(mut config)) => {
-                config.connections.extend(runtimes.connections());
+                config.connections.extend(runtimes.connections_of(&active));
                 config
             }
             // A project may run programs and read no field device.
             Ok(None) if !runtimes.instances.is_empty() => IoConfig {
-                connections: runtimes.connections(),
+                connections: runtimes.connections_of(&active),
             },
             Ok(None) => {
                 return self

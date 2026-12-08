@@ -836,6 +836,68 @@ async fn a_run_asked_of_a_projects_runtime_does_not_run_another_projects_runtime
         .await;
 }
 
+/// A runtime configured byte for byte the same in two projects is still the activated
+/// project's after an activation: it says so, a command naming it is carried out, and its RETAIN
+/// values are kept in that project's file.
+#[tokio::test]
+async fn a_runtime_configured_the_same_in_two_projects_is_the_activated_ones() {
+    let rig = rig().await;
+    rig.storage
+        .create_project(&ProjectConfig::new("other", "Other"))
+        .unwrap();
+    let (status, answer) = rig
+        .send(
+            &rig.engineer,
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(counter("v1")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    rig.kept_when("plant's counter keeps its total", |total| total > 0)
+        .await;
+    let projects = rig._root.path().join("projects");
+    std::fs::copy(
+        projects.join("plant/runtimes.json"),
+        projects.join("other/runtimes.json"),
+    )
+    .unwrap();
+
+    let (status, answer) = rig
+        .send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/projects/other/activate",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    // Its RETAIN values are kept every two seconds, and at once on a change of mode.
+    let others = projects.join(".mythos-system/retain/other/counter.json");
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !others.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (_, listed) = rig.send(&rig.viewer, "GET", "/api/v1/runtimes", None).await;
+    let (status, stop) = rig
+        .send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/runtimes/counter/stop?project_id=other",
+            None,
+        )
+        .await;
+    assert_eq!(
+        (
+            listed["runtimes"][0]["project"].clone(),
+            others.exists(),
+            status
+        ),
+        (json!("other"), true, StatusCode::OK),
+        "the runtime other runs is other's, kept in other's file: listed {listed}; stop {stop}"
+    );
+}
+
 #[tokio::test]
 async fn two_watchers_of_one_runtime_each_read_their_own_list_through_the_server() {
     let rig = rig().await;
