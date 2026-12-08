@@ -563,3 +563,54 @@ async fn an_ambiguous_id_is_one_answer_on_every_project_route() {
     }
     assert_eq!(root_entries(dir.path()), before, "nothing made or renamed");
 }
+
+#[tokio::test]
+async fn a_save_says_no_project_runs_when_the_marker_names_one_not_stored() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+    std::fs::write(dir.path().join("active"), "gone").unwrap();
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/io",
+        Some(json!({ "connections": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], false);
+    assert_eq!(
+        body["why_not_applied"],
+        "the active-project marker names project 'gone', which is not stored on this \
+         controller, so no project runs; what was saved is not put in force until 'plant_a' \
+         is activated"
+    );
+}
+
+#[tokio::test]
+async fn a_save_says_the_marker_is_ambiguous_when_it_matches_two_projects_only_by_case() {
+    let Some((dir, storage, router)) = twins() else {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so two directories differing only in \
+             case cannot exist here"
+        );
+        return;
+    };
+    storage
+        .create_project(&ProjectConfig::new("plant_a", "Plant A"))
+        .unwrap();
+    std::fs::write(dir.path().join("active"), "PLANT").unwrap();
+    let (status, body) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/io",
+        Some(json!({ "connections": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], false);
+    assert_eq!(
+        body["why_not_applied"],
+        "the active-project marker names 'PLANT', which matches 'Plant', 'plant' only by letter \
+         case, so no project runs; what was saved is not put in force until 'plant_a' is \
+         activated"
+    );
+}

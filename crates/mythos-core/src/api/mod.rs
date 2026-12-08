@@ -428,8 +428,9 @@ async fn create_project_handler<S: PlatformShm + 'static>(
 
 /// Why a configuration just saved into `project` was not put in force: `None` when `project` is
 /// the active one (by [`crate::storage::ControllerStorage::same_project`], the one rule for
-/// ids), else words saying which project runs instead, that none does, or that the marker could
-/// not be read. A save answering `applied: false` carries these as `why_not_applied`.
+/// ids), else words saying which project runs instead, that none does (none is active, the
+/// marker names a project not stored, or it matches two only by letter case), or that the marker
+/// could not be read. A save answering `applied: false` carries these as `why_not_applied`.
 pub(crate) fn not_active_because(
     storage: &crate::storage::ControllerStorage,
     project: &str,
@@ -439,6 +440,19 @@ pub(crate) fn not_active_because(
         .unwrap_or_else(|_| project.to_string());
     match storage.get_active_project() {
         Ok(Some(active)) if storage.same_project(&active, &project) => None,
+        // A marker naming a project no longer stored: the I/O manager finds nothing to run.
+        Ok(Some(active))
+            if matches!(
+                storage.resolve_project_id(&active),
+                Err(StorageError::ProjectNotFound(_))
+            ) =>
+        {
+            Some(format!(
+                "the active-project marker names project '{active}', which is not stored on \
+                 this controller, so no project runs; what was saved is not put in force until \
+                 '{project}' is activated"
+            ))
+        }
         Ok(Some(active)) => Some(format!(
             "the controller runs project '{active}', not '{project}', so what was saved is not \
              put in force until '{project}' is activated"
@@ -446,6 +460,16 @@ pub(crate) fn not_active_because(
         Ok(None) => Some(format!(
             "no project is active on this controller, so what was saved is not put in force \
              until '{project}' is activated"
+        )),
+        // The marker was read; it names two projects only by folding case, so neither runs.
+        Err(StorageError::ProjectIdAmbiguous { id, matches }) => Some(format!(
+            "the active-project marker names '{id}', which matches {} only by letter case, so \
+             no project runs; what was saved is not put in force until '{project}' is activated",
+            matches
+                .iter()
+                .map(|m| format!("'{m}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
         Err(e) => Some(format!(
             "which project is active could not be read ({e}), so what was saved was not put \
