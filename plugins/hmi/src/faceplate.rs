@@ -881,6 +881,17 @@ mod tests {
         }
     }
 
+    /// A faceplate type is stored through the module's one writer: something of the fixed
+    /// name the store wrote through before (`types.json.tmp`) is in no save's way.
+    #[test]
+    fn a_save_goes_through_a_temporary_file_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("faceplates/draft/types.json.tmp")).unwrap();
+        let store = FaceplateStore::new(dir.path());
+        store.save_draft(motor_type("motor")).unwrap();
+        assert_eq!(store.draft_types().unwrap().len(), 1);
+    }
+
     fn motor_type(id: &str) -> FaceplateType {
         FaceplateType {
             id: id.into(),

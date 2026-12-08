@@ -666,6 +666,23 @@ mod tests {
         }
     }
 
+    /// A write that fails after its temporary file was made leaves none behind.
+    #[test]
+    fn a_write_that_fails_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // The target is a directory holding a file: no rename can take its place.
+        let target = dir.path().join("screens.json");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("held"), b"x").unwrap();
+        assert!(super::write_atomic(&target, b"[1]").is_err());
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["screens.json"]);
+    }
+
     use super::*;
 
     #[test]
