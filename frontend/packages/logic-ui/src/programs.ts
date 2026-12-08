@@ -17,11 +17,11 @@ import {
   type ProgramEntry,
   type RuntimeLoad,
   type RuntimeStatus,
-  type TaskState,
   type Variable,
   type WatchAnswer,
 } from './bridge';
-import { describeKind, type TaskConfig, type TaskKind } from './runtimes';
+import { monotonicNow } from '@mythos/workbench-sdk';
+import { type TaskConfig } from './runtimes';
 
 export interface ProgramDoc {
   /** The settings being edited. */
@@ -123,8 +123,10 @@ export interface WatchView {
   sentAtMs: number | null;
 }
 
-/** How often the running program's variables are read while its editor is open. */
-export const WATCH_POLL_MS = 500;
+// Whether watched values are current, and the clock and cadence they are judged by, are the
+// workbench SDK's (shared with the data UI's live values of a data block): re-exported here so
+// that every import of them in this package is unchanged.
+export { currencyOf, monotonicNow, taskCurrencyOf, WATCH_POLL_MS, type Currency } from '@mythos/workbench-sdk';
 
 /**
  * The key of a watch in the store: the runtime asked and the exact list of names sent, in their
@@ -134,150 +136,11 @@ export const WATCH_POLL_MS = 500;
 export const watchKey = (runtime: string, names: readonly string[]): string => JSON.stringify([runtime, names]);
 
 /**
- * The clock every age the editor judges is measured on: monotonic, so that setting the wall
- * clock (back an hour, or forward) neither keeps old values current nor puts off judging them.
- */
-export const monotonicNow = (): number => performance.now();
-
-/**
  * How long the runtimes may go unanswered before what was read of them is the last known state,
  * not the current one: the rule of Settings → Runtimes (`RUNTIMES_STALE_AFTER_MS`, 3 s for a list
  * read once a second), reused for the same list read as often.
  */
 export const RUNTIMES_STALE_AFTER_MS = 3000;
-
-/**
- * Whether the values of a watch answer are the program's current ones, and until when. `note`:
- * what the view's line adds of a task that has no cadence to judge it by (startup, event).
- */
-export type Currency = { current: true; untilMs: number; note?: string } | { current: false; why: string };
-
-const isAmount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-const millis = (us: number) => `${(us / 1000).toFixed(3).replace(/\.?0+$/, '')} ms`;
-
-/** The read is recent: within `fresh_ms` and one interval of asking. The first rule of both judges. */
-function readIsRecent(answer: WatchAnswer, sentAtMs: number, nowMs: number): Currency {
-  const age: unknown = answer.age_ms;
-  const fresh: unknown = answer.fresh_ms;
-  if (!isAmount(age)) return { current: false, why: 'The controller does not say how old these values are.' };
-  if (!isAmount(fresh)) return { current: false, why: 'The controller does not say for how long its values are current.' };
-  const allowed = fresh + WATCH_POLL_MS;
-  const read = age + Math.max(0, nowMs - sentAtMs);
-  if (read > allowed) {
-    return {
-      current: false,
-      why: `They were read ${Math.round(read)} ms ago and no newer answer has come: an answer is current for ${fresh} ms, and one is asked for every ${WATCH_POLL_MS} ms.`,
-    };
-  }
-  return { current: true, untilMs: sentAtMs + allowed - age };
-}
-
-/**
- * Whether the values of `answer`, asked for at `sentAtMs`, are what the program does at `nowMs`
- * (both `monotonicNow`; ADR-013 §2.8). Both bounds are worked out from what the controller says, none is a
- * constant of this view's:
- *
- * - the read is recent: its age (`age_ms` and the time since it came) is within `fresh_ms`, the
- *   oldest answer the route gives as current, and one interval of asking (`WATCH_POLL_MS`). An
- *   answer older than that should have been replaced and was not: asking has stopped getting
- *   answers (a request left hanging, a core no longer reading the runtime);
- * - in RUN, the program was scanning when read: its last scan had completed within two of its
- *   intervals and its longest scan (`scan_age_us` against `interval_ms` and `max_scan_us`), the
- *   interval taken only from a `runtime` of the version that answered (another version's
- *   interval is not this program's: a list read before a load still names the old one). A
- *   scan starting less than an interval late is on time (the VM's scan thread counts an overrun
- *   from one interval), so on time a program completes one at least that often; past it, its
- *   scan thread has stopped or fallen behind, and the values are older than the program's own
- *   cycle (a runtime still saying RUN, before its watchdog's ten intervals have passed).
- *
- * What it needs and is not told makes the values not current, never current.
- */
-export function currencyOf(answer: WatchAnswer, sentAtMs: number, runtime: RuntimeStatus, nowMs: number): Currency {
-  const recent = readIsRecent(answer, sentAtMs, nowMs);
-  if (!recent.current) return recent;
-  if (answer.state.mode === 'run') {
-    const scan: unknown = answer.state.scan_age_us;
-    const longest: unknown = answer.state.max_scan_us;
-    const interval: unknown = runtime.interval_ms;
-    if (!isAmount(scan)) return { current: false, why: 'The runtime does not say when the program last completed a scan.' };
-    if (!isAmount(longest)) return { current: false, why: 'The runtime does not say how long the program’s longest scan took.' };
-    if (runtime.version !== answer.state.version) {
-      return {
-        current: false,
-        why: `The runtimes were read of version ${runtime.version} and the values are of version ${answer.state.version}: the interval of the version that answered is not known yet.`,
-      };
-    }
-    if (!isAmount(interval) || interval === 0) return { current: false, why: 'The program’s interval is not known.' };
-    const bound = 2 * interval * 1000 + longest;
-    if (scan > bound) {
-      return {
-        current: false,
-        why: `When read, the program had completed no scan for ${millis(scan)}, past the ${millis(bound)} within which a program scanning every ${interval} ms completes one (two intervals and its longest scan): it is not scanning on time.`,
-      };
-    }
-  }
-  return recent;
-}
-
-/** The kind of a task as the runtime said it, when it is one this editor knows; `null` otherwise. */
-function kindOf(kind: unknown): TaskKind | null {
-  if (kind === null || typeof kind !== 'object') return null;
-  const type = (kind as { type?: unknown }).type;
-  return type === 'cycle' || type === 'cyclic' || type === 'startup' || type === 'event' ? (kind as TaskKind) : null;
-}
-
-/**
- * Whether the values of `answer` are what PROGRAM `program` does at `nowMs`, in a runtime with its
- * tasks written out (ADR-013 §2.19): judged by the answer's own task that runs it, never by the
- * runtime's smallest interval nor its `scan_age_us`, which a runtime of two tasks does not send.
- * The read is recent as in {@link currencyOf}; in RUN, the task ended a run within:
- *
- * - cyclic: two of its intervals and its longest run, as a program alone;
- * - cycle: its watchdog and its longest run (past its watchdog the runtime faults);
- * - startup and event: no bound, since nothing says when it should run again: current while the
- *   read is recent, with how long before the read it last ended a run in `note`.
- *
- * No figure is invented for what the runtime does not say: it makes the values not current.
- */
-export function taskCurrencyOf(answer: WatchAnswer, program: string, sentAtMs: number, nowMs: number): Currency {
-  const recent = readIsRecent(answer, sentAtMs, nowMs);
-  if (!recent.current || answer.state.mode !== 'run') return recent;
-  const wanted = program.trim().toLowerCase();
-  const tasks: TaskState[] = Array.isArray(answer.state.tasks) ? answer.state.tasks : [];
-  const task = tasks.find((t) => Array.isArray(t.programs) && t.programs.some((p) => p.trim().toLowerCase() === wanted));
-  if (task === undefined) return { current: false, why: `The runtime does not say which of its tasks runs ${program}.` };
-  const age: unknown = task.run_age_us;
-  const longest: unknown = task.longest_run_us;
-  if (!isAmount(age)) return { current: false, why: `Task ${task.name} has not ended a run since the runtime was put in RUN.` };
-  if (!isAmount(longest)) return { current: false, why: `The runtime does not say how long task ${task.name}'s longest run took.` };
-  const kind = kindOf(task.kind);
-  if (kind === null) return { current: false, why: `The runtime does not say what kind of task ${task.name} is.` };
-  if (kind.type === 'cyclic') {
-    const interval: unknown = kind.interval_ms;
-    if (!isAmount(interval) || interval === 0) return { current: false, why: `The interval of task ${task.name} is not known.` };
-    const bound = 2 * interval * 1000 + longest;
-    if (age > bound) {
-      return {
-        current: false,
-        why: `When read, task ${task.name} had ended no run for ${millis(age)}, past the ${millis(bound)} within which a task run every ${interval} ms ends one (two intervals and its longest run): it is not running on time.`,
-      };
-    }
-    return recent;
-  }
-  if (kind.type === 'cycle') {
-    const watchdog: unknown = task.watchdog_ms;
-    if (!isAmount(watchdog) || watchdog === 0) return { current: false, why: `The watchdog of task ${task.name} is not known.` };
-    const bound = watchdog * 1000 + longest;
-    if (age > bound) {
-      return {
-        current: false,
-        why: `When read, task ${task.name} had ended no run for ${millis(age)}, past the ${millis(bound)} within which a cycle task under a watchdog of ${watchdog} ms ends one (its watchdog and its longest run): it is not running on time.`,
-      };
-    }
-    return recent;
-  }
-  return { ...recent, note: `Task ${task.name} last ended a run ${millis(age)} before the read; it runs ${describeKind(kind)}.` };
-}
 
 export interface ProgramsState {
   projectId: string | null;

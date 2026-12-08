@@ -5,6 +5,7 @@
 // shown. A runtime written here is "configured"; whether the controller runs it is the core's,
 // read elsewhere, and never said from this file.
 
+import type { TaskKind } from '@mythos/workbench-sdk';
 import { host, saveQuery, type ApplyAnswer, type Diagnostic, type RuntimesAnswer, type RuntimeStatus } from './bridge';
 
 /** The runtime editor's kind; its target is the runtime's id. */
@@ -18,16 +19,9 @@ export const PROGRAM_EDITOR = 'logic-program';
 export const TASK_KINDS = ['cycle', 'cyclic', 'startup', 'event'] as const;
 export type TaskKindName = (typeof TASK_KINDS)[number];
 
-/**
- * When a task runs (`TaskKind` of crates/mythos-module/src/protocol.rs, tagged by `type`). As the
- * module stores it every number is there; in a draft a number not typed yet is `null`, and one
- * left out takes the module's own default (`min_cycle_ms`, `phase_ms`: 0).
- */
-export type TaskKind =
-  | { type: 'cycle'; min_cycle_ms?: number | null }
-  | { type: 'cyclic'; interval_ms: number | null; phase_ms?: number | null }
-  | { type: 'startup' }
-  | { type: 'event'; tag: string };
+// When a task runs, and its kind in words, are the workbench SDK's (the currency of a watch reads
+// them): re-exported here so every import of them is unchanged.
+export { describeKind, type TaskKind } from '@mythos/workbench-sdk';
 
 /**
  * One task: its name, kind, priority, watchdog and programs in the order they run. As the module
@@ -251,23 +245,6 @@ export function heldBy(runtimes: readonly RuntimeEntry[], id: string): Map<strin
     }
   }
   return held;
-}
-
-/** A task's kind as configured, in words: what the module stores, nothing assumed. */
-export function describeKind(kind: TaskKind | null): string {
-  if (kind === null) return 'UNKNOWN';
-  switch (kind.type) {
-    case 'cycle':
-      return typeof kind.min_cycle_ms === 'number' && kind.min_cycle_ms > 0
-        ? `cycle, at least ${kind.min_cycle_ms} ms from start to start`
-        : 'cycle, one run after another';
-    case 'cyclic':
-      return `cyclic, every ${kind.interval_ms === null ? 'UNKNOWN' : `${kind.interval_ms} ms`}${typeof kind.phase_ms === 'number' && kind.phase_ms > 0 ? `, phase ${kind.phase_ms} ms` : ''}`;
-    case 'startup':
-      return 'startup, once when the runtime starts';
-    case 'event':
-      return `event, at each rising edge of ${kind.tag}`;
-  }
 }
 
 // ---------------------------------------------------------------------------------------------
