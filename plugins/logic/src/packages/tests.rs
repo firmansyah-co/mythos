@@ -2133,7 +2133,8 @@ async fn a_remove_while_the_library_directory_cannot_be_listed_goes_through_and_
     assert_eq!(unknown[0]["program"], Value::Null);
     let why = unknown[0]["why"].as_str().unwrap();
     assert!(
-        why.contains("logic/library")
+        // The words carry the path as the operating system writes it.
+        why.replace('\\', "/").contains("logic/library")
             && why.ends_with(
                 "; so which programs and library sources use package 'org.example.base' is not known"
             ),

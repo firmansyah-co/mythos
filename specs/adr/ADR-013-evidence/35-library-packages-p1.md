@@ -652,3 +652,19 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
   - Not fixed, LATENT: a data block named like a package's block is not in the add's clash list
     (only the program refusal catches it, without naming the package); a program's POU or a data
     type named like a package's block is reported at the package's source.
+
+  **P1c, the orchestrator's verification (2026-12-08, Linux, on the head of the pull request).**
+  `cargo test -p mythos-logic`: 126 passed, 0 failed; `cargo clippy -p mythos-logic --all-targets
+  -- -D warnings` and `cargo fmt --all --check`: clean. `scripts/mutation-check.py`, in an
+  isolated copy, with `cargo test -p mythos-logic -p mythos-logic-compiler`: of 23 mutations
+  (the stages' and the fixer's, one rewritten because it did not compile as given, one added for
+  the orchestrator's own addition) 21 are red. One survives and is equivalent: the SHA-256 of
+  `built_with` taken from `packages.json` instead of from the file compiled gives the same value,
+  since a file whose hash differs from the recorded one is refused before anything is compiled.
+  One survives and is a gap: the refusal of a remove when the library stops checking without the
+  package and no diagnostic names a library source has no test (LATENT; no simple way to make
+  that state was found). `scripts/e2e.sh`: `ALL CHECKS PASSED`, 307 checks; it has no case of a
+  package (there is no user interface for packages before P3). The Windows job of CI failed once
+  on a test of this slice that looked for `logic/library` in words that carry the path as Windows
+  writes it; the test now reads either separator. The full gate and the Windows and macOS runs
+  are CI's.
