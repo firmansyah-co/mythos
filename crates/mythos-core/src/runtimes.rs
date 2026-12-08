@@ -5473,12 +5473,14 @@ mod tests {
         let at = |secs: u64, nanos: u32| {
             std::time::UNIX_EPOCH + Duration::from_secs(secs) + Duration::from_nanos(nanos.into())
         };
+        // Whole hundreds of nanoseconds: a Windows clock keeps no finer time, and the stamp is of
+        // the time the clock gives.
         for (time, stamp) in [
             (at(0, 0), "19700101T000000.000000000Z"),
-            (at(1_000_000_000, 5), "20010909T014640.000000005Z"),
+            (at(1_000_000_000, 500), "20010909T014640.000000500Z"),
             (at(951_782_400, 0), "20000229T000000.000000000Z"),
             (at(951_868_800, 0), "20000301T000000.000000000Z"),
-            (at(1_709_251_199, 999_999_999), "20240229T235959.999999999Z"),
+            (at(1_709_251_199, 999_999_900), "20240229T235959.999999900Z"),
             (at(1_798_761_599, 0), "20261231T235959.000000000Z"),
         ] {
             assert_eq!(utc_stamp(time), stamp);
