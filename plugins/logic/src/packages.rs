@@ -290,7 +290,8 @@ impl ProjectPackage {
 /// The project's packages as every compile is given them (the P1 contract R21), in byte order
 /// of their lowercase ids, each listed file read again through the package reader and checked
 /// against its recorded SHA-256; and a diagnostic for each listed package whose file is
-/// missing, changed since it was added or no longer reads, naming the file (its `source`), and
+/// missing, changed since it was added or no longer reads, naming the file (its `source`), for
+/// each dependency of a listed package that the list does not name, naming both packages, and
 /// for a `packages.json` that cannot be read as the project's packages, naming that. Each such
 /// diagnostic refuses every program, as a library source that cannot be read does: a package
 /// is never left out of a compile in silence. A missing `packages.json` is no package.
@@ -314,18 +315,37 @@ pub(crate) fn of_project(data: &Path) -> (Vec<ProjectPackage>, Vec<Diagnostic>) 
     let mut unreadable = Vec::new();
     for entry in &file.packages {
         match read_stored(data, entry) {
-            Ok(package) => packages.push(ProjectPackage {
-                id: entry.id.clone(),
-                version: entry.version.clone(),
-                sha256: package.sha256().to_string(),
-                sources: package
-                    .sources()
-                    .iter()
-                    .map(|(path, text)| {
-                        (source_name(&entry.id, &entry.version, path), text.clone())
-                    })
-                    .collect(),
-            }),
+            Ok(package) => {
+                // A dependency the list no longer names (a remove while the dependent's file did
+                // not read, or of a package in a cycle made by hand) is said naming both: the
+                // dependent's sources would otherwise be refused only in the compiler's words.
+                for dependency in package.manifest().depends.iter().filter(|d| {
+                    !file
+                        .packages
+                        .iter()
+                        .any(|p| p.id.eq_ignore_ascii_case(&d.id))
+                }) {
+                    unreadable.push(of_source(
+                        shown_path(&entry.id, &entry.version),
+                        format!(
+                            "package '{}' {} cannot be compiled with the project's programs: it depends on package '{}' {}, which logic/{PACKAGES_FILE} does not list; add that package again or remove this one",
+                            entry.id, entry.version, dependency.id, dependency.version
+                        ),
+                    ));
+                }
+                packages.push(ProjectPackage {
+                    id: entry.id.clone(),
+                    version: entry.version.clone(),
+                    sha256: package.sha256().to_string(),
+                    sources: package
+                        .sources()
+                        .iter()
+                        .map(|(path, text)| {
+                            (source_name(&entry.id, &entry.version, path), text.clone())
+                        })
+                        .collect(),
+                });
+            }
             Err(why) => unreadable.push(of_source(
                 shown_path(&entry.id, &entry.version),
                 format!(
@@ -1118,33 +1138,92 @@ fn remove_stored(path: &Path) -> Result<(), String> {
     }
 }
 
-/// The programs that use a block of the package of `entry` (R24): each program that lowers with
-/// the project as it is, whose unit holds a POU the package declares, with those blocks as the
-/// package declares them; and each program that does not lower, so that whether it uses the
-/// package is not known, as `{program, why}` (the P1 contract Q4: it does not refuse the
-/// remove, since a package that makes every program fail could otherwise never be removed). A
-/// package whose own file does not read declares nothing that can be known: every program is
-/// then refused for it, and is answered in the second list.
-fn users_of(data: &Path, entry: &PackageEntry) -> Result<(Users, Vec<Value>), Refusal> {
-    let project = read_project(data)?;
+/// The project's library checked as `POST /library/check` checks it, and as every program's
+/// compile checks it whole: what refuses every program before it is compiled
+/// ([`library_refusals`](super::library_refusals)), then the compiler's check of the types, the
+/// packages' sources and the library sources with the data blocks.
+fn library_checks(project: &Project) -> Result<(), Vec<Diagnostic>> {
+    let refused = super::library_refusals(project);
+    if !refused.is_empty() {
+        return Err(refused);
+    }
+    let given = super::given(project);
+    mythos_logic_compiler::library_blocks(&Sources {
+        library: &given.library,
+        data: &given.data,
+        ..Default::default()
+    })
+    .map(|_| ())
+}
+
+/// Who uses the package of `entry` (R24): the programs, each with the blocks of it its unit
+/// holds; the project's library sources that would stop checking without it, each with the
+/// blocks of it the source names; and what is not known, each as `{program, why}` or
+/// `{library, why}`.
+struct Use {
+    programs: Users,
+    library: Users,
+    unknown: Vec<Value>,
+}
+
+/// The users of the package of `entry` (R24).
+///
+/// Programs: each program that lowers with the project as it is, whose unit holds a POU the
+/// package declares, with those blocks as the package declares them; and each program that does
+/// not lower, so that whether it uses the package is not known, in `unknown` as `{program, why}`
+/// (the P1 contract Q4: it does not refuse the remove, since a package that makes every program
+/// fail could otherwise never be removed).
+///
+/// The library: every program is compiled with the whole library, so a library source that
+/// calls a block of the package would refuse every program once the package is gone, even one
+/// that uses neither. When the library checks today, it is checked again without the package,
+/// and each library source a diagnostic of that check names is a user, with the blocks of the
+/// package its text names. A library that does not check today is not a refusal (as a program
+/// that does not compile is not): it is in `unknown` as `{library: "logic/library", why}`. Only
+/// the project's library sources are users: a package source that stops checking is one of a
+/// dependent the remove already refuses, or of a package in a cycle made by hand, or of one
+/// whose file does not read, each said in the answer as the remove of P1b says it.
+///
+/// A package whose own file does not read declares nothing that can be known: every program is
+/// then refused for it, and is answered in `unknown`. A project that cannot be read (its library
+/// directory cannot be listed) is answered in `unknown` with why, with program null: which
+/// programs and library sources use the package is not known, and it does not refuse the remove.
+fn users_of(data: &Path, entry: &PackageEntry) -> Use {
+    let mut found = Use {
+        programs: Vec::new(),
+        library: Vec::new(),
+        unknown: Vec::new(),
+    };
+    let project = match read_project(data) {
+        Ok(project) => project,
+        Err((_, body)) => {
+            found.unknown.push(json!({
+                "program": null,
+                "why": format!(
+                    "{}; so which programs and library sources use package '{}' is not known",
+                    body["error"].as_str().unwrap_or_default(),
+                    entry.id
+                ),
+            }));
+            return found;
+        }
+    };
     let blocks = match project
         .packages
         .iter()
         .find(|p| p.id.eq_ignore_ascii_case(&entry.id))
     {
-        // It reads and declares no block: no program can use it.
-        Some(package) if package.blocks().is_empty() => return Ok((Vec::new(), Vec::new())),
+        // It reads and declares no block: nothing can use it.
+        Some(package) if package.blocks().is_empty() => return found,
         Some(package) => package.blocks(),
         None => Vec::new(),
     };
-    let mut users = Vec::new();
-    let mut unknown = Vec::new();
     let lowered = match programs_lowered(data, &[&project]) {
         Ok(lowered) => lowered,
         // Which programs there are is not known: said, with no name made up, and it does not
         // refuse the remove (Q4).
         Err(why) => {
-            unknown.push(json!({
+            found.unknown.push(json!({
                 "program": null,
                 "why": format!("{why}; so which programs use package '{}' is not known", entry.id),
             }));
@@ -1160,10 +1239,10 @@ fn users_of(data: &Path, entry: &PackageEntry) -> Result<(Users, Vec<Value>), Re
                     .cloned()
                     .collect();
                 if !used.is_empty() {
-                    users.push((program, used));
+                    found.programs.push((program, used));
                 }
             }
-            Some(Err(diagnostics)) => unknown.push(json!({
+            Some(Err(diagnostics)) => found.unknown.push(json!({
                 "program": program,
                 "why": format!(
                     "it does not compile with the project, so whether it uses package '{}' is not known: {}",
@@ -1174,7 +1253,50 @@ fn users_of(data: &Path, entry: &PackageEntry) -> Result<(Users, Vec<Value>), Re
             None => {}
         }
     }
-    Ok((users, unknown))
+    if project.library.is_empty() {
+        return found;
+    }
+    match library_checks(&project) {
+        Ok(()) => {
+            let mut without = project.clone();
+            without
+                .packages
+                .retain(|p| !p.id.eq_ignore_ascii_case(&entry.id));
+            if let Err(diagnostics) = library_checks(&without) {
+                for (source, text) in &project.library {
+                    if !diagnostics
+                        .iter()
+                        .any(|d| d.source.as_deref() == Some(source.as_str()))
+                    {
+                        continue;
+                    }
+                    let named: BTreeSet<String> = mythos_logic_st::lexer::tokens(text)
+                        .toks
+                        .into_iter()
+                        .filter_map(|t| match t.tok {
+                            mythos_logic_st::lexer::Tok::Word(upper, _) => Some(upper),
+                            _ => None,
+                        })
+                        .collect();
+                    let used: Vec<String> = blocks
+                        .iter()
+                        .filter(|b| named.contains(&b.to_ascii_uppercase()))
+                        .cloned()
+                        .collect();
+                    found.library.push((source.clone(), used));
+                }
+            }
+        }
+        Err(diagnostics) => found.unknown.push(json!({
+            "library": "logic/library",
+            "why": format!(
+                "the project's library does not check, so whether a library source uses package '{}' is not known: {}",
+                entry.id,
+                said(&diagnostics)
+            ),
+        })),
+    }
+    found
 }
 
 /// `DELETE /packages/:package`: the list written first, the file removed second, then its
@@ -1213,27 +1335,58 @@ fn remove(data: &Path, id: &str) -> Result<(Value, PackageEntry), Refusal> {
             }),
         ));
     }
-    let (users, unknown) = users_of(data, &entry)?;
-    if !users.is_empty() {
-        let names: Vec<&str> = users.iter().map(|(p, _)| p.as_str()).collect();
-        let mut blocks: Vec<&str> = Vec::new();
-        for b in users.iter().flat_map(|(_, b)| b) {
-            if !blocks.iter().any(|seen| seen.eq_ignore_ascii_case(b)) {
-                blocks.push(b);
+    let Use {
+        programs: users,
+        library,
+        unknown,
+    } = users_of(data, &entry);
+    if !users.is_empty() || !library.is_empty() {
+        // Each user and the blocks of the package it uses, said once each, in order.
+        let said_users = |users: &Users| {
+            let names: Vec<&str> = users.iter().map(|(p, _)| p.as_str()).collect();
+            let mut blocks: Vec<&str> = Vec::new();
+            for b in users.iter().flat_map(|(_, b)| b) {
+                if !blocks.iter().any(|seen| seen.eq_ignore_ascii_case(b)) {
+                    blocks.push(b);
+                }
             }
-        }
-        let mut refusal = json!({
-            "error": format!(
-                "package '{}' is used by program(s) {}: {}; take them out of the programs first",
+            if blocks.is_empty() {
+                names.join(", ")
+            } else {
+                format!("{}: {}", names.join(", "), blocks.join(", "))
+            }
+        };
+        let words = match (users.is_empty(), library.is_empty()) {
+            (false, true) => format!(
+                "package '{}' is used by program(s) {}; take them out of the programs first",
                 entry.id,
-                names.join(", "),
-                blocks.join(", ")
+                said_users(&users)
             ),
-            "users": users
+            (true, false) => format!(
+                "package '{}' is used by library source(s) {}; every program is compiled with the whole library, so none would compile without it; take them out of the library first",
+                entry.id,
+                said_users(&library)
+            ),
+            _ => format!(
+                "package '{}' is used by program(s) {} and by library source(s) {}; take them out of the programs and of the library first",
+                entry.id,
+                said_users(&users),
+                said_users(&library)
+            ),
+        };
+        let mut refusal = json!({ "error": words });
+        if !users.is_empty() {
+            refusal["users"] = users
                 .iter()
                 .map(|(program, blocks)| json!({ "program": program, "blocks": blocks }))
-                .collect::<Vec<_>>(),
-        });
+                .collect();
+        }
+        if !library.is_empty() {
+            refusal["library_users"] = library
+                .iter()
+                .map(|(source, blocks)| json!({ "source": source, "blocks": blocks }))
+                .collect();
+        }
         if !unknown.is_empty() {
             refusal["unknown"] = json!(unknown);
         }

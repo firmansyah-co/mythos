@@ -2014,3 +2014,237 @@ async fn a_programs_list_that_cannot_be_read_neither_refuses_the_remove_nor_is_t
         "{why}"
     );
 }
+
+// -----------------------------------------------------------------------------
+// What the reviews of P1c found (the remove and the library, the words after the fact)
+// -----------------------------------------------------------------------------
+
+/// A library source that calls the base package's `Twice`.
+const WRAP: &str =
+    "FUNCTION Wrap : INT\nVAR_INPUT x : INT; END_VAR\nWrap := Twice(x := x) + 1;\nEND_FUNCTION\n";
+
+#[tokio::test]
+async fn removing_a_package_only_a_library_source_uses_is_refused_naming_the_source_and_the_blocks()
+{
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    library_source(&logic, &p, "Wraps", WRAP).await;
+    // Counter uses neither the library source nor the package.
+    program(&logic, &p, "Counter", COUNTER).await;
+    assert_eq!(checked(&logic, &p, "Counter").await["ok"], true);
+    assert_eq!(library_checked(&logic, &p).await["ok"], true);
+    let before = p.files();
+    let refused = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body,
+        json!({
+            "error": "package 'org.example.base' is used by library source(s) logic/library/Wraps.st: Twice; every program is compiled with the whole library, so none would compile without it; take them out of the library first",
+            "library_users": [{ "source": "logic/library/Wraps.st", "blocks": ["Twice"] }],
+        })
+    );
+    assert!(refused.event.is_none());
+    assert_eq!(p.files(), before);
+    assert_eq!(checked(&logic, &p, "Counter").await["ok"], true);
+    // A program that uses it too: both said, in one refusal.
+    program(&logic, &p, "Doubler", DOUBLER).await;
+    let before = p.files();
+    let refused = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body,
+        json!({
+            "error": "package 'org.example.base' is used by program(s) Doubler: Twice and by library source(s) logic/library/Wraps.st: Twice; take them out of the programs and of the library first",
+            "users": [{ "program": "Doubler", "blocks": ["Twice"] }],
+            "library_users": [{ "source": "logic/library/Wraps.st", "blocks": ["Twice"] }],
+        })
+    );
+    assert_eq!(p.files(), before);
+    // The library source and the program no longer call it: the package is removed.
+    send(
+        &logic,
+        &p,
+        "DELETE",
+        "/library/:name",
+        &[("name", "Wraps")],
+        None,
+    )
+    .await;
+    send(
+        &logic,
+        &p,
+        "DELETE",
+        "/programs/:program",
+        &[("program", "Doubler")],
+        None,
+    )
+    .await;
+    let gone = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert_eq!(checked(&logic, &p, "Counter").await["ok"], true);
+}
+
+#[tokio::test]
+async fn a_library_that_does_not_check_today_does_not_refuse_the_remove_and_is_answered_unknown() {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    library_source(&logic, &p, "Wraps", WRAP).await;
+    library_source(
+        &logic,
+        &p,
+        "Broken",
+        "FUNCTION Bad : INT\nBad := ;\nEND_FUNCTION\n",
+    )
+    .await;
+    assert_eq!(library_checked(&logic, &p).await["ok"], false);
+    let gone = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert_eq!(
+        gone.body["removed"],
+        json!({ "id": "org.example.base", "version": "1.0.0" })
+    );
+    let unknown = gone.body["unknown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{}", gone.body);
+    assert_eq!(unknown[0]["library"], "logic/library");
+    let why = unknown[0]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("the project's library does not check, so whether a library source uses package 'org.example.base' is not known: logic/library/Broken.st: "),
+        "{why}"
+    );
+}
+
+#[tokio::test]
+async fn a_remove_while_the_library_directory_cannot_be_listed_goes_through_and_says_what_is_not_known(
+) {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    std::fs::write(p.logic.join(LIBRARY_DIR), b"not a directory").unwrap();
+    let gone = remove_one(&logic, &p, "org.example.base").await;
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert_eq!(
+        gone.body["removed"],
+        json!({ "id": "org.example.base", "version": "1.0.0" })
+    );
+    let unknown = gone.body["unknown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{}", gone.body);
+    assert_eq!(unknown[0]["program"], Value::Null);
+    let why = unknown[0]["why"].as_str().unwrap();
+    assert!(
+        why.contains("logic/library")
+            && why.ends_with(
+                "; so which programs and library sources use package 'org.example.base' is not known"
+            ),
+        "{why}"
+    );
+    assert_eq!(listed(&logic, &p).await, json!({ "packages": [] }));
+}
+
+#[tokio::test]
+async fn a_dependency_the_list_no_longer_names_refuses_every_program_naming_both_packages() {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    added(&add(&logic, &p, &motors(), None).await);
+    program(&logic, &p, "Counter", COUNTER).await;
+    // base taken out of the list, as a remove leaves it while motors' file does not read.
+    let list: Value = serde_json::from_slice(&std::fs::read(p.list_file()).unwrap()).unwrap();
+    let kept: Vec<Value> = list["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["id"] != "org.example.base")
+        .cloned()
+        .collect();
+    std::fs::write(p.list_file(), json!({ "packages": kept }).to_string()).unwrap();
+    let words = "package 'org.example.motors' 1.2.0 cannot be compiled with the project's programs: it depends on package 'org.example.base' 1.0.0, which logic/packages.json does not list; add that package again or remove this one";
+    let source = "logic/packages/org.example.motors/1.2.0.zip";
+    let counter = checked(&logic, &p, "Counter").await;
+    assert_eq!(counter["ok"], false, "{counter}");
+    let said = about(&counter["diagnostics"], source);
+    assert_eq!(said.len(), 1, "{counter}");
+    assert_eq!(said[0]["message"], words);
+    let library = library_checked(&logic, &p).await;
+    assert_eq!(library["ok"], false, "{library}");
+    assert_eq!(about(&library["diagnostics"], source)[0]["message"], words);
+    let build = build_program(&logic, &p, "Counter").await;
+    assert_eq!(build.status, 400, "{}", build.body);
+    // Put back: Counter compiles again.
+    std::fs::write(p.list_file(), list.to_string()).unwrap();
+    assert_eq!(checked(&logic, &p, "Counter").await["ok"], true);
+}
+
+/// The orchestrator's ruling on a review finding (the P1 contract R24, Q4): another package's
+/// damage refuses every program, so the remove of a package a program used goes through, and
+/// each program is answered in `unknown` with why. Pinned so that the answer says it.
+#[tokio::test]
+async fn a_used_package_is_removed_while_another_packages_file_does_not_read_and_each_program_says_why(
+) {
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    added(&add(&logic, &p, &spare(), None).await);
+    program(&logic, &p, "Sparing", SPARING).await;
+    assert_eq!(
+        remove_one(&logic, &p, "org.example.spare").await.status,
+        409
+    );
+    std::fs::write(p.stored("org.example.base", "1.0.0.zip"), b"garbage").unwrap();
+    let gone = remove_one(&logic, &p, "org.example.spare").await;
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    let unknown = gone.body["unknown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{}", gone.body);
+    assert_eq!(unknown[0]["program"], "Sparing");
+    let why = unknown[0]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("it does not compile with the project, so whether it uses package 'org.example.spare' is not known: logic/packages/org.example.base/1.0.0.zip: package 'org.example.base' 1.0.0 cannot be compiled with the project's programs: logic/packages/org.example.base/1.0.0.zip no longer reads as a package"),
+        "{why}"
+    );
+    assert_eq!(
+        gone.body["dependents_unknown"][0]["id"], "org.example.base",
+        "{}",
+        gone.body
+    );
+}
+
+#[tokio::test]
+async fn the_library_check_answers_blocks_in_the_order_and_sources_its_tool_description_states() {
+    let manifest = crate::manifest();
+    let summary = manifest
+        .routes
+        .iter()
+        .find(|r| r.tool == "check_logic_library")
+        .unwrap()
+        .summary
+        .clone();
+    for said in [
+        "first the packages' blocks, package by package in the order of their ids without regard to case and in each by the path of its source, then the project's own library sources by file name",
+        "logic/packages/<id>/<version>/src/<name>.st",
+        "logic/packages/<id>/<version>.zip",
+        "logic/packages.json",
+    ] {
+        assert!(summary.contains(said), "{said}");
+    }
+    assert!(!summary.contains("in the order of the sources by file name"));
+    let logic = Logic::default();
+    let p = project();
+    added(&add(&logic, &p, &base(), None).await);
+    // logic/library/Valves.st sorts before logic/packages/... by file name; it comes after.
+    library_source(
+        &logic,
+        &p,
+        "Valves",
+        "FUNCTION_BLOCK Valve\nVAR_INPUT open : BOOL; END_VAR\nVAR_OUTPUT pos : INT; END_VAR\npos := 0;\nEND_FUNCTION_BLOCK\n",
+    )
+    .await;
+    let library = library_checked(&logic, &p).await;
+    let names: Vec<&str> = library["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Twice", "Valve"]);
+}
