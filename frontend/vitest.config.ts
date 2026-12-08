@@ -14,7 +14,8 @@ export default defineConfig({
     // Read by the tests that set a longer limit of their own (logic-ui's harness).
     env: { MYTHOS_TEST_TIME_SCALE: String(timeScale) },
     environment: 'happy-dom',
-    include: ['packages/*/src/**/*.test.{ts,tsx}'],
+    // The e2e run's own predicates are tested here too, so a gate runs them.
+    include: ['packages/*/src/**/*.test.{ts,tsx}', 'e2e/*.test.mjs'],
     // No test reaches the network: see test-setup.ts.
     setupFiles: ['./test-setup.ts'],
   },

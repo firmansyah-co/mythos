@@ -310,6 +310,48 @@ async fn files_that_are_not_usable_modules_are_reported_or_ignored() {
     );
 }
 
+/// A module whose `--manifest` prints serde_json's own key (`mythos_module::raw_value`) is
+/// reported, not adopted with the profile the key's string holds; written out, the same
+/// manifest is read. This build has the feature on (axum), as the server's does.
+#[tokio::test]
+async fn a_module_printing_serde_json_s_key_in_its_manifest_is_reported_not_adopted() {
+    let manifest = |profile: &str| {
+        format!(
+            r#"{{"protocol":{},"id":"org.test.keyed","name":"Keyed","version":"0.1.0","kind":"driver","provides":"keyed","description":"","profile":{profile}}}"#,
+            mythos_module::PROTOCOL_VERSION
+        )
+    };
+    let keyed =
+        manifest(r#"{"$serde_json::private::RawValue":"{\"tasks\":{\"kinds\":[\"cycle\"]}}"}"#);
+    let plain = manifest(r#"{"tasks":{"kinds":["cycle"]}}"#);
+    let unguarded: mythos_module::ModuleManifest = serde_json::from_str(&keyed).unwrap();
+    assert_eq!(unguarded.profile, json!({"tasks": {"kinds": ["cycle"]}}));
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join(exe_name("mythos-module-keyed"));
+    fixture(&exe, Some(&keyed), 0, 1);
+    let found = discover(&[dir.path().to_path_buf()]).await;
+    assert!(found.modules.is_empty(), "{:?}", found.modules);
+    assert_eq!(found.problems.len(), 1, "{:?}", found.problems);
+    assert_eq!(found.problems[0].path, exe);
+    assert_eq!(
+        found.problems[0].message,
+        format!(
+            "its manifest is refused: {}",
+            mythos_module::raw_value::refusal_words()
+        )
+    );
+
+    fixture(&exe, Some(&plain), 0, 1);
+    let found = discover(&[dir.path().to_path_buf()]).await;
+    assert!(found.problems.is_empty(), "{:?}", found.problems);
+    assert_eq!(found.modules.len(), 1);
+    assert_eq!(
+        found.modules[0].manifest.profile,
+        json!({"tasks": {"kinds": ["cycle"]}})
+    );
+}
+
 #[tokio::test]
 async fn a_second_module_providing_the_same_driver_is_refused() {
     let first = module_dir();

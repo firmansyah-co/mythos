@@ -9,6 +9,7 @@ use crate::protocol::{
     Call, ModuleKind, ModuleManifest, Request, Response, WireContext, WireDeclaration, WireSample,
     MANIFEST_FLAG, MODULE_FILE_PREFIX, PROTOCOL_VERSION, SERVE_FLAG,
 };
+use crate::raw_value::{holds_raw_value_key, refusal_words};
 use mythos_plugin_sdk::{
     async_trait, MythosPlugin, PluginContext, PluginError, PluginHealthReport, PluginMetadata,
     PluginType, ProtocolDriver, TagDeclaration, TagSample,
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -200,8 +201,7 @@ pub async fn read_manifest(path: &Path) -> Result<ModuleManifest, String> {
     if !output.status.success() {
         return Err(format!("'{MANIFEST_FLAG}' exited with {}", output.status));
     }
-    let manifest: ModuleManifest = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("its manifest is not valid: {e}"))?;
+    let manifest = manifest_of(&output.stdout)?;
     if manifest.protocol != PROTOCOL_VERSION {
         return Err(format!(
             "it speaks protocol {}, this server speaks {}",
@@ -212,6 +212,16 @@ pub async fn read_manifest(path: &Path) -> Result<ModuleManifest, String> {
         return Err("its manifest names nothing it provides".to_string());
     }
     Ok(manifest)
+}
+
+/// What a module printed for `--manifest`, read as its manifest. Text holding serde_json's own
+/// key is refused before it is parsed (`crate::raw_value`): a manifest's `config_schema` and
+/// `profile` are `Value`s, and a module is any program put in a module directory.
+fn manifest_of(printed: &[u8]) -> Result<ModuleManifest, String> {
+    if holds_raw_value_key(printed) {
+        return Err(format!("its manifest is refused: {}", refusal_words()));
+    }
+    serde_json::from_slice(printed).map_err(|e| format!("its manifest is not valid: {e}"))
 }
 
 /// The executables in `dir` named like modules, sorted by path.
@@ -308,6 +318,52 @@ pub async fn discover(dirs: &[PathBuf]) -> Discovery {
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Response>>>>;
 
+/// Why a module's output stopped being read at a line holding serde_json's own key.
+pub(crate) fn refused_line(label: &str) -> String {
+    format!(
+        "module {label} wrote a line that is refused: {}",
+        refusal_words()
+    )
+}
+
+/// Reads what a driver or runtime module (`label`) writes while it serves, handing each response
+/// to the call waiting for it, until its output ends or holds a line that is not taken; why it
+/// stopped. The caller then ends the session: a stream with such a line can no longer be
+/// trusted, and every call still waiting fails with this reason.
+async fn read_responses<R: AsyncRead + Unpin>(output: R, pending: &Pending, label: &str) -> String {
+    let mut lines = BufReader::new(output).lines();
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => match response_of(&line, label) {
+                Ok(response) => {
+                    let waiter = pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&response.id);
+                    if let Some(waiter) = waiter {
+                        let _ = waiter.send(response);
+                    }
+                }
+                Err(why) => return why,
+            },
+            Ok(None) => return "the module process closed its output".to_string(),
+            Err(e) => return format!("the module output could not be read: {e}"),
+        }
+    }
+}
+
+/// One line a driver or runtime module (`label`) wrote, read as a response. A line holding
+/// serde_json's own key is refused before it is parsed (`crate::raw_value`): a response's
+/// `result` is a `Value`, and what a reader would make of it is not what the module wrote. It is
+/// taken as a line that is not a response is: the stream ends.
+fn response_of(line: &str, label: &str) -> Result<Response, String> {
+    if holds_raw_value_key(line.as_bytes()) {
+        return Err(refused_line(label));
+    }
+    serde_json::from_str(line)
+        .map_err(|e| format!("the module wrote something that is not a response: {e}"))
+}
+
 struct Session {
     child: Child,
     stdin: ChildStdin,
@@ -369,29 +425,7 @@ impl Session {
             let closing = Arc::clone(&closing);
             let label = label.to_string();
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
-                let reason = loop {
-                    match lines.next_line().await {
-                        Ok(Some(line)) => match serde_json::from_str::<Response>(&line) {
-                            Ok(response) => {
-                                let waiter = pending
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .remove(&response.id);
-                                if let Some(waiter) = waiter {
-                                    let _ = waiter.send(response);
-                                }
-                            }
-                            Err(e) => {
-                                break format!(
-                                    "the module wrote something that is not a response: {e}"
-                                )
-                            }
-                        },
-                        Ok(None) => break "the module process closed its output".to_string(),
-                        Err(e) => break format!("the module output could not be read: {e}"),
-                    }
-                };
+                let reason = read_responses(stdout, &pending, &label).await;
                 if closing.load(std::sync::atomic::Ordering::SeqCst) {
                     tracing::debug!("module {label}: {reason}");
                 } else {
@@ -977,5 +1011,85 @@ mod tests {
         assert!(is_module_file_name_on("mythos-module-modbus.exe", true));
         assert!(is_module_file_name_on("mythos-module-modbus.EXE", true));
         assert!(!is_module_file_name_on("mythos-module-modbus", true));
+    }
+
+    /// A manifest whose profile is serde_json's own key (`crate::raw_value`), and the same
+    /// manifest with that profile written out.
+    const KEYED_MANIFEST: &str = r#"{"protocol":1,"id":"org.test.keyed","name":"Keyed","version":"0.1.0","kind":"runtime","provides":"keyed","description":"","profile":{"$serde_json::private::RawValue":"{\"tasks\":{\"kinds\":[\"cycle\"]}}"}}"#;
+    const PLAIN_MANIFEST: &str = r#"{"protocol":1,"id":"org.test.keyed","name":"Keyed","version":"0.1.0","kind":"runtime","provides":"keyed","description":"","profile":{"tasks":{"kinds":["cycle"]}}}"#;
+
+    #[test]
+    fn a_manifest_printed_with_serde_json_s_key_is_refused_and_an_ordinary_one_is_read() {
+        let tasks = serde_json::json!({"tasks": {"kinds": ["cycle"]}});
+        // What a reader makes of it: the profile the key's string holds, not the text's object.
+        let unguarded: ModuleManifest = serde_json::from_str(KEYED_MANIFEST).unwrap();
+        assert_eq!(unguarded.profile, tasks);
+
+        assert_eq!(
+            manifest_of(KEYED_MANIFEST.as_bytes()),
+            Err(format!(
+                "its manifest is refused: {}",
+                crate::raw_value::refusal_words()
+            ))
+        );
+        assert_eq!(
+            manifest_of(PLAIN_MANIFEST.as_bytes()).unwrap().profile,
+            tasks
+        );
+    }
+
+    /// Three responses, the second of which holds serde_json's key when `keyed`.
+    fn three_responses(keyed: bool) -> String {
+        let second = if keyed {
+            r#"{"id":2,"result":{"$serde_json::private::RawValue":"{\"value\":2}"}}"#
+        } else {
+            r#"{"id":2,"result":{"value":2}}"#
+        };
+        format!("{{\"id\":1,\"result\":{{\"value\":1}}}}\n{second}\n{{\"id\":3,\"result\":{{\"value\":3}}}}\n")
+    }
+
+    /// Reads `output` with three calls (ids 1 to 3) waiting; why the reader stopped, and what
+    /// each call was given.
+    async fn read_three(output: &str) -> (String, Vec<Option<Value>>) {
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let mut waiting = Vec::new();
+        for id in 1..=3 {
+            let (tx, rx) = oneshot::channel();
+            pending.lock().unwrap().insert(id, tx);
+            waiting.push(rx);
+        }
+        let reason = read_responses(output.as_bytes(), &pending, "org.test.keyed (m)").await;
+        let given = waiting
+            .into_iter()
+            .map(|mut rx| rx.try_recv().ok().and_then(|r| r.result))
+            .collect();
+        (reason, given)
+    }
+
+    #[tokio::test]
+    async fn a_response_line_with_serde_json_s_key_ends_the_stream_and_nothing_is_taken_from_it() {
+        let (reason, given) = read_three(&three_responses(true)).await;
+        assert_eq!(
+            reason,
+            format!(
+                "module org.test.keyed (m) wrote a line that is refused: {}",
+                crate::raw_value::refusal_words()
+            )
+        );
+        // The answer before it is given; the keyed one and every one after it are not.
+        assert_eq!(
+            given,
+            vec![Some(serde_json::json!({"value": 1})), None, None]
+        );
+
+        // The same stream with the second answer written out: all three are given.
+        let (reason, given) = read_three(&three_responses(false)).await;
+        assert_eq!(reason, "the module process closed its output");
+        assert_eq!(
+            given,
+            [1, 2, 3]
+                .map(|n| Some(serde_json::json!({ "value": n })))
+                .to_vec()
+        );
     }
 }

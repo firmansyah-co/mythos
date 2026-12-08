@@ -27,7 +27,9 @@
 //! [`refuse_in_file`]: the core's project files, retain files, module packages and device
 //! manifests, and each project file a service module reads from disk (the logic module's
 //! `programs.json`, `tasks.json` and `packages.json`, the data blocks file, the HMI's screens
-//! and faceplates).
+//! and faceplates). What a module process prints is scanned where the host reads it
+//! (`crate::host`, `crate::service`): its `--manifest` output, and each line it writes while it
+//! serves.
 
 /// The key serde_json keeps for itself (its `raw_value` feature).
 pub const RAW_VALUE_KEY: &str = "$serde_json::private::RawValue";
