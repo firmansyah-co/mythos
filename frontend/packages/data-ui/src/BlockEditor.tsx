@@ -1,11 +1,32 @@
 // The editor of one data block: its type and whether it is retained, saved and deleted through
-// the data module; its layout, size and members exactly as the module answered them; and how
-// each runtime of the project's runtimes configuration that carries it compares with it. What is
-// shown as saved is the module's last list, never what was chosen here.
+// the data module; its layout, size and members exactly as the module answered them; how each
+// runtime of the project's runtimes configuration that carries it compares with it; and its live
+// values in each loaded runtime that holds it, read only. What is shown as saved is the module's
+// last list, never what was chosen here.
 
-import { useEffect, useId } from 'react';
+import { useEffect, useId, useMemo, useReducer } from 'react';
 import { RefreshCw, Save, Trash2 } from 'lucide-react';
-import { mayEngineer, WITHHELD, type BlockAnswer, type RuntimeBlock } from './bridge';
+import {
+  currencyOf,
+  formatVariable,
+  hasOneValue,
+  monotonicNow,
+  taskCurrencyOf,
+  WATCH_POLL_MS,
+  type Currency,
+  type WatchedValue,
+} from '@mythos/workbench-sdk';
+import {
+  mayEngineer,
+  useActive,
+  WITHHELD,
+  type BlockAnswer,
+  type ForcedValue,
+  type LiveAnswer,
+  type LoadedRuntime,
+  type RuntimeBlock,
+} from './bridge';
+import { answeredOfBuilt, blockWatch, heldBlock, WATCH_BOUND, type LiveRow } from './live';
 import {
   carried,
   compareBlock,
@@ -19,7 +40,16 @@ import {
   whereOf,
 } from './model';
 import { StateReasons } from './reasons';
-import { chosen, isBlockDirty, savedBlock, useData, type BlockDoc } from './store';
+import {
+  chosen,
+  isBlockDirty,
+  liveKey,
+  LOADED_STALE_AFTER_MS,
+  savedBlock,
+  useData,
+  type BlockDoc,
+  type LiveWatch,
+} from './store';
 
 /** Said before a block is deleted: the data module's own words for what follows (it never sees programs). */
 export const deleteBlockQuestion = (name: string) =>
@@ -256,6 +286,324 @@ function Runtimes({ name, saved }: { name: string; saved: BlockAnswer | null }) 
   );
 }
 
+/** The heading of the live values: of loaded runtimes, which is running, not configured. */
+export const LIVE_HEADING = 'Live values, per runtime';
+
+/** Whose value a cell shows, under every table of live values. */
+export const LIVE_NOTE =
+  "Each value is the member as its writer's task last completed a run, the value every other program of the runtime takes: read from the writer's own copy. The runtime has no read of its master copy.";
+
+/** Said instead of any value while the project the controller runs is not known. */
+export const ACTIVE_NOT_KNOWN = 'The project the controller runs is not known: no value of this block is shown.';
+
+/** Said instead of a value when the watch answered of other programs than its names were built for. */
+export const PROGRAMS_CHANGED =
+  "The runtime's programs changed since its names were read: no value is shown until its runtimes are read again.";
+
+/** Draw again at `atMs` (`monotonicNow`), when something judged now stops holding then; never when `null`. */
+function useJudgeAt(atMs: number | null): void {
+  const [turn, judgeAgain] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (atMs === null) return undefined;
+    // Past the instant, never at it: still holding then, it is judged again at the next turn.
+    const timer = setTimeout(judgeAgain, Math.max(0, atMs - monotonicNow()) + 1);
+    return () => clearTimeout(timer);
+  }, [atMs, turn]);
+}
+
+/** Whether the values of `answer` are current for the program `row` is read from (ADR-013 §2.8). */
+function currencyFor(runtime: LoadedRuntime, watch: LiveWatch | undefined, row: LiveRow, nowMs: number): Currency | null {
+  if (!watch || watch.answer === null || watch.sentAtMs === null || row.readFrom === null) return null;
+  // A runtime with its tasks written out is judged by the task that runs the program read from.
+  return Array.isArray(runtime.tasks)
+    ? taskCurrencyOf(watch.answer, row.readFrom, watch.sentAtMs, nowMs)
+    : currencyOf(watch.answer, watch.sentAtMs, runtime, nowMs);
+}
+
+/** A value cell: its words, its state and why. */
+function cell(dataState: 'live' | 'stopped' | 'unknown' | 'none' | 'absent', text: string, title?: string, flag?: string) {
+  const tone = dataState === 'live' ? 'live' : dataState === 'stopped' ? 'stale' : 'none';
+  return (
+    <span className={`mono tagvalue--${tone}`} data-testid="live-value" data-state={dataState} title={title}>
+      {text}
+      {flag && <span className="tagvalue__flag">{flag}</span>}
+    </span>
+  );
+}
+
+/** One member's value in one runtime. Only a value of a current answer in RUN is shown as live. */
+function LiveValue({
+  row,
+  answer,
+  watch,
+  currency,
+  stale,
+  changed,
+}: {
+  row: LiveRow;
+  answer: LiveAnswer | null;
+  watch: LiveWatch | undefined;
+  currency: Currency | null;
+  stale: boolean;
+  /** The watch answered of other programs than its names were built for. */
+  changed: boolean;
+}) {
+  if (row.asked === null) {
+    return hasOneValue(row.type) ? cell('none', 'NOT READ', row.why ?? undefined) : cell('none', '—', row.why ?? undefined);
+  }
+  // What the runtimes last said is no longer known to be so: neither are its values.
+  if (stale) return cell('unknown', 'UNKNOWN', 'The runtimes can no longer be read.');
+  if (changed) return cell('unknown', 'UNKNOWN', PROGRAMS_CHANGED);
+  if (!watch) return cell('none', '—', 'Not read yet.');
+  if (answer === null) return cell('unknown', 'UNKNOWN', watch.error?.words);
+  if (currency === null || !currency.current) {
+    return cell('unknown', 'UNKNOWN', `The values are not current. ${currency?.why ?? 'When they were read is not known.'}`);
+  }
+  const asked = row.asked.toLowerCase();
+  const found: WatchedValue | undefined = answer.values.find((value) => value.variable.toLowerCase() === asked);
+  if (!found) return cell('none', '—', 'The runtime did not answer this member.');
+  if (found.error !== null || found.type === null) {
+    return found.error?.startsWith('the program has no variable')
+      ? cell('absent', 'not in the running program', found.error)
+      : cell('none', found.error ?? '—', found.error ?? undefined);
+  }
+  const text = formatVariable(found.type, found.value);
+  if (text === null) return cell('none', '—', 'The runtime sent something that is not a value of its type.');
+  const mode = answer.state.mode;
+  if (found.forced === true && mode === 'run') {
+    const title =
+      row.writer !== null
+        ? `An engineer holds this member at this value in program ${row.readFrom}: every program of the runtime takes it.`
+        : `An engineer holds this member at this value in program ${row.readFrom}: no program writes it, so only ${row.readFrom} runs on it.`;
+    return (
+      <span className="mono tagvalue--live" data-testid="live-value" data-state="live" data-forced="true" title={title}>
+        {text}
+        <span className="tagvalue__flag" data-testid="live-forced">
+          FORCED
+        </span>
+      </span>
+    );
+  }
+  return mode === 'run'
+    ? cell('live', text, currency.note)
+    : cell('stopped', text, 'The runtime is not running: this is the value it stopped with.', mode.toUpperCase());
+}
+
+/** The forces the runtime lists on member `member` of `block` in a program other than `readFrom`'s copy. */
+function forcedElsewhere(forced: ForcedValue[] | undefined, block: string, row: LiveRow): Array<{ program: string; value: string }> {
+  if (!Array.isArray(forced) || row.readFrom === null) return [];
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  return forced.flatMap((f) => {
+    if (typeof f?.variable !== 'string') return [];
+    const parts = f.variable.split('.');
+    if (parts.length !== 3) return [];
+    const [program, inBlock, member] = parts as [string, string, string];
+    if (!same(inBlock, block) || !same(member, row.member) || same(program, row.readFrom!)) return [];
+    const value = formatVariable(row.type, f.value) ?? JSON.stringify(f.value);
+    return [{ program: program.trim(), value }];
+  });
+}
+
+/** The live values of block `name` in one loaded runtime that holds it, as its watch answers them. */
+function RuntimeLive({
+  runtime,
+  name,
+  saved,
+  stale,
+}: {
+  runtime: LoadedRuntime;
+  name: string;
+  saved: BlockAnswer | null;
+  stale: boolean;
+}) {
+  const projectId = useData((state) => state.projectId);
+  const readLive = useData((state) => state.readLive);
+  const holdLive = useData((state) => state.holdLive);
+  const { names, rows, unread, programs } = useMemo(() => blockWatch(runtime, name), [runtime, name]);
+  const held = useMemo(() => heldBlock(runtime, name), [runtime, name]);
+  const id = runtime.id;
+  // The list as the core keys it: the same names asked again are the same watch.
+  const key = liveKey(id, names);
+  const watch = useData((state) => state.live[key]);
+
+  useEffect(() => {
+    const list = JSON.parse(key)[1] as string[];
+    if (projectId === null || list.length === 0) return undefined;
+    const release = holdLive(id, list);
+    void readLive(id, list);
+    const timer = setInterval(() => void readLive(id, list), WATCH_POLL_MS);
+    return () => {
+      clearInterval(timer);
+      release();
+    };
+  }, [projectId, id, key, readLive, holdLive]);
+
+  const nowMs = monotonicNow();
+  // An answer of other programs than the names were built for is not read by them: the list of
+  // runtimes is older than the answer, and the next read of it builds the names again.
+  const changed = watch?.answer != null && !answeredOfBuilt(programs, watch.answer);
+  const answer = changed ? null : (watch?.answer ?? null);
+  const used = changed ? undefined : watch;
+  const currencies = rows.map((row) => currencyFor(runtime, used, row, nowMs));
+  const untils = currencies.flatMap((c) => (c?.current ? [c.untilMs] : []));
+  useJudgeAt(untils.length === 0 ? null : Math.min(...untils));
+
+  const caption = `Runtime ${id}, ${String(runtime.mode).toUpperCase()}${stale ? ', LAST KNOWN' : ''}`;
+  const differs =
+    held !== null && saved?.layout !== undefined && held.layout.toLowerCase() !== saved.layout.toLowerCase();
+  return (
+    <>
+      {differs && (
+        <p className="notice notice--warn" data-testid="live-layout-differs">
+          Runtime {id} runs this block laid out as {held.layout}; the saved block is laid out as {saved?.layout}. Build and
+          load its programs again to run the saved one.
+        </p>
+      )}
+      {changed && (
+        <p className="notice notice--warn" data-testid="live-programs-changed">
+          Runtime {id} now runs {watch?.answer?.state.program ?? 'programs it does not name'}; its names were read for{' '}
+          {programs.length === 0 ? 'no program' : programs.join(', ')}. {PROGRAMS_CHANGED}
+        </p>
+      )}
+      {watch?.answer === null && watch.error !== null && (
+        <p className="notice notice--bad" data-testid="live-refused">
+          {watch.error.status === null
+            ? `The watch got no answer: ${watch.error.words}. Values are UNKNOWN.`
+            : `The controller refused the watch: ${watch.error.words}. Values are UNKNOWN.`}
+        </p>
+      )}
+      <table className="grid" data-testid={`live-runtime-${id}`} aria-label={`Live values in runtime ${id}`}>
+        <caption data-testid="live-caption">{caption}</caption>
+        <thead>
+          <tr>
+            <th>Member</th>
+            <th>Type</th>
+            <th>Writer</th>
+            <th>Value</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.flatMap((row, index) => {
+            const currency = currencies[index] ?? null;
+            const elsewhere =
+              !stale && answer !== null && currency?.current === true
+                ? forcedElsewhere(answer.state.forced, held?.name ?? name, row)
+                : [];
+            return [
+              <tr key={row.member} data-testid="live-row" data-member={row.member}>
+                <td>{row.member}</td>
+                <td className="mono">{row.type}</td>
+                <td data-testid="live-writer">{row.writer ?? 'none: initial or kept value'}</td>
+                <td>
+                  <LiveValue row={row} answer={answer} watch={used} currency={currency} stale={stale} changed={changed} />
+                </td>
+              </tr>,
+              ...elsewhere.map((f) => (
+                <tr key={`${row.member}@${f.program}`} data-testid="live-forced-elsewhere" data-member={row.member}>
+                  <td colSpan={4} className="muted">
+                    Forced in program {f.program}&apos;s copy at {f.value}: {f.program} runs on it; the value above does not
+                    hold it.
+                  </td>
+                </tr>
+              )),
+            ];
+          })}
+        </tbody>
+      </table>
+      {unread > 0 && (
+        <p className="muted editor__footnote" data-testid="live-bound">
+          {names.length + unread} members of this block have a value; a watch reads at most {WATCH_BOUND}, so {unread} are
+          not read.
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * The live values of block `name` in each runtime the controller has loaded that holds it: read
+ * only, for every role. Nothing is shown of a runtime of another project, nor of any runtime while
+ * the project the controller runs is not known, and nothing is written.
+ */
+function LiveValues({ name, saved }: { name: string; saved: BlockAnswer | null }) {
+  const projectId = useData((state) => state.projectId);
+  const loaded = useData((state) => state.loaded);
+  const loadedError = useData((state) => state.loadedError);
+  const loadedAtMs = useData((state) => state.loadedAtMs);
+  const holdLoaded = useData((state) => state.holdLoaded);
+  const active = useActive((state) => state.activeProjectId);
+
+  // One poll of the loaded runtimes for every open editor: each holds it while shown.
+  useEffect(() => (projectId === null ? undefined : holdLoaded()), [projectId, holdLoaded]);
+
+  const staleAtMs = loadedAtMs === null ? null : loadedAtMs + LOADED_STALE_AFTER_MS;
+  const stale = loaded !== null && (staleAtMs === null || monotonicNow() > staleAtMs);
+  useJudgeAt(stale ? null : staleAtMs);
+
+  let body;
+  if (loaded === null) {
+    body =
+      loadedError !== null ? (
+        <p className="notice notice--bad" data-testid="live-none">
+          The controller&apos;s runtimes could not be read: {loadedError}. Values are UNKNOWN.
+        </p>
+      ) : (
+        <p className="muted editor__footnote" data-testid="live-reading">
+          Reading the controller&apos;s runtimes…
+        </p>
+      );
+  } else if (active === undefined || projectId === null) {
+    // The runtime status names no project: the project the controller runs is the only proof
+    // that a runtime is this project's. Without it, nothing is watched and nothing is shown.
+    body = (
+      <p className="muted editor__footnote" data-testid="live-none">
+        {ACTIVE_NOT_KNOWN}
+      </p>
+    );
+  } else if (active !== projectId) {
+    body = (
+      <p className="muted editor__footnote" data-testid="live-none">
+        {active === null
+          ? 'The controller runs no project: this block has no value.'
+          : `The controller runs another project (${active}): no value of this block is shown.`}
+      </p>
+    );
+  } else {
+    const holders = loaded.filter((runtime) => heldBlock(runtime, name) !== null);
+    body =
+      holders.length === 0 ? (
+        <p className="muted editor__footnote" data-testid="live-none">
+          No loaded runtime holds this block, so it has no value: a data block has values only in a runtime whose programs
+          declare it.
+        </p>
+      ) : (
+        <>
+          {holders.map((runtime) => (
+            <RuntimeLive key={runtime.id} runtime={runtime} name={name} saved={saved} stale={stale} />
+          ))}
+          <p className="muted editor__footnote" data-testid="live-note">
+            {LIVE_NOTE}
+          </p>
+        </>
+      );
+  }
+
+  return (
+    <>
+      <h3 className="editor__section" data-testid="live-heading">
+        {LIVE_HEADING}
+      </h3>
+      {loaded !== null && stale && (
+        <p className="muted editor__footnote" data-testid="live-stale">
+          The runtimes can no longer be read{loadedError === null ? '' : `: ${loadedError}`}. What follows is the last
+          known.
+        </p>
+      )}
+      {body}
+    </>
+  );
+}
+
 export function BlockEditor({ name, onRemoved }: { name: string; onRemoved: (name: string) => void }) {
   const doc = useData((state) => state.blockDocs[name]);
   const projectId = useData((state) => state.projectId);
@@ -394,6 +742,7 @@ export function BlockEditor({ name, onRemoved }: { name: string; onRemoved: (nam
         <h3 className="editor__section">Layout, as the module answered it</h3>
         <Layout saved={saved} dirty={dirty} />
         <Runtimes name={name} saved={saved} />
+        <LiveValues name={name} saved={saved} />
         <p className="muted editor__footnote">
           The data module does not see programs: a program that declares this block no longer compiles when its type
           changes or it is deleted, and nothing is rebuilt.

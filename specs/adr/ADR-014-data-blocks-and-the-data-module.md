@@ -2,8 +2,8 @@
 
 - **Status**: ACCEPTED (design; of its slices D1, the compiler, D2, the runtime's hand-over of
   a data block, D3, the data module and the logic module's use of it, D4a, the workbench's
-  editors for user types and data blocks, and D4c, the library editor in the logic module's
-  workbench UI, are built: §6)
+  editors for user types and data blocks, D4b, the live values of a data block per runtime, and
+  D4c, the library editor in the logic module's workbench UI, are built: §6)
 - **Date**: 2026-11-22
 - **Requested by**: Adrian ("kalau aku mau ga area bersama gitu, tapi ada modul data (db) dimana
   kita bisa susun UDT dan sejenisnya"; "gimana biar hampir instant dan ga kena exchange
@@ -246,7 +246,7 @@ module is the one owner of the project's types (D3).
 - The **workbench** gets an editor for types and data blocks in the data module's own UI
   (ADR-011), which is built (D4a, §6), and an editor for the project's library in the logic
   module's own UI, which is built (D4c, §6), and shows live values of a data block per runtime,
-  which is not built (D4b).
+  which is built (D4b, §6).
 
 ### 2.9 What the owner said of the author's additions (2026-11-23)
 
@@ -319,7 +319,7 @@ Each is one slice, built through the workflow topology, with its own evidence fi
 | D3 (done) | Data module: store, check, routes and MCP tools; the logic module builds with `<project>/data/` and its library | D1 |
 | C8c (done) | Logic module: runtimes and task configuration (ADR-013 §2.19) | D2, D3 |
 | D4a (done) | Workbench: editor for user types and data blocks, in the data module's UI | D3 |
-| D4b | Workbench: live values of a data block, per runtime | C8d-2; the change in the core so that two watchers of one runtime do not replace each other's list is built (C8d-core) |
+| D4b (done) | Workbench: live values of a data block, per runtime | C8d-2; the change in the core so that two watchers of one runtime do not replace each other's list is built (C8d-core) |
 | D4c (done) | Workbench: the library editor (functions and function blocks), in the logic module's UI | C8c |
 | C8d-1 (done) | Workbench: edit and load runtimes and tasks (ADR-013 §2.19), in the logic module's UI | C8c, D2 |
 | C8d-2 | Workbench: the state of a task, and watch and force of a program in a configured runtime | C8d-1, and the core's watch lists |
@@ -437,9 +437,20 @@ evidence, `31-d4c.md`). Not in D4c: library blocks in the LD and FBD palette wit
 check in the module on save, a revision check (the last save wins, LATENT), and an answer
 naming the programs a library change breaks.
 
-**Not built.** The live values of a data block (D4b), D5, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
-and since C8d-1 also in the workbench, which edits and loads runtimes and tasks and shows no
-live value of a data block (D4b). A retained block that moves into a configured
+**D4b is built** (ADR-013 evidence `38-d4b.md`). The data block's editor shows, for each loaded
+runtime that holds the block, a table of its members with the value the runtime reports. No
+route and no MCP tool was added: the master copy still cannot be read, so each member is read
+from the copy of the program that writes it, which is the master after every completed run of
+that program's task (a test in `plugins/runtime-vm/tests/data_blocks.rs` holds that in RUN); a
+member no program writes is read from a program known to declare the block (the writer of
+another member, or the runtime's one program) and reads NOT READ when none is known. A value is live only while the
+controller is known to run the open project, the runtime is in RUN, the read is recent and the
+writer's task is current; a structure or array member has no single value and is said so; past
+256 names the rest read NOT READ. The page forces nothing and writes nothing; a force on a
+program's copy is shown from the runtime's own list.
+
+**Not built.** D5, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
+and since C8d-1 also in the workbench, which edits and loads runtimes and tasks. A retained block that moves into a configured
 runtime loses its kept values, since the core keeps them per runtime id, and no warning of the
 build says so (only RETAIN variables are
 warned about). `VAR_GLOBAL` stays refused, and so do `VAR_EXTERNAL` in a function block or function, a

@@ -10,7 +10,9 @@ import { act, type ReactElement } from 'react';
 import { vi } from 'vitest';
 import type { Panel } from '@mythos/workbench-sdk';
 import { activate, MODULE_ID } from '../entry';
-import type { BlockAnswer, Diagnostic, MemberAnswer, RuntimeInstance } from '../bridge';
+import type { BlockAnswer, Diagnostic, ForcedValue, LiveAnswer, LoadedRuntime, MemberAnswer, RuntimeInstance } from '../bridge';
+import type { TaskState } from '@mythos/workbench-sdk';
+import { useController } from '../../../ui-shell/src/data/controller';
 import { createHost } from '../../../ui-shell/src/modules/host';
 import { render as renderShell, resetStores as resetShell, unmountAll } from '../../../ui-shell/src/__tests__/harness';
 import { ModuleMount } from '../../../ui-shell/src/modules/ModuleMount';
@@ -112,8 +114,104 @@ export interface Backend {
   stores?: (source: string) => string;
   /** The project's runtimes configuration. `'fails'` answers 500. */
   config?: { instances: RuntimeInstance[] } | null | 'fails';
+  /**
+   * The project the controller runs, as the workbench's poll last said (`host.controller`):
+   * `null` none; left out, not known.
+   */
+  active?: string | null;
+  /** The runtimes the controller has loaded (`GET /api/v1/runtimes`); `'fails'` answers 502. Left out: none. */
+  loaded?: LoadedRuntime[] | 'fails';
+  /**
+   * What `POST /api/v1/runtimes/:id/watch` answers a runtime the list above holds: a function of
+   * the names asked (`vmWatch` answers as the VM does), `'fails'` a 502, or `409` the core's
+   * refusal of a watch past its bound. A runtime not listed is not loaded: 404, as the core says.
+   */
+  watch?: ((names: string[], runtime: string) => LiveAnswer) | 'fails' | 409;
   /** Answer a call before the fake does: a response, or one that comes later. */
   intercept?: (call: Call) => Response | Promise<Response> | undefined;
+}
+
+/** One program's copy of its variables in a runtime, by the path the program names them (`Line.n`). */
+export type Copy = Record<string, { type: string; value: unknown; forced?: boolean }>;
+
+/** What a runtime's state says beside the values; every field may be left out, as an older module does. */
+export interface VmState {
+  mode?: string;
+  version?: string;
+  scan_age_us?: number | null;
+  max_scan_us?: number;
+  tasks?: TaskState[];
+  forced?: ForcedValue[];
+  age_ms?: number;
+  fresh_ms?: number;
+}
+
+const DEFAULT_STATE: VmState = { mode: 'run', version: 'v1', scan_age_us: 1000, max_scan_us: 19, age_ms: 0, fresh_ms: 1000 };
+
+/**
+ * A watch answered as the VM answers it (plugins/runtime-vm/src/tasks.rs `split`, lib.rs
+ * `locate`), its words verbatim: the programs are the keys of `copies`, in their order; with one
+ * program a name is the path, with several `<Program>.<path>`, the program without case, and a
+ * path is looked up without case. `state` has the fields of the module's `RuntimeState`
+ * (crates/mythos-module/src/protocol.rs) and no others, each as given (an absent optional one is
+ * left out of the answer): `programs`, each program and its version, only beside `tasks`, as the
+ * VM gives them only for a runtime with its tasks written out (tasks.rs `state`).
+ */
+export function vmWatch(copies: Record<string, Copy>, state: VmState = {}) {
+  const programs = Object.keys(copies);
+  const several = programs.length > 1;
+  const merged: VmState = { ...DEFAULT_STATE, ...state };
+  return (names: string[], runtime: string): LiveAnswer => {
+    const failed = (variable: string, error: string) => ({ variable, type: null, value: null, error });
+    const values = names.map((variable) => {
+      let program = programs[0]!;
+      let path = variable;
+      if (several) {
+        const dot = variable.indexOf('.');
+        if (dot < 0) {
+          return failed(variable, `name the program first, as in ${programs[0]}.${variable.trim()} (this runtime runs ${programs.join(', ')})`);
+        }
+        const named = variable.slice(0, dot).trim();
+        const found = programs.find((p) => p.toLowerCase() === named.toLowerCase());
+        if (found === undefined) return failed(variable, `the runtime has no program ${named}; it runs ${programs.join(', ')}`);
+        program = found;
+        path = variable.slice(dot + 1);
+      }
+      const copy = copies[program]!;
+      const key = Object.keys(copy).find((k) => k.toLowerCase() === path.trim().toLowerCase());
+      if (key === undefined) return failed(variable, `the program has no variable ${path}`);
+      const held = copy[key]!;
+      if (typeof held.value === 'number' && !Number.isFinite(held.value)) {
+        return { variable, type: held.type, value: null, error: `it is ${held.value}, not a finite number` };
+      }
+      return { variable, type: held.type, value: held.value, error: null, forced: held.forced === true };
+    });
+    // Each program's version: the joined `version` split, one per program, else the whole of it.
+    const versions = String(merged.version).split(', ');
+    const versionOf = (k: number) => (versions.length === programs.length ? versions[k]! : String(merged.version));
+    const answer = {
+      id: runtime,
+      state: {
+        mode: merged.mode,
+        fault: null,
+        program: programs.join(', '),
+        version: merged.version,
+        scans: 10,
+        last_scan_us: merged.max_scan_us,
+        max_scan_us: merged.max_scan_us,
+        overruns: 0,
+        scan_age_us: merged.scan_age_us,
+        forced: merged.forced ?? [],
+        ...(merged.tasks === undefined || merged.tasks.length === 0
+          ? {}
+          : { tasks: merged.tasks, programs: programs.map((name, k) => ({ name, version: versionOf(k) })) }),
+      },
+      values,
+      age_ms: merged.age_ms,
+      fresh_ms: merged.fresh_ms,
+    };
+    return JSON.parse(JSON.stringify(answer)) as LiveAnswer;
+  };
 }
 
 /** A layout of 16 hex digits made from `text`, as stable as the compiler's. */
@@ -137,7 +235,13 @@ const error = (status: number, message: string) =>
   Response.json({ error: message }, { status, statusText: STATUS[status] ?? '' });
 const refused = (status: number, message: string, diagnostics: Diagnostic[]) =>
   Response.json({ error: message, diagnostics }, { status, statusText: STATUS[status] ?? '' });
-const STATUS: Record<number, string> = { 400: 'Bad Request', 404: 'Not Found', 409: 'Conflict', 500: 'Internal Server Error' };
+const STATUS: Record<number, string> = {
+  400: 'Bad Request',
+  404: 'Not Found',
+  409: 'Conflict',
+  500: 'Internal Server Error',
+  502: 'Bad Gateway',
+};
 
 /** The module's `type_name_problem` (plugins/data/src/lib.rs), its message word for word; device names left out. */
 function typeNameProblem(name: string): string | null {
@@ -193,6 +297,7 @@ export function server(backend: Backend): Call[] {
       .map(([name]) => name);
   };
 
+  if (backend.active !== undefined) useController.setState({ activeProjectId: backend.active });
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -203,6 +308,27 @@ export function server(backend: Backend): Call[] {
       calls.push(call);
       const intercepted = backend.intercept?.(call);
       if (intercepted) return intercepted;
+
+      if (path === '/api/v1/runtimes' && method === 'GET') {
+        if (backend.loaded === 'fails') return error(502, 'the runtime module could not be reached: connection refused');
+        return Response.json({ runtimes: backend.loaded ?? [], modules: [], problem: null });
+      }
+      const watched = /^\/api\/v1\/runtimes\/([^/]+)\/watch$/.exec(path);
+      if (watched && method === 'POST') {
+        const id = decodeURIComponent(watched[1]!);
+        const names = ((body as { variables?: unknown } | undefined)?.variables ?? []) as string[];
+        if (!Array.isArray(names) || names.length < 1 || names.length > 256) return error(400, 'a watch names between 1 and 256 variables');
+        const runtimes = backend.loaded === 'fails' ? [] : (backend.loaded ?? []);
+        if (!runtimes.some((r) => r.id === id)) return error(404, `no runtime '${id}' is loaded on this node`);
+        if (backend.watch === 409) {
+          return error(
+            409,
+            `runtime '${id}' would be read for ${names.length + 1} variables at every exchange, and at most 256 are: other watches name 256 of them; a watch nobody asks for again within 5 s is let go`
+          );
+        }
+        if (backend.watch === 'fails' || backend.watch === undefined) return error(502, `runtime '${id}' could not be read: connection refused`);
+        return Response.json(backend.watch(names, id));
+      }
 
       if (/^\/api\/v1\/projects\/[^/]+\/runtimes$/.test(path) && method === 'GET') {
         if (backend.config === 'fails') return error(500, 'runtimes.json cannot be read: expected value at line 1 column 1');
@@ -408,9 +534,9 @@ export function doubleClick(element: Element | null): void {
 export const byTestId = (container: ParentNode, id: string) => container.querySelector(`[data-testid="${id}"]`);
 export const allByTestId = (container: ParentNode, id: string) => [...container.querySelectorAll(`[data-testid="${id}"]`)];
 
-/** What changed the project: every call that is not a read. */
+/** What changed the project: every call that is not a read (a check and a watch write nothing). */
 export const writes = (calls: Call[]) =>
-  calls.filter((c) => c.method !== 'GET' && !c.path.endsWith('/check')).map((c) => `${c.method} ${c.path.replace(/^\/api\/v1\/projects\/[^/]+/, '')}`);
+  calls.filter((c) => c.method !== 'GET' && !c.path.endsWith('/check') && !c.path.endsWith('/watch')).map((c) => `${c.method} ${c.path.replace(/^\/api\/v1\/projects\/[^/]+/, '')}`);
 
 /** A response held until the test lets it go. */
 export function held(): { response: Promise<Response>; release: (response: Response) => void } {

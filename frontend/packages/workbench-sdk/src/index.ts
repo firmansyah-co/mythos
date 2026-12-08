@@ -263,3 +263,21 @@ export interface WorkbenchModule {
 export function defineModule(module: WorkbenchModule): WorkbenchModule {
   return module;
 }
+
+export {
+  currencyOf,
+  describeKind,
+  formatVariable,
+  hasOneValue,
+  INTEGER_TYPES,
+  monotonicNow,
+  readIsRecent,
+  taskCurrencyOf,
+  WATCH_POLL_MS,
+  type Currency,
+  type RuntimeTiming,
+  type TaskKind,
+  type TaskState,
+  type WatchAnswer,
+  type WatchedValue,
+} from './watch';

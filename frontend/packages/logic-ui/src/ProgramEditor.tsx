@@ -228,6 +228,9 @@ function OwnTask({ runtime, owner, stale }: { runtime: RuntimeStatus; owner: Own
   );
 }
 
+/** Said in the program editor while the project the controller runs is not known. */
+export const ACTIVE_NOT_KNOWN = 'The project the controller runs is not known: no value of this program is shown.';
+
 function RuntimePanel({ name, state, busy }: { name: string; state: RunState; busy: boolean }) {
   const command = usePrograms((s) => s.command);
   const release = usePrograms((s) => s.release);
@@ -423,7 +426,12 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
       {elsewhere && (
         <p className="muted" data-testid="runtime-elsewhere">
           The controller runs another project{active ? ` (${active})` : ''}. Loading saves the program into this
-          project's runtimes and starts nothing.
+          project's runtimes and starts nothing. No value of this program is shown.
+        </p>
+      )}
+      {active === undefined && (
+        <p className="muted" data-testid="runtime-active-unknown">
+          {ACTIVE_NOT_KNOWN}
         </p>
       )}
       <div className="logic-panel__actions">
@@ -1836,7 +1844,13 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   // (`watchPrefix`), the one the last good check declared.
   const variablesProgram = doc?.variablesProgram ?? null;
   const variablesVersion = doc?.variablesVersion ?? null;
+  // The runtimes the controller lists name no project: the project it runs is the only proof that
+  // a runtime is this project's. While that is not known, or is another project, nothing is watched.
+  const projectId = useProject((s) => s.project?.id ?? null);
+  const active = useController((s) => s.activeProjectId);
+  const attributed = projectId !== null && active === projectId;
   const watchRuntime = usePrograms((s) => {
+    if (!attributed) return null;
     const view = runState(name, s.runtimes, variablesProgram, variablesVersion);
     // Another build of its PROGRAM is not watched as this program's.
     return view.kind === 'loaded' && !view.stale && (view.owner?.other ?? null) === null ? view.runtime.id : null;

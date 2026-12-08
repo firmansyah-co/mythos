@@ -3,7 +3,7 @@
 // project's user types and data blocks, and the core's runtimes configuration of the project.
 
 import { create } from 'zustand';
-import type { ApiRefusal, Dispose, Project, WorkbenchHost } from '@mythos/workbench-sdk';
+import type { ApiRefusal, Dispose, Project, TaskState, WatchAnswer, WorkbenchHost } from '@mythos/workbench-sdk';
 
 let current: WorkbenchHost | null = null;
 
@@ -15,6 +15,12 @@ export function host(): WorkbenchHost {
 
 /** The open project. */
 export const useProject = create<{ project: Project | null }>(() => ({ project: null }));
+
+/**
+ * The project the controller runs, as the workbench last polled it (`host.controller`): `null`
+ * when it runs none, `undefined` while that is not known.
+ */
+export const useActive = create<{ activeProjectId: string | null | undefined }>(() => ({ activeProjectId: undefined }));
 
 /**
  * Whether the signed-in user may change the project's types and data blocks: what the data
@@ -117,6 +123,66 @@ export interface RuntimeInstance {
   [key: string]: unknown;
 }
 
+// ---------------------------------------------------------------------------------------------
+// What the core answers of the runtimes it has loaded (crates/mythos-core/src/runtimes.rs)
+// ---------------------------------------------------------------------------------------------
+
+/** A top-level member of a data block in a loaded runtime, and the PROGRAM that writes it (`null`: none). */
+export interface LoadedMember {
+  name: string;
+  type: string;
+  writer: string | null;
+}
+
+/** A data block as a loaded runtime holds it (`DataBlockStatus`): what it runs, not what is saved. */
+export interface LoadedBlock {
+  name: string;
+  type: string;
+  layout: string;
+  retain: boolean;
+  members: LoadedMember[];
+}
+
+/** A variable held at a value by an engineer, as its runtime says it. */
+export interface ForcedValue {
+  variable: string;
+  value: unknown;
+}
+
+/** One runtime of `GET /api/v1/runtimes`, as far as this UI reads it. */
+export interface LoadedRuntime {
+  id: string;
+  /** The PROGRAM names it runs, joined by `, `. */
+  program: string;
+  /** Their versions, joined by `, `. */
+  version: string;
+  /** Its smallest cyclic interval; `null` when it has no cyclic task. */
+  interval_ms: number | null;
+  /** `run`, `stop`, `fault`, or `unreachable`. */
+  mode: string;
+  /** Only for a runtime with its tasks written out: each program and its version. */
+  programs?: Array<{ name: string; version: string }>;
+  /** Only for a runtime with its tasks written out: what it says of each task. */
+  tasks?: TaskState[];
+  /** The data blocks it holds; left out when none. Read defensively: see `live.ts`. */
+  data?: unknown;
+}
+
+/**
+ * `POST /api/v1/runtimes/<id>/watch`: the values, and the runtime's state (`RuntimeState`,
+ * crates/mythos-module/src/protocol.rs) with the programs it ran when read and what is forced.
+ */
+export interface LiveAnswer extends WatchAnswer {
+  id: string;
+  state: WatchAnswer['state'] & {
+    /** The PROGRAM names it runs, joined by `, `. */
+    program?: string;
+    /** Only for a runtime with its tasks written out: each program and its version. */
+    programs?: Array<{ name: string; version: string }>;
+    forced?: ForcedValue[];
+  };
+}
+
 /** `DATA_CHANGED`: after each write the module made, never after a refused one. */
 export interface DataChanged {
   project: string;
@@ -190,6 +256,11 @@ export const api = {
     host().api<{ config: { instances: RuntimeInstance[] } | null }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/runtimes`
     ),
+  /** The runtimes the controller has loaded, whichever project they are of (`GET /api/v1/runtimes`). */
+  loaded: (signal?: AbortSignal) => host().api<{ runtimes: LoadedRuntime[] }>('/api/v1/runtimes', signal ? { signal } : undefined),
+  /** The values of `variables` in loaded runtime `runtime`, as its last completed runs left them. Writes nothing. */
+  watch: (runtime: string, variables: string[]) =>
+    host().api<LiveAnswer>(`/api/v1/runtimes/${name(runtime)}/watch`, json('POST', { variables })),
 };
 
 /**
@@ -199,9 +270,11 @@ export const api = {
 export function bind(next: WorkbenchHost): Dispose {
   current = next;
   useProject.setState({ project: next.project() });
-  const stop = next.onProject((project) => useProject.setState({ project }));
+  const active = () => useActive.setState({ activeProjectId: next.controller.get().activeProjectId });
+  active();
+  const stops = [next.onProject((project) => useProject.setState({ project })), next.controller.subscribe(active)];
   return () => {
-    stop();
+    for (const stop of stops) stop();
     if (current === next) current = null;
   };
 }

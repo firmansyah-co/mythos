@@ -3,6 +3,7 @@
 // why, never empty; a type's saved text is what the module gave back, never what was typed.
 
 import { create } from 'zustand';
+import { monotonicNow } from '@mythos/workbench-sdk';
 import {
   api,
   refusalOf,
@@ -10,6 +11,8 @@ import {
   type CheckAnswer,
   type DataChanged,
   type Diagnostic,
+  type LiveAnswer,
+  type LoadedRuntime,
   type Refusal,
   type RuntimeInstance,
 } from './bridge';
@@ -70,6 +73,27 @@ export interface BlockDoc {
   deferred: DataChanged['change'] | null;
 }
 
+/** The values of one list of names of a loaded runtime, as last asked, or why there are none. */
+export interface LiveWatch {
+  /** `null`: the last ask failed: nothing read before is shown as a value. */
+  answer: LiveAnswer | null;
+  /** Why the last ask failed: the controller's status (`null`: no answer came) and its words. */
+  error: { status: number | null; words: string } | null;
+  /**
+   * When the ask `answer` answers was sent (ms, `monotonicNow`): the time it spent coming back is
+   * time its values aged, so the send time never says them younger than they are.
+   */
+  sentAtMs: number | null;
+}
+
+/** The key of a watch: the runtime and the exact list of names sent, as the core keys a watch. */
+export const liveKey = (runtime: string, names: readonly string[]): string => JSON.stringify([runtime, names]);
+
+/** How often the controller's loaded runtimes are read while a block editor is open, however many are. */
+export const LOADED_POLL_MS = 1000;
+/** How long the loaded runtimes may go without a good read before what was read is the last known. */
+export const LOADED_STALE_AFTER_MS = 3000;
+
 export interface DataState {
   projectId: string | null;
   /** The types the module listed; `null` while not read, or when the read failed (`typesError`). */
@@ -89,6 +113,16 @@ export interface DataState {
    */
   runtimes: RuntimeInstance[] | null;
   runtimesError: string | null;
+  /**
+   * The runtimes the controller has loaded (`GET /api/v1/runtimes`), whichever project they are
+   * of; `null`: never read. While `loadedError` is set, this is what was read before, not what is.
+   */
+  loaded: LoadedRuntime[] | null;
+  loadedError: string | null;
+  /** When the last read of the loaded runtimes that succeeded was sent (ms, `monotonicNow`). */
+  loadedAtMs: number | null;
+  /** By `liveKey(runtime, names)`: the values of a block's members as a runtime last answered them. */
+  live: Record<string, LiveWatch>;
   blockDocs: Record<string, BlockDoc>;
 
   load(projectId: string): Promise<void>;
@@ -96,6 +130,20 @@ export interface DataState {
   readTypes(): Promise<void>;
   readBlocks(): Promise<void>;
   readRuntimes(): Promise<void>;
+  /**
+   * Read the controller's loaded runtimes once. Applied only when no read sent after it was
+   * applied, and only for the project it was sent for. `signal`: what abandons it.
+   */
+  readLoaded(signal?: AbortSignal): Promise<void>;
+  /**
+   * Hold the one poll of the loaded runtimes while a view shows them: it starts with the first
+   * hold and stops with the last; returns what lets this hold go.
+   */
+  holdLoaded(): () => void;
+  /** Ask runtime `runtime` for `names`; applied only while held, and only if no newer ask was applied. */
+  readLive(runtime: string, names: string[]): Promise<void>;
+  /** Hold a list while a view shows it; returns what lets it go, after which no answer to it is shown. */
+  holdLive(runtime: string, names: string[]): () => void;
   /** Read type `name` into an editor, unless it is open with changes. */
   open(name: string): Promise<void>;
   /** An editor on a type the module has not stored. */
@@ -186,6 +234,25 @@ const echoes = new Map<string, number>();
 let typesRead = 0;
 let blocksRead = 0;
 let runtimesRead = 0;
+let loadedRead = 0;
+// The one poll of the loaded runtimes, whatever number of editors show them: how many hold it,
+// its timer, the read in flight (never two at once), and the newest read applied.
+let loadedApplied = 0;
+let loadedHolds = 0;
+let loadedTimer: ReturnType<typeof setInterval> | null = null;
+let loadedInFlight: { sentAtMs: number; abort: AbortController } | null = null;
+/** Abandon the read in flight, if any: its answer, should it come, is still judged by its number. */
+function abandonLoaded(): void {
+  loadedInFlight?.abort.abort();
+  loadedInFlight = null;
+}
+// Watches: every ask numbered; per list, the number of the last answer applied (or of the last
+// ask when the list was let go), and how many views hold it. An ask of an earlier opening is
+// below `liveFloor`.
+let liveAsked = 0;
+let liveFloor = 0;
+const liveApplied = new Map<string, number>();
+const liveHolders = new Map<string, number>();
 // Echoes of block writes are counted apart from those of types: a block and a type may share a name.
 const blockKey = (name: string) => `block:${name.toUpperCase()}`;
 // The types whose write is sent and not answered yet: an event heard then may be that write's,
@@ -338,6 +405,10 @@ export const useData = create<DataState>((set, get) => {
     docs: {},
     runtimes: null,
     runtimesError: null,
+    loaded: null,
+    loadedError: null,
+    loadedAtMs: null,
+    live: {},
     blockDocs: {},
 
     load: async (projectId) => {
@@ -355,8 +426,15 @@ export const useData = create<DataState>((set, get) => {
         docs: {},
         runtimes: null,
         runtimesError: null,
+        loaded: null,
+        loadedError: null,
+        loadedAtMs: null,
+        live: {},
         blockDocs: {},
       });
+      // Nothing asked in the project before is shown in this one, nor waited for.
+      liveFloor = liveAsked;
+      abandonLoaded();
       await Promise.all([get().readTypes(), get().readBlocks(), get().readRuntimes()]);
     },
 
@@ -375,8 +453,15 @@ export const useData = create<DataState>((set, get) => {
         docs: {},
         runtimes: null,
         runtimesError: null,
+        loaded: null,
+        loadedError: null,
+        loadedAtMs: null,
+        live: {},
         blockDocs: {},
       });
+      // Nothing asked in the project before is shown in this one, nor waited for.
+      liveFloor = liveAsked;
+      abandonLoaded();
     },
 
     readTypes: async () => {
@@ -421,6 +506,118 @@ export const useData = create<DataState>((set, get) => {
         // Not read is not "none": which runtimes carry a block is then not known.
         set({ runtimes: null, runtimesError: refusalOf(cause).error });
       }
+    },
+
+    readLoaded: async (signal) => {
+      const projectId = get().projectId;
+      if (projectId === null) return;
+      const seq = (loadedRead += 1);
+      const sentAtMs = monotonicNow();
+      // An answer is applied unless one sent after it already was: an answer that comes late is
+      // older than the one shown, and one superseded only by a read still out is still news.
+      const newest = () => {
+        if (get().projectId !== projectId || seq <= loadedApplied) return false;
+        loadedApplied = seq;
+        return true;
+      };
+      try {
+        const answer = await api.loaded(signal);
+        if (!newest()) return;
+        const runtimes = Array.isArray(answer?.runtimes) ? answer.runtimes : null;
+        if (runtimes === null) {
+          set({ loadedError: 'the controller answered no list of runtimes' });
+          return;
+        }
+        set({ loaded: runtimes, loadedError: null, loadedAtMs: sentAtMs });
+      } catch (cause) {
+        // Abandoned here, not refused by the controller: nothing to say of the runtimes.
+        if (signal?.aborted) return;
+        if (!newest()) return;
+        // What was read before stays, as the last known: its age says when it stops being current.
+        set({ loadedError: refusalOf(cause).error });
+      }
+    },
+
+    holdLoaded: () => {
+      const tick = () => {
+        if (get().projectId === null) return;
+        if (loadedInFlight !== null) {
+          // One read at a time; one out past the time after which the page says LAST KNOWN is
+          // given up, so a request the controller never answers cannot stop the reading.
+          if (monotonicNow() - loadedInFlight.sentAtMs < LOADED_STALE_AFTER_MS) return;
+          abandonLoaded();
+        }
+        const flight = { sentAtMs: monotonicNow(), abort: new AbortController() };
+        loadedInFlight = flight;
+        void get()
+          .readLoaded(flight.abort.signal)
+          .finally(() => {
+            if (loadedInFlight === flight) loadedInFlight = null;
+          });
+      };
+      loadedHolds += 1;
+      if (loadedHolds === 1) {
+        tick();
+        loadedTimer = setInterval(tick, LOADED_POLL_MS);
+      }
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        loadedHolds -= 1;
+        if (loadedHolds > 0) return;
+        if (loadedTimer !== null) clearInterval(loadedTimer);
+        loadedTimer = null;
+        abandonLoaded();
+      };
+    },
+
+    readLive: async (runtime, names) => {
+      const projectId = get().projectId;
+      if (projectId === null) return;
+      const key = liveKey(runtime, names);
+      const number = ++liveAsked;
+      const sentAtMs = monotonicNow();
+      const newest = () => {
+        if (get().projectId !== projectId || !liveHolders.has(key)) return false;
+        if (number <= Math.max(liveApplied.get(key) ?? 0, liveFloor)) return false;
+        liveApplied.set(key, number);
+        return true;
+      };
+      try {
+        const answer = await api.watch(runtime, names);
+        if (!newest()) return;
+        set((state) => ({ live: { ...state.live, [key]: { answer, error: null, sentAtMs } } }));
+      } catch (cause) {
+        if (!newest()) return;
+        const refusal = refusalOf(cause);
+        // The values read before are dropped: shown on, they would read as the runtime's now.
+        set((state) => ({
+          live: { ...state.live, [key]: { answer: null, error: { status: refusal.status, words: refusal.error }, sentAtMs: null } },
+        }));
+      }
+    },
+
+    holdLive: (runtime, names) => {
+      const key = liveKey(runtime, names);
+      liveHolders.set(key, (liveHolders.get(key) ?? 0) + 1);
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        const left = (liveHolders.get(key) ?? 1) - 1;
+        if (left > 0) {
+          liveHolders.set(key, left);
+          return;
+        }
+        liveHolders.delete(key);
+        // An answer to an ask sent before the list was let go is not shown after it.
+        liveApplied.set(key, liveAsked);
+        set((state) => {
+          const { [key]: _dropped, ...live } = state.live;
+          return { live };
+        });
+      };
     },
 
     open: async (name) => {
