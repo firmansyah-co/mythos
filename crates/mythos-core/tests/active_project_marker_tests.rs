@@ -80,3 +80,96 @@ fn a_symlink_left_by_an_earlier_version_is_read_and_then_replaced() {
         "the old target is untouched"
     );
 }
+
+#[test]
+fn activating_plant_a_of_plant_a_writes_the_directory_name_plant_a() {
+    let (_dir, storage) = storage_with(&["plant_a", "plant_b"]);
+
+    assert_eq!(storage.activate_project("Plant_A").unwrap(), "plant_a");
+    assert_eq!(
+        std::fs::read_to_string(storage.active_marker_path()).unwrap(),
+        "plant_a",
+        "the marker holds the directory name, not the spelling asked"
+    );
+    assert_eq!(
+        storage.get_active_project().unwrap().as_deref(),
+        Some("plant_a")
+    );
+    assert!(storage.is_active_project("PLANT_A").unwrap());
+    assert!(storage.is_active_project("plant_a").unwrap());
+    assert!(!storage.is_active_project("plant_b").unwrap());
+    assert!(
+        storage.activate_project("plant_c").is_err(),
+        "no project, no activation"
+    );
+    assert_eq!(
+        std::fs::read_to_string(storage.active_marker_path()).unwrap(),
+        "plant_a"
+    );
+}
+
+#[test]
+fn a_marker_an_earlier_version_wrote_in_another_case_is_read_as_the_directory_name() {
+    // A filesystem that folds case let an earlier version write the activation as spelled.
+    let (_dir, storage) = storage_with(&["plant_a"]);
+    std::fs::write(storage.active_marker_path(), "PLANT_A").unwrap();
+    assert_eq!(
+        storage.get_active_project().unwrap().as_deref(),
+        Some("plant_a")
+    );
+    assert!(storage.is_active_project("plant_a").unwrap());
+    // Read only: the marker is not rewritten by reading it.
+    assert_eq!(
+        std::fs::read_to_string(storage.active_marker_path()).unwrap(),
+        "PLANT_A"
+    );
+}
+
+#[test]
+fn a_marker_naming_a_project_no_longer_stored_answers_what_it_says() {
+    let (_dir, storage) = storage_with(&["plant_a"]);
+    std::fs::write(storage.active_marker_path(), "gone").unwrap();
+    assert_eq!(
+        storage.get_active_project().unwrap().as_deref(),
+        Some("gone")
+    );
+    assert!(!storage.is_active_project("plant_a").unwrap());
+    assert!(
+        !storage.is_active_project("GONE").unwrap(),
+        "no project to fold to"
+    );
+}
+
+#[test]
+fn a_marker_matching_two_case_twins_only_by_folding_is_an_error_not_a_guess() {
+    let (dir, storage) = storage_with(&[]);
+    let probe = tempfile::tempdir().unwrap();
+    std::fs::create_dir(probe.path().join("case_probe")).unwrap();
+    if probe.path().join("CASE_PROBE").exists() {
+        println!(
+            "SKIPPED: this filesystem folds letter case, so two directories differing only in \
+             case cannot exist here"
+        );
+        return;
+    }
+    for name in ["Plant", "plant"] {
+        let pdir = dir.path().join(name);
+        std::fs::create_dir(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("project.active.json"),
+            serde_json::to_vec(&ProjectConfig::new(name, name)).unwrap(),
+        )
+        .unwrap();
+    }
+    std::fs::write(storage.active_marker_path(), "PLANT").unwrap();
+    let err = storage.get_active_project().unwrap_err();
+    assert!(err.to_string().contains("'Plant', 'plant'"), "{err}");
+
+    std::fs::write(storage.active_marker_path(), "plant").unwrap();
+    assert_eq!(
+        storage.get_active_project().unwrap().as_deref(),
+        Some("plant"),
+        "the exact one wins"
+    );
+    assert!(!storage.is_active_project("Plant").unwrap());
+}

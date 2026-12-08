@@ -57,9 +57,26 @@ pub enum StorageError {
 
     #[error(
         "'{0}' is not a valid project id: use 1 to {MAX_PROJECT_ID_LEN} ASCII letters, digits, \
-         '_' or '-' (and not the reserved name 'active')"
+         '_' or '-' (and not the reserved name 'active', in any letter case)"
     )]
     InvalidProjectId(String),
+
+    /// A new project's id is, but for letter case, the id of one that exists.
+    #[error(
+        "'{id}' differs only in letter case from project '{existing}': project ids that differ \
+         only in case are one id"
+    )]
+    ProjectIdDiffersInCase { id: String, existing: String },
+
+    /// No project is stored under `id` exactly, and more than one is under `id` in another
+    /// letter case (directories made on a case-sensitive filesystem before ids were one rule).
+    #[error(
+        "no project is stored as '{id}' exactly, and {} are stored under it in other letter \
+         case: {}; project ids that differ only in case are one id, so name one of these exactly",
+        matches.len(),
+        matches.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(", ")
+    )]
+    ProjectIdAmbiguous { id: String, matches: Vec<String> },
 }
 
 /// Longest accepted project id, in bytes.
@@ -75,10 +92,14 @@ const ACTIVE_LINK_NAME: &str = "active";
 /// single, ordinary path component: no separator, no `.` or `..`, nothing absolute. The
 /// alphabet is deliberately narrow rather than "anything but `/`", because every character
 /// outside it is one somebody would later have to prove harmless.
+///
+/// Ids that differ only in ASCII letter case are one id (see
+/// [`ControllerStorage::resolve_project_id`]), so the reserved name is refused in every case:
+/// on a filesystem that folds case, `Active` is the marker's own path.
 pub fn is_valid_project_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_PROJECT_ID_LEN
-        && id != ACTIVE_LINK_NAME
+        && !id.eq_ignore_ascii_case(ACTIVE_LINK_NAME)
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -117,21 +138,114 @@ impl ControllerStorage {
         self.root_dir.join(ACTIVE_LINK_NAME)
     }
 
-    /// Path to a specific project directory (`<root>/<project_name>`).
+    /// Path to a specific project directory (`<root>/<directory name>`).
     ///
     /// This is the only place a project id is turned into a path, and it refuses any id that is
     /// not a valid one. An id reaches here from request bodies and URL path segments; joined
     /// unchecked, `../x` or an absolute path would name a directory outside the storage root.
+    ///
+    /// An id that names a stored project is resolved to that project's directory by
+    /// [`Self::resolve_project_id`], so `Plant_A` reaches the directory `plant_a` on every
+    /// operating system, not only where the filesystem folds case. An id that names no project
+    /// is joined as it is (the place a new one would go).
     pub fn project_dir(&self, project_name: &str) -> Result<PathBuf, StorageError> {
-        if !is_valid_project_id(project_name) {
-            return Err(StorageError::InvalidProjectId(project_name.to_string()));
+        match self.resolve_project_id(project_name) {
+            Ok(dir) => Ok(self.root_dir.join(dir)),
+            Err(StorageError::ProjectNotFound(_)) => Ok(self.root_dir.join(project_name)),
+            Err(e) => Err(e),
         }
-        Ok(self.root_dir.join(project_name))
+    }
+
+    /// The project `id` names: the name of its directory under the root.
+    ///
+    /// One rule on every operating system: the directory named `id` exactly, else the one
+    /// directory whose name equals `id` ignoring ASCII letter case, else
+    /// [`StorageError::ProjectNotFound`]. Where two directories differ only in case (made on a
+    /// case-sensitive filesystem), the exact match wins, neither is renamed, and an id matching
+    /// both only by folding is [`StorageError::ProjectIdAmbiguous`]. The filesystem is never
+    /// asked to fold: names are compared as `read_dir` lists them, so a filesystem that folds
+    /// case answers the same as one that does not.
+    pub fn resolve_project_id(&self, id: &str) -> Result<String, StorageError> {
+        if !is_valid_project_id(id) {
+            return Err(StorageError::InvalidProjectId(id.to_string()));
+        }
+        let names = self.project_dir_names()?;
+        if names.iter().any(|n| n == id) {
+            return Ok(id.to_string());
+        }
+        let mut matches: Vec<String> = names
+            .into_iter()
+            .filter(|n| n.eq_ignore_ascii_case(id))
+            .collect();
+        match matches.len() {
+            0 => Err(StorageError::ProjectNotFound(id.to_string())),
+            1 => Ok(matches.remove(0)),
+            _ => Err(StorageError::ProjectIdAmbiguous {
+                id: id.to_string(),
+                matches,
+            }),
+        }
+    }
+
+    /// Whether `a` and `b` name one project by [`Self::resolve_project_id`]'s rule. Ids that
+    /// name no stored project are one only when they are equal byte for byte.
+    pub fn same_project(&self, a: &str, b: &str) -> bool {
+        a == b
+            || matches!(
+                (self.resolve_project_id(a), self.resolve_project_id(b)),
+                (Ok(x), Ok(y)) if x == y
+            )
+    }
+
+    /// Whether `id` names the active project, by [`Self::same_project`]. `Ok(false)` when no
+    /// project is active; an error when the marker cannot be read.
+    pub fn is_active_project(&self, id: &str) -> Result<bool, StorageError> {
+        Ok(match self.get_active_project()? {
+            Some(active) => self.same_project(&active, id),
+            None => false,
+        })
+    }
+
+    /// The directories under the root named like a project, sorted, as `read_dir` lists them.
+    fn project_dir_names(&self) -> Result<Vec<String>, StorageError> {
+        let mut list = Vec::new();
+        for entry in fs::read_dir(&self.root_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            // Only directories named like a project: the marker and the system directory
+            // (`.mythos-system`) live here too and are not projects.
+            if path.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if is_valid_project_id(name) {
+                        list.push(name.to_string());
+                    }
+                }
+            }
+        }
+        list.sort();
+        Ok(list)
     }
 
     /// Create a new project layout on disk with full directory hierarchy.
+    ///
+    /// Refused when a project of that id exists, or one whose id differs from it only in ASCII
+    /// letter case ([`StorageError::ProjectIdDiffersInCase`]): on every operating system, not
+    /// only where the filesystem would refuse the second directory.
     pub fn create_project(&self, config: &ProjectConfig) -> Result<PathBuf, StorageError> {
-        let pdir = self.project_dir(&config.id)?;
+        if !is_valid_project_id(&config.id) {
+            return Err(StorageError::InvalidProjectId(config.id.clone()));
+        }
+        let names = self.project_dir_names()?;
+        if names.contains(&config.id) {
+            return Err(StorageError::ProjectAlreadyExists(config.id.clone()));
+        }
+        if let Some(existing) = names.iter().find(|n| n.eq_ignore_ascii_case(&config.id)) {
+            return Err(StorageError::ProjectIdDiffersInCase {
+                id: config.id.clone(),
+                existing: existing.clone(),
+            });
+        }
+        let pdir = self.root_dir.join(&config.id);
         if pdir.exists() {
             return Err(StorageError::ProjectAlreadyExists(config.id.clone()));
         }
@@ -150,22 +264,7 @@ impl ControllerStorage {
 
     /// List all project IDs available in the repository.
     pub fn list_projects(&self) -> Result<Vec<String>, StorageError> {
-        let mut list = Vec::new();
-        for entry in fs::read_dir(&self.root_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            // Only directories named like a project: the marker and the system directory
-            // (`.mythos-system`) live here too and are not projects.
-            if path.is_dir() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if is_valid_project_id(name) {
-                        list.push(name.to_string());
-                    }
-                }
-            }
-        }
-        list.sort();
-        Ok(list)
+        self.project_dir_names()
     }
 
     /// Retrieve project configuration descriptor (`project.active.json` or `project.draft.json`).
@@ -192,7 +291,7 @@ impl ControllerStorage {
     }
 
     /// Alias for switch_active_project to activate a project.
-    pub fn activate_project(&self, project_name: &str) -> Result<(), StorageError> {
+    pub fn activate_project(&self, project_name: &str) -> Result<String, StorageError> {
         self.switch_active_project(project_name)
     }
 
@@ -202,6 +301,12 @@ impl ControllerStorage {
     /// project's directory, which Windows refuses to create without administrator rights or
     /// Developer Mode; a symlink left by one of them is still read, and the next activation
     /// replaces it with a file.
+    ///
+    /// The answer is the project's directory name ([`Self::resolve_project_id`]): a marker an
+    /// earlier version wrote as the activation was spelled (`Plant_A` for `plant_a`, which a
+    /// filesystem that folds case let through) answers `plant_a`. A marker naming a project that
+    /// is no longer stored answers what it says, as before; one that matches two projects only
+    /// by folding case is an error, never a guess between them.
     pub fn get_active_project(&self) -> Result<Option<String>, StorageError> {
         let marker = self.active_marker_path();
         let meta = match fs::symlink_metadata(&marker) {
@@ -232,18 +337,23 @@ impl ControllerStorage {
                 ),
             )));
         }
-        Ok(Some(id))
+        match self.resolve_project_id(&id) {
+            Ok(dir) => Ok(Some(dir)),
+            Err(StorageError::ProjectNotFound(_)) => Ok(Some(id)),
+            Err(e) => Err(e),
+        }
     }
 
     /// Make `project_name` the active project, atomically: the marker is written beside itself
     /// and renamed over the old one, so a reader sees the old project or the new one, never
     /// neither.
-    pub fn switch_active_project(&self, project_name: &str) -> Result<(), StorageError> {
-        let target_dir = self.project_dir(project_name)?;
-        if !target_dir.exists() {
-            return Err(StorageError::ProjectNotFound(project_name.to_string()));
-        }
-        self.atomic_write_file(&self.active_marker_path(), project_name.as_bytes())
+    ///
+    /// The marker holds the project's directory name ([`Self::resolve_project_id`]), not the
+    /// spelling it was asked by, and that name is returned.
+    pub fn switch_active_project(&self, project_name: &str) -> Result<String, StorageError> {
+        let dir = self.resolve_project_id(project_name)?;
+        self.atomic_write_file(&self.active_marker_path(), dir.as_bytes())?;
+        Ok(dir)
     }
 
     /// Write file atomically using sibling temporary file and POSIX rename.

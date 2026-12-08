@@ -207,8 +207,10 @@ async fn compare_one<S: PlatformShm + 'static>(
         // This node runs its own project files: the same by definition, but say whether it runs
         // this project at all.
         Target::Here => {
-            let active = state.storage.get_active_project().ok().flatten();
-            let runs = active.as_deref() == Some(device.project.as_str());
+            let runs = state
+                .storage
+                .is_active_project(&device.project)
+                .unwrap_or(false);
             json!({ "device": device.id, "state": if runs { "same" } else { "not_running" }, "project_hash": local, "node_hash": local })
         }
         Target::Peer(peer) => match ask(
@@ -358,7 +360,9 @@ async fn download_one<S: PlatformShm + 'static>(
                 }
                 Err(e) => {
                     // What ran before runs again.
-                    if let Some(active) = was_active.filter(|a| *a != device.project) {
+                    if let Some(active) =
+                        was_active.filter(|a| !state.storage.same_project(a, &device.project))
+                    {
                         let _ = run_here(state, &active).await;
                     }
                     json!({ "device": device.id, "state": "refused", "error": e })
@@ -530,8 +534,8 @@ pub async fn get_slice<S: PlatformShm + 'static>(
 ) -> Response {
     match plant::hash_here(&state.storage, &project) {
         Ok(Some(hash)) => {
-            let active = state.storage.get_active_project().ok().flatten();
-            Json(json!({ "project": project, "hash": hash, "active": active.as_deref() == Some(project.as_str()) })).into_response()
+            let active = state.storage.is_active_project(&project).unwrap_or(false);
+            Json(json!({ "project": project, "hash": hash, "active": active })).into_response()
         }
         Ok(None) => error(
             StatusCode::NOT_FOUND,

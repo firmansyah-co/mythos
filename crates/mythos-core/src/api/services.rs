@@ -84,6 +84,13 @@ pub async fn project_route<S: PlatformShm + 'static>(
         Ok(_) => return error(StatusCode::NOT_FOUND, format!("there is no project '{id}'")),
         Err(e) => return error(StatusCode::BAD_REQUEST, e.to_string()),
     };
+    // The module is given the project by its directory name, the one id it is stored as, however
+    // the request spelled it (ids that differ only in letter case are one id).
+    let id = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .unwrap_or(id);
     let Some(service) = state.services.as_ref().and_then(|s| s.get(&module)) else {
         return not_served(&state, &module);
     };
