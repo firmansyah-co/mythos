@@ -372,7 +372,11 @@ runtime whatever it executes:
   neither is one that two programs could be; each value withheld is listed in `not_given` in
   the load's answer and in the log. Every data master is given as kept. A retain file written
   before values were kept per program (a JSON array) is given once as it is, to whatever the
-  runtime runs, and written again in the new form at the first keep. A program loaded in STOP reports the values it was given until it runs, so waiting
+  runtime runs, and written again in the new form at the first keep. A retain file that cannot
+  be read, is of no form known or holds serde_json's own key gives nothing, and the load's
+  answer says why in `retain_unread`, naming the file (evidence
+  [`40-raw-value-in-module-files.md`](ADR-013-evidence/40-raw-value-in-module-files.md)).
+  A program loaded in STOP reports the values it was given until it runs, so waiting
   never replaces them with its zeros. A module that keeps no RETAIN values says so and every
   start of it is cold.
 - **Online change** (C6b; the owner's decisions of 2026-11-18). When a load replaces a program
