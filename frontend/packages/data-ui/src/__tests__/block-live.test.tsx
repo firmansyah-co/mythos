@@ -6,7 +6,8 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskState } from '@mythos/workbench-sdk';
-import { BlockEditor, LIVE_HEADING, LIVE_NOTE } from '../BlockEditor';
+import { ACTIVE_NOT_KNOWN, BlockEditor, LIVE_HEADING, LIVE_NOTE } from '../BlockEditor';
+import { useController } from '../../../ui-shell/src/data/controller';
 import type { LiveAnswer, LoadedMember, LoadedRuntime } from '../bridge';
 import { BLOCK_EDITOR } from '../entry';
 import {
@@ -197,6 +198,42 @@ describe('where and in which runtime a data block shows live values (R1, R2, R6)
       "The controller's runtimes could not be read: the runtime module could not be reached: connection refused. Values are UNKNOWN."
     );
     for (const c of [none, nobody, failed]) expect(watchCalls(c.calls)).toEqual([]);
+  });
+});
+
+describe('while the project the controller runs is not known (R2)', () => {
+  it('shows no value and sends no watch, though a loaded runtime holds a block of this name', async () => {
+    const { container, calls } = await opened(plant({ active: undefined }));
+    expect(useController.getState().activeProjectId).toBeUndefined();
+    await until('the runtimes read', () => loadedCalls(calls).length > 0);
+    await pass(1500);
+    expect(shown(container, 'n')).toBeNull();
+    expect(allByTestId(container, 'live-value')).toEqual([]);
+    expect(watchCalls(calls)).toHaveLength(0);
+    expect(byTestId(container, 'live-none')?.textContent).toBe('The project the controller runs is not known: no value of this block is shown.');
+    expect(ACTIVE_NOT_KNOWN).toBe('The project the controller runs is not known: no value of this block is shown.');
+  });
+
+  it('shows the values once the controller is known to run this project', async () => {
+    const { container, calls } = await opened(plant({ active: undefined }));
+    await until('the runtimes read', () => loadedCalls(calls).length > 0);
+    await settle();
+    expect(watchCalls(calls)).toHaveLength(0);
+    expect(byTestId(container, 'live-none')?.textContent).toBe(ACTIVE_NOT_KNOWN);
+    await act(async () => useController.setState({ activeProjectId: 'plant' }));
+    await until('n live', live(container, 'n'));
+    expect(shown(container, 'n')?.text).toBe('7');
+    expect(byTestId(container, 'live-none')).toBeNull();
+  });
+
+  it('a failed poll of the controller takes "live" away at once', async () => {
+    const { container } = await opened(plant());
+    await until('n live', live(container, 'n'));
+    // The workbench's own poll, against a controller that answers none of its routes.
+    await act(() => useController.getState().refresh());
+    expect(useController.getState().activeProjectId).toBeUndefined();
+    expect(allByTestId(container, 'live-value').filter((v) => v.getAttribute('data-state') === 'live')).toEqual([]);
+    expect(byTestId(container, 'live-none')?.textContent).toBe(ACTIVE_NOT_KNOWN);
   });
 });
 

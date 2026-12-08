@@ -294,6 +294,9 @@ export const LIVE_HEADING = 'Live values, per runtime';
 export const LIVE_NOTE =
   "Each value is the member as its writer's task last completed a run, the value every other program of the runtime takes: read from the writer's own copy. The runtime has no read of its master copy.";
 
+/** Said instead of any value while the project the controller runs is not known. */
+export const ACTIVE_NOT_KNOWN = 'The project the controller runs is not known: no value of this block is shown.';
+
 /** Draw again at `atMs` (`monotonicNow`), when something judged now stops holding then; never when `null`. */
 function useJudgeAt(atMs: number | null): void {
   const [turn, judgeAgain] = useReducer((n: number) => n + 1, 0);
@@ -502,7 +505,8 @@ function RuntimeLive({
 
 /**
  * The live values of block `name` in each runtime the controller has loaded that holds it: read
- * only, for every role. Nothing is shown of a runtime of another project, and nothing is written.
+ * only, for every role. Nothing is shown of a runtime of another project, nor of any runtime while
+ * the project the controller runs is not known, and nothing is written.
  */
 function LiveValues({ name, saved }: { name: string; saved: BlockAnswer | null }) {
   const projectId = useData((state) => state.projectId);
@@ -535,7 +539,15 @@ function LiveValues({ name, saved }: { name: string; saved: BlockAnswer | null }
           Reading the controller&apos;s runtimes…
         </p>
       );
-  } else if (active !== undefined && projectId !== null && active !== projectId) {
+  } else if (active === undefined || projectId === null) {
+    // The runtime status names no project: the project the controller runs is the only proof
+    // that a runtime is this project's. Without it, nothing is watched and nothing is shown.
+    body = (
+      <p className="muted editor__footnote" data-testid="live-none">
+        {ACTIVE_NOT_KNOWN}
+      </p>
+    );
+  } else if (active !== projectId) {
     body = (
       <p className="muted editor__footnote" data-testid="live-none">
         {active === null
