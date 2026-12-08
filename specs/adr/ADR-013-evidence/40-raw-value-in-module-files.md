@@ -92,3 +92,19 @@ run on this machine (loaded and throttled); CI is the wide gate.
   checked, but a third-party module could.
 - The first keep after an unread retain file writes the module's values over it, as before.
   The words in the answer and the log are all that is left of what the file held.
+
+**Review of `97f73db`: CHANGES NEEDED, one defect, fixed in the next commit.** The words of
+`retain_unread` said the RETAIN variables took their initial values; after an online change
+they did not (the reviewer's run: `"start":"online","carried":2`, the RETAIN `total` from 52 to
+55 beside words saying it was reset). The words now say only what is so in every start, "no
+value kept was given to it", and the tool's description says what that means warm and online.
+A retain path that cannot be read at all (a directory in its place) had no test (the
+reviewer's mutation of that branch stayed green); `a_retain_file_of_an_unknown_form_gives_nothing`
+now covers it. The reviewer's other mutations (a to e) went red by test name; the scanner was
+found byte-identical after the move and no core call site lost its guard. The fix was not
+reviewed again.
+
+**Left from the review.** The first save after a retain file was not read overwrites it (LIVE,
+older than this slice): what it held is lost but for the one answer and a log line; moving it
+aside first is a follow-up.
+

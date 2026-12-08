@@ -781,8 +781,9 @@ pub struct RuntimeLoad {
     /// not run now, or for one that two of its programs could be.
     pub not_given: Vec<NotCarried>,
     /// Why the values kept under its id were not read, in words naming the file: a retain file
-    /// that cannot be read, is of no form known, or holds serde_json's own key. Its RETAIN
-    /// variables then took their initial values, whatever `start` says of the others. `None`
+    /// that cannot be read, is of no form known, or holds serde_json's own key. No value
+    /// kept was given: at a warm start its RETAIN variables took their initial values; changed
+    /// online, they kept the values of the build that ran, like every other variable. `None`
     /// when the file was read, there was none, or the start was cold.
     pub retain_unread: Option<String>,
 }
@@ -1468,8 +1469,8 @@ impl RetainStore {
     pub fn read(path: &Path) -> Kept {
         let unread = |why: String| {
             let words = format!(
-                "the RETAIN values kept in {} were not read, so its RETAIN variables took their \
-                 initial values: {why}",
+                "the RETAIN values kept in {} were not read, so no value kept was given to it: \
+                 {why}",
                 path.display()
             );
             tracing::error!("{words}");
@@ -4902,8 +4903,8 @@ mod tests {
         assert_eq!(
             read,
             Kept::Unread(format!(
-                "the RETAIN values kept in {} were not read, so its RETAIN variables took their \
-                 initial values: the retain file holds the key '{}', which is not taken: a JSON \
+                "the RETAIN values kept in {} were not read, so no value kept was given to it: \
+                 the retain file holds the key '{}', which is not taken: a JSON \
                  reader may read its object as another value, so what would be read is not the \
                  file's text",
                 path.display(),
@@ -4954,12 +4955,24 @@ mod tests {
             assert_eq!(
                 RetainStore::read(&path),
                 Kept::Unread(format!(
-                    "the RETAIN values kept in {} were not read, so its RETAIN variables took \
-                     their initial values: {why}",
+                    "the RETAIN values kept in {} were not read, so no value kept was given to it: {why}",
                     path.display()
                 )),
                 "{text}"
             );
+        }
+        // A file that cannot be read at all (here a directory in its place) is not "no file".
+        let blocked = dir.path().join("blocked.json");
+        std::fs::create_dir(&blocked).unwrap();
+        match RetainStore::read(&blocked) {
+            Kept::Unread(words) => assert!(
+                words.starts_with(&format!(
+                    "the RETAIN values kept in {} were not read, so no value kept was given to it: it cannot be read: ",
+                    blocked.display()
+                )),
+                "{words}"
+            ),
+            other => panic!("a retain path that cannot be read gave {other:?}"),
         }
         std::fs::write(&path, r#"{"programs": []}"#).unwrap();
         assert_eq!(

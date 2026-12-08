@@ -1636,8 +1636,8 @@ async fn a_retain_file_holding_serde_json_s_own_key_is_not_read_and_the_load_say
     assert_eq!(
         load["retain_unread"],
         format!(
-            "the RETAIN values kept in {} were not read, so its RETAIN variables took their \
-             initial values: the retain file holds the key '$serde_json::private::RawValue', \
+            "the RETAIN values kept in {} were not read, so no value kept was given to it: \
+             the retain file holds the key '$serde_json::private::RawValue', \
              which is not taken: a JSON reader may read its object as another value, so what \
              would be read is not the file's text",
             file.display()

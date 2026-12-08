@@ -374,7 +374,8 @@ runtime whatever it executes:
   before values were kept per program (a JSON array) is given once as it is, to whatever the
   runtime runs, and written again in the new form at the first keep. A retain file that cannot
   be read, is of no form known or holds serde_json's own key gives nothing, and the load's
-  answer says why in `retain_unread`, naming the file (evidence
+  answer says why in `retain_unread`, naming the file; a program changed online then keeps the
+  values of the build that ran (evidence
   [`40-raw-value-in-module-files.md`](ADR-013-evidence/40-raw-value-in-module-files.md)).
   A program loaded in STOP reports the values it was given until it runs, so waiting
   never replaces them with its zeros. A module that keeps no RETAIN values says so and every
