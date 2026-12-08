@@ -325,6 +325,32 @@ try {
   check('no other device is read here, and that is what it says', linkCell === 'not read here', linkCell);
   const remote = await (await api(base + '/api/v1/remote')).json();
   check('the node follows no other device', Array.isArray(remote.devices) && remote.devices.length === 0, JSON.stringify(remote));
+  // A download says what ran (ADR-012 §2.4): the answer is recorded as it reaches the page, and the
+  // page words it by `in_force`, never "downloaded" for a device installed but not running.
+  await evaluate(`window.__download = null; window.__confirm0 = window.confirm; window.confirm = () => true;
+    window.__fetchPlant = window.fetch;
+    window.fetch = async (input, init) => { const answer = await window.__fetchPlant(input, init);
+      if (String(input instanceof Request ? input.url : input).endsWith('/download')) window.__download = await answer.clone().json().catch(() => 'unreadable');
+      return answer; }; true`);
+  await evaluate(`[...document.querySelectorAll('[data-testid="plant-device"] button')].find((b) => b.textContent.trim() === 'Download').click(); true`);
+  let downloadSeen = null;
+  for (let i = 0; i < 100 && !downloadSeen; i++) {
+    await sleep(200);
+    downloadSeen = await evaluate(`(() => { const n = document.querySelector('[data-testid="plant-notice"]'); const e = document.querySelector('[data-testid="plant-editor"] .form__error');
+      return n ? { text: n.textContent, tone: n.getAttribute('data-tone'), answer: window.__download } : e ? { error: e.textContent, answer: window.__download } : null; })()`);
+  }
+  await evaluate(`window.fetch = window.__fetchPlant; window.confirm = window.__confirm0; true`);
+  const answered = downloadSeen?.answer;
+  const worded = answered?.state === 'done' && answered.in_force === true
+    ? { text: 'This controller: downloaded, and this node runs it.', tone: 'good' }
+    : answered?.state === 'not_in_force' && typeof answered.why_not_in_force === 'string' && answered.why_not_in_force !== ''
+      ? { text: 'This controller: installed on this node but NOT RUNNING: ' + answered.why_not_in_force + '.', tone: 'bad' }
+      : null;
+  check('a download of this controller is worded as its node answered: running only when in_force is true',
+    !!worded && downloadSeen.text === worded.text && downloadSeen.tone === worded.tone, JSON.stringify(downloadSeen));
+  await sleep(1500);
+  check('and after it the device still compares as the project says', (await evaluate(`__t.text('[data-testid="plant-device-state"]')[0]`)) === 'SAME AS PROJECT',
+    await evaluate(`__t.text('[data-testid="plant-device-state"]')[0]`));
   await evaluate(`document.querySelector('.workarea__close').click(); true`); await sleep(400);
 
   // 8b. A module's workbench UI (ADR-011 §2.3): the notes service module brings a tree section
