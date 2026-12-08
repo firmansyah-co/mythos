@@ -281,20 +281,35 @@ export function mayAlsoRun(kept: readonly Instance[], built: Instance): Array<{ 
 }
 
 /**
- * The controller's runtimes as last read (`GET /api/v1/runtimes`), or why they could not be. They
- * are the runtimes of the project the controller runs: `elsewhere` says, in words, that it runs
- * another project or none, so that none of them is this project's.
+ * The controller's runtimes as last read (`GET /api/v1/runtimes`), or why they could not be, with
+ * the project the workbench last read as active (`undefined`: not known) and the open project.
+ * Whose each listed runtime is, is said by the project it is listed under ([`attributionOf`]); by
+ * the project the controller runs only for a list that does not give the field (a core older than
+ * it), which lists only that project's runtimes. Whether a save is put in force now is always the
+ * project the controller runs: the core applies a save only for it.
  */
 export interface StatusView {
   runtimes: RuntimeStatus[] | null;
   error: string | null;
-  elsewhere?: string | null;
-  /**
-   * Why which project the controller runs is not known, when it is not: the runtimes it lists
-   * name no project, so none of them is then said to be this project's.
-   */
-  notKnown?: string | null;
+  active: string | null | undefined;
+  projectId: string | null;
 }
+
+/** Whether the list says the project of its runtimes: each is then attributed by its own. */
+const listsProjects = (status: StatusView): boolean => status.runtimes !== null && status.runtimes.some((r) => 'project' in r);
+
+/** Why the controller's runtimes are not taken as the open project's as a whole, by the project it runs; `null` when they may be. */
+const unattributedAll = (status: StatusView): string | null =>
+  elsewhereOf(status.active, status.projectId) ?? (attributionOf(status.active, status.projectId) === 'unknown' ? PROJECT_NOT_KNOWN : null);
+
+/** Whose listed runtime `runtime` is, by the project it is listed under, and why not the open project's. */
+const whoseListed = (status: StatusView, runtime: RuntimeStatus): { attribution: Attribution; why: string | null } => {
+  const listed = listedProjectOf([runtime], runtime.id);
+  return {
+    attribution: attributionOf(status.active, status.projectId, listed),
+    why: unattributedWhy(status.active, status.projectId, runtime.id, false, listed),
+  };
+};
 
 /** Said when which project the controller runs is not known. */
 export const PROJECT_NOT_KNOWN = 'the project the controller runs is not known';
@@ -329,18 +344,28 @@ export function listedProjectOf(runtimes: readonly RuntimeStatus[] | null | unde
 /**
  * Whether a runtime the controller lists is project `projectId`'s. The core lists the project each
  * runtime was started for (`listed`): when it names one, that says it, compared exactly
- * ([`sameProject`]). When it names none (`null`, or not given), only the project the workbench last read
- * as active says so: `unknown` before the workbench's first poll of the controller and after one
- * failed; `elsewhere` while it runs another project or none.
+ * ([`sameProject`]). When it lists it with `null`, no project was known when it was started, and
+ * the core refuses every command naming a project for it: `unknown`, whatever the controller runs.
+ * Only when the list does not give the field (`undefined`: a core older than it) does the project
+ * the workbench last read as active say so: `unknown` before the workbench's first poll of the
+ * controller and after one failed; `elsewhere` while it runs another project or none.
  */
 export type Attribution = 'mine' | 'elsewhere' | 'unknown';
 
 export function attributionOf(active: string | null | undefined, projectId: string | null, listed?: string | null): Attribution {
   if (projectId === null) return 'unknown';
   if (typeof listed === 'string') return sameProject(listed, projectId) ? 'mine' : 'elsewhere';
+  if (listed === null) return 'unknown';
   if (active === undefined) return 'unknown';
   return active === projectId ? 'mine' : 'elsewhere';
 }
+
+/**
+ * Why runtime `runtime`, which the controller lists with no project (`project: null`), is not
+ * taken as this project's: the controller does not say whose it is.
+ */
+export const projectUnsaid = (runtime: string) =>
+  `the controller does not say which project runtime ${runtime} is of, so it is not taken as this project's`;
 
 /**
  * Why nothing is sent to runtime `runtime` as project `projectId`'s (Run, a force, a release),
@@ -360,15 +385,22 @@ export function unattributedWhy(
   const attribution = attributionOf(active, projectId, listed);
   if (attribution === 'mine') return null;
   if (attribution === 'unknown') {
-    return stop ? null : `the project the controller runs is not known, so a runtime ${runtime} it lists may be another project's`;
+    if (stop) return null;
+    if (listed === null) return projectUnsaid(runtime);
+    return `the project the controller runs is not known, so a runtime ${runtime} it lists may be another project's`;
   }
   if (typeof listed === 'string') return `the controller lists runtime ${runtime} as project ${listed}'s, so it is not this project's`;
   return `${elsewhereOf(active, projectId) ?? 'the controller runs another project'}, so a runtime ${runtime} it lists is not this project's`;
 }
 
-/** Said, as a sentence, on Stop while the project the controller runs is not known. */
-export const stopNotKnown = (runtime: string) =>
-  `The project the controller runs is not known, so this page cannot tell whether runtime ${runtime} is this project's or another's: Stop, the safe direction, is offered.`;
+/**
+ * Said, as a sentence, on Stop while whose runtime `runtime` is is not known: the controller lists
+ * it with no project (`listed` `null`), or the project the controller runs is not known.
+ */
+export const stopNotKnown = (runtime: string, listed?: string | null) =>
+  listed === null
+    ? `The controller does not say which project runtime ${runtime} is of, so this page cannot tell whether it is this project's or another's: Stop, the safe direction, is offered, and is sent naming no project, as the controller refuses one that names a project for such a runtime.`
+    : `The project the controller runs is not known, so this page cannot tell whether runtime ${runtime} is this project's or another's: Stop, the safe direction, is offered.`;
 
 /** A reason that follows a colon, as a sentence of its own. */
 export const sentenceOf = (why: string) => `${why.charAt(0).toUpperCase()}${why.slice(1)}.`;
@@ -391,9 +423,23 @@ export function listedNameOf(instance: Instance, entry: string): string {
  * is, and, for an instance that does not say, under the id it runs alone.
  */
 export function runningOf(status: StatusView, saved: readonly Instance[], built: Instance, program: string): string {
-  if (status.elsewhere) return `none: ${status.elsewhere}`;
-  if (status.notKnown) return `not known (${status.notKnown})`;
+  const perRuntime = listsProjects(status);
+  if (!perRuntime) {
+    const elsewhere = elsewhereOf(status.active, status.projectId);
+    if (elsewhere) return `none: ${elsewhere}`;
+    if (attributionOf(status.active, status.projectId) === 'unknown') return `not known (${PROJECT_NOT_KNOWN})`;
+  }
   if (status.runtimes === null) return `not known (${status.error ?? 'the runtimes have not been read'})`;
+  // Of a list that names each runtime's project, only this project's are looked in: another
+  // project's runtime of the same id is not what this load replaces, and one whose project is not
+  // said makes what runs not known.
+  let notKnown: string | null = null;
+  const ours = (runtime: RuntimeStatus | undefined): RuntimeStatus | undefined => {
+    if (runtime === undefined || !perRuntime) return runtime;
+    const whose = whoseListed(status, runtime);
+    if (whose.attribution === 'unknown' && notKnown === null) notKnown = whose.why;
+    return whose.attribution === 'mine' ? runtime : undefined;
+  };
   const last = status.error === null ? '' : ', last known';
   /** Runtime `runtime`'s program listed as `name`: its version, or `undefined`. */
   const versionIn = (runtime: RuntimeStatus, name: string): string | undefined =>
@@ -404,7 +450,7 @@ export function runningOf(status: StatusView, saved: readonly Instance[], built:
         : undefined;
   // In the runtime it is loaded into, unless the saved instance of that id says its program of
   // that PROGRAM name is a build of another project program.
-  const here = status.runtimes.find((r) => r.id === built.id);
+  const here = ours(status.runtimes.find((r) => r.id === built.id));
   const as = listedNameOf(built, program);
   const there = saved.find((i) => i.id === built.id);
   const other = there === undefined ? undefined : programsOf(there).find((p) => sameId(p.name, as));
@@ -414,13 +460,14 @@ export function runningOf(status: StatusView, saved: readonly Instance[], built:
   // Where the project's saved runtimes say a build of it is.
   for (const holder of saved) {
     if (!programsOf(holder).some((p) => typeof p.built_from === 'string' && sameId(p.built_from, program))) continue;
-    const runtime = status.runtimes.find((r) => r.id === holder.id);
+    const runtime = ours(status.runtimes.find((r) => r.id === holder.id));
     const version = runtime === undefined ? undefined : versionIn(runtime, listedNameOf(holder, program));
     if (runtime !== undefined && version !== undefined) return `version ${version} in runtime ${runtime.id}${last}`;
   }
   // Alone, under its own name, by an instance that does not say what it is a build of.
-  const alone = status.runtimes.find((r) => !Array.isArray(r.programs) && sameId(r.id, program));
+  const alone = ours(status.runtimes.find((r) => !Array.isArray(r.programs) && sameId(r.id, program)));
   if (alone !== undefined) return `version ${alone.version} in runtime ${alone.id}${last}`;
+  if (notKnown !== null) return `not known (${notKnown})`;
   return status.error === null ? 'none: the controller runs no build of it' : `not known (${status.error})`;
 }
 
@@ -430,8 +477,15 @@ export function runningOf(status: StatusView, saved: readonly Instance[], built:
  * otherwise), with the mode the controller lists it in now when that is known.
  */
 export function modeAfter(instance: Instance, status: StatusView): string {
-  const unattributed = Boolean(status.elsewhere) || Boolean(status.notKnown);
-  const listed = unattributed || status.runtimes === null ? undefined : status.runtimes.find((r) => r.id === instance.id);
+  const elsewhere = elsewhereOf(status.active, status.projectId);
+  const notKnown = attributionOf(status.active, status.projectId) === 'unknown';
+  const found = status.runtimes?.find((r) => r.id === instance.id);
+  // Its mode now only from a runtime of this id that is this project's: by the project it is
+  // listed under, or for a list that does not say, by the project the controller runs.
+  const unattributed = listsProjects(status)
+    ? found !== undefined && whoseListed(status, found).attribution !== 'mine'
+    : elsewhere !== null || notKnown;
+  const listed = unattributed ? undefined : found;
   const now =
     unattributed || status.runtimes === null
       ? ''
@@ -442,9 +496,9 @@ export function modeAfter(instance: Instance, status: StatusView): string {
           : '';
   // The core starts a runtime of a save only for the project it runs: said, so that "it is put in
   // RUN" is never read as a fact about a controller that runs another project.
-  const when = status.elsewhere
+  const when = elsewhere
     ? 'This save starts nothing now. Once the controller runs this project: '
-    : status.notKnown
+    : notKnown
       ? 'If the controller runs this project: '
       : '';
   const lower = (text: string) => (when === '' ? text : text.charAt(0).toLowerCase() + text.slice(1));
@@ -479,8 +533,10 @@ export interface LoadPlan {
   /** For this runtime, then each rebuilt one: whether it is put in RUN, in words. */
   modes: Record<string, string>;
   /**
-   * Why the runtimes the controller lists are not taken as this project's (it runs another
-   * project or none, or which one is not known): then nothing of what runs now is said.
+   * Why the runtimes the controller lists are not taken as this project's as a whole (it runs
+   * another project or none, or which one is not known), for a list that does not name each
+   * runtime's project: then nothing of what runs now is said. `null` for a list that names them:
+   * each is then said by its own ([`runningOf`], [`modeAfter`]).
    */
   unattributed: string | null;
 }
@@ -536,7 +592,7 @@ export function planLoad(saved: readonly Instance[], build: RuntimeBuild, rebuil
     mayAlsoRun: instances.flatMap((instance) => mayAlsoRun(kept, instance).map((m) => ({ ...m, beside: instance.id }))),
     running: build.programs.map((p) => ({ name: p.name, version: p.version, runs: runningOf(status, saved, built, p.name) })),
     modes: Object.fromEntries(instances.map((instance) => [instance.id, modeAfter(instance, status)])),
-    unattributed: status.elsewhere || status.notKnown || null,
+    unattributed: listsProjects(status) ? null : unattributedAll(status),
   };
 }
 

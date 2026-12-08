@@ -395,7 +395,7 @@ export interface NotCarried {
 
 /**
  * How a runtime a load started began (ADR-013 §2.5): `online`, it took over the running
- * version's variables and scans on; `warm`, its RETAIN variables took the values kept for them
+ * version's variables and scans on; `warm`, its RETAIN variables took the values kept for them (none when `retain_unread` says they were not read)
  * and every other its initial value; `cold`, every variable its initial value; `unknown`, its
  * module took the running version's values and does not say which.
  */
@@ -412,6 +412,13 @@ export interface RuntimeLoad {
   initialized: NotCarried[];
   /** The RETAIN values kept under its id that it was not given, and why. */
   not_given?: NotCarried[];
+  /**
+   * Why the values kept under its id were not read, in the core's words naming the file (a retain
+   * file that cannot be read, is of no form known, or holds serde_json's own key): no value kept
+   * was given to it. Started warm, its RETAIN variables took their initial values; changed online,
+   * they kept the running build's. `null` (or left out, by a core older than the field) otherwise.
+   */
+  retain_unread?: string | null;
 }
 
 /** One problem of a runtimes configuration the core refused to save: which connection, and why. */
@@ -524,7 +531,10 @@ export const api = {
   // core carries it out only for a runtime started for that project, and refuses it (409, its
   // words in the error) when the runtime runs another project or none it knows.
   run: (projectId: string, id: string) => host().api(`${commandOf(id, 'run')}${naming(projectId)}`, { method: 'POST' }),
-  stop: (projectId: string, id: string) => host().api(`${commandOf(id, 'stop')}${naming(projectId)}`, { method: 'POST' }),
+  // Stop alone may name no project (`null`): for a runtime the core lists with no project, which
+  // it refuses every command naming one for. Stop is the safe direction, and the core takes it.
+  stop: (projectId: string | null, id: string) =>
+    host().api(`${commandOf(id, 'stop')}${projectId === null ? '' : naming(projectId)}`, { method: 'POST' }),
   watch: (projectId: string, id: string, variables: string[]) =>
     host().api<WatchAnswer>(`${commandOf(id, 'watch')}${naming(projectId)}`, json('POST', { variables })),
   force: (projectId: string, id: string, variable: string, value: number | boolean) =>

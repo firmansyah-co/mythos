@@ -220,6 +220,17 @@ export const entryOf = (name: string, over: Partial<ProgramEntry> = {}): Program
   ...over,
 });
 
+/**
+ * The words the core answers as a load's `retain_unread` for runtime `runtime` of project
+ * `project` whose retain file holds serde_json's own key: `RetainStore::read` in
+ * crates/mythos-core/src/runtimes.rs over `raw_value::refuse_in_file("the retain file", …)` in
+ * crates/mythos-module/src/raw_value.rs, the file at `<root>/.mythos-system/retain/<project>/<id>.json`
+ * (`RetainStore::file_in`) under a storage root `root`.
+ */
+export const retainUnreadWords = (root: string, project: string, runtime: string): string =>
+  `the RETAIN values kept in ${root}/.mythos-system/retain/${project}/${runtime}.json were not read, so no value kept was given to it: ` +
+  "the retain file holds the key '$serde_json::private::RawValue', which is not taken: a JSON reader may read its object as another value, so what would be read is not the file's text";
+
 export const runtimeOf = (id: string, over: Partial<RuntimeStatus> = {}): RuntimeStatus => ({
   id,
   module: 'vm',

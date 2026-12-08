@@ -109,3 +109,22 @@ older than this slice): what it held is lost but for the one answer and a log li
 aside first is a follow-up. Closed by [`41-retain-aside-and-asks.md`](41-retain-aside-and-asks.md),
 together with the third item of "Left" above: the file is moved aside, and never written over.
 
+
+**Workbench: `retain_unread` shown (branch `fix/workbench-says-retain-unread`, logic 0.15.4).**
+The LIVE item left above is closed. `RuntimeLoad` has `retain_unread`; where a load's result is
+worded for a program (`describeStart`, the program editor) and for a configured runtime (its
+"how it started" lines), the core's words are shown verbatim (`program-retain-unread`,
+`runtime-retain-unread`), and the sentence never says the values kept were given: a warm start
+says "The values kept for its RETAIN variables were not read, so none was given: every variable
+starts from its initial value, RETAIN ones included."; an online change claims no reset, and its
+variables that took no value of the running version are "each its initial value, as the values
+kept were not read". Without the field, or with `null`, a load is worded as before, except one
+correction found on the way: an online change no longer says such variables "started from their
+initial values", since the VM lays the carried values over the initial and the kept ones
+(`plugins/runtime-vm/src/lib.rs` `start`), so a RETAIN one has the value kept for it ("or a RETAIN
+one the value kept for it"). The fake core answers `retain_unread` in the core's form
+(`retainUnreadWords`: `RetainStore::read` over `refuse_in_file("the retain file", …)`).
+
+Tests, by test id with `toBe`: `programs.test.tsx` (warm, online, and `null` as before) and
+`runtime-load.test.tsx` (warm, online, and `null`). Against the parent commit's source the four
+warm/online tests and the changed online sentence went red; the two `null` controls stayed green.

@@ -11,7 +11,7 @@ import type { DiagnosticsPanel } from '@mythos/workbench-sdk';
 import { host, mayEngineer, useController, type Diagnostic, type NotCarried, type RuntimeLoad, type RuntimeStatus, type TaskState } from './bridge';
 import { draw } from './draw';
 import { WITHHELD } from './library';
-import { describeStart, usePrograms } from './programs';
+import { describeStart, retainUnreadOf, usePrograms } from './programs';
 import { RUNTIMES_POLL_MS } from './ProgramEditor';
 import {
   attributionOf,
@@ -27,6 +27,7 @@ import {
   newTask,
   PROGRAM_EDITOR,
   PROJECT_NOT_KNOWN,
+  projectUnsaid,
   sentenceOf,
   stopNotKnown,
   TASK_KINDS,
@@ -689,6 +690,11 @@ function StartOf({ id, load }: { id: string; load: RuntimeLoad | null }) {
       <p>
         Runtime <span className="mono">{id}</span>: <span data-testid="runtime-start-said">{describeStart(load)}</span>
       </p>
+      {retainUnreadOf(load) !== null && (
+        <p className="form__error" data-testid="runtime-retain-unread">
+          {retainUnreadOf(load)}
+        </p>
+      )}
       {load !== null && (
         <>
           <Carried label="Not carried over:" list={load.dropped} testid="runtime-dropped" />
@@ -786,9 +792,10 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
   const may = mayEngineer();
   const known = view.runtimes !== null && view.error === null;
   // The controller lists the project each runtime was started for: a runtime of this id it lists
-  // as another project's is that project's, never this one, which is then not loaded. When it
-  // lists no project for it, the project the controller runs says so, and while that is not
-  // known, one of this id may be another project's. Stop and Unload go by what is listed unless
+  // as another project's is that project's, never this one, which is then not loaded. One listed
+  // with no project (`null`) is nobody's known: the core refuses every command naming a project
+  // for it. From a core that does not give the field, the project the controller runs says so,
+  // and while that is not known, one of this id may be another project's. Stop and Unload go by what is listed unless
   // it is known to be another project's: Stop is the safe direction, and Unload saves this
   // project's runtimes, not the controller's.
   const listedProject = listedProjectOf(view.runtimes, id);
@@ -812,7 +819,7 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
   const unloadQuestion =
     attribution === 'mine'
       ? `Take runtime ${id} out of the project's runtimes? It stops running ${listed}, and their outputs go to their safe values. Its configuration in the logic module is kept.`
-      : `Take runtime ${id} out of the project's runtimes? ${sentenceOf(PROJECT_NOT_KNOWN)} What it runs now is not shown; its configuration names ${
+      : `Take runtime ${id} out of the project's runtimes? ${sentenceOf(listedProject === null ? projectUnsaid(id) : PROJECT_NOT_KNOWN)} What it runs now is not shown; its configuration names ${
           configuredPrograms.length === 0 ? 'no program' : configuredPrograms.join(', ')
         }. Whatever it runs stops, and the outputs go to their safe values. Its configuration in the logic module is kept.`;
   return (
@@ -904,7 +911,7 @@ function StatusCard({ id, configured }: { id: string; configured: boolean }) {
               stopWhy !== null
                 ? sentenceOf(stopWhy)
                 : attribution === 'unknown'
-                  ? `Put the runtime in STOP, every program it runs. Their outputs are written their safe values. ${stopNotKnown(id)}`
+                  ? `Put the runtime in STOP, every program it runs. Their outputs are written their safe values. ${stopNotKnown(id, listedProject)}`
                   : 'Put the runtime in STOP, every program it runs. Their outputs are written their safe values.'
             }
             onClick={() => void command(id, false)}
