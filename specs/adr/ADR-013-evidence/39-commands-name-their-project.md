@@ -39,5 +39,45 @@ machine was loaded.
 - After the merge of #213 the project a command names is resolved to the directory it is
   stored as before it is compared (`stored_name`, unit test), so ids that differ only in case
   are one here too. Not executed against a loaded runtime.
-- The workbench sends no `project_id` yet (the callers slice).
+- The workbench sent no `project_id` (done by the callers slice, below).
 - Not run: Windows and macOS other than by CI; the workbench in a browser (it does not change).
+
+## The callers (S4, S5)
+
+Branch `feat/callers-name-their-project`, on #212's tip. Frontend only; logic 0.15.2 and data
+0.3.1, each with its UI at the same version.
+
+**What.** logic-ui and data-ui send `?project_id=<open project>` with every run, stop, force,
+release and watch. A runtime is the open project's by the `project` the core lists it under
+(ASCII letter case folded); only when it lists none (`null`, or a core before the field) by the
+controller's active project, as before. A 409 is shown in the core's words. A save that was not
+applied says `why_not_applied` as the core gave it, or that the reason is UNKNOWN when it gave
+none (four places said "the controller runs another project" for every `applied: false`). The
+workbench opens a project by `project_id` (the file's `id` only from a core that gives none) and
+shows `id_problem` in the overview and on the Portal's list. Settings → Runtimes shows each
+runtime's project (UNKNOWN when not known) and names it only when it is known.
+
+**Tests, each seen red on the slice's base with the new tests in place.** logic-ui
+`commands-name-project.test.tsx`: 6 of 7 red (the 7th, a core with no `project` field falling
+back to the active project, is a guard, green on both); the two UNKNOWN cases in
+`programs.test.tsx` and `runtime-load.test.tsx` red. data-ui `block-live.test.tsx`: 3 red. ui-shell
+`project-address.test.tsx` 2 of 3 red and `runtimes.test.tsx` 2 of 3 new red (the old-core
+fallback and the 409 words are guards, green on both). The fake cores take `?project_id=` as
+`CommandQuery::from_pairs` and `may_ask` do, word for word.
+
+**Run.** `pnpm lint` 0; `pnpm test` 69 files, 1039 tests passed; `pnpm build` 0.
+`scripts/e2e.sh` on ports 18431/15431: `VERDICT: PASS`, 395 checks. New in it: a Run from the
+program editor leaves the page as `POST /api/v1/runtimes/Doubler/run?project_id=plant_a` and the
+controller runs it, listed as plant_a's; a Stop naming plant_b is refused 409 in the core's words
+and the program runs on; with plant_b open while a runtime of plant_a runs, plant_b's program of
+that name is NOT LOADED, Run is not offered and says whose the runtime is, nothing is sent to it,
+and a Run naming plant_b is refused in the core's words; Settings → Runtimes shows `plant_a` and
+names it on Stop and Run. The first run failed five checks on the path shape alone (recorders
+that took no query); fixed in the script, the second run is the one above.
+`cargo test -p mythos-data --lib the_manifest_declares…` and `-p mythos-core --test
+version_agreement_tests`: passed.
+
+**Left.** The load plan of a configured runtime (`planLoad`'s `elsewhere`/`notKnown`, which says
+what runs now and in which mode) still judges by the controller's active project, not by each
+runtime's `project`: during an activation it may describe the other project's runtime (LATENT).
+Not run: Windows and macOS other than by CI.
