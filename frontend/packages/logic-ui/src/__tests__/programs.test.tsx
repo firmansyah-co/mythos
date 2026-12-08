@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CheckResult, Variable } from '../bridge';
+import type { CheckResult, RuntimeLoad, Variable } from '../bridge';
 import { EDITOR } from '../entry';
 import { ACTIVE_NOT_KNOWN, PANES, ProgramEditor } from '../ProgramEditor';
 import { useModuleUi } from '../../../ui-shell/src/modules/registry';
@@ -23,6 +23,7 @@ import {
   project,
   render,
   resetStores,
+  retainUnreadWords,
   runtimeOf,
   runtimesOf,
   sample,
@@ -680,7 +681,7 @@ describe('how a loaded program started', () => {
     await settle();
 
     expect(line(container)).toBe(
-      "Changed online: it took over the running version's variables (3 carried over) and scans on without a restart. 1 of the running version's did not carry over, and 2 of its own started from their initial values."
+      "Changed online: it took over the running version's variables (3 carried over) and scans on without a restart. 1 of the running version's did not carry over, and 2 of its own took none of its values: each its initial value, or a RETAIN one the value kept for it."
     );
     expect(texts(container, 'program-dropped')).toEqual(['old_only (this build has no variable of that name)']);
     expect(texts(container, 'program-initialized')).toEqual([
@@ -709,6 +710,53 @@ describe('how a loaded program started', () => {
     );
     expect(line(container)).not.toContain('Changed online');
     expect(texts(container, 'program-dropped')).toEqual([]);
+  });
+
+  describe("when the values kept for it were not read (the core's retain_unread)", () => {
+    const words = retainUnreadWords('/srv/mythos', 'plant', 'Tank');
+    /** The fake core: its save of the runtimes answers that it started Tank so. */
+    const startedSo = (load: Partial<RuntimeLoad> & Pick<RuntimeLoad, 'start'>) =>
+      tank({ starts: () => [{ runtime: 'Tank', why: null, carried: null, dropped: [], initialized: [], not_given: [], ...load }] });
+
+    it("a warm start says the core's words, and that every variable starts from its initial value, never that kept values were given", async () => {
+      const { container } = await opened(startedSo({ start: 'warm', why: "the program running was 'Pump', not 'Tank'", retain_unread: words }));
+      click(byTestId(container, 'program-load'));
+      await settle();
+
+      expect(line(container)).toBe(
+        "Not changed online: the program running was 'Pump', not 'Tank'. The values kept for its RETAIN variables were not read, so none was given: every variable starts from its initial value, RETAIN ones included."
+      );
+      expect(byTestId(container, 'program-retain-unread')?.textContent).toBe(words);
+    });
+
+    it("an online change says the core's words and claims no reset of a variable it carried", async () => {
+      const { container } = await opened(
+        startedSo({
+          start: 'online',
+          carried: 3,
+          initialized: [{ variable: 'added', why: 'the running program had no variable of that name' }],
+          retain_unread: words,
+        })
+      );
+      click(byTestId(container, 'program-load'));
+      await settle();
+
+      expect(line(container)).toBe(
+        "Changed online: it took over the running version's variables (3 carried over) and scans on without a restart. 0 of the running version's did not carry over, and 1 of its own took none of its values: each its initial value, as the values kept were not read."
+      );
+      expect(byTestId(container, 'program-retain-unread')?.textContent).toBe(words);
+    });
+
+    it('retain_unread null says what a load said before the field', async () => {
+      const { container } = await opened(startedSo({ start: 'warm', why: "the program running was 'Pump', not 'Tank'", retain_unread: null }));
+      click(byTestId(container, 'program-load'));
+      await settle();
+
+      expect(line(container)).toBe(
+        "Not changed online: the program running was 'Pump', not 'Tank'. Its RETAIN variables start from the values kept for them, every other variable from its initial value."
+      );
+      expect(byTestId(container, 'program-retain-unread')).toBeNull();
+    });
   });
 
   it('a warm start that withheld values lists them and does not say every RETAIN value was given', async () => {

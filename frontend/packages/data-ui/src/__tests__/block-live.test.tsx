@@ -208,6 +208,34 @@ describe('where and in which runtime a data block shows live values (R1, R2, R6)
     expect(watchCalls(calls)).toEqual([]);
   });
 
+  it("shows no value of a runtime listed with no project though the controller runs this one, says why, and asks nothing of it", async () => {
+    const { container, calls } = await opened(plant({ active: 'plant', loaded: [line1({ project: null })] }));
+    await until('the runtimes read', () => byTestId(container, 'live-none') !== null);
+    expect(byTestId(container, 'live-none')?.textContent).toBe(
+      "The controller does not say which project runtime line1 is of, so it is not read as this project's. No value of this block is shown."
+    );
+    expect(allByTestId(container, 'live-value')).toEqual([]);
+    await settle();
+    expect(watchCalls(calls)).toEqual([]);
+  });
+
+  it("says a runtime listed with no project is not read, beside this project's, which do not hold the block", async () => {
+    const { container, calls } = await opened(plant({ active: 'plant', loaded: [line1({ project: null }), { ...tank, project: 'plant' }] }));
+    await until('the runtimes read', () => byTestId(container, 'live-none') !== null);
+    expect(byTestId(container, 'live-none')?.textContent).toBe(
+      "No loaded runtime of this project holds this block, so it has no value here: a data block has values only in a runtime whose programs declare it. The controller does not say which project runtime line1 is of, so it is not read as this project's."
+    );
+    await settle();
+    expect(watchCalls(calls)).toEqual([]);
+  });
+
+  it('takes a runtime listed with no project as nobody\'s known, and by the project the controller runs only one of a core that does not give the field', () => {
+    for (const active of ['plant', 'other', null, undefined]) expect(whoseRuntime({ project: null }, active, 'plant')).toBe('unknown');
+    expect(whoseRuntime({}, 'plant', 'plant')).toBe('mine');
+    expect(whoseRuntime({}, 'other', 'plant')).toBe('elsewhere');
+    expect(whoseRuntime({}, undefined, 'plant')).toBe('unknown');
+  });
+
   it("takes a runtime listed under a project whose name differs only in letter case as another project's", () => {
     expect(whoseRuntime({ project: 'Plant' }, undefined, 'plant')).toBe('elsewhere');
     expect(whoseRuntime({ project: 'plant' }, undefined, 'plant')).toBe('mine');

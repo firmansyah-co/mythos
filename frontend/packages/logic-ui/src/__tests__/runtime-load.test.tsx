@@ -7,7 +7,7 @@
 // or the requests sent.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimesAnswer, RuntimeStatus } from '../bridge';
+import type { RuntimeLoad, RuntimesAnswer, RuntimeStatus } from '../bridge';
 import { usePrograms } from '../programs';
 import { RUNTIME_EDITOR, type RuntimeEntry } from '../runtimes';
 import { RUNTIME_STATUS_OWNER, RuntimeEditor } from '../RuntimeEditor';
@@ -23,6 +23,7 @@ import {
   project,
   render,
   resetStores,
+  retainUnreadWords,
   runtimeOf,
   server,
   settle,
@@ -860,5 +861,99 @@ describe('the runtime card', () => {
       `the project's runtimes have changed since they were read (revision ${read}, now ${revisionOf(backend.config)}), so nothing was saved: read them again`
     );
     expect(byTestId(card(container), 'runtime-commanded')).toBeNull();
+  });
+});
+
+describe("a load whose runtime's kept values were not read (the core's retain_unread)", () => {
+  const words = retainUnreadWords('/srv/mythos', 'plant', 'Line');
+  const startedSo = (load: Partial<RuntimeLoad>) =>
+    plant({ starts: () => [{ runtime: 'Line', start: 'warm', why: null, carried: null, dropped: [], initialized: [], not_given: [], ...load }] });
+  const said = (container: HTMLElement, testid: string) =>
+    container.querySelector(`[data-testid="runtime-start"][data-runtime="Line"] [data-testid="${testid}"]`)?.textContent;
+
+  it("a warm start says the core's words, and never that the values kept were given", async () => {
+    const { calls, container } = await opened(startedSo({ why: 'it runs other programs now', retain_unread: words }));
+    answering(calls, true);
+    await load(container);
+
+    expect(said(container, 'runtime-start-said')).toBe(
+      'Not changed online: it runs other programs now. The values kept for its RETAIN variables were not read, so none was given: every variable starts from its initial value, RETAIN ones included.'
+    );
+    expect(said(container, 'runtime-retain-unread')).toBe(words);
+  });
+
+  it("an online change says the core's words and claims no reset", async () => {
+    const { calls, container } = await opened(startedSo({ start: 'online', carried: 5, retain_unread: words }));
+    answering(calls, true);
+    await load(container);
+
+    expect(said(container, 'runtime-start-said')).toBe(
+      "Changed online: it took over the running version's variables (5 carried over) and scans on without a restart."
+    );
+    expect(said(container, 'runtime-retain-unread')).toBe(words);
+  });
+
+  it('without it, the load is said as before', async () => {
+    const { calls, container } = await opened(startedSo({ why: 'it runs other programs now', retain_unread: null }));
+    answering(calls, true);
+    await load(container);
+
+    expect(said(container, 'runtime-start-said')).toBe(
+      'Not changed online: it runs other programs now. Its RETAIN variables start from the values kept for them, every other variable from its initial value.'
+    );
+    expect(said(container, 'runtime-retain-unread')).toBeUndefined();
+  });
+});
+
+describe('what a load says runs now, by the project each listed runtime is of', () => {
+  /** Runtime Line listed in RUN running Tank and Pump at versions x and y, under project `listed`. */
+  const listedLine = (listed: string | null) =>
+    listing(
+      runtimeOf('Line', {
+        project: listed,
+        program: 'Tank, Pump',
+        version: 'x, y',
+        programs: [
+          { name: 'Tank', version: 'x' },
+          { name: 'Pump', version: 'y' },
+        ],
+      })
+    );
+  const lineOf = (question: string, start: string) => question.split('\n').find((l) => l.startsWith(start));
+
+  it("never says another project's runtime of the same id is what runs now, while the controller is said to run this project", async () => {
+    const { calls, container } = await opened(plant({ active: 'plant', runtimes: listedLine('other') }));
+    const asked = answering(calls, false);
+    await load(container);
+
+    const question = asked[0]?.question ?? '';
+    expect(lineOf(question, '- Tank:')).toBe('- Tank: version v-Tank to load; runs now: none: the controller runs no build of it');
+    expect(lineOf(question, '- Pump:')).toBe('- Pump: version v-Pump to load; runs now: none: the controller runs no build of it');
+    expect(lineOf(question, 'Runtime Line:')).toBe('Runtime Line: It is put in RUN, and its programs write their outputs.');
+  });
+
+  it('says what runs now is not known for a runtime listed with no project, while the controller is said to run this project', async () => {
+    const { calls, container } = await opened(plant({ active: 'plant', runtimes: listedLine(null) }));
+    const asked = answering(calls, false);
+    await load(container);
+
+    const question = asked[0]?.question ?? '';
+    expect(lineOf(question, '- Tank:')).toBe(
+      "- Tank: version v-Tank to load; runs now: not known (the controller does not say which project runtime Line is of, so it is not taken as this project's)"
+    );
+    expect(lineOf(question, 'Runtime Line:')).toBe('Runtime Line: It is put in RUN, and its programs write their outputs.');
+  });
+
+  it("says what runs now in a runtime listed as this project's, while the controller is said to run another", async () => {
+    const { calls, container } = await opened(plant({ active: 'other', runtimes: listedLine('plant') }));
+    const asked = answering(calls, false);
+    await load(container);
+
+    const question = asked[0]?.question ?? '';
+    expect(lineOf(question, '- Tank:')).toBe('- Tank: version v-Tank to load; runs now: version x in runtime Line');
+    // Whether the save is put in force is still the project the controller runs: the core applies a save only for it.
+    expect(lineOf(question, 'Runtime Line:')).toBe(
+      'Runtime Line: This save starts nothing now. Once the controller runs this project: it is put in RUN (it is in RUN now), and its programs write their outputs.'
+    );
   });
 });
