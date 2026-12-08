@@ -2338,6 +2338,11 @@ impl MythosPlugin for RuntimeDriver {
         if let Some(instance) = &self.instance {
             self.env.states.forget(&instance.id, self.generation);
         }
+        // What the process said ends with it. The I/O runtime starts this driver again in place
+        // after a cycle it cancelled (an overrun, a write that timed out), and that cancelled
+        // exchange never reached the line that forgets its answer: a process not yet exchanged
+        // with has no figures, tasks or forces.
+        self.last = None;
         self.process.stop(ctx).await
     }
 
@@ -4395,5 +4400,40 @@ mod tests {
         let t = &states.snapshot()[0];
         assert_eq!((t.mode.as_str(), t.scans), ("run", Some(0)));
         assert_eq!(t.last_scan_us, None, "no scan yet: no scan time");
+    }
+
+    /// The I/O runtime starts a driver again in place after a cycle it cancelled: `stop`, then
+    /// `start`, which lists the new process as loaded with no exchange yet.
+    #[tokio::test]
+    async fn a_driver_started_again_lists_nothing_of_the_process_before() {
+        let states = RuntimeStates::default();
+        let mut driver = driver_of_t(&states);
+        driver.take(state(
+            "run",
+            500,
+            json!([{"variable": "c", "value": 40}]),
+            json!([{"name": "P", "kind": {"type": "cyclic", "interval_ms": 20}, "priority": 255,
+                    "programs": ["P"], "watchdog_ms": 100, "runs": 500, "overruns": 0,
+                    "preemptions": 0, "last_run_us": 7, "longest_run_us": 9,
+                    "run_age_us": 1}]),
+        ));
+        assert_eq!(states.snapshot()[0].scans, Some(500));
+        let ctx = PluginContext::new("io.t", HashSet::new(), String::new());
+        driver.stop(&ctx).await.unwrap();
+        // What `start` lists once the new process is up.
+        driver.report("stop", Some("loaded; no exchange yet".to_string()));
+        let listed = states.snapshot();
+        assert_eq!(listed.len(), 1);
+        let t = &listed[0];
+        assert_eq!(t.mode, "stop");
+        assert_eq!(t.scans, None, "no scans of the process before");
+        assert_eq!(
+            (t.last_scan_us, t.max_scan_us, t.overruns),
+            (None, None, None)
+        );
+        assert_eq!(t.forced, None, "no forces of the process before");
+        assert!(t.forced_tags.is_empty());
+        assert!(t.tasks.is_empty(), "no tasks of the process before");
+        assert!(t.programs.is_empty());
     }
 }
