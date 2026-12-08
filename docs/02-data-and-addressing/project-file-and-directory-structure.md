@@ -27,6 +27,24 @@ MythOS establishes an **Open, Transparent, and Robust Storage Architecture**:
 - **Atomic Debounced Autosave with WAL Protection**: Client modifications commit immediately to an append-only Write-Ahead Log (`project.wal`), followed by debounced atomic file replacement using temporary files and POSIX `rename`. This guarantees zero data loss and prevents partial file corruption.
 - **Bidirectional Client Synchronization & 1-Click Export**: Engineering laptops can operate in offline mode and perform differential Git-style synchronizations (`push`/`pull`) or export/import self-contained, encrypted `.mythos-pkg` archives.
 
+### 1.1 Evidence: the holes left after the id rule (2026-12-09)
+
+Each was found LATENT in the review of the id rule (#213), shown by a test that failed on
+`dev` at `b418ee8` and passes with the fix. Tests are in `crates/mythos-core/tests/`.
+
+| Hole | Test | Seen red |
+| :--- | :--- | :--- |
+| A Windows device name accepted as a new project | `project_id_tests.rs`: `a_windows_device_name_is_refused_as_a_new_project_on_every_os`, `a_project_stored_under_a_windows_device_name_stays_reachable_by_its_exact_name`; the list pinned to the logic module's two copies by `the_device_names_are_the_ones_the_logic_module_refuses` | the rule's three lines taken out: `is_valid_new_project_id("CON")` true, `GET /projects/con` 200 from `CON` |
+| The plant of a project not stored answered as one device | `project_api_tests.rs`: `every_plant_route_answers_404_for_a_project_that_is_not_stored` | on `dev`: 200 `{"implicit":true,…,"project":"ghost"}` |
+| `plant.json` changed without a lock | `project_api_tests.rs`: `of_two_devices_added_at_once_both_are_kept`, `…_differing_only_in_case_exactly_one_is_added` (200 rounds each) | on `dev`, round 0: one addition lost; both case twins added |
+| A slice's file id not compared with its directory | `project_api_tests.rs`: `a_slice_whose_file_says_another_id_is_installed_and_the_answer_says_so` | on `dev`: no `id_problem`; the download-here part with its line replaced by `None` |
+| A link under the root served as a project | `project_id_tests.rs`: `a_link_under_the_root_is_not_a_project_and_is_left_as_it_is` (Unix), `a_file_named_like_a_project_is_not_one` | with the error variant only: listed `["outside","plant_a","plant_b"]` |
+| A save while field I/O is off answered applied | `node_field_io_tests.rs`: `a_server_reads_no_field_devices_unless_told_to_and_says_why` | on `dev`: `applied: true`; the runtimes half with its arm turned back into success |
+
+Not tested: the id problem passed through from a paired node's answer (the tests have no
+paired node); the behaviour on a Windows filesystem itself (Linux only here; the Windows
+build was linted with clippy for `x86_64-pc-windows-gnu`).
+
 ---
 
 ## 2. Canonical On-Disk Directory Layout
