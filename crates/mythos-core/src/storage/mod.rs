@@ -161,6 +161,12 @@ pub struct ControllerStorage {
     /// that id (in any letter case) exists to the directory being there: without it two creates
     /// at once both pass the check ([`Self::create_project`], [`Self::creating_projects`]).
     creating: std::sync::Mutex<()>,
+    /// One lock per project, by its directory name folded to lower case: held by whatever reads
+    /// a project's file, checks it and writes it back ([`Self::editing_project`]), so of two
+    /// such changes at once neither is lost and neither is checked against what the other
+    /// replaces. Locks are made on first use and kept: one per project ever edited.
+    editing:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
 }
 
 impl ControllerStorage {
@@ -171,6 +177,7 @@ impl ControllerStorage {
         Ok(Self {
             root_dir: path,
             creating: std::sync::Mutex::new(()),
+            editing: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -348,6 +355,25 @@ impl ControllerStorage {
         // A panic while holding it leaves nothing half-checked behind that a later caller
         // relies on: each caller checks the root again under the lock.
         self.creating.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Run `change` holding the lock of the project stored as `dir` (a directory name, as
+    /// [`Self::resolve_project_id`] answers it): a read, check and write of one of its files
+    /// (`crate::plant`'s `plant.json`) is then one step for this storage. Two changes of one
+    /// project wait for each other; changes of two projects do not.
+    ///
+    /// A closure, not a guard: `change` is synchronous, so the lock is never held across an
+    /// await. Inside it a project may be made ([`Self::creating_projects`] is taken after this
+    /// lock, never before it).
+    pub fn editing_project<T>(&self, dir: &str, change: impl FnOnce() -> T) -> T {
+        let lock = {
+            // A panic while holding either lock leaves nothing half-checked behind: each change
+            // reads the file again under the lock.
+            let mut locks = self.editing.lock().unwrap_or_else(|e| e.into_inner());
+            std::sync::Arc::clone(locks.entry(dir.to_ascii_lowercase()).or_default())
+        };
+        let _editing = lock.lock().unwrap_or_else(|e| e.into_inner());
+        change()
     }
 
     /// List all project IDs available in the repository.

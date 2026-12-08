@@ -741,7 +741,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "set_plant_device",
         title: "Add or change a device",
-        description: "Add a device to a plant (it gets a project of its own, <plant>--<device>), or rename it, or assign it to a node: this node's id or a paired node's (list_pairings), or null. A new device whose id differs only in letter case from a device of the plant, or whose project would be another device's project, is refused (422) naming that device.",
+        description: "Add a device to a plant (it gets a project of its own, <plant>--<device>), or rename it, or assign it to a node: this node's id or a paired node's (list_pairings), or null. A new device whose id differs only in letter case from a device of the plant, or whose project would be another device's project, is refused (422) naming that device. Changes of one plant made at once are made one after the other, each checked against the plant as the one before left it: none is lost.",
         method: "PUT",
         path: "/api/v1/projects/:id/plant/devices/:device",
         query: &[],
@@ -752,7 +752,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "remove_plant_device",
         title: "Remove a device",
-        description: "Take a device out of a plant. Its project is kept.",
+        description: "Take a device out of a plant. Its project is kept. Made one after the other with any other change of the plant made at once: none is lost.",
         method: "DELETE",
         path: "/api/v1/projects/:id/plant/devices/:device",
         query: &[],
@@ -2252,6 +2252,9 @@ mod tests {
             .contains("not a device name of Windows"));
         assert!(tool("get_plant").description.contains(
             "A project with no plant of its own is one device, this controller (implicit: true); a project that is not stored is 404, never a plant."
+        ));
+        assert!(tool("set_plant_device").description.contains(
+            "Changes of one plant made at once are made one after the other, each checked against the plant as the one before left it: none is lost."
         ));
     }
 

@@ -123,7 +123,26 @@ pub fn write(storage: &ControllerStorage, project: &str, plant: &Plant) -> Resul
 }
 
 /// Add a device to the plant, or rename or reassign one. A new device gets a project of its own.
+///
+/// `plant.json` is read, checked and written under the plant project's lock
+/// ([`ControllerStorage::editing_project`]): of two changes at once neither is lost, and two
+/// devices whose ids differ only in case cannot both pass the check.
 pub fn set_device(
+    storage: &ControllerStorage,
+    plant_id: &str,
+    own_node: &str,
+    device_id: &str,
+    name: &str,
+    node: Option<String>,
+) -> Result<Device, PlantError> {
+    let plant_dir = storage.resolve_project_id(plant_id)?;
+    storage.editing_project(&plant_dir, || {
+        set_device_locked(storage, &plant_dir, own_node, device_id, name, node)
+    })
+}
+
+/// [`set_device`], under the plant project's lock.
+fn set_device_locked(
     storage: &ControllerStorage,
     plant_id: &str,
     own_node: &str,
@@ -266,22 +285,28 @@ pub fn shares_a_project(
         .map(|(_, _, words)| words)
 }
 
-/// Take a device out of the plant. Its project is kept.
+/// Take a device out of the plant. Its project is kept. Under the plant project's lock, as
+/// [`set_device`].
 pub fn remove_device(
     storage: &ControllerStorage,
     plant_id: &str,
     own_node: &str,
     device_id: &str,
 ) -> Result<Device, PlantError> {
-    let (mut plant, _) = read(storage, plant_id, own_node)?;
-    let at = plant
-        .devices
-        .iter()
-        .position(|d| d.id == device_id)
-        .ok_or_else(|| PlantError::NotFound(format!("no device '{device_id}' in this plant")))?;
-    let device = plant.devices.remove(at);
-    write(storage, plant_id, &plant)?;
-    Ok(device)
+    let plant_dir = storage.resolve_project_id(plant_id)?;
+    storage.editing_project(&plant_dir, || {
+        let (mut plant, _) = read(storage, &plant_dir, own_node)?;
+        let at = plant
+            .devices
+            .iter()
+            .position(|d| d.id == device_id)
+            .ok_or_else(|| {
+                PlantError::NotFound(format!("no device '{device_id}' in this plant"))
+            })?;
+        let device = plant.devices.remove(at);
+        write(storage, &plant_dir, &plant)?;
+        Ok(device)
+    })
 }
 
 /// A file of a slice.

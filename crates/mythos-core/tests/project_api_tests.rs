@@ -657,3 +657,60 @@ async fn a_save_says_the_marker_is_ambiguous_when_it_matches_two_projects_only_b
          activated"
     );
 }
+
+// ---- A plant's file is read, checked and written as one step ----
+
+/// Two device changes of one plant at once, released together by a barrier: whether each
+/// succeeded, and the device ids `plant.json` holds after. `kept` projects are stored before,
+/// as the project of a device removed from the plant is kept.
+fn race_devices(a: &str, b: &str, kept: &[&str]) -> (Vec<bool>, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    for id in std::iter::once(&"plant_a").chain(kept) {
+        storage
+            .create_project(&ProjectConfig::new(*id, "Plant A"))
+            .unwrap();
+    }
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let handles: Vec<_> = [a.to_string(), b.to_string()]
+        .into_iter()
+        .map(|device| {
+            let storage = Arc::clone(&storage);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                mythos_core::plant::set_device(&storage, "plant_a", "me", &device, "Edge", None)
+                    .is_ok()
+            })
+        })
+        .collect();
+    let succeeded = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let (plant, implicit) = mythos_core::plant::read(&storage, "plant_a", "me").unwrap();
+    assert!(!implicit);
+    (succeeded, plant.devices.into_iter().map(|d| d.id).collect())
+}
+
+#[test]
+fn of_two_devices_added_at_once_both_are_kept() {
+    for round in 0..200 {
+        let (succeeded, devices) = race_devices("edge1", "edge2", &[]);
+        assert_eq!(succeeded, vec![true, true], "round {round}");
+        let mut devices = devices;
+        devices.sort();
+        assert_eq!(devices, vec!["edge1", "edge2", "this"], "round {round}");
+    }
+}
+
+#[test]
+fn of_two_devices_added_at_once_differing_only_in_case_exactly_one_is_added() {
+    for round in 0..200 {
+        // Both would hold the project kept from a device `edge1` removed before.
+        let (succeeded, devices) = race_devices("Edge1", "edge1", &["plant_a--edge1"]);
+        assert_eq!(
+            succeeded.iter().filter(|ok| **ok).count(),
+            1,
+            "round {round}: {devices:?}"
+        );
+        assert_eq!(devices.len(), 2, "round {round}: {devices:?}");
+    }
+}
