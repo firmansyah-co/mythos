@@ -485,6 +485,27 @@ pub fn file_in(slice: &Slice, path: &str) -> Result<Option<Vec<u8>>, PlantError>
         .transpose()
 }
 
+/// A file of a slice that holds serde_json's own key, refused (`crate::api::raw_value`): the
+/// files arrive as base64, which the door of the request bodies does not look into, and a
+/// reader of a `serde_json::Value` (a connection's `config`, an output's `safe`) would read such
+/// a file as something other than its text.
+fn refuse_raw_value_key(path: &str, data: &[u8]) -> Result<(), PlantError> {
+    crate::api::raw_value::refuse_in_file(&format!("'{path}'"), data).map_err(PlantError::Invalid)
+}
+
+/// Every file of `slice` checked as [`install`] checks it for serde_json's own key, before
+/// anything of it is read or written: the first that holds it is the error.
+pub fn refuse_raw_value_keys(slice: &Slice) -> Result<(), PlantError> {
+    let engine = base64::engine::general_purpose::STANDARD;
+    for file in &slice.files {
+        let data = engine
+            .decode(&file.data)
+            .map_err(|e| PlantError::Invalid(format!("'{}' is not base64: {e}", file.path)))?;
+        refuse_raw_value_key(&file.path, &data)?;
+    }
+    Ok(())
+}
+
 /// Install `slice` as `project` on this node: checked and written beside the project first,
 /// then put in its place, the project it replaces kept to return to ([`restore`]).
 ///
@@ -512,6 +533,7 @@ pub fn install(
         let data = engine
             .decode(&file.data)
             .map_err(|e| PlantError::Invalid(format!("'{}' is not base64: {e}", file.path)))?;
+        refuse_raw_value_key(&file.path, &data)?;
         files.push((file.path.clone(), relative, data));
     }
     let received: Vec<(String, Vec<u8>)> = files

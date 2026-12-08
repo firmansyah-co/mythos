@@ -393,6 +393,7 @@ impl RuntimesConfig {
             }
             Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
+        crate::api::raw_value::refuse_in_file(&path.display().to_string(), &bytes)?;
         let config: Self = serde_json::from_slice(&bytes)
             .map_err(|e| format!("{} is not a runtimes configuration: {e}", path.display()))?;
         config.validate()?;
@@ -1337,6 +1338,7 @@ pub enum Kept {
 impl Kept {
     /// A retain file's text: an array is a file of before, an object a [`KeptFile`].
     pub fn parse(text: &str) -> Result<Self, String> {
+        crate::api::raw_value::refuse_in_file("the retain file", text.as_bytes())?;
         let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if value.is_array() {
             serde_json::from_value(value)
@@ -4268,6 +4270,25 @@ mod tests {
             .contains(r#""built_from":"T","created":"a1","values""#));
         let (file, _) = kept_of(&made(None), &[retained("total", "65000000")]);
         assert!(!serde_json::to_string(&file).unwrap().contains("created"));
+    }
+
+    /// A retain file that shows an object of serde_json's own key would be read as the values
+    /// its string holds: it holds no RETAIN values, and the program starts from its initial ones.
+    #[test]
+    fn a_retain_file_holding_serde_json_s_own_key_is_refused_and_taken_as_nothing() {
+        let text = r#"{"$serde_json::private::RawValue": "[{\"path\":\"total\",\"type\":\"DINT\",\"bytes\":\"2a000000\"}]"}"#;
+        assert_eq!(
+            Kept::parse(text),
+            Err(format!(
+                "the retain file holds the key '{}', which is not taken: a JSON reader may read \
+                 its object as another value, so what would be read is not the file's text",
+                crate::api::raw_value::RAW_VALUE_KEY
+            ))
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.json");
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(RetainStore::read(&path), Kept::Nothing);
     }
 
     #[test]

@@ -95,3 +95,38 @@ fn test_manifest_validation_rejects_zero_divisor() {
     let mut catalog = DeviceCatalog::new();
     assert!(catalog.register(manifest).is_err());
 }
+
+/// `probe_register` is read through a `serde_json::Value`: a manifest whose register shows an
+/// object of serde_json's own key would be read as the number its string holds. It is refused,
+/// naming the file.
+#[test]
+fn a_manifest_holding_serde_json_s_own_key_is_refused_naming_it() {
+    let original = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../catalog/devices/supmea-p300/manifest.json");
+    let text = std::fs::read_to_string(&original).unwrap();
+    assert_eq!(text.matches(r#""probe_register": 40001"#).count(), 1);
+    let keyed = text.replace(
+        r#""probe_register": 40001"#,
+        r#""probe_register": {"$serde_json::private::RawValue": "40002"}"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("manifest.json");
+    std::fs::write(&path, keyed).unwrap();
+    match DeviceCatalog::load_manifest_file(&path) {
+        Err(CatalogError::InvalidManifest {
+            path: named,
+            reason,
+        }) => {
+            assert_eq!(named, path);
+            assert!(
+                reason
+                    .contains("holds the key '$serde_json::private::RawValue', which is not taken"),
+                "{reason}"
+            );
+        }
+        other => panic!(
+            "not refused: {:?}",
+            other.map(|m| m.discovery.map(|d| d.probe_register))
+        ),
+    }
+}

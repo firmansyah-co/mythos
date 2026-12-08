@@ -83,6 +83,12 @@ impl DeviceCatalog {
     pub fn load_manifest_file<P: AsRef<Path>>(path: P) -> Result<DeviceManifest, CatalogError> {
         let path_ref = path.as_ref();
         let contents = fs::read_to_string(path_ref)?;
+        // `probe_register` is read through a `serde_json::Value` (`crate::api::raw_value`).
+        crate::api::raw_value::refuse_in_file(&path_ref.display().to_string(), contents.as_bytes())
+            .map_err(|reason| CatalogError::InvalidManifest {
+                path: path_ref.to_path_buf(),
+                reason,
+            })?;
         let manifest: DeviceManifest =
             serde_json::from_str(&contents).map_err(|e| CatalogError::InvalidManifest {
                 path: path_ref.to_path_buf(),
