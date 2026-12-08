@@ -176,6 +176,27 @@ impl Rig {
         )
     }
 
+    /// Call an MCP tool as the engineer; the JSON-RPC answer.
+    async fn mcp(&self, name: &str, arguments: Value) -> Value {
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                             "params": {"name": name, "arguments": arguments}});
+        let request = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header(header::HOST, "127.0.0.1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::COOKIE, format!("mythos_session={}", self.engineer))
+            .body(Body::from(message.to_string()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
     fn io_config(&self) -> Value {
         json!({"connections": [{
             "id": "plc", "driver": "modbus", "poll_interval_ms": 20,
@@ -639,6 +660,71 @@ async fn a_command_naming_another_project_is_refused_and_one_naming_none_acts_as
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     rig.speed_is("stopped again", SAFE_SPEED).await;
+}
+
+/// An agent's runtime tools take project_id too, and a runtime of another project answers them
+/// with the route's 409 and its words.
+#[tokio::test]
+async fn an_agent_naming_another_project_is_refused_by_each_runtime_tool_with_the_words() {
+    let rig = rig().await;
+    for (path, body) in [
+        ("/api/v1/projects/plant/io", rig.io_config()),
+        ("/api/v1/projects/plant/runtimes", runtimes("level")),
+    ] {
+        let (status, answer) = rig.send(&rig.engineer, "PUT", path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    rig.speed_is("the program commands 300", 300).await;
+
+    for (name, body, asked) in [
+        ("stop_runtime", None, "stop"),
+        ("cold_start_runtime", None, "cold start"),
+        ("run_runtime", None, "run"),
+        (
+            "force_runtime_variable",
+            Some(json!({"variable": "speed", "value": 444})),
+            "force speed",
+        ),
+        (
+            "release_runtime_forces",
+            Some(json!({"variable": "speed"})),
+            "release the force of speed",
+        ),
+        (
+            "watch_runtime",
+            Some(json!({"variables": ["speed"]})),
+            "watch",
+        ),
+    ] {
+        let mut arguments = json!({"runtime_id": "tank", "project_id": "other"});
+        if let Some(body) = body {
+            arguments["body"] = body;
+        }
+        let answer = rig.mcp(name, arguments).await;
+        let result = &answer["result"];
+        assert_eq!(result["isError"], true, "{name}: {answer}");
+        assert_eq!(
+            result["structuredContent"],
+            json!({"status": 409, "body": {"error": format!(
+                "runtime 'tank' runs project 'plant', not 'other', so it was not asked to {asked}: nothing changed"
+            )}}),
+            "{name}"
+        );
+    }
+    let tank = rig.tank().await;
+    assert_eq!(tank["mode"], "run", "nothing changed: {tank}");
+    assert_eq!(tank["forced"], json!([]), "{tank}");
+
+    let answer = rig
+        .mcp(
+            "watch_runtime",
+            json!({"runtime_id": "tank", "project_id": "plant", "body": {"variables": ["speed"]}}),
+        )
+        .await;
+    assert_eq!(
+        answer["result"]["structuredContent"]["status"], 200,
+        "{answer}"
+    );
 }
 
 /// The project a runtime lists is the one it was started for, not the one active now: between
