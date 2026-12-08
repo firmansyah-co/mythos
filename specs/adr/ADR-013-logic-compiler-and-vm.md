@@ -390,9 +390,12 @@ runtime whatever it executes:
   answer says why in `retain_unread`, naming the file; a program changed online then keeps the
   values of the build that ran (evidence
   [`40-raw-value-in-module-files.md`](ADR-013-evidence/40-raw-value-in-module-files.md)). Once
-  the runtime has started, such a file is moved aside, unchanged, by a rename in its own
-  directory to `<runtime>.json.unread-<UTC time>` (ISO 8601 basic form, no `:`; `-<n>` added
-  when that name is taken; never over another file), a name the core never reads, before its
+  the runtime has started, such a file is moved aside, unchanged, in its own directory to
+  `<runtime>.json.unread-<UTC time>` (ISO 8601 basic form, no `:`; `-<n>` added when that name
+  is taken), a name the core never reads: by a hard link, which is never made over a name that
+  exists, then the removal of its old name; a directory in its place, or a file where hard links
+  are not available, by a rename to a name found free just before (no portable rename refuses to
+  replace a file made at that name in between). This is done before its
   first keep writes a new file in its place; `retain_unread` goes on to say where it now is.
   When it cannot be moved it is left as it is and nothing is written over it, and
   `retain_unread` says why and that the runtime's RETAIN values are not kept on disk while that

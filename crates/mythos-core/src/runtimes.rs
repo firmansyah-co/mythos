@@ -1594,14 +1594,24 @@ impl RetainStore {
 
     /// Move a retain file that was not read out of the way of the writes that follow, in its own
     /// directory, as `<file name>.unread-<UTC time of the move>` (`-<n>` added while that name is
-    /// taken): a name the store never reads, since it reads `<id>.json` alone. By a rename, so its
-    /// bytes are neither copied nor changed; never over anything, since a name that exists is
-    /// passed over. The time has no `:`, which a file name cannot hold on Windows. Whatever is
-    /// in the file's place goes, a directory too. `Ok(None)`: nothing is there any more to move
-    /// (another start of the runtime moved it, or it was removed, since it was read).
+    /// taken): a name the store never reads, since it reads `<id>.json` alone. Its bytes are
+    /// neither copied nor changed, and it never goes over anything: a file is given its new name
+    /// as a hard link, which is never made over a name that exists (on Linux, macOS and Windows
+    /// alike), and then loses its old one. A directory, or a file on a file system without hard
+    /// links, is renamed to a name found free just before: no rename of the standard library
+    /// refuses to replace a file, so one made at that name in between would be replaced. The
+    /// time has no `:`, which a file name cannot hold on Windows. Whatever is in the file's place
+    /// goes, a directory too. `Ok(None)`: nothing is there any more to move (another start of the
+    /// runtime moved it, or it was removed, since it was read).
     pub fn set_aside(path: &Path, at: std::time::SystemTime) -> Result<Option<PathBuf>, String> {
+        use std::io::ErrorKind;
         let Some(name) = path.file_name() else {
             return Err(format!("{} names no file", path.display()));
+        };
+        let directory = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta.is_dir(),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{} cannot be looked at: {e}", path.display())),
         };
         let stamp = utc_stamp(at);
         for n in 0..ASIDE_NAMES {
@@ -1612,14 +1622,33 @@ impl RetainStore {
                 aside.push(format!("-{n}"));
             }
             let aside = path.with_file_name(aside);
+            if !directory {
+                match std::fs::hard_link(path, &aside) {
+                    Ok(()) => {
+                        return match std::fs::remove_file(path) {
+                            Ok(()) => Ok(Some(aside)),
+                            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Some(aside)),
+                            Err(e) => {
+                                // Left as it was: the new name is taken back.
+                                let _ = std::fs::remove_file(&aside);
+                                Err(format!("it could not be taken from its place: {e}"))
+                            }
+                        };
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                    // No hard link here: renamed below, as a directory is.
+                    Err(_) => {}
+                }
+            }
             match std::fs::symlink_metadata(&aside) {
                 Ok(_) => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("{} cannot be looked at: {e}", aside.display())),
             }
             return match std::fs::rename(path, &aside) {
                 Ok(()) => Ok(Some(aside)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e.to_string()),
             };
         }
