@@ -77,6 +77,15 @@ pub enum StorageError {
     )]
     WindowsDeviceName(String),
 
+    /// Something stands under the root with this name (in some letter case) that is not a
+    /// directory: a symbolic link, a junction or a file. It is no project: not listed, not
+    /// resolved, not followed, and no project is made over it.
+    #[error(
+        "'{0}' is stored under the storage root as a link, a junction or a file, not as a \
+         directory: it is not a project, and nothing is served or made under that name"
+    )]
+    NotAProjectDirectory(String),
+
     /// No project is stored under `id` exactly, and more than one is under `id` in another
     /// letter case (directories made on a case-sensitive filesystem before ids were one rule).
     #[error(
@@ -153,6 +162,15 @@ pub fn is_valid_new_project_id(id: &str) -> bool {
 /// Whether `id` is the reserved name `active` in some letter case.
 fn is_reserved_in_some_case(id: &str) -> bool {
     id.eq_ignore_ascii_case(ACTIVE_LINK_NAME)
+}
+
+/// What [`ControllerStorage::root_entries`] finds under the root.
+#[derive(Default)]
+struct RootEntries {
+    /// Real directories: the projects.
+    directories: Vec<String>,
+    /// Links, junctions and files named like a project: none is one.
+    others: Vec<String>,
 }
 
 pub struct ControllerStorage {
@@ -236,11 +254,17 @@ impl ControllerStorage {
     /// stored before the rule, is reached by `CON` only; any other spelling of a device name, and
     /// one naming no stored project (the name a new one would get), is
     /// [`StorageError::WindowsDeviceName`].
+    ///
+    /// Only a real directory is a project: a link, a junction or a file of that name (in some
+    /// letter case) is [`StorageError::NotAProjectDirectory`], never followed.
     pub fn resolve_project_id(&self, id: &str) -> Result<String, StorageError> {
         if !is_valid_project_id(id) {
             return Err(StorageError::InvalidProjectId(id.to_string()));
         }
-        let names = self.project_dir_names()?;
+        let RootEntries {
+            directories: names,
+            others,
+        } = self.root_entries()?;
         if names.iter().any(|n| n == id) {
             return Ok(id.to_string());
         }
@@ -255,7 +279,11 @@ impl ControllerStorage {
             .filter(|n| n.eq_ignore_ascii_case(id))
             .collect();
         match matches.len() {
-            0 => Err(StorageError::ProjectNotFound(id.to_string())),
+            // A link or a file under that name is said as what it is, never followed.
+            0 => match others.into_iter().find(|n| n.eq_ignore_ascii_case(id)) {
+                Some(other) => Err(StorageError::NotAProjectDirectory(other)),
+                None => Err(StorageError::ProjectNotFound(id.to_string())),
+            },
             1 => Ok(matches.remove(0)),
             _ => Err(StorageError::ProjectIdAmbiguous {
                 id: id.to_string(),
@@ -285,22 +313,38 @@ impl ControllerStorage {
 
     /// The directories under the root named like a project, sorted, as `read_dir` lists them.
     fn project_dir_names(&self) -> Result<Vec<String>, StorageError> {
-        let mut list = Vec::new();
+        Ok(self.root_entries()?.directories)
+    }
+
+    /// The entries under the root named like a project, sorted, as `read_dir` lists them: the
+    /// real directories, which are the projects, and the rest.
+    ///
+    /// An entry's own type is read and never followed: a symbolic link (or on Windows a
+    /// junction) to a directory is not a directory, so a link `plant_b` to `plant_a` is not a
+    /// second id for one project, and a link out of the root serves nothing from outside it.
+    /// The marker `active`, a link when an earlier version wrote it, is no project in any case
+    /// ([`is_valid_project_id`]); it is read by [`Self::get_active_project`].
+    fn root_entries(&self) -> Result<RootEntries, StorageError> {
+        let mut entries = RootEntries::default();
         for entry in fs::read_dir(&self.root_dir)? {
             let entry = entry?;
-            let path = entry.path();
-            // Only directories named like a project: the marker and the system directory
+            // Only names a project could have: the marker and the system directory
             // (`.mythos-system`) live here too and are not projects.
-            if path.is_dir() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if is_valid_project_id(name) {
-                        list.push(name.to_string());
-                    }
-                }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !is_valid_project_id(&name) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                entries.directories.push(name);
+            } else {
+                entries.others.push(name);
             }
         }
-        list.sort();
-        Ok(list)
+        entries.directories.sort();
+        entries.others.sort();
+        Ok(entries)
     }
 
     /// Create a new project layout on disk with full directory hierarchy.
@@ -320,7 +364,10 @@ impl ControllerStorage {
             return Err(StorageError::InvalidProjectId(config.id.clone()));
         }
         let _creating = self.creating_projects();
-        let names = self.project_dir_names()?;
+        let RootEntries {
+            directories: names,
+            others,
+        } = self.root_entries()?;
         if names.contains(&config.id) {
             return Err(StorageError::ProjectAlreadyExists(config.id.clone()));
         }
@@ -329,6 +376,13 @@ impl ControllerStorage {
                 id: config.id.clone(),
                 existing: existing.clone(),
             });
+        }
+        // A link or a file of that name is left as it is, and no project is made over it.
+        if let Some(other) = others
+            .into_iter()
+            .find(|n| n.eq_ignore_ascii_case(&config.id))
+        {
+            return Err(StorageError::NotAProjectDirectory(other));
         }
         let pdir = self.root_dir.join(&config.id);
         if pdir.exists() {

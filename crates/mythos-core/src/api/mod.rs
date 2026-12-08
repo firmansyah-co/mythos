@@ -484,7 +484,9 @@ pub(crate) fn unresolved_status(e: &StorageError) -> StatusCode {
         StorageError::InvalidProjectId(_) | StorageError::WindowsDeviceName(_) => {
             StatusCode::BAD_REQUEST
         }
-        StorageError::ProjectNotFound(_) => StatusCode::NOT_FOUND,
+        StorageError::ProjectNotFound(_) | StorageError::NotAProjectDirectory(_) => {
+            StatusCode::NOT_FOUND
+        }
         StorageError::ProjectIdAmbiguous { .. } => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }

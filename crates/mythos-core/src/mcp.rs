@@ -1071,7 +1071,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "list_projects",
         title: "List projects",
-        description: "Every project stored on the controller, by the name of the directory it is stored as: its id. Ids that differ only in letter case are one id: any route given an id in another case reaches the same project, and uses and answers its directory name. An id that matches two directories only by letter case (made on a case-sensitive filesystem before the rule) is refused (409) by every project route, naming both; each is reached by its exact name.",
+        description: "Every project stored on the controller, by the name of the directory it is stored as: its id. Ids that differ only in letter case are one id: any route given an id in another case reaches the same project, and uses and answers its directory name. An id that matches two directories only by letter case (made on a case-sensitive filesystem before the rule) is refused (409) by every project route, naming both; each is reached by its exact name. Only a real directory is a project: a symbolic link, a junction or a file under the storage root is not listed, never followed, every project route answers 404 with words saying what it is, and no project is made over it (400).",
         method: "GET",
         path: "/api/v1/projects",
         query: &[],
@@ -2255,6 +2255,9 @@ mod tests {
         ));
         assert!(tool("set_plant_device").description.contains(
             "Changes of one plant made at once are made one after the other, each checked against the plant as the one before left it: none is lost."
+        ));
+        assert!(tool("list_projects").description.contains(
+            "Only a real directory is a project: a symbolic link, a junction or a file under the storage root is not listed, never followed, every project route answers 404 with words saying what it is, and no project is made over it (400)."
         ));
         for name in ["download_device", "download_plant"] {
             assert!(tool(name).description.contains(
