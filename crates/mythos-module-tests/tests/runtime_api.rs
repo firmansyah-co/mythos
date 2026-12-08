@@ -841,10 +841,29 @@ async fn a_run_asked_of_a_projects_runtime_does_not_run_another_projects_runtime
 /// values are kept in that project's file.
 #[tokio::test]
 async fn a_runtime_configured_the_same_in_two_projects_is_the_activated_ones() {
+    // A project with field I/O and runtimes, and one with runtimes only: the reload loads them
+    // apart.
+    for with_io in [false, true] {
+        the_same_runtime_in_two_projects_is_the_activated_ones(with_io).await;
+    }
+}
+
+async fn the_same_runtime_in_two_projects_is_the_activated_ones(with_io: bool) {
     let rig = rig().await;
     rig.storage
         .create_project(&ProjectConfig::new("other", "Other"))
         .unwrap();
+    if with_io {
+        let (status, answer) = rig
+            .send(
+                &rig.engineer,
+                "PUT",
+                "/api/v1/projects/plant/io",
+                Some(rig.io_config()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
     let (status, answer) = rig
         .send(
             &rig.engineer,
@@ -857,11 +876,17 @@ async fn a_runtime_configured_the_same_in_two_projects_is_the_activated_ones() {
     rig.kept_when("plant's counter keeps its total", |total| total > 0)
         .await;
     let projects = rig._root.path().join("projects");
-    std::fs::copy(
-        projects.join("plant/runtimes.json"),
-        projects.join("other/runtimes.json"),
-    )
-    .unwrap();
+    let mut files = vec!["runtimes.json"];
+    if with_io {
+        files.push("io.json");
+    }
+    for file in files {
+        std::fs::copy(
+            projects.join("plant").join(file),
+            projects.join("other").join(file),
+        )
+        .unwrap();
+    }
 
     let (status, answer) = rig
         .send(
@@ -894,7 +919,7 @@ async fn a_runtime_configured_the_same_in_two_projects_is_the_activated_ones() {
             status
         ),
         (json!("other"), true, StatusCode::OK),
-        "the runtime other runs is other's, kept in other's file: listed {listed}; stop {stop}"
+        "with field I/O {with_io}: the runtime other runs is other's, kept in other's file: listed {listed}; stop {stop}"
     );
 }
 
