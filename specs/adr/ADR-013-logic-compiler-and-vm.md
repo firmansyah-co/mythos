@@ -396,7 +396,9 @@ runtime whatever it executes:
   first keep writes a new file in its place; `retain_unread` goes on to say where it now is.
   When it cannot be moved it is left as it is and nothing is written over it, and
   `retain_unread` says why and that the runtime's RETAIN values are not kept on disk while that
-  build runs. The core writes a retain file only over one that reads (evidence
+  build runs. When it is no longer there at the move (another start of the runtime moved it, or
+  it was removed, since it was read), the values are kept in its place as usual and
+  `retain_unread` says it is no longer there, naming no place for it. The core writes a retain file only over one that reads (evidence
   [`41-retain-aside-and-asks.md`](ADR-013-evidence/41-retain-aside-and-asks.md)). A cold load
   gives no value kept, and its first keep replaces a file that reads, as a cold start means;
   one that does not read is said and moved aside the same way.

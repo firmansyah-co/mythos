@@ -1585,8 +1585,9 @@ impl RetainStore {
     /// taken): a name the store never reads, since it reads `<id>.json` alone. By a rename, so its
     /// bytes are neither copied nor changed; never over anything, since a name that exists is
     /// passed over. The time has no `:`, which a file name cannot hold on Windows. Whatever is
-    /// in the file's place goes, a directory too.
-    pub fn set_aside(path: &Path, at: std::time::SystemTime) -> Result<PathBuf, String> {
+    /// in the file's place goes, a directory too. `Ok(None)`: nothing is there any more to move
+    /// (another start of the runtime moved it, or it was removed, since it was read).
+    pub fn set_aside(path: &Path, at: std::time::SystemTime) -> Result<Option<PathBuf>, String> {
         let Some(name) = path.file_name() else {
             return Err(format!("{} names no file", path.display()));
         };
@@ -1604,9 +1605,11 @@ impl RetainStore {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("{} cannot be looked at: {e}", aside.display())),
             }
-            return std::fs::rename(path, &aside)
-                .map(|()| aside)
-                .map_err(|e| e.to_string());
+            return match std::fs::rename(path, &aside) {
+                Ok(()) => Ok(Some(aside)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            };
         }
         Err(format!(
             "the {ASIDE_NAMES} names tried beside it for that time are all taken"
@@ -1614,17 +1617,28 @@ impl RetainStore {
     }
 
     /// The words of a load that did not read `path` (`unread`, [`Kept::Unread`]'s), once the
-    /// file is moved aside at `at` ([`Self::set_aside`]): where it now is; or, when it could not
-    /// be moved, why, and that the runtime's RETAIN values are then not kept on disk, since
-    /// nothing is written over it. With the path the values are to be kept in from now on, and
-    /// `None` when they are not.
+    /// file is moved aside at `at` ([`Self::set_aside`]): where it now is; or that it is no
+    /// longer there (moved or removed since it was read: where to is not known here, so it is not
+    /// said), and its values are kept in its place as usual; or, when it could not be moved, why,
+    /// and that the runtime's RETAIN values are then not kept on disk, since nothing is written
+    /// over it. With the path the values are to be kept in from now on, and `None` when they are
+    /// not.
     pub fn unread_set_aside(
         path: &Path,
         unread: &str,
         at: std::time::SystemTime,
     ) -> (String, Option<PathBuf>) {
         match Self::set_aside(path, at) {
-            Ok(aside) => {
+            Ok(None) => {
+                let words = format!(
+                    "{unread}; it is no longer there (it was moved aside or removed after it was \
+                     read, by another start of this runtime or by hand), and the values kept from \
+                     now on are written to a new file in its place"
+                );
+                tracing::warn!("{words}");
+                (words, Some(path.to_path_buf()))
+            }
+            Ok(Some(aside)) => {
                 let words = format!(
                     "{unread}; it was moved, as it was, to {}, and the values kept from now on \
                      are written to a new file in its place",
@@ -5492,6 +5506,42 @@ mod tests {
             "kept"
         );
         assert!(!path.exists());
+    }
+
+    /// Two drivers of one runtime read the same file that does not read (a start in place of
+    /// one while a module update starts the other): the first moves it aside, and the second
+    /// finds nothing left to move. That one keeps its values in the file's place as usual, and
+    /// its words say the file is no longer there, not that it was left as it was, and claim no
+    /// place for it.
+    #[test]
+    fn a_retain_file_already_moved_aside_by_another_start_leaves_its_values_kept_and_says_so() {
+        let (_root, store, path) = store_of_t();
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::write(&path, UNREAD).unwrap();
+        let unread = unread_words(&path);
+        let (_, first) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(first.as_deref(), Some(path.as_path()));
+
+        let (words, second) = RetainStore::unread_set_aside(&path, &unread, at);
+        assert_eq!(
+            words,
+            format!(
+                "{unread}; it is no longer there (it was moved aside or removed after it was \
+                 read, by another start of this runtime or by hand), and the values kept from \
+                 now on are written to a new file in its place"
+            )
+        );
+        assert_eq!(
+            second.as_deref(),
+            Some(path.as_path()),
+            "its values are kept"
+        );
+        let file = KeptFile {
+            programs: Vec::new(),
+            data: Vec::new(),
+        };
+        store.write(&path, &file).unwrap();
+        assert_eq!(RetainStore::read(&path), Kept::Programs(file));
     }
 
     /// When a file not read cannot be moved aside (here every name it could take is taken),
