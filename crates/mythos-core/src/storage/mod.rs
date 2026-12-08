@@ -432,6 +432,27 @@ impl ControllerStorage {
         change()
     }
 
+    /// Write `file` (a name in the project's directory) of the stored project `id` with
+    /// `content`, as one step with checking that the project is there: under the project's edit
+    /// lock ([`Self::editing_project`], by `id` as given: the lock folds ASCII case, as a name
+    /// reaches only a directory equal to it ignoring ASCII case), `id` resolved again, then
+    /// [`Self::atomic_write_file`]. A slice installed over the project (`crate::plant::install`,
+    /// which takes the same lock) is never written into half way, and a project that is not
+    /// there is [`StorageError::ProjectNotFound`]: the write never makes its directory again.
+    /// Returns the path written.
+    pub fn write_project_file(
+        &self,
+        id: &str,
+        file: &str,
+        content: &[u8],
+    ) -> Result<PathBuf, StorageError> {
+        self.editing_project(id, || {
+            let path = self.root_dir.join(self.resolve_project_id(id)?).join(file);
+            self.atomic_write_file(&path, content)?;
+            Ok(path)
+        })
+    }
+
     /// List all project IDs available in the repository.
     pub fn list_projects(&self) -> Result<Vec<String>, StorageError> {
         self.project_dir_names()
@@ -541,11 +562,21 @@ impl ControllerStorage {
     }
 
     /// Write file atomically using sibling temporary file and POSIX rename.
+    ///
+    /// The temporary file is named for this one write: `.<file name>_<process id>_<count>.tmp`,
+    /// the count one per write in this process, so two writes of one file at once (two threads,
+    /// two requests) never share it and one never renames the other's half-written bytes into
+    /// place. Of such writes the last rename wins, whole. The temporary file is removed when the
+    /// write fails, and is gone once the rename succeeds. Its name starts with `.` and ends in
+    /// `.tmp`, so no listing takes it for something else: not a project under the root (not a
+    /// valid id), not configuration in a slice (`crate::plant`'s `.tmp` rule).
     pub fn atomic_write_file(
         &self,
         target_path: &Path,
         content: &[u8],
     ) -> Result<(), StorageError> {
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
         let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)?;
 
@@ -553,19 +584,26 @@ impl ControllerStorage {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("tmp");
-        let tmp_path = parent.join(format!(".{}_{}.tmp", filename, std::process::id()));
+        let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{}_{}_{count}.tmp", filename, std::process::id()));
 
-        {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&tmp_path)?;
+        // `create_new`: a file of that name (left by a process of the same id before a
+        // restart) is never written into and never removed; the write fails and says so.
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        // From here the temporary file is this call's own, so a failure removes it.
+        let written = (|| -> std::io::Result<()> {
             file.write_all(content)?;
             file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp_path, target_path)
+        })();
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e.into());
         }
-
-        fs::rename(&tmp_path, target_path)?;
         Ok(())
     }
 
@@ -631,5 +669,74 @@ impl ControllerStorage {
 
         wal.truncate()?;
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The entries of `dir` that are not `keep`: a temporary file left behind, or anything else.
+    fn others_in(dir: &Path, keep: &str) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != keep)
+            .collect()
+    }
+
+    #[test]
+    fn of_many_writes_of_one_file_at_once_one_whole_version_is_left_and_no_temporary_file() {
+        const WRITERS: usize = 8;
+        const SIZE: usize = 1 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(ControllerStorage::new(dir.path()).unwrap());
+        let file = dir.path().join("io.json");
+        for round in 0..10 {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(WRITERS));
+            let handles: Vec<_> = (0..WRITERS)
+                .map(|writer| {
+                    let storage = std::sync::Arc::clone(&storage);
+                    let barrier = std::sync::Arc::clone(&barrier);
+                    let file = file.clone();
+                    std::thread::spawn(move || {
+                        let bytes = vec![b'a' + writer as u8; SIZE];
+                        barrier.wait();
+                        storage
+                            .atomic_write_file(&file, &bytes)
+                            .map_err(|e| e.to_string())
+                    })
+                })
+                .collect();
+            let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            assert!(
+                results.iter().all(Result::is_ok),
+                "round {round}: {results:?}"
+            );
+            let written = fs::read(&file).unwrap();
+            assert_eq!(written.len(), SIZE, "round {round}");
+            assert!(
+                written.iter().all(|b| *b == written[0]),
+                "round {round}: the file holds parts of two writes"
+            );
+            assert_eq!(
+                others_in(dir.path(), "io.json"),
+                Vec::<String>::new(),
+                "round {round}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = ControllerStorage::new(dir.path()).unwrap();
+        // A directory where the file goes: the rename over it fails on every OS.
+        fs::create_dir(dir.path().join("io.json")).unwrap();
+        fs::write(dir.path().join("io.json").join("inside"), "x").unwrap();
+        assert!(storage
+            .atomic_write_file(&dir.path().join("io.json"), b"{}")
+            .is_err());
+        assert_eq!(others_in(dir.path(), "io.json"), Vec::<String>::new());
     }
 }

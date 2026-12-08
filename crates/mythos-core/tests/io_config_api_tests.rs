@@ -831,3 +831,55 @@ async fn a_connection_whose_tags_change_is_restarted_alone() {
 
     rig.io.shutdown().await;
 }
+
+/// A save of the I/O configuration and of the runtimes is written under the project's edit lock,
+/// which a slice install takes (`plant::install`): while the lock is held by another, neither save
+/// is written, and each is once it is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_waits_for_whoever_edits_the_project() {
+    let rig = Arc::new(rig().await);
+    for (route, body, file) in [
+        ("io", json!({"connections": []}), "io.json"),
+        ("runtimes", json!({"instances": []}), "runtimes.json"),
+    ] {
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let storage = Arc::clone(&rig.storage);
+        let holder = std::thread::spawn(move || {
+            storage.editing_project("plant_b", || {
+                held_tx.send(()).unwrap();
+                hold_rx.recv().unwrap();
+            })
+        });
+        held_rx.recv().unwrap();
+        let save = {
+            let rig = Arc::clone(&rig);
+            tokio::spawn(async move {
+                rig.request(
+                    "PUT",
+                    &format!("/api/v1/projects/plant_b/{route}"),
+                    Some(body),
+                )
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            !save.is_finished(),
+            "{route}: saved while the project was being edited"
+        );
+        assert!(
+            !rig.io_file("plant_b").with_file_name(file).exists(),
+            "{route}"
+        );
+        hold_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let (code, answer) = save.await.unwrap();
+        assert_eq!(code, StatusCode::OK, "{route}: {answer}");
+        assert!(
+            rig.io_file("plant_b").with_file_name(file).is_file(),
+            "{route}"
+        );
+    }
+    rig.io.shutdown().await;
+}

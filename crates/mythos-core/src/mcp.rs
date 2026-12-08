@@ -774,7 +774,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "download_device",
         title: "Download a device to its node",
-        description: "Send a device's configuration to the node it is assigned to and make it what that node runs; on failure the node runs what it ran before. Changes what a running controller reads and shows: confirm must be true. A device's project is installed under the name of its directory, which is its id: when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten.",
+        description: "Send a device's configuration to the node it is assigned to and make it what that node runs; on failure the node runs what it ran before. Changes what a running controller reads and shows: confirm must be true. Done only when what the device's project configures was put in force on that node; when the node installed it and made it active but nothing of it runs (field I/O off on that node, the tag bus unavailable, its I/O configuration refused, or no I/O manager), the state is not_in_force, in_force is false and why_not_in_force says why in that node's words; in_force is null when the node did not say (an earlier version). A device's project is installed under the name of its directory, which is its id: when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten.",
         method: "POST",
         path: "/api/v1/projects/:id/plant/devices/:device/download",
         query: &[],
@@ -785,7 +785,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "download_plant",
         title: "Download every device",
-        description: "Download every assigned device of a plant, each reported: done, refused (and why), unreachable, or skipped (assigned to no node). confirm must be true. A device's project is installed under the name of its directory, which is its id: when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten.",
+        description: "Download every assigned device of a plant, each reported: done, not_in_force (installed and active, nothing of it runs, and why), refused (and why), unreachable, or skipped (assigned to no node); complete only when each is done or skipped. confirm must be true. Done only when what the device's project configures was put in force on that node; when the node installed it and made it active but nothing of it runs (field I/O off on that node, the tag bus unavailable, its I/O configuration refused, or no I/O manager), the state is not_in_force, in_force is false and why_not_in_force says why in that node's words; in_force is null when the node did not say (an earlier version). A device's project is installed under the name of its directory, which is its id: when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten.",
         method: "POST",
         path: "/api/v1/projects/:id/plant/download",
         query: &[],
@@ -2277,7 +2277,13 @@ mod tests {
             assert!(tool(name).description.contains(
                 "when its project file says another id, the answer's id_problem says so (in the words of the node it went to), and nothing is refused, renamed or rewritten."
             ), "{name}");
+            assert!(tool(name).description.contains(
+                "Done only when what the device's project configures was put in force on that node; when the node installed it and made it active but nothing of it runs (field I/O off on that node, the tag bus unavailable, its I/O configuration refused, or no I/O manager), the state is not_in_force, in_force is false and why_not_in_force says why in that node's words; in_force is null when the node did not say (an earlier version)."
+            ), "{name}");
         }
+        assert!(tool("download_plant")
+            .description
+            .contains("not_in_force (installed and active, nothing of it runs, and why)"));
     }
 
     #[test]

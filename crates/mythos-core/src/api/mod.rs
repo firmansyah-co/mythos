@@ -478,6 +478,20 @@ pub(crate) fn not_active_because(
     }
 }
 
+/// Held by a save of a project's I/O configuration and of its runtimes from writing the file
+/// to the I/O manager having been made to match it: of two such saves at once, each answer's
+/// `changes` are its own save's, and a save of one file never reloads between the other's write
+/// and its reload. The write itself is under the project's edit lock
+/// ([`crate::storage::ControllerStorage::write_project_file`]), taken inside this one and
+/// released before the reload: this lock is never taken while an edit lock is held.
+pub(crate) static CONFIG_SAVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A project file write ([`crate::storage::ControllerStorage::write_project_file`]) that
+/// failed, as a save answers it: the project gone since the door is 404 as at the door.
+pub(crate) fn write_failed(id: &str, e: StorageError) -> Refused {
+    refused(id, e)
+}
+
 /// The status a project id that could not be resolved is answered with.
 pub(crate) fn unresolved_status(e: &StorageError) -> StatusCode {
     match e {

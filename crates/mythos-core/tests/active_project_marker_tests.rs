@@ -173,3 +173,33 @@ fn a_marker_matching_two_case_twins_only_by_folding_is_an_error_not_a_guess() {
     );
     assert!(!storage.is_active_project("Plant").unwrap());
 }
+
+/// A temporary file of the name a write would take, left by an earlier process of the same
+/// id, is neither written into nor removed: the write fails, and the file is as it was.
+#[test]
+fn a_write_removes_no_temporary_file_it_did_not_make() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = ControllerStorage::new(dir.path()).unwrap();
+    let held = dir.path().join("held");
+    std::fs::create_dir(&held).unwrap();
+    // The count in the name is this process's own; this test binary makes far fewer writes.
+    let names: Vec<_> = (0..4096)
+        .map(|count| held.join(format!(".value.json_{}_{count}.tmp", std::process::id())))
+        .collect();
+    for name in &names {
+        std::fs::write(name, b"left by another").unwrap();
+    }
+
+    let target = held.join("value.json");
+    let err = storage.atomic_write_file(&target, b"new").unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("exist"), "{err}");
+    assert!(!target.exists());
+    for name in &names {
+        assert_eq!(
+            std::fs::read(name).unwrap(),
+            b"left by another",
+            "{}",
+            name.display()
+        );
+    }
+}

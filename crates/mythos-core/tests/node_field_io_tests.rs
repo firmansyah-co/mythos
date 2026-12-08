@@ -169,3 +169,106 @@ async fn a_server_reads_no_field_devices_unless_told_to_and_says_why() {
 
     io.shutdown().await;
 }
+
+/// A download to a node whose field I/O does not take what it was given (here: off on the node)
+/// installs the project and makes it active, and says that nothing of it runs and why, in the
+/// words the status gives: it is never answered `done`. The same for the slice route a paired
+/// engineering node calls, whose answer that node relays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_nothing_of_which_runs_says_so_and_why_and_is_not_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    storage
+        .create_project(&ProjectConfig::new("plant", "Plant"))
+        .unwrap();
+    std::fs::write(
+        dir.path().join("plant").join("io.json"),
+        json!({"connections": []}).to_string(),
+    )
+    .unwrap();
+    let guard = Segment(format!(
+        "mythos_node_io_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = DefaultShm::unlink(&guard.0);
+    let catalog = Arc::new(RwLock::new(TagCatalog::new()));
+    let io = IoManager::<DefaultShm>::new(
+        Arc::clone(&storage),
+        Arc::clone(&catalog),
+        guard.0.clone(),
+        64,
+        DriverRegistry::empty(),
+    );
+    let node = Arc::new(Node::open(&storage.system_dir(), NodeRole::Server).unwrap());
+    let off = node.identity().field_io_off_reason().unwrap();
+    io.set_field_io_off(Some(off.clone()));
+    let app = create_router(
+        ApiState::<DefaultShm>::new(Arc::clone(&storage), catalog, None)
+            .with_io_manager(Arc::clone(&io))
+            .with_node(node),
+    );
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/v1/projects/plant/plant/devices/this/download",
+        Some(json!({"confirm": true})),
+    )
+    .await;
+    assert_eq!(body["state"], "not_in_force", "{body}");
+    assert_ne!(status, StatusCode::OK, "not answered as done: {body}");
+    assert_eq!(body["in_force"], false, "{body}");
+    assert_eq!(body["why_not_in_force"], off.as_str(), "{body}");
+    assert_eq!(
+        body["error"],
+        format!("installed and made active, but nothing of it runs: {off}"),
+        "{body}"
+    );
+    assert_eq!(
+        storage.get_active_project().unwrap().as_deref(),
+        Some("plant"),
+        "it was made active"
+    );
+
+    // Every device of the plant: not complete, and this device says why.
+    let (status, all) = send(
+        &app,
+        "POST",
+        "/api/v1/projects/plant/plant/download",
+        Some(json!({"confirm": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(all["complete"], false, "{all}");
+    assert_eq!(all["devices"][0]["state"], "not_in_force", "{all}");
+
+    // The route a paired engineering node calls installs the slice and says the same.
+    let slice = mythos_core::plant::pack(&storage, "plant").unwrap();
+    let (status, body) = send(
+        &app,
+        "PUT",
+        "/api/v1/slices/plant",
+        Some(json!({"slice": slice, "confirm": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the slice is installed: {body}");
+    assert_eq!(body["in_force"], false, "{body}");
+    assert_eq!(body["why_not_in_force"], off.as_str(), "{body}");
+
+    // Switched on, the project configures no connection, and that is in force: done.
+    io.set_field_io_off(None);
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/v1/projects/plant/plant/devices/this/download",
+        Some(json!({"confirm": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "done", "{body}");
+    assert_eq!(body["in_force"], true, "{body}");
+    assert!(body.get("why_not_in_force").is_none(), "{body}");
+
+    io.shutdown().await;
+}

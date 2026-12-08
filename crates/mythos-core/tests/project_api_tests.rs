@@ -554,7 +554,8 @@ async fn a_slice_whose_file_says_another_id_is_installed_and_the_answer_says_so(
     assert_eq!(status, StatusCode::OK, "{project}");
     assert_eq!(project["id_problem"], body["id_problem"], "{project}");
 
-    // Its one device downloaded to this node says it too.
+    // Its one device downloaded to this node says it too. This server has no I/O manager, so
+    // nothing of it runs: installed and active, never done.
     let (status, done) = send_json(
         &router,
         "POST",
@@ -562,8 +563,13 @@ async fn a_slice_whose_file_says_another_id_is_installed_and_the_answer_says_so(
         Some(json!({ "confirm": true })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{done}");
-    assert_eq!(done["state"], "done", "{done}");
+    assert_ne!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["state"], "not_in_force", "{done}");
+    assert_eq!(
+        done["why_not_in_force"],
+        "this server has no field I/O manager, so nothing of the project is put in force",
+        "{done}"
+    );
     assert_eq!(done["id_problem"], words, "{done}");
 
     // A slice whose file says the name it is installed as has none.
@@ -731,13 +737,20 @@ fn race_devices(a: &str, b: &str, kept: &[&str]) -> (Vec<bool>, Vec<String>) {
             let barrier = Arc::clone(&barrier);
             std::thread::spawn(move || {
                 barrier.wait();
-                mythos_core::plant::set_device(&storage, "plant_a", "me", &device, "Edge", None)
-                    .is_ok()
+                mythos_core::plant::set_device(
+                    &storage,
+                    "plant_a",
+                    Some("me"),
+                    &device,
+                    "Edge",
+                    None,
+                )
+                .is_ok()
             })
         })
         .collect();
     let succeeded = handles.into_iter().map(|h| h.join().unwrap()).collect();
-    let (plant, implicit) = mythos_core::plant::read(&storage, "plant_a", "me").unwrap();
+    let (plant, implicit) = mythos_core::plant::read(&storage, "plant_a", Some("me")).unwrap();
     assert!(!implicit);
     (succeeded, plant.devices.into_iter().map(|d| d.id).collect())
 }
@@ -765,4 +778,180 @@ fn of_two_devices_added_at_once_differing_only_in_case_exactly_one_is_added() {
         );
         assert_eq!(devices.len(), 2, "round {round}: {devices:?}");
     }
+}
+
+// ---- A node whose id is not known ----
+
+/// A server with no node identity (a server built without one; in production a `node.json`
+/// holding an empty id): its own id is not known, so it is said as `null`, never as an empty
+/// string, and an empty node id never equals it: no device is assigned to this node by it.
+#[tokio::test]
+async fn an_unknown_node_id_is_null_and_never_equals_an_empty_one() {
+    let (dir, _storage, router) = server(&[("plant_a", "Plant A")]);
+
+    let (status, plant) = get_json(&router, "/api/v1/projects/plant_a/plant").await;
+    assert_eq!(status, StatusCode::OK, "{plant}");
+    assert_eq!(
+        plant["devices"][0]["node"],
+        json!({ "id": null, "name": null, "this": true }),
+        "{plant}"
+    );
+    // The implicit device is this controller whatever its id: downloaded here.
+    let (_, here) = send_json(
+        &router,
+        "POST",
+        "/api/v1/projects/plant_a/plant/devices/this/download",
+        Some(json!({ "confirm": true })),
+    )
+    .await;
+    assert_eq!(here["node"], "this", "{here}");
+    assert_eq!(here["state"], "not_in_force", "{here}");
+
+    // An empty node id is not this node's.
+    let (status, refused) = send_json(
+        &router,
+        "PUT",
+        "/api/v1/projects/plant_a/plant/devices/edge1",
+        Some(json!({ "name": "Edge 1", "node": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(
+        !dir.path().join("plant_a").join("plant.json").exists(),
+        "nothing was added"
+    );
+
+    // A plant file naming an empty node: not this node, so not downloaded here or compared as
+    // running here.
+    plant_file(
+        dir.path(),
+        "plant_a",
+        json!([{ "id": "edge1", "name": "Edge 1", "project": "plant_a", "node": "" }]),
+    );
+    let (_, plant) = get_json(&router, "/api/v1/projects/plant_a/plant").await;
+    assert_eq!(plant["devices"][0]["node"]["this"], Value::Null, "{plant}");
+    assert_eq!(plant["devices"][0]["node"]["paired"], false, "{plant}");
+    let (_, compared) = get_json(
+        &router,
+        "/api/v1/projects/plant_a/plant/devices/edge1/compare",
+    )
+    .await;
+    assert_eq!(compared["state"], "not_assigned", "{compared}");
+    let (status, download) = send_json(
+        &router,
+        "POST",
+        "/api/v1/projects/plant_a/plant/devices/edge1/download",
+        Some(json!({ "confirm": true })),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{download}");
+    assert_eq!(download["state"], "refused", "{download}");
+}
+
+// ---- What a paired node answers for a download is relayed ----
+
+/// Two nodes in one process: the engineering node `a`, and `b`, paired with it and reached over
+/// the call-home connection (ADR-012 §2.6): `b`'s polls are answered by `b`'s own router, as a
+/// node calling home runs each request it is given. What `b` says of the slice it installed
+/// (`id_problem`, `in_force`) is in `a`'s report of the download, in `b`'s words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_paired_node_says_of_a_download_is_relayed_in_its_words() {
+    use mythos_core::callhome::JobAnswer;
+    use mythos_core::pairing::{Pairings, Peer};
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let storage_a = Arc::new(ControllerStorage::new(dir_a.path()).unwrap());
+    storage_a
+        .create_project(&ProjectConfig::new("plant_x", "Plant X"))
+        .unwrap();
+    let device = mythos_core::plant::set_device(
+        &storage_a,
+        "plant_x",
+        None,
+        "edge1",
+        "Edge 1",
+        Some("node-b".into()),
+    )
+    .unwrap();
+    assert_eq!(device.project, "plant_x--edge1");
+    // The device's project file says another id, as a copied folder does.
+    let file = dir_a
+        .path()
+        .join("plant_x--edge1")
+        .join("project.active.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    config["id"] = json!("plant_q");
+    std::fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+
+    let pairings = Arc::new(Pairings::open(&storage_a.system_dir()).unwrap());
+    pairings
+        .keep(Peer {
+            id: "node-b".into(),
+            name: "Node B".into(),
+            role: "edge".into(),
+            address: None,
+            fingerprint: "ab".repeat(32),
+            granted: mythos_core::auth::Role::Engineer,
+            token_to_it: "token-to-b".into(),
+            token_from_it_sha256: "cd".repeat(32),
+            paired_unix_s: 0,
+            last_seen_unix_s: None,
+            call_home: false,
+        })
+        .unwrap();
+    let state_a = ApiState::<mythos_pal::MemoryShm>::new(
+        Arc::clone(&storage_a),
+        Arc::new(RwLock::new(TagCatalog::new())),
+        None,
+    )
+    .with_pairings(pairings);
+    let call_home = Arc::clone(state_a.call_home.as_ref().unwrap());
+    let a = create_router(state_a);
+    let (_dir_b, _storage_b, b) = server(&[]);
+
+    // b calls home: each request it is given is run on its own router, and answered.
+    let calling = Arc::clone(&call_home);
+    let poller = tokio::spawn(async move {
+        let mut answer = None;
+        loop {
+            if let Some(job) = calling.poll("node-b", answer.take()).await {
+                let (status, body) = send_json(&b, &job.method, &job.path, job.body).await;
+                answer = Some(JobAnswer {
+                    id: job.id,
+                    status: status.as_u16(),
+                    body,
+                });
+            }
+        }
+    });
+    for _ in 0..100 {
+        if call_home.is_live("node-b") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(call_home.is_live("node-b"), "b calls home");
+
+    let (_, report) = send_json(
+        &a,
+        "POST",
+        "/api/v1/projects/plant_x/plant/devices/edge1/download",
+        Some(json!({ "confirm": true })),
+    )
+    .await;
+    poller.abort();
+    assert_eq!(report["node"], "Node B", "{report}");
+    assert_eq!(
+        report["id_problem"],
+        "the project file says id 'plant_q', but the project is stored as 'plant_x--edge1' and \
+         is addressed by that",
+        "{report}"
+    );
+    // b runs no field I/O manager: installed and active there, nothing of it in force.
+    assert_eq!(report["state"], "not_in_force", "{report}");
+    assert_eq!(
+        report["why_not_in_force"],
+        "this server has no field I/O manager, so nothing of the project is put in force",
+        "{report}"
+    );
 }

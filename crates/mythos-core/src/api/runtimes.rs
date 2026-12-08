@@ -15,7 +15,6 @@ use axum::Json;
 use mythos_pal::PlatformShm;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use tokio::sync::Mutex;
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -27,7 +26,10 @@ fn failure(status: StatusCode, message: impl ToString) -> ApiError {
 ///
 /// The id is resolved at the door ([`super::project_at_door`]): the path is the directory's,
 /// however the request spelled it.
-fn config_path<S: PlatformShm>(state: &ApiState<S>, project: &str) -> Result<PathBuf, ApiError> {
+fn config_path<S: PlatformShm>(
+    state: &ApiState<S>,
+    project: &str,
+) -> Result<(String, PathBuf), ApiError> {
     let project = &super::project_at_door(&state.storage, project)?;
     let dir = state
         .storage
@@ -40,7 +42,7 @@ fn config_path<S: PlatformShm>(state: &ApiState<S>, project: &str) -> Result<Pat
             format!("Project '{project}' not found"),
         ),
     })?;
-    Ok(dir.join(RUNTIMES_FILE))
+    Ok((project.clone(), dir.join(RUNTIMES_FILE)))
 }
 
 /// `GET /api/v1/runtimes` — every runtime of this node and what it is doing, the runtime
@@ -443,7 +445,7 @@ pub async fn get_config<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let path = config_path(&state, &project)?;
+    let (_, path) = config_path(&state, &project)?;
     let (config, revision) = RuntimesConfig::load_with_revision(&path)
         .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "config": config, "revision": revision })))
@@ -505,17 +507,19 @@ impl LoadQuery {
 }
 
 // The precondition is compared, the file written and the runtimes made to match it as one step
-// among the saves of this route: two saves of one revision cannot both be written, and of two
-// saves of this route each answer's `changes` is its own save's.
+// among the configuration saves ([`super::CONFIG_SAVES`], shared with the I/O configuration's
+// save): two saves of one revision cannot both be written, and of two saves each answer's
+// `changes` is its own save's. The compare and the write are also one step under the project's
+// edit lock, which a slice install (`plant::install`, `plant::restore`) takes: an install never
+// replaces the file between the compare and the write, and the write never lands in the gap of
+// an install.
 //
-// Not covered, and not claimed: a slice install (`PUT /api/v1/slices/:project`, `plant::install`
-// and `plant::restore`) replaces the project's directory, this file included, without this lock;
-// and the I/O manager is reloaded from the stored file by other routes too (the I/O
-// configuration's save, an activation, a change of the node's role, `run_here`) without it. Such a reload between this save's
-// write and its own reload applies this file online, whatever `start` said, and this save's
-// `changes` then describe nothing. Closing it needs the lock taken by those writers and a reload
-// that applies the configuration it is given instead of reading the file again.
-static RUNTIMES_WRITES: Mutex<()> = Mutex::const_new(());
+// Not covered, and not claimed: the I/O manager is reloaded from the stored file by other routes
+// too (an activation, a change of the node's role, `run_here` after a download) without the
+// saves' lock. Such a reload between this save's write and its own reload applies this file
+// online, whatever `start` said, and this save's `changes` then describe nothing. Closing it
+// needs that lock taken by those reloads and a reload that applies the configuration it is given
+// instead of reading the file again.
 
 /// Whether a save that read `expected` finds another `revision` stored. No revision given is
 /// never stale: such a save is made whatever is stored.
@@ -563,7 +567,7 @@ pub async fn put_config<S: PlatformShm + 'static>(
 ) -> Result<Json<Value>, ApiError> {
     let LoadQuery { cold, revision } = LoadQuery::from_pairs(pairs)?;
     let expected = revision.as_deref();
-    let path = config_path(&state, &project)?;
+    let (project, path) = config_path(&state, &project)?;
     let config: RuntimesConfig = serde_json::from_value(body).map_err(|e| {
         failure(
             StatusCode::BAD_REQUEST,
@@ -599,16 +603,27 @@ pub async fn put_config<S: PlatformShm + 'static>(
 
     let bytes = serde_json::to_vec_pretty(&config)
         .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let _writing = RUNTIMES_WRITES.lock().await;
-    // Another save may have been written while the modules checked this one.
-    let now = stored_revision(&path)?;
-    if stale(expected, &now) {
-        return Err(changed_since(expected, &now));
-    }
-    state
-        .storage
-        .atomic_write_file(&path, &bytes)
-        .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let _saving = super::CONFIG_SAVES.lock().await;
+    let storage = &state.storage;
+    storage.editing_project(&project, || {
+        // Resolved again under the lock: never written into a directory made again for it.
+        let path = storage
+            .root_dir()
+            .join(
+                storage
+                    .resolve_project_id(&project)
+                    .map_err(|e| super::write_failed(&project, e))?,
+            )
+            .join(RUNTIMES_FILE);
+        // Another save may have been written while the modules checked this one.
+        let now = stored_revision(&path)?;
+        if stale(expected, &now) {
+            return Err(changed_since(expected, &now));
+        }
+        storage
+            .atomic_write_file(&path, &bytes)
+            .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))
+    })?;
 
     // Applied only when a configuration was put in force: a reload that leaves field I/O idle
     // (off on this node, the tag bus unavailable…) is not, and says why in the status's words.

@@ -20,7 +20,10 @@ fn failure(status: StatusCode, message: impl ToString) -> ApiError {
 ///
 /// The id is resolved at the door ([`super::project_at_door`]): the path is the directory's,
 /// however the request spelled it.
-fn config_path<S: PlatformShm>(state: &ApiState<S>, project: &str) -> Result<PathBuf, ApiError> {
+fn config_path<S: PlatformShm>(
+    state: &ApiState<S>,
+    project: &str,
+) -> Result<(String, PathBuf), ApiError> {
     let project = &super::project_at_door(&state.storage, project)?;
     let dir = state
         .storage
@@ -33,7 +36,7 @@ fn config_path<S: PlatformShm>(state: &ApiState<S>, project: &str) -> Result<Pat
             format!("Project '{project}' not found"),
         ),
     })?;
-    Ok(dir.join(IO_CONFIG_FILE))
+    Ok((project.clone(), dir.join(IO_CONFIG_FILE)))
 }
 
 /// `GET /api/v1/io/drivers` — the driver names a configuration may use.
@@ -97,7 +100,7 @@ pub async fn get_config<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let path = config_path(&state, &project)?;
+    let (_, path) = config_path(&state, &project)?;
     let config =
         IoConfig::load(&path).map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "config": config })))
@@ -117,7 +120,8 @@ pub async fn put_config<S: PlatformShm + 'static>(
     Path(project): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let path = config_path(&state, &project)?;
+    // Refused at the door before anything is read; resolved again where it is written.
+    let (project, _) = config_path(&state, &project)?;
 
     let config: IoConfig = serde_json::from_value(body).map_err(|e| {
         failure(
@@ -142,10 +146,13 @@ pub async fn put_config<S: PlatformShm + 'static>(
 
     let bytes = serde_json::to_vec_pretty(&config)
         .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // The write and the reload as one step among the configuration saves; the write under the
+    // project's edit lock, so a slice installed over the project is never written into.
+    let _saving = super::CONFIG_SAVES.lock().await;
     state
         .storage
-        .atomic_write_file(&path, &bytes)
-        .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .write_project_file(&project, IO_CONFIG_FILE, &bytes)
+        .map_err(|e| super::write_failed(&project, e))?;
 
     let why_not = match (
         &state.io_manager,

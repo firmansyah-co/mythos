@@ -62,25 +62,36 @@ fn door_or_new<S: PlatformShm + 'static>(
     super::project_at_door_or_new(&state.storage, id)
 }
 
-fn own_id<S: PlatformShm + 'static>(state: &ApiState<S>) -> String {
+/// This node's id; `None` when it is not known: a server built without a node identity, or a
+/// `node.json` holding an empty id. Never an empty string standing for an id, so no device
+/// whose node is empty (or unknown) is taken for one on this node.
+fn own_id<S: PlatformShm + 'static>(state: &ApiState<S>) -> Option<String> {
     state
         .node
         .as_ref()
         .map(|n| n.identity().id)
-        .unwrap_or_default()
+        .filter(|id| !id.is_empty())
 }
 
-/// A device as shown: with the name of the node it is assigned to, when it is known.
-fn shown<S: PlatformShm + 'static>(state: &ApiState<S>, device: &Device) -> Value {
+/// A device as shown: with the name of the node it is assigned to, when it is known. The
+/// implicit device (`implicit`: the plant of a project without `plant.json`) is this controller
+/// whatever this node's id is: its node is `{"id": null, "this": true}` when that is not known.
+fn shown<S: PlatformShm + 'static>(state: &ApiState<S>, device: &Device, implicit: bool) -> Value {
     let own = own_id(state);
-    let node = device.node.as_deref().map(|id| {
-        if id == own {
-            json!({ "id": id, "name": state.node.as_ref().map(|n| n.identity().name), "this": true })
-        } else {
-            let peer = state.pairings.as_ref().and_then(|p| p.peer(id));
-            json!({ "id": id, "name": peer.as_ref().map(|p| p.name.clone()), "paired": peer.is_some() })
+    let this_name = || state.node.as_ref().map(|n| n.identity().name);
+    let node = match device.node.as_deref() {
+        Some(id) if Some(id) == own.as_deref() => {
+            Some(json!({ "id": id, "name": this_name(), "this": true }))
         }
-    });
+        Some(id) => {
+            let peer = state.pairings.as_ref().and_then(|p| p.peer(id));
+            Some(
+                json!({ "id": id, "name": peer.as_ref().map(|p| p.name.clone()), "paired": peer.is_some() }),
+            )
+        }
+        None if implicit => Some(json!({ "id": null, "name": this_name(), "this": true })),
+        None => None,
+    };
     json!({ "id": device.id, "name": device.name, "project": device.project, "node": node })
 }
 
@@ -94,10 +105,10 @@ pub async fn get<S: PlatformShm + 'static>(
         Ok(project) => project,
         Err(refused) => return refused.into_response(),
     };
-    match plant::read(&state.storage, &project, &own_id(&state)) {
+    match plant::read(&state.storage, &project, own_id(&state).as_deref()) {
         Ok((plant, implicit)) => Json(json!({
             "implicit": implicit,
-            "devices": plant.devices.iter().map(|d| shown(&state, d)).collect::<Vec<_>>(),
+            "devices": plant.devices.iter().map(|d| shown(&state, d, implicit)).collect::<Vec<_>>(),
             // Reported, never repaired here: nothing is renamed or deleted.
             "problems": plant::problems(&state.storage, &plant),
         }))
@@ -131,7 +142,7 @@ pub async fn set_device<S: PlatformShm + 'static>(
             .pairings
             .as_ref()
             .is_some_and(|p| p.peer(node).is_some());
-        if node != own && !paired {
+        if Some(node) != own.as_deref() && !paired {
             return error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!(
@@ -143,12 +154,12 @@ pub async fn set_device<S: PlatformShm + 'static>(
     match plant::set_device(
         &state.storage,
         &project,
-        &own,
+        own.as_deref(),
         &device,
         &change.name,
         change.node,
     ) {
-        Ok(device) => Json(shown(&state, &device)).into_response(),
+        Ok(device) => Json(shown(&state, &device, false)).into_response(),
         Err(e) => failed(e),
     }
 }
@@ -162,7 +173,7 @@ pub async fn remove_device<S: PlatformShm + 'static>(
         Ok(project) => project,
         Err(refused) => return refused.into_response(),
     };
-    match plant::remove_device(&state.storage, &project, &own_id(&state), &device) {
+    match plant::remove_device(&state.storage, &project, own_id(&state).as_deref(), &device) {
         Ok(device) => {
             Json(json!({ "removed": device.id, "project_kept": device.project })).into_response()
         }
@@ -170,16 +181,18 @@ pub async fn remove_device<S: PlatformShm + 'static>(
     }
 }
 
+/// The device `device` of the plant `project`, and whether it is the implicit one.
 fn find_device<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     project: &str,
     device: &str,
-) -> Result<Device, PlantError> {
-    let (plant, _) = plant::read(&state.storage, project, &own_id(state))?;
+) -> Result<(Device, bool), PlantError> {
+    let (plant, implicit) = plant::read(&state.storage, project, own_id(state).as_deref())?;
     plant
         .devices
         .into_iter()
         .find(|d| d.id == device)
+        .map(|d| (d, implicit))
         .ok_or_else(|| PlantError::NotFound(format!("no device '{device}' in this plant")))
 }
 
@@ -189,14 +202,21 @@ enum Target {
     Peer(Peer),
 }
 
+/// Where `device` goes. The implicit device (`implicit`) is this controller by definition,
+/// whether or not this node's id is known; any other is here only when its node is this node's
+/// id, which an empty or unknown id never is.
 fn target_of<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     device: &Device,
+    implicit: bool,
 ) -> Result<Target, String> {
+    if implicit {
+        return Ok(Target::Here);
+    }
     let Some(node) = device.node.as_deref() else {
         return Err(format!("device '{}' is assigned to no node", device.name));
     };
-    if node == own_id(state) {
+    if Some(node) == own_id(state).as_deref() {
         return Ok(Target::Here);
     }
     state
@@ -227,6 +247,7 @@ async fn compare_one<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     plant_id: &str,
     device: &Device,
+    implicit: bool,
 ) -> Value {
     let local = match plant::pack_device(&state.storage, plant_id, device) {
         Ok(slice) => slice.hash,
@@ -234,7 +255,7 @@ async fn compare_one<S: PlatformShm + 'static>(
             return json!({ "device": device.id, "state": "unreadable", "error": e.to_string() })
         }
     };
-    let target = match target_of(state, device) {
+    let target = match target_of(state, device, implicit) {
         Ok(target) => target,
         Err(e) => {
             return json!({ "device": device.id, "state": "not_assigned", "error": e, "project_hash": local })
@@ -294,7 +315,9 @@ pub async fn compare<S: PlatformShm + 'static>(
         Err(refused) => return refused.into_response(),
     };
     match find_device(&state, &project, &device) {
-        Ok(device) => Json(compare_one(&state, &project, &device).await).into_response(),
+        Ok((device, implicit)) => {
+            Json(compare_one(&state, &project, &device, implicit).await).into_response()
+        }
         Err(e) => failed(e),
     }
 }
@@ -308,29 +331,71 @@ pub struct Confirm {
 const UNCONFIRMED: &str =
     "a download changes what a node runs: send {\"confirm\": true} to say it is meant";
 
+/// Why nothing of a project made active here is put in force when this server has no I/O
+/// manager: in the words the I/O save gives for the same case.
+const NO_IO_MANAGER: &str =
+    "this server has no field I/O manager, so nothing of the project is put in force";
+
 /// Make `project` what this node runs: activate it and apply its I/O and its programs. An error
 /// when a connection or a program did not start, naming each: what was asked does not run.
+///
+/// `Ok(None)`: what the project configures is in force (a project that configures nothing is in
+/// force as it is). `Ok(Some(why))`: the project is installed and active, but nothing of it runs,
+/// and why, in the words the I/O status gives ([`crate::io::IoManager::reload_or_why`]): field
+/// I/O off on this node, the tag bus unavailable, its I/O configuration refused, or no I/O
+/// manager. Never answered as done.
 async fn run_here<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     project: &str,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     state
         .storage
         .activate_project(project)
         .map_err(|e| e.to_string())?;
-    if let Some(io) = &state.io_manager {
-        if let Some(report) = io.reload().await {
-            if !report.failed.is_empty() {
-                let each: Vec<String> = report
-                    .failed
-                    .iter()
-                    .map(|(id, why)| format!("{id}: {why}"))
-                    .collect();
-                return Err(format!("not everything started: {}", each.join("; ")));
-            }
+    let Some(io) = &state.io_manager else {
+        return Ok(Some(NO_IO_MANAGER.to_string()));
+    };
+    match io.reload_or_why(false).await {
+        Ok(Some(report)) if !report.failed.is_empty() => {
+            let each: Vec<String> = report
+                .failed
+                .iter()
+                .map(|(id, why)| format!("{id}: {why}"))
+                .collect();
+            Err(format!("not everything started: {}", each.join("; ")))
+        }
+        Ok(_) => Ok(None),
+        Err(why) => Ok(Some(why)),
+    }
+}
+
+/// A download's report of `device` once its node installed the slice and made it active:
+/// `done` only when it was put in force (`in_force: true`); `not_in_force` with
+/// `why_not_in_force` when nothing of it runs. `in_force` is `null` when the node did not say
+/// (a node of an earlier version, which answers only that it installed it).
+fn installed(
+    device: &Device,
+    hash: &str,
+    node: &str,
+    in_force: Option<Result<(), String>>,
+) -> Value {
+    match in_force {
+        Some(Err(why)) => json!({
+            "device": device.id,
+            "state": "not_in_force",
+            "hash": hash,
+            "node": node,
+            "in_force": false,
+            "why_not_in_force": why,
+            "error": format!("installed and made active, but nothing of it runs: {why}"),
+        }),
+        Some(Ok(())) => {
+            json!({ "device": device.id, "state": "done", "hash": hash, "node": node, "in_force": true })
+        }
+        None => {
+            json!({ "device": device.id, "state": "done", "hash": hash, "node": node, "in_force": null })
         }
     }
-    Ok(())
 }
 
 /// What this node could not run of `slice`, asked before anything is installed (ADR-012
@@ -378,9 +443,10 @@ async fn download_one<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     plant_id: &str,
     device: &Device,
+    implicit: bool,
 ) -> Value {
     // Two devices of one project would run one program on two controllers.
-    match plant::read(&state.storage, plant_id, "") {
+    match plant::read(&state.storage, plant_id, None) {
         Ok((plant, _)) => {
             if let Some(why) = plant::shares_a_project(&state.storage, &plant, &device.id) {
                 return json!({ "device": device.id, "state": "refused", "error": why });
@@ -388,7 +454,7 @@ async fn download_one<S: PlatformShm + 'static>(
         }
         Err(e) => return json!({ "device": device.id, "state": "refused", "error": e.to_string() }),
     }
-    let target = match target_of(state, device) {
+    let target = match target_of(state, device, implicit) {
         Ok(target) => target,
         Err(e) => return json!({ "device": device.id, "state": "refused", "error": e }),
     };
@@ -407,8 +473,12 @@ async fn download_one<S: PlatformShm + 'static>(
             }
             let was_active = state.storage.get_active_project().ok().flatten();
             match run_here(state, &device.project).await {
-                Ok(()) => {
-                    let mut done = json!({ "device": device.id, "state": "done", "hash": slice.hash, "node": "this" });
+                Ok(why_not) => {
+                    let in_force = match why_not {
+                        Some(why) => Err(why),
+                        None => Ok(()),
+                    };
+                    let mut done = installed(device, &slice.hash, "this", Some(in_force));
                     if let Some(problem) = super::id_problem_of(&state.storage, &device.project) {
                         done["id_problem"] = json!(problem);
                     }
@@ -439,7 +509,16 @@ async fn download_one<S: PlatformShm + 'static>(
                 Ok(answer) if answer.status == 200 => {
                     let there = answer.body["hash"].as_str().unwrap_or_default();
                     if there == slice.hash {
-                        let mut done = json!({ "device": device.id, "state": "done", "hash": there, "node": peer.name });
+                        // What the node said of whether it runs it, in its words.
+                        let in_force = match answer.body.get("in_force").and_then(Value::as_bool) {
+                            Some(true) => Some(Ok(())),
+                            Some(false) => Some(Err(answer.body["why_not_in_force"]
+                                .as_str()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("{} did not say why", peer.name)))),
+                            None => None,
+                        };
+                        let mut done = installed(device, there, &peer.name, in_force);
                         // What the node said of the file's id, in its words.
                         if let Some(problem) = answer.body.get("id_problem") {
                             done["id_problem"] = problem.clone();
@@ -473,11 +552,11 @@ pub async fn download<S: PlatformShm + 'static>(
     if !confirm.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
-    let device = match find_device(&state, &project, &device) {
-        Ok(device) => device,
+    let (device, implicit) = match find_device(&state, &project, &device) {
+        Ok(found) => found,
         Err(e) => return failed(e),
     };
-    let result = download_one(&state, &project, &device).await;
+    let result = download_one(&state, &project, &device, implicit).await;
     let status = if result["state"] == "done" {
         StatusCode::OK
     } else {
@@ -499,19 +578,19 @@ pub async fn download_all<S: PlatformShm + 'static>(
     if !confirm.confirm {
         return error(StatusCode::PRECONDITION_REQUIRED, UNCONFIRMED);
     }
-    let (plant, _) = match plant::read(&state.storage, &project, &own_id(&state)) {
+    let (plant, implicit) = match plant::read(&state.storage, &project, own_id(&state).as_deref()) {
         Ok(p) => p,
         Err(e) => return failed(e),
     };
     let mut results = Vec::new();
     for device in &plant.devices {
-        if device.node.is_none() {
+        if device.node.is_none() && !implicit {
             results.push(
                 json!({ "device": device.id, "state": "skipped", "error": "assigned to no node" }),
             );
             continue;
         }
-        results.push(download_one(&state, &project, device).await);
+        results.push(download_one(&state, &project, device, implicit).await);
     }
     let all_done = results
         .iter()
@@ -527,7 +606,8 @@ pub struct SliceUpload {
 }
 
 /// `PUT /api/v1/slices/:project`: install `slice` as `project` and run it; on failure, run what
-/// ran before.
+/// ran before. `in_force` says whether what it configures was put in force; when not, the slice
+/// is installed and active and `why_not_in_force` says why (`run_here`).
 pub async fn put_slice<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
@@ -578,19 +658,22 @@ pub async fn put_slice<S: PlatformShm + 'static>(
     };
     // The directory it was installed as: the name resolved again under the storage's lock.
     let project = previous.project.clone();
-    if let Err(e) = run_here(&state, &project).await {
-        // Back to what ran before, as it ran.
-        let _ = plant::restore(&state.storage, &project, &previous);
-        if let Some(active) = was_active {
-            let _ = run_here(&state, &active).await;
+    let why_not = match run_here(&state, &project).await {
+        Ok(why_not) => why_not,
+        Err(e) => {
+            // Back to what ran before, as it ran.
+            let _ = plant::restore(&state.storage, &project, &previous);
+            if let Some(active) = was_active {
+                let _ = run_here(&state, &active).await;
+            }
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "the slice was installed but could not run, so the previous one runs again: {e}"
+                ),
+            );
         }
-        return error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!(
-                "the slice was installed but could not run, so the previous one runs again: {e}"
-            ),
-        );
-    }
+    };
     let hash = plant::hash_here(&state.storage, &project).ok().flatten();
     tracing::info!("Downloaded project '{project}' and made it current ({hash:?})");
     let mut answer = json!({
@@ -598,7 +681,12 @@ pub async fn put_slice<S: PlatformShm + 'static>(
         "hash": hash,
         "previous_kept": previous.dir.is_some(),
         "io": state.io_status.snapshot(),
+        // Installed and active either way; in force only when what it configures runs.
+        "in_force": why_not.is_none(),
     });
+    if let Some(why) = why_not {
+        answer["why_not_in_force"] = json!(why);
+    }
     // The directory it is installed as is its id, as for a folder copied in: a file saying
     // another is installed as sent and said here, as `GET /api/v1/projects/:id` says it.
     if let Some(problem) = super::id_problem_of(&state.storage, &project) {
