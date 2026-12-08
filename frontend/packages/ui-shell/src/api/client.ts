@@ -718,7 +718,10 @@ export const api = {
     } catch (cause) {
       const report = cause instanceof ApiError && cause.status === 502 ? downloadReport(cause.body) : null;
       // A 502 never carries a success: one saying `done` is not taken for a report.
-      if (report && report.state !== 'done') return report;
+      if (report && report.state === 'done') {
+        throw new ApiError('502: the controller answered a failure whose report says done, so nothing is known of the download', 502);
+      }
+      if (report) return report;
       throw cause;
     }
   },

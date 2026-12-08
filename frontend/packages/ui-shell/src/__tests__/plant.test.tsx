@@ -201,7 +201,15 @@ describe('the plant', () => {
     });
     view = render(<PlantEditor />);
     expect(await downloadEdge(view)).toBeNull();
-    expect(view.querySelector('.form__error')?.textContent).toBe('Boiler edge 1: 502 ');
+    expect(view.querySelector('.form__error')?.textContent).toBe(
+      'Boiler edge 1: 502: the controller answered a failure whose report says done, so nothing is known of the download'
+    );
+    unmountAll();
+    // A body naming a state but no device is not a report of one.
+    controller({ this: 'same', edge1: 'differs' }, [], { oneStatus: 502, one: { state: 'refused', error: 'x' } });
+    view = render(<PlantEditor />);
+    expect(await downloadEdge(view)).toBeNull();
+    expect(view.querySelector('.form__error')?.textContent).toBe('Boiler edge 1: 502 : x');
     unmountAll();
     controller({ this: 'same', edge1: 'differs' }, [], { oneStatus: 502, one: { error: 'the plant could not be read' } });
     view = render(<PlantEditor />);
