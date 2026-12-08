@@ -66,9 +66,11 @@ const UNREACHABLE: RuntimeStatus = {
   restarts: 3,
 };
 // A runtime of two programs in tasks of every kind, as `report` in crates/mythos-core/src/runtimes.rs
-// fills it from the VM's `TaskState`s: the top-level figures are the sums and the longest run over
-// the tasks, `interval_ms` the smallest cyclic interval. `idle` has not ended a run yet, so the
-// VM sends no time for it.
+// fills it from the VM's `TaskState`s (`state` in plugins/runtime-vm/src/tasks.rs): `scans` and
+// `overruns` the sums over the tasks, `max_scan_us` the longest of their runs, `last_scan_us` the
+// last run of the task that ended a run last (`paced`, 250 µs before the report), `interval_ms` the
+// smallest cyclic interval. Every task runs at least one program. `idle` has not ended a run yet, so
+// the VM sends no time for it.
 const TASKED: RuntimeStatus = {
   ...RUNNING,
   id: 'line1',
@@ -76,8 +78,8 @@ const TASKED: RuntimeStatus = {
   version: 'v1, v7',
   interval_ms: 10,
   scans: 512,
-  overruns: 3,
-  last_scan_us: 12,
+  overruns: 4,
+  last_scan_us: 900,
   max_scan_us: 900,
   programs: [
     { name: 'Tank', version: 'v1' },
@@ -114,7 +116,7 @@ const TASKED: RuntimeStatus = {
       name: 'paced',
       kind: { type: 'cycle', min_cycle_ms: 5 },
       priority: 30,
-      programs: [],
+      programs: ['Mixer'],
       watchdog_ms: 500,
       runs: 7,
       overruns: 0,
@@ -840,7 +842,24 @@ describe('Settings → Runtimes: each task of a runtime', () => {
     expect(tasks.querySelector('td')?.getAttribute('colspan')).toBe('6');
     const table = tasks.querySelector('table.grid')!;
     expect(table.getAttribute('aria-label')).toBe('Tasks of line1');
-    expect([...table.querySelectorAll('th')].map((th) => th.textContent)).toEqual([
+    // Its eleven columns scroll sideways in a block of their own, never widening the runtimes table.
+    const scroll = one(tasks, 'runtime-tasks-scroll');
+    expect(scroll.className).toBe('settings__tasks');
+    expect(scroll.parentElement).toBe(tasks.querySelector('td'));
+    expect(table.parentElement).toBe(scroll);
+    // Each task's name heads its row.
+    for (const row of all(tasks, 'runtime-task')) {
+      const header = row.firstElementChild!;
+      expect(header.tagName).toBe('TH');
+      expect(header.getAttribute('scope')).toBe('row');
+      expect(header.querySelector('[data-testid="task-name"]')).not.toBeNull();
+    }
+    // What an overrun is, on the column's header too, not only on a cell's figure.
+    const overruns = [...table.querySelectorAll('thead th')].find((th) => th.textContent === 'Overruns')!;
+    expect(overruns.getAttribute('title')).toBe(
+      'Runs not made because the task was due or triggered again before its last run ended'
+    );
+    expect([...table.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual([
       'Task',
       'Kind',
       'Priority',
@@ -892,7 +911,7 @@ describe('Settings → Runtimes: each task of a runtime', () => {
       expect(text(rows[5]!, id), id).toBe('NOT MEASURED');
     }
     expect(text(rows[2]!, 'task-kind')).toBe('cycle, at least 5 ms');
-    expect(text(rows[2]!, 'task-programs')).toBe('none');
+    expect(text(rows[2]!, 'task-programs')).toBe('Mixer');
     expect(text(rows[2]!, 'task-preemptions')).toBe('4 times');
     expect(text(rows[2]!, 'task-run-age')).toBe("0.25 ms before the controller's report");
     expect(text(rows[3]!, 'task-kind')).toBe('startup');
@@ -960,8 +979,8 @@ describe('Settings → Runtimes: each task of a runtime', () => {
     expect(interval.parentElement?.textContent).toBe('no cyclic task');
     // With tasks, the figures are said to be over all of them.
     expect(text(row, 'runtime-scans')).toBe('512');
-    expect(one(row, 'runtime-scans').parentElement?.textContent).toBe('all tasks: runs 512 · overruns 3');
-    expect(one(row, 'runtime-max-scan').parentElement?.textContent).toBe('last 12 µs · longest 900 µs');
+    expect(one(row, 'runtime-scans').parentElement?.textContent).toBe('all tasks: runs 512 · overruns 4');
+    expect(one(row, 'runtime-max-scan').parentElement?.textContent).toBe('last 900 µs · longest 900 µs');
     expect(all(row, 'runtime-tasks-unknown')).toHaveLength(0);
     // An interval the controller does not send at all is still UNKNOWN.
     unmountAll();
@@ -992,5 +1011,43 @@ describe('Settings → Runtimes: each task of a runtime', () => {
     expect(one(view, 'runtime-tasks').getAttribute('data-stale')).toBe('false');
     expect(all(view, 'runtime-tasks-stale')).toHaveLength(0);
     expect(text(view, 'task-runs')).toBe('600');
+  });
+
+  it("an unreachable runtime's tasks it still sends are last known, not current", async () => {
+    // The answer came, but its module did not: whatever task figures come with it are not what
+    // the tasks are doing now.
+    const gone: RuntimeStatus = { ...TASKED, mode: 'unreachable', reason: 'gone', scans: null, overruns: null, last_scan_us: null, max_scan_us: null };
+    const { view } = await shown({ body: list([gone]) });
+    expect(one(view, 'runtime-row').getAttribute('data-stale')).toBe('false');
+    const tasks = one(view, 'runtime-tasks');
+    expect(tasks.getAttribute('data-stale')).toBe('true');
+    expect(all(tasks, 'runtime-task').every((r) => r.getAttribute('data-stale') === 'true')).toBe(true);
+    expect(text(tasks, 'runtime-tasks-stale')).toBe('LAST KNOWN');
+    // A runtime that answered, in any mode it reported, has current task rows.
+    unmountAll();
+    const { view: stopped } = await shown({ body: list([{ ...TASKED, mode: 'stop' }]) });
+    expect(one(stopped, 'runtime-tasks').getAttribute('data-stale')).toBe('false');
+    expect(all(stopped, 'runtime-tasks-stale')).toHaveLength(0);
+  });
+
+  it('a runtime of tasks says its interval is the shortest, a program alone its own', async () => {
+    const { view } = await shown({ body: list([TASKED]) });
+    const tasked = one(view, 'runtime-interval').parentElement!;
+    expect(tasked.textContent).toBe('shortest interval 10 ms');
+    expect(tasked.textContent).not.toContain('every');
+    unmountAll();
+    const { view: alone } = await shown({ body: list([RUNNING]) });
+    expect(one(alone, 'runtime-interval').parentElement?.textContent).toBe('every 20 ms');
+  });
+
+  it('the fixture of a runtime of tasks is what the VM can send', () => {
+    // As `state` in plugins/runtime-vm/src/tasks.rs builds the top level from the tasks.
+    const tasks = TASKED.tasks!;
+    expect(TASKED.scans).toBe(tasks.reduce((sum, t) => sum + t.runs, 0));
+    expect(TASKED.overruns).toBe(tasks.reduce((sum, t) => sum + t.overruns, 0));
+    expect(TASKED.max_scan_us).toBe(Math.max(...tasks.map((t) => t.longest_run_us ?? 0)));
+    const ended = tasks.filter((t) => t.run_age_us != null).sort((a, b) => a.run_age_us! - b.run_age_us!)[0]!;
+    expect(TASKED.last_scan_us).toBe(ended.last_run_us);
+    for (const task of tasks) expect(task.programs.length, task.name).toBeGreaterThan(0);
   });
 });

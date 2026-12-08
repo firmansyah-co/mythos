@@ -250,6 +250,14 @@
   max-width: none;
 }
 
+/* A table of many columns inside one cell of such a grid: it scrolls sideways by itself and adds
+   nothing to the width of the grid around it. */
+.settings__tasks {
+  overflow-x: auto;
+  width: 0;
+  min-width: 100%;
+}
+
 /* What must stay in one piece inside such a cell: a figure with its unit, a pair of buttons. */
 .settings__whole {
   white-space: nowrap;

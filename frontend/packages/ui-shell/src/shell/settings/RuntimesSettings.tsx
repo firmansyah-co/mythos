@@ -123,7 +123,9 @@ function Scan({ runtime }: { runtime: RuntimeStatus }) {
       <div>
         {isNumber(runtime.interval_ms) ? (
           <>
-            every{' '}
+            {/* With tasks, interval_ms is the smallest interval of its cyclic tasks, not the rate of
+                the whole runtime. */}
+            {tasked ? 'shortest interval' : 'every'}{' '}
             <span className="settings__whole" data-testid="runtime-interval">
               <span className="mono">{runtime.interval_ms}</span> ms
             </span>
@@ -193,6 +195,8 @@ function kindWords(kind: unknown): string | null {
   }
 }
 
+const OVERRUNS = 'Runs not made because the task was due or triggered again before its last run ended';
+
 /** A count the runtime sent, or UNKNOWN. */
 function Count({ value, testId, unit = '', title }: { value: unknown; testId: string; unit?: string; title?: string }) {
   if (!isNumber(value)) return <Missing testId={testId} />;
@@ -221,93 +225,101 @@ function Measured({ value, testId, words }: { value: unknown; testId: string; wo
 function Tasks({ runtime, stale, age }: { runtime: RuntimeStatus; stale: boolean; age: string }) {
   const id = isText(runtime.id) ? runtime.id : UNKNOWN;
   const tasks = (runtime.tasks ?? []) as unknown[];
+  // The row's own rule for an answer: a runtime whose module did not answer is not doing what
+  // its tasks last said, whatever figures came with it.
+  const answered = runtime.mode !== 'unreachable';
+  const old = stale || !answered;
   return (
-    <tr data-testid="runtime-tasks" data-stale={stale ? 'true' : 'false'}>
+    <tr data-testid="runtime-tasks" data-stale={old ? 'true' : 'false'}>
       <td colSpan={6}>
-        {stale && (
+        {old && (
           <span className="tagvalue__flag" data-testid="runtime-tasks-stale">
-            LAST KNOWN · {age} ago
+            {stale ? `LAST KNOWN · ${age} ago` : 'LAST KNOWN'}
           </span>
         )}
-        <table className="grid" aria-label={`Tasks of ${id}`}>
-          <thead>
-            <tr>
-              <th>Task</th>
-              <th>Kind</th>
-              <th>Priority</th>
-              <th>Programs</th>
-              <th>Runs</th>
-              <th>Overruns</th>
-              <th>Preempted</th>
-              <th>Last run</th>
-              <th>Longest run</th>
-              <th>Last ended</th>
-              <th>Watchdog</th>
-            </tr>
-          </thead>
-          <tbody>
-            {tasks.map((entry, index) => {
-              const task = (typeof entry === 'object' && entry !== null ? entry : {}) as Partial<Record<keyof TaskStatus, unknown>>;
-              const name = isText(task.name) ? task.name : undefined;
-              const kind = kindWords(task.kind);
-              const programs: unknown = task.programs;
-              return (
-                <tr
-                  key={`${index}:${name ?? ''}`}
-                  data-testid="runtime-task"
-                  data-task={name ?? 'unknown'}
-                  data-stale={stale ? 'true' : 'false'}
-                >
-                  <td>
-                    <Name value={task.name} testId="task-name" mono />
-                  </td>
-                  <td>{kind === null ? <Missing testId="task-kind" /> : <span data-testid="task-kind">{kind}</span>}</td>
-                  <td>
-                    <Count value={task.priority} testId="task-priority" />
-                  </td>
-                  <td>
-                    {Array.isArray(programs) && programs.every(isText) ? (
-                      <span className="mono" data-testid="task-programs">
-                        {shown(programs)}
-                      </span>
-                    ) : (
-                      <Missing testId="task-programs" />
-                    )}
-                  </td>
-                  <td>
-                    <Count value={task.runs} testId="task-runs" />
-                  </td>
-                  <td>
-                    <Count
-                      value={task.overruns}
-                      testId="task-overruns"
-                      title="Runs not made because the task was due or triggered again before its last run ended"
-                    />
-                  </td>
-                  <td>
-                    <Count value={task.preemptions} testId="task-preemptions" unit=" times" />
-                  </td>
-                  <td>
-                    <Measured value={task.last_run_us} testId="task-last-run" words={(us) => `${us} µs`} />
-                  </td>
-                  <td>
-                    <Measured value={task.longest_run_us} testId="task-longest-run" words={(us) => `${us} µs`} />
-                  </td>
-                  <td>
-                    <Measured
-                      value={task.run_age_us}
-                      testId="task-run-age"
-                      words={(us) => `${us / 1000} ms before the controller's report`}
-                    />
-                  </td>
-                  <td>
-                    <Count value={task.watchdog_ms} testId="task-watchdog" unit=" ms" />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        {/* Eleven columns that do not wrap: they scroll sideways here, and never widen the
+            runtimes table so that its commands leave the panel. */}
+        <div className="settings__tasks" data-testid="runtime-tasks-scroll">
+          <table className="grid" aria-label={`Tasks of ${id}`}>
+            <thead>
+              <tr>
+                <th>Task</th>
+                <th>Kind</th>
+                <th>Priority</th>
+                <th>Programs</th>
+                <th>Runs</th>
+                <th title={OVERRUNS}>Overruns</th>
+                <th>Preempted</th>
+                <th>Last run</th>
+                <th>Longest run</th>
+                <th>Last ended</th>
+                <th>Watchdog</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tasks.map((entry, index) => {
+                const task = (typeof entry === 'object' && entry !== null ? entry : {}) as Partial<Record<keyof TaskStatus, unknown>>;
+                const name = isText(task.name) ? task.name : undefined;
+                const kind = kindWords(task.kind);
+                const programs: unknown = task.programs;
+                return (
+                  <tr
+                    key={`${index}:${name ?? ''}`}
+                    data-testid="runtime-task"
+                    data-task={name ?? 'unknown'}
+                    data-stale={old ? 'true' : 'false'}
+                  >
+                    <th scope="row">
+                      <Name value={task.name} testId="task-name" mono />
+                    </th>
+                    <td>{kind === null ? <Missing testId="task-kind" /> : <span data-testid="task-kind">{kind}</span>}</td>
+                    <td>
+                      <Count value={task.priority} testId="task-priority" />
+                    </td>
+                    <td>
+                      {Array.isArray(programs) && programs.every(isText) ? (
+                        <span className="mono" data-testid="task-programs">
+                          {shown(programs)}
+                        </span>
+                      ) : (
+                        <Missing testId="task-programs" />
+                      )}
+                    </td>
+                    <td>
+                      <Count value={task.runs} testId="task-runs" />
+                    </td>
+                    <td>
+                      <Count
+                        value={task.overruns}
+                        testId="task-overruns"
+                        title={OVERRUNS}
+                      />
+                    </td>
+                    <td>
+                      <Count value={task.preemptions} testId="task-preemptions" unit=" times" />
+                    </td>
+                    <td>
+                      <Measured value={task.last_run_us} testId="task-last-run" words={(us) => `${us} µs`} />
+                    </td>
+                    <td>
+                      <Measured value={task.longest_run_us} testId="task-longest-run" words={(us) => `${us} µs`} />
+                    </td>
+                    <td>
+                      <Measured
+                        value={task.run_age_us}
+                        testId="task-run-age"
+                        words={(us) => `${us / 1000} ms before the controller's report`}
+                      />
+                    </td>
+                    <td>
+                      <Count value={task.watchdog_ms} testId="task-watchdog" unit=" ms" />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </td>
     </tr>
   );
