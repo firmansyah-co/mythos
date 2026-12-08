@@ -240,6 +240,13 @@ export interface RemoteLink {
   tags: number;
 }
 
+/** `value` as a download's report, when it is one: an object naming a device and a state. */
+function downloadReport(value: unknown): DeviceDownload | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  return typeof record.device === 'string' && typeof record.state === 'string' ? (value as DeviceDownload) : null;
+}
+
 export interface DeviceDownload {
   device: string;
   /**
@@ -693,11 +700,28 @@ export const api = {
     request<DeviceComparison>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/plant/devices/${encodeURIComponent(deviceId)}/compare`
     ),
-  downloadDevice: (projectId: string, deviceId: string) =>
-    request<DeviceDownload>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/plant/devices/${encodeURIComponent(deviceId)}/download`,
-      json('POST', { confirm: true })
-    ),
+  /**
+   * Download one device. The controller answers 200 only for `done`; a device refused,
+   * unreachable or installed and not running is answered 502 with the same report, which is
+   * returned here as a report (never as `done`), so the page can say what its node said.
+   * Anything else that fails is thrown.
+   */
+  downloadDevice: async (projectId: string, deviceId: string): Promise<DeviceDownload> => {
+    try {
+      const answer = await apiRequest<unknown>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/plant/devices/${encodeURIComponent(deviceId)}/download`,
+        json('POST', { confirm: true })
+      );
+      const report = downloadReport(answer);
+      if (!report) throw new ApiError('the controller answered the download with no report of the device', 200);
+      return report;
+    } catch (cause) {
+      const report = cause instanceof ApiError && cause.status === 502 ? downloadReport(cause.body) : null;
+      // A 502 never carries a success: one saying `done` is not taken for a report.
+      if (report && report.state !== 'done') return report;
+      throw cause;
+    }
+  },
   downloadPlant: (projectId: string) =>
     request<{ complete: boolean; devices: DeviceDownload[] }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/plant/download`,

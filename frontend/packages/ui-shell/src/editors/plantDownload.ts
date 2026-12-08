@@ -15,7 +15,13 @@ export function downloadWords(download: DeviceDownload, here = false): { text: s
   const also = download.id_problem ? ` (${download.id_problem})` : '';
   switch (download.state) {
     case 'done':
-      if (download.in_force === true) return { text: `downloaded, and ${node} runs it${also}`, tone: 'good' };
+      // A problem said beside a success is not shown in the tone of a success.
+      if (download.in_force === true) {
+        return { text: `downloaded, and ${node} runs it${also}`, tone: download.id_problem ? 'warn' : 'good' };
+      }
+      if (download.in_force === false) {
+        return { text: `downloaded to ${node}, which says it does NOT run it${also}`, tone: 'bad' };
+      }
       return {
         text: `downloaded to ${node}, which did not say whether it runs it${also}`,
         tone: 'warn',
@@ -38,21 +44,27 @@ export function downloadWords(download: DeviceDownload, here = false): { text: s
 
 /**
  * A download-all, in one sentence per device, and the worst of their tones. `here` holds the
- * ids of the devices the plant says are on this node.
+ * ids of the devices the plant says are on this node. `complete` is the controller's own
+ * verdict: when it is false the result is never good and never headed as every device running,
+ * whatever each row says.
  */
 export function downloadAllWords(
   devices: DeviceDownload[],
-  here: ReadonlySet<string> = new Set()
+  here: ReadonlySet<string> = new Set(),
+  complete = true
 ): { text: string; tone: DownloadTone } {
   const each = devices.map((d) => ({ device: d.device, ...downloadWords(d, here.has(d.device)) }));
-  const tone = each.reduce<DownloadTone>((worst, d) => (WORST[d.tone] > WORST[worst] ? d.tone : worst), 'good');
+  const rows = each.reduce<DownloadTone>((worst, d) => (WORST[d.tone] > WORST[worst] ? d.tone : worst), 'good');
+  const tone: DownloadTone = !complete && rows === 'good' ? 'warn' : rows;
   const words = each.map((d) => `${d.device}: ${d.text}`).join('; ');
   if (each.length === 0) return { text: 'No device was downloaded: the plant reported none.', tone: 'warn' };
   const head =
     tone === 'good'
       ? 'Every device downloaded and running.'
-      : tone === 'warn'
-        ? 'Not every device is confirmed running:'
-        : 'Not every device downloaded and running:';
+      : !complete
+        ? 'The controller says the download is not complete:'
+        : tone === 'warn'
+          ? 'Not every device is confirmed downloaded and running:'
+          : 'Not every device downloaded and running:';
   return { text: `${head} ${words}`, tone };
 }

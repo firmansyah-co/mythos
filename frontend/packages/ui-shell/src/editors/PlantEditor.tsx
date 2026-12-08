@@ -32,8 +32,8 @@ const LINKS: Record<RemoteLink['state'], { label: string; tone: string }> = {
   lost: { label: 'CONNECTION LOST — NOT CURRENT', tone: 'bad' },
 };
 
-/** The select value of this node while it does not know its own id: it cannot be assigned by id. */
-const THIS_WITHOUT_ID = '\u0000this';
+/** The select value of a node whose id is not known (this node, before it knows its own): it cannot be assigned by id. */
+const NODE_WITHOUT_ID = '\u0000no-id';
 
 /** How often the links are read again. */
 const LINKS_EVERY_MS = 2000;
@@ -171,9 +171,9 @@ export function PlantEditor() {
     try {
       const result = await api.downloadPlant(project.id);
       const here = new Set((devices ?? []).filter((d) => d.node?.this === true).map((d) => d.id));
-      const words = downloadAllWords(result.devices, here);
-      // The controller's own verdict is never softened: not complete is never shown as good.
-      setNotice({ text: words.text, tone: !result.complete && words.tone !== 'bad' ? 'warn' : words.tone });
+      // Only `complete: true` is taken as complete: a missing verdict is not one.
+      const words = downloadAllWords(result.devices, here, result.complete === true);
+      setNotice(words);
       log.info(`Download all: ${words.text}`);
     } catch (cause) {
       setError(errorText(cause));
@@ -260,15 +260,16 @@ export function PlantEditor() {
                     <td>
                       <select
                         aria-label={`Node of ${device.name}`}
-                        value={device.node ? (device.node.id ?? THIS_WITHOUT_ID) : ''}
+                        value={device.node ? (device.node.id ?? NODE_WITHOUT_ID) : ''}
                         disabled={!mayChange}
                         onChange={(e) => void assign(device, e.target.value)}
                       >
                         <option value="">not assigned</option>
                         {thisNode && thisNode.id !== '' && <option value={thisNode.id}>this node ({thisNode.name})</option>}
                         {device.node && device.node.id === null && (
-                          <option value={THIS_WITHOUT_ID} disabled>
-                            this node{device.node.name ? ` (${device.node.name})` : ''}, its id NOT KNOWN
+                          <option value={NODE_WITHOUT_ID} disabled>
+                            {device.node.this === true ? 'this node' : 'a node'}
+                            {device.node.name ? ` (${device.node.name})` : ''}, its id NOT KNOWN
                           </option>
                         )}
                         {peers.map((peer) => (

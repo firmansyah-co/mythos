@@ -10,8 +10,9 @@ const THIS = 'aaaa1111-0000-4000-8000-000000000001';
 const EDGE = 'bbbb2222-0000-4000-8000-000000000002';
 
 interface Answers {
-  /** What a single download answers. */
+  /** What a single download answers, and with which status (the controller: 200 only for `done`). */
   one?: unknown;
+  oneStatus?: number;
   /** What a download-all answers. */
   all?: unknown;
   /** The plant as read, when not the two devices below. */
@@ -45,7 +46,7 @@ function controller(states: Record<string, string>, remote: unknown[] | 'fails' 
       if (path === '/api/v1/pairings') return json({ peers: [{ id: EDGE, name: 'boiler-edge-1', role: 'edge', address: '10.0.0.5:8443', fingerprint: 'ab', granted: 'viewer', paired_unix_s: 1, last_seen_unix_s: null }] });
       if (path === '/api/v1/node') return json({ id: answers.nodeId ?? THIS, name: 'laptop' });
       if (path === '/api/v1/remote') return remote === 'fails' ? json({ error: 'down' }, 500) : json({ devices: remote });
-      if (path.endsWith('/download') && path.includes('/devices/')) return json(answers.one ?? { device: 'edge1', state: 'done' });
+      if (path.endsWith('/download') && path.includes('/devices/')) return json(answers.one ?? { device: 'edge1', state: 'done' }, answers.oneStatus ?? 200);
       if (path.endsWith('/plant/download') && answers.all) return json(answers.all);
       if (path.endsWith('/plant/download')) return json({ complete: false, devices: [{ device: 'this', state: 'done' }, { device: 'edge1', state: 'unreachable', error: 'no route' }] });
       if (method === 'PUT') return json({ id: 'edge1' });
@@ -163,7 +164,9 @@ describe('the plant', () => {
   };
 
   it('a device installed but not running is never said to be downloaded', async () => {
+    // As the controller answers it: 502 with the report (crates/mythos-core/src/api/plant.rs).
     controller({ this: 'same', edge1: 'differs' }, [], {
+      oneStatus: 502,
       one: {
         device: 'edge1', state: 'not_in_force', node: 'boiler-edge-1', in_force: false,
         why_not_in_force: 'field I/O is off on this node',
@@ -171,11 +174,45 @@ describe('the plant', () => {
       },
     });
     signedIn('engineer');
-    const notice = await downloadEdge(render(<PlantEditor />));
+    let view = render(<PlantEditor />);
+    let notice = await downloadEdge(view);
     expect(notice?.textContent).toBe('Boiler edge 1: installed on boiler-edge-1 but NOT RUNNING: field I/O is off on this node.');
     expect(notice?.getAttribute('data-tone')).toBe('bad');
     expect(notice?.getAttribute('role')).toBe('alert');
     expect(notice?.className).toBe('notice notice--bad');
+    expect(view.querySelector('.form__error')).toBeNull();
+    unmountAll();
+
+    // A device refused is worded from the same report, not from the status line.
+    controller({ this: 'same', edge1: 'differs' }, [], {
+      oneStatus: 502,
+      one: { device: 'edge1', state: 'refused', error: 'two devices share a project' },
+    });
+    view = render(<PlantEditor />);
+    notice = await downloadEdge(view);
+    expect(notice?.textContent).toBe('Boiler edge 1: refused (two devices share a project).');
+    expect(notice?.getAttribute('data-tone')).toBe('bad');
+    unmountAll();
+
+    // A 502 is never a success, whatever its body says; one without a report is the error it is.
+    controller({ this: 'same', edge1: 'differs' }, [], {
+      oneStatus: 502,
+      one: { device: 'edge1', state: 'done', in_force: true, node: 'boiler-edge-1' },
+    });
+    view = render(<PlantEditor />);
+    expect(await downloadEdge(view)).toBeNull();
+    expect(view.querySelector('.form__error')?.textContent).toBe('Boiler edge 1: 502 ');
+    unmountAll();
+    controller({ this: 'same', edge1: 'differs' }, [], { oneStatus: 502, one: { error: 'the plant could not be read' } });
+    view = render(<PlantEditor />);
+    expect(await downloadEdge(view)).toBeNull();
+    expect(view.querySelector('.form__error')?.textContent).toBe('Boiler edge 1: 502 : the plant could not be read');
+    unmountAll();
+    // A 200 that reports no device is not worded as anything the node said.
+    controller({ this: 'same', edge1: 'differs' }, [], { one: { ok: true } });
+    view = render(<PlantEditor />);
+    expect(await downloadEdge(view)).toBeNull();
+    expect(view.querySelector('.form__error')?.textContent).toContain('no report of the device');
   });
 
   it('running is said only when the node said so', async () => {
@@ -198,11 +235,40 @@ describe('the plant', () => {
     expect(notice?.getAttribute('data-tone')).toBe('warn');
     unmountAll();
 
-    // A state this page does not know is shown as it came, and not as a success.
-    controller({ this: 'same', edge1: 'differs' }, [], { one: { device: 'edge1', state: 'half_done' } });
+    // A node that says it does not run what it calls done is not worded as one that did not say.
+    controller({ this: 'same', edge1: 'differs' }, [], {
+      one: { device: 'edge1', state: 'done', node: 'boiler-edge-1', in_force: false },
+    });
     notice = await downloadEdge(render(<PlantEditor />));
-    expect(notice?.textContent).toBe('Boiler edge 1: half_done.');
+    expect(notice?.textContent).toBe('Boiler edge 1: downloaded to boiler-edge-1, which says it does NOT run it.');
     expect(notice?.getAttribute('data-tone')).toBe('bad');
+    unmountAll();
+
+    // A problem said beside a success is not shown in the tone of a success.
+    controller({ this: 'same', edge1: 'differs' }, [], {
+      one: { device: 'edge1', state: 'done', node: 'boiler-edge-1', in_force: true, id_problem: 'the file says plant_b' },
+    });
+    notice = await downloadEdge(render(<PlantEditor />));
+    expect(notice?.textContent).toBe('Boiler edge 1: downloaded, and boiler-edge-1 runs it (the file says plant_b).');
+    expect(notice?.getAttribute('data-tone')).toBe('warn');
+    unmountAll();
+
+    // A peer named "this" is not this node: the plant says which device is here, not the answer.
+    controller({ this: 'same', edge1: 'differs' }, [], {
+      one: { device: 'edge1', state: 'done', node: 'this', in_force: true },
+    });
+    notice = await downloadEdge(render(<PlantEditor />));
+    expect(notice?.textContent).toBe('Boiler edge 1: downloaded, and this runs it.');
+    unmountAll();
+
+    // A state this page does not know is shown as it came, and not as a success.
+    for (const oneStatus of [200, 502]) {
+      controller({ this: 'same', edge1: 'differs' }, [], { oneStatus, one: { device: 'edge1', state: 'half_done' } });
+      notice = await downloadEdge(render(<PlantEditor />));
+      expect(notice?.textContent).toBe('Boiler edge 1: half_done.');
+      expect(notice?.getAttribute('data-tone')).toBe('bad');
+      unmountAll();
+    }
   });
 
   it('a download-all says which device is installed but not running, and is good only when every one runs', async () => {
@@ -227,7 +293,7 @@ describe('the plant', () => {
         devices: [ran, { device: 'edge1', state: 'not_in_force', node: 'boiler-edge-1', in_force: false, why_not_in_force: 'the tag bus is unavailable' }],
       })
     ).toEqual({
-      text: 'Not every device downloaded and running: this: downloaded, and this node runs it; edge1: installed on boiler-edge-1 but NOT RUNNING: the tag bus is unavailable',
+      text: 'The controller says the download is not complete: this: downloaded, and this node runs it; edge1: installed on boiler-edge-1 but NOT RUNNING: the tag bus is unavailable',
       tone: 'bad',
     });
     expect(await all({ complete: true, devices: [ran, { device: 'edge1', state: 'done', node: 'boiler-edge-1', in_force: true }] })).toEqual({
@@ -238,11 +304,20 @@ describe('the plant', () => {
     expect(
       await all({ complete: true, devices: [{ device: 'this', state: 'done', node: 'this', in_force: null }, { device: 'edge1', state: 'skipped', error: 'assigned to no node' }] })
     ).toEqual({
-      text: 'Not every device is confirmed running: this: downloaded to this node, which did not say whether it runs it; edge1: skipped (assigned to no node)',
+      text: 'Not every device is confirmed downloaded and running: this: downloaded to this node, which did not say whether it runs it; edge1: skipped (assigned to no node)',
       tone: 'warn',
     });
-    // The controller's verdict is not softened by what each row says.
-    expect((await all({ complete: false, devices: [ran] })).tone).toBe('warn');
+    // One device runs and one went nowhere: not every device, so not good.
+    expect(await all({ complete: true, devices: [ran, { device: 'edge1', state: 'skipped' }] })).toEqual({
+      text: 'Not every device is confirmed downloaded and running: this: downloaded, and this node runs it; edge1: skipped',
+      tone: 'warn',
+    });
+    // The controller's verdict is not softened by what each row says, in tone or in words.
+    expect(await all({ complete: false, devices: [ran] })).toEqual({
+      text: 'The controller says the download is not complete: this: downloaded, and this node runs it',
+      tone: 'warn',
+    });
+    expect((await all({ devices: [ran] })).tone).toBe('warn');
     expect((await all({ complete: true, devices: [] })).tone).toBe('warn');
   });
 
@@ -263,5 +338,17 @@ describe('the plant', () => {
     ]);
     // A node with no id is not offered as a node to assign a device to.
     expect([...select.options].some((o) => o.value === '' && o.textContent !== 'not assigned')).toBe(false);
+    expect(select.selectedOptions[0]?.disabled).toBe(true);
+    unmountAll();
+
+    // A node without an id that the plant does not call this node is not called this node.
+    controller({ this: 'same' }, [], {
+      plant: { implicit: false, devices: [{ id: 'edge1', name: 'Boiler edge 1', project: 'plant_a--edge1', node: { id: null, name: 'boiler-edge-1' } }] },
+    });
+    const other = render(<PlantEditor />);
+    await settle();
+    expect((other.querySelector('select[aria-label="Node of Boiler edge 1"]') as HTMLSelectElement).selectedOptions[0]?.textContent).toBe(
+      'a node (boiler-edge-1), its id NOT KNOWN'
+    );
   });
 });
