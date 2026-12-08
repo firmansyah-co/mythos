@@ -844,12 +844,7 @@ fn validate_instance_bindings(
 
 /// Write through a temporary file and rename, so a crash never leaves a half-written store.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FaceplateError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    crate::write_atomic(path, bytes)?;
     Ok(())
 }
 
