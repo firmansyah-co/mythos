@@ -2812,3 +2812,56 @@ async fn a_runtime_started_again_in_place_is_still_its_projects_whatever_the_mar
     assert_eq!(rig.tank().await["mode"], "run");
     rig.io.shutdown().await;
 }
+
+// -----------------------------------------------------------------------------
+// The RETAIN values of a runtime another project's replaces
+// -----------------------------------------------------------------------------
+
+/// A project's runtime replaced at an activation by another project's of the same id, which
+/// keeps its values in that project's file, keeps its own newest RETAIN values in its own
+/// project's file as it stops: as one the activation unloads does (the control).
+#[tokio::test]
+async fn a_runtime_another_projects_replaces_keeps_its_newest_retain_values_in_its_own_file() {
+    for replaced in [true, false] {
+        let rig = rig().await;
+        rig.storage
+            .create_project(&ProjectConfig::new("other", "Other"))
+            .unwrap();
+        let mut saves = vec![("/api/v1/projects/plant/runtimes", counter("v1"))];
+        saves.push(if replaced {
+            ("/api/v1/projects/other/runtimes", counter("v1"))
+        } else {
+            ("/api/v1/projects/other/io", json!({"connections": []}))
+        });
+        for (path, body) in saves {
+            let (status, answer) = rig.send(&rig.engineer, "PUT", path, Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        }
+        // Right after a keep of every 2 s (RETAIN_EVERY), and a read of the counter made since:
+        // the file is behind what was read until the runtime's own last keep.
+        let first = rig.kept_when("kept once", |total| total > 0).await;
+        let kept = rig.kept_when("kept again", |total| total > first).await;
+        let (read, _) = rig
+            .counted_when("counted past the keep", |total, _, mode| {
+                mode == "run" && total > kept
+            })
+            .await;
+        let (status, answer) = rig
+            .send(
+                &rig.engineer,
+                "POST",
+                "/api/v1/projects/other/activate",
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        // The activation answers once the runtime before has stopped. `total` only grows in one
+        // process, and its last keep asks that process after the read: no older than the read.
+        let last = rig.kept_when("after the activation", |_| true).await;
+        assert!(
+            last >= read,
+            "replaced by other's {replaced}: plant's file holds {last}, older than the {read} read before the activation (the keep before it: {kept})"
+        );
+        rig.io.shutdown().await;
+    }
+}

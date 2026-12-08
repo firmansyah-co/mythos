@@ -1138,14 +1138,16 @@ impl RuntimeStates {
         inner.loads.push(load);
     }
 
-    /// Whether a newer driver reports for the instance: a replacement has taken it over.
-    fn replaced(&self, id: &str, generation: u64) -> bool {
+    /// The project of the newer driver that reports for the instance, when a replacement has
+    /// taken it over (`Some(None)`: one of no project known); `None` when none has.
+    fn replacement(&self, id: &str, generation: u64) -> Option<Option<String>> {
         self.0
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .statuses
             .get(id)
-            .is_some_and(|(g, _)| *g != generation)
+            .filter(|(g, _)| *g != generation)
+            .map(|(_, status)| status.project.clone())
     }
 
     /// What the instance's module last said of exactly these variables, in their order, and
@@ -1684,6 +1686,31 @@ impl RuntimeDriver {
             retain_due: Instant::now(),
             retain_unsupported: false,
             sent: None,
+        }
+    }
+
+    /// The file a driver of `project` keeps instance `id`'s RETAIN values in: `None` with no
+    /// project known or no store, when none are kept.
+    fn retain_file_of(&self, project: Option<&str>, id: &str) -> Option<PathBuf> {
+        Some(self.env.retain.as_ref()?.file_in(project?, id))
+    }
+
+    /// Whether its stop keeps what its RETAIN variables hold now. Not when a newer driver has
+    /// replaced it that keeps them in the same file, its own: that driver has read the file and
+    /// writes it from then on, and this one's values, older, would overwrite its. "The same
+    /// file" is the same path, which the store makes from the project and the instance id
+    /// alone: a replacement of the same project. One of another project keeps that project's
+    /// file (or none, of no project known), so this one's are kept in its own as it goes, as
+    /// when an activation unloads it.
+    fn keeps_at_stop(&self) -> bool {
+        let Some(instance) = &self.instance else {
+            return false;
+        };
+        match self.env.states.replacement(&instance.id, self.generation) {
+            None => true,
+            Some(project) => {
+                self.retain_file_of(project.as_deref(), &instance.id) != self.retain_file
+            }
         }
     }
 
@@ -2298,10 +2325,7 @@ impl MythosPlugin for RuntimeDriver {
         // from a build of it. Never the marker's: started again in place while an activation
         // is under way, or after one whose runtime could not start, it is still this project's.
         let project = self.project.clone();
-        let retain_file = match (&self.env.retain, &project) {
-            (Some(store), Some(project)) => Some(store.file_in(project, &instance.id)),
-            _ => None,
-        };
+        let retain_file = self.retain_file_of(project.as_deref(), &instance.id);
         // How it starts (ADR-013 §2.5). Cold when the load asks for it. Changed online when it
         // replaces a running build of the same program: it takes over that build's variables.
         // Otherwise as at a warm restart: the values its RETAIN variables had when it last ran,
@@ -2410,12 +2434,9 @@ impl MythosPlugin for RuntimeDriver {
     /// up and the process stopped.
     async fn stop(&mut self, ctx: &PluginContext) -> Result<(), PluginError> {
         // What its RETAIN variables hold now is kept before the process goes, unless a new
-        // build has replaced it: the kept values are then that build's to write.
-        let replaced = self
-            .instance
-            .as_ref()
-            .is_some_and(|i| self.env.states.replaced(&i.id, self.generation));
-        if !replaced {
+        // build that keeps them in the same file has replaced it: they are then that build's to
+        // write.
+        if self.keeps_at_stop() {
             self.keep_retained(true).await;
         }
         if self.instance.is_some() {
@@ -2766,10 +2787,10 @@ mod tests {
         loaded(&states, "t", 2);
         loaded(&states, "t", 1);
         assert!(
-            states.replaced("t", 1),
+            states.replacement("t", 1).is_some(),
             "the driver before is still replaced after its late report"
         );
-        assert!(!states.replaced("t", 2));
+        assert!(states.replacement("t", 2).is_none());
         states.forget("t", 1);
         assert!(
             states.command("t", true, None).is_ok(),
@@ -2778,7 +2799,7 @@ mod tests {
         // The same driver reporting again, and a newer one, are taken as before.
         loaded(&states, "t", 2);
         loaded(&states, "t", 3);
-        assert!(states.replaced("t", 2));
+        assert!(states.replacement("t", 2).is_some());
         states.forget("t", 3);
         assert_eq!(
             states.command("t", true, None),
@@ -4721,6 +4742,45 @@ mod tests {
         let mut driver = RuntimeDriver::new(module, env, None);
         driver.instance = Some(parsed(instance("t")));
         driver
+    }
+
+    /// A driver's stop keeps its RETAIN values unless its replacement keeps them in the same
+    /// file: the same path, so the same project's runtime of the same id. A replacement of another
+    /// project, or of none, keeps another file or none, and this one's values are kept in its own.
+    #[test]
+    fn a_stop_keeps_its_retain_values_unless_its_replacement_keeps_them_in_the_same_file() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
+        let store = RetainStore::new(storage);
+        for (own, replacement, keeps) in [
+            (Some("plant_a"), None, true),
+            (Some("plant_a"), Some(Some("plant_a")), false),
+            (Some("plant_a"), Some(Some("plant_b")), true),
+            (Some("plant_a"), Some(None), true),
+            // Of no project known it keeps no file: there is nothing to keep, replaced or not.
+            (None, Some(None), false),
+            (None, Some(Some("plant_a")), true),
+        ] {
+            let states = RuntimeStates::default();
+            let mut driver = driver_of_t(&states);
+            driver.env.retain = Some(store.clone());
+            driver.project = own.map(str::to_string);
+            driver.retain_file = driver.retain_file_of(own, "t");
+            loaded_for(&states, "t", driver.generation, own);
+            if let Some(project) = replacement {
+                loaded_for(&states, "t", driver.generation + 1, project);
+            }
+            assert_eq!(
+                driver.keeps_at_stop(),
+                keeps,
+                "of {own:?}, replaced by one of {replacement:?}"
+            );
+        }
+        assert_eq!(
+            store.file_in("plant_a", "t"),
+            root.path()
+                .join("projects/.mythos-system/retain/plant_a/t.json")
+        );
     }
 
     fn state(mode: &str, scans: u64, forced: Value, tasks: Value) -> RuntimeState {
