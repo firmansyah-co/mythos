@@ -591,8 +591,9 @@ function LiveValues({ name, saved }: { name: string; saved: BlockAnswer | null }
     body =
       holders.length === 0 ? (
         <p className="muted editor__footnote" data-testid="live-none">
-          No loaded runtime holds this block, so it has no value: a data block has values only in a runtime whose programs
-          declare it.
+          {loaded.some((runtime) => projectId === null || whoseRuntime(runtime, active, projectId) !== 'mine')
+            ? "No loaded runtime of this project holds this block, so it has no value here: a data block has values only in a runtime whose programs declare it. Runtimes the controller lists as another project's are not read."
+            : 'No loaded runtime holds this block, so it has no value: a data block has values only in a runtime whose programs declare it.'}
         </p>
       ) : (
         <>

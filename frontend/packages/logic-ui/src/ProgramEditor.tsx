@@ -460,7 +460,7 @@ function RuntimePanel({ name, state, busy }: { name: string; state: RunState; bu
       )}
       {elsewhere && (
         <p className="muted" data-testid="runtime-elsewhere">
-          The controller runs another project{active ? ` (${active})` : ''}. Loading saves the program into this
+          {active ? `The controller runs another project (${active}).` : 'The controller runs no project.'} Loading saves the program into this
           project's runtimes and starts nothing.{attribution === 'mine' ? '' : ' No value of this program is shown.'}
         </p>
       )}

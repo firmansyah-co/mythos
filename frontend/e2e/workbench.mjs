@@ -466,10 +466,11 @@ try {
   // deleted after 8j's Delete, so the project is left as 8j leaves it.
   {
   // What the page sends to the runtimes' watch, force and release routes, as it sends it.
-  await evaluate(`(() => { if (window.__sent) return true; window.__sent = { watch: new Set(), other: [] };
+  await evaluate(`(() => { if (window.__sent) return true; window.__sent = { watch: new Set(), other: [], unnamed: [] };
     const f = window.fetch;
     window.fetch = (input, init) => { const url = String(input?.url ?? input);
-      const m = url.match(/\\/api\\/v1\\/runtimes\\/([^/?]+)\\/(watch|force|release)\\?project_id=plant_a$/);
+      const m = url.match(/\\/api\\/v1\\/runtimes\\/([^/?]+)\\/(watch|force|release)(\\?.*)?$/);
+      if (m && m[3] !== '?project_id=plant_a') window.__sent.unnamed.push(url);
       if (m) { const body = typeof init?.body === 'string' ? init.body : null;
         if (m[2] === 'watch') window.__sent.watch.add(m[1] + ' ' + body); else window.__sent.other.push(m[1] + ' ' + m[2] + ' ' + body); }
       return f(input, init); };
@@ -626,7 +627,8 @@ try {
   const counterAsks = watched.filter((w) => w.startsWith('line1 ')).map((w) => JSON.parse(w.slice(6)).variables);
   check('C8d-2a: the page watches line1 with Counter’s names carrying its PROGRAM, "Counter.<variable>"',
     perf.includes('/api/v1/runtimes/line1/watch?project_id=plant_a') && counterAsks.some((v) => v.map((x) => x.toLowerCase()).includes('counter.ticks'))
-      && counterAsks.every((v) => v.length > 0 && v.every((x) => /^(counter|twice)\./i.test(x))) && !watched.some((w) => w.startsWith('Counter ')),
+      && counterAsks.every((v) => v.length > 0 && v.every((x) => /^(counter|twice)\./i.test(x))) && !watched.some((w) => w.startsWith('Counter '))
+      && (await evaluate(`window.__sent.unnamed.length`)) === 0,
     `${JSON.stringify(perf)} / ${JSON.stringify(watched).slice(0, 400)}`);
   await shot('e2e_11d_configured_program_live');
 
@@ -693,7 +695,7 @@ try {
   check('C8d-2a: Release all asks, releases Counter.ticks one by one, and Twice.n stays forced',
     !!released && askedRelease.length === 1 && askedRelease[0].startsWith('Release the 1 forced variables of Counter in runtime line1?')
       && !forcedNames(afterRelease).includes('counter.ticks') && forcedNames(afterRelease).includes('twice.n')
-      && sentRelease.length === 1 && /^line1 release /.test(sentRelease[0]) && /"variable":"(counter\.)?ticks"/i.test(sentRelease[0]),
+      && sentRelease.length === 1 && (await evaluate(`window.__sent.unnamed.length`)) === 0 && /^line1 release /.test(sentRelease[0]) && /"variable":"(counter\.)?ticks"/i.test(sentRelease[0]),
     `${JSON.stringify(askedRelease).slice(0, 200)} / sent ${JSON.stringify(sentRelease)} / api ${JSON.stringify(afterRelease?.forced)} / ${await textOf('program-error')}`);
   const twiceRelease = await api(`${base}/api/v1/runtimes/line1/release`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ variable: 'Twice.n' }) });
   check('C8d-2a: Twice.n is released over the API, and line1 holds no force', twiceRelease.ok && forcedNames(await listed()).length === 0, `${twiceRelease.status} ${JSON.stringify((await listed())?.forced)}`);

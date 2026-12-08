@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckResult, RuntimesAnswer, RuntimeStatus, Variable } from '../bridge';
 import { ProgramEditor } from '../ProgramEditor';
 import { usePrograms } from '../programs';
-import { RUNTIME_EDITOR, type RuntimeEntry } from '../runtimes';
+import { attributionOf, RUNTIME_EDITOR, type RuntimeEntry } from '../runtimes';
 import { RUNTIME_STATUS_OWNER, RuntimeEditor } from '../RuntimeEditor';
 import { useRuntimes } from '../runtimestore';
 import {
@@ -107,8 +107,8 @@ describe('the program editor names the open project, and takes a runtime as its 
     return { calls, container };
   }
 
-  it("takes a runtime the controller lists as the open project's (letter case aside) as its own while which project it runs is not known, and names the project on every command and watch", async () => {
-    const { calls, container } = await opened('Plant', undefined);
+  it("takes a runtime the controller lists as the open project's as its own while which project it runs is not known, and names the project on every command and watch", async () => {
+    const { calls, container } = await opened('plant', undefined);
 
     expect(byTestId(container, 'runtime-mode')?.textContent).toBe('RUN');
     expect(byTestId(container, 'runtime-version')?.textContent).toBe('Tank · version bbbbbbbbbbbb');
@@ -268,5 +268,13 @@ describe("a configured runtime's card names the open project, and takes the runt
     expect(byTestId(card, 'command-refused-error')?.textContent).toBe(
       "runtime 'Line' runs no known project, so it was not asked to run as project 'plant''s: nothing changed"
     );
+  });
+});
+
+describe('two stored projects that differ only in letter case', () => {
+  it("takes a runtime listed under the other one as another project's, as the core does", () => {
+    expect(attributionOf(undefined, 'plant', 'Plant')).toBe('elsewhere');
+    expect(attributionOf('plant', 'plant', 'Plant')).toBe('elsewhere');
+    expect(attributionOf(undefined, 'plant', 'plant')).toBe('mine');
   });
 });

@@ -10,6 +10,7 @@ import { ACTIVE_NOT_KNOWN, BlockEditor, LIVE_HEADING, LIVE_NOTE, PROGRAMS_CHANGE
 import { useController } from '../../../ui-shell/src/data/controller';
 import type { LiveAnswer, LoadedMember, LoadedRuntime } from '../bridge';
 import { BLOCK_EDITOR } from '../entry';
+import { whoseRuntime } from '../live';
 import { useData } from '../store';
 import {
   allByTestId,
@@ -178,8 +179,8 @@ describe('where and in which runtime a data block shows live values (R1, R2, R6)
     expect(watchCalls(calls)).toEqual([]);
   });
 
-  it("shows a runtime the controller lists as this project's (letter case aside) while which project it runs is not known, and asks it naming the project", async () => {
-    const { container, calls } = await opened(plant({ active: undefined, loaded: [line1({ project: 'PLANT' }), { ...tank, project: 'other' }] }));
+  it("shows a runtime the controller lists as this project's while which project it runs is not known, and asks it naming the project", async () => {
+    const { container, calls } = await opened(plant({ active: undefined, loaded: [line1({ project: 'plant' }), { ...tank, project: 'other' }] }));
     await until('n live', live(container, 'n'));
     expect(shown(container, 'n')).toEqual({ text: '7', state: 'live', title: null });
     expect(byTestId(container, 'live-none')).toBeNull();
@@ -194,6 +195,22 @@ describe('where and in which runtime a data block shows live values (R1, R2, R6)
     expect(allByTestId(container, 'live-value')).toEqual([]);
     await settle();
     expect(watchCalls(calls)).toEqual([]);
+  });
+
+  it("says no runtime of this project holds the block when the only runtime that holds it is another project's, and asks nothing", async () => {
+    const { container, calls } = await opened(plant({ active: 'plant', loaded: [line1({ project: 'other' }), { ...tank, project: 'plant' }] }));
+    await until('the runtimes read', () => byTestId(container, 'live-none') !== null);
+    expect(byTestId(container, 'live-none')?.textContent).toBe(
+      "No loaded runtime of this project holds this block, so it has no value here: a data block has values only in a runtime whose programs declare it. Runtimes the controller lists as another project's are not read."
+    );
+    expect(allByTestId(container, 'live-value')).toEqual([]);
+    await settle();
+    expect(watchCalls(calls)).toEqual([]);
+  });
+
+  it("takes a runtime listed under a project whose name differs only in letter case as another project's", () => {
+    expect(whoseRuntime({ project: 'Plant' }, undefined, 'plant')).toBe('elsewhere');
+    expect(whoseRuntime({ project: 'plant' }, undefined, 'plant')).toBe('mine');
   });
 
   it('says why there is no value when the controller runs no project, holds no such block, or cannot be read', async () => {

@@ -308,9 +308,12 @@ export function elsewhereOf(active: string | null | undefined, projectId: string
   return active === null ? 'the controller runs no project' : `the controller runs another project (${active})`;
 }
 
-/** Whether two project ids are one id: the core folds ASCII letter case, and nothing else. */
-export const sameProject = (a: string, b: string): boolean => foldAscii(a) === foldAscii(b);
-const foldAscii = (id: string) => id.replace(/[A-Z]/g, (c) => c.toLowerCase());
+/**
+ * Whether two project ids are one project. Both are names of stored directories as the core gave
+ * them (a runtime's `project`, a project's `project_id`), and the core compares those exactly: two
+ * directories that differ only in letter case are two projects, so nothing is folded here.
+ */
+export const sameProject = (a: string, b: string): boolean => a === b;
 
 /**
  * The project the controller lists runtime `runtime` as started for: its id; `null` when the core
@@ -325,8 +328,8 @@ export function listedProjectOf(runtimes: readonly RuntimeStatus[] | null | unde
 
 /**
  * Whether a runtime the controller lists is project `projectId`'s. The core lists the project each
- * runtime was started for (`listed`): when it names one, that says it, compared ignoring ASCII
- * letter case. When it names none (`null`, or not given), only the project the workbench last read
+ * runtime was started for (`listed`): when it names one, that says it, compared exactly
+ * ([`sameProject`]). When it names none (`null`, or not given), only the project the workbench last read
  * as active says so: `unknown` before the workbench's first poll of the controller and after one
  * failed; `elsewhere` while it runs another project or none.
  */

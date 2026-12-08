@@ -27,7 +27,7 @@ export const noSingleValue = (type: string) => `A ${type} has no single value to
 
 /**
  * Whether loaded runtime `runtime` is project `projectId`'s: by the project the core lists it as
- * started for, compared ignoring ASCII letter case; when it lists none (`null`, or a core before
+ * started for, compared exactly (both are stored directory names, and two that differ only in case are two projects); when it lists none (`null`, or a core before
  * the field), by the project the controller runs (`active`), `unknown` while that is not known.
  */
 export function whoseRuntime(
@@ -35,8 +35,7 @@ export function whoseRuntime(
   active: string | null | undefined,
   projectId: string
 ): 'mine' | 'elsewhere' | 'unknown' {
-  const fold = (id: string) => id.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  if (typeof runtime.project === 'string') return fold(runtime.project) === fold(projectId) ? 'mine' : 'elsewhere';
+  if (typeof runtime.project === 'string') return runtime.project === projectId ? 'mine' : 'elsewhere';
   if (active === undefined) return 'unknown';
   return active === projectId ? 'mine' : 'elsewhere';
 }

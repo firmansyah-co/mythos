@@ -49,7 +49,8 @@ Branch `feat/callers-name-their-project`, on #212's tip. Frontend only; logic 0.
 
 **What.** logic-ui and data-ui send `?project_id=<open project>` with every run, stop, force,
 release and watch. A runtime is the open project's by the `project` the core lists it under
-(ASCII letter case folded); only when it lists none (`null`, or a core before the field) by the
+(compared exactly since the review: both are stored directory names, and two directories that
+differ only in case are two projects); only when it lists none (`null`, or a core before the field) by the
 controller's active project, as before. A 409 is shown in the core's words. A save that was not
 applied says `why_not_applied` as the core gave it, or that the reason is UNKNOWN when it gave
 none (four places said "the controller runs another project" for every `applied: false`). The
@@ -81,3 +82,21 @@ version_agreement_tests`: passed.
 what runs now and in which mode) still judges by the controller's active project, not by each
 runtime's `project`: during an activation it may describe the other project's runtime (LATENT).
 Not run: Windows and macOS other than by CI.
+
+**Review of `7621b0d`: CHANGES NEEDED, small; fixed in the next commit.** (1) The workbench
+folded letter case where the core compares stored names exactly: with `plant` and `Plant` both
+stored it took the other's runtime as its own (probe `attributionOf(undefined,'plant','Plant')`
+answered `mine`); now exact, with tests in logic-ui and data-ui. (3) data-ui said no loaded
+runtime holds a block that another project's runtime held; it now says none of this project
+does, with the test that the reviewer's surviving mutation (the per-runtime filter removed)
+needed. (4) The e2e recorder counted only requests ending `?project_id=plant_a`; it records
+every watch, force and release, and two checks require that none went out unnamed. (5) "The
+controller runs another project" while it runs none now says it runs no project. Nine reviewer
+mutations red, by test name, in the review. After the fixes: `pnpm lint` exit 0; `pnpm test`
+69 files, 1042 tests passed; `pnpm build` exit 0; `scripts/e2e.sh` `VERDICT: PASS`, 395 checks.
+The fixes were not reviewed again.
+
+**Left from the review.** (2) A runtime the core lists with `project: null` falls back to the
+controller's active project and is shown as this project's, though the core refuses every
+command naming a project for it, Stop included (LATENT: production runtimes always carry their
+project).
