@@ -266,17 +266,140 @@ fn check_password(password: &str) -> Result<(), AuthError> {
     Ok(())
 }
 
+/// The file, beside `users.json`, of the new passwords asked for from outside the server
+/// ([`ask_password_reset`]) and not yet made: by username, each as its hash.
+const RESETS_FILE: &str = "password-resets.json";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Resets {
+    resets: std::collections::BTreeMap<String, String>,
+}
+
+/// The account store at `path`; `None` when there is no such file.
+fn read_store(path: &Path) -> Result<Option<Store>, AuthError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| {
+            AuthError::Store(format!("{} is not an account store: {e}", path.display()))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(AuthError::Store(format!("{}: {e}", path.display()))),
+    }
+}
+
+fn read_resets(path: &Path) -> Result<Option<Resets>, AuthError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| {
+            AuthError::Store(format!(
+                "{} is not a list of password resets: {e}",
+                path.display()
+            ))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(AuthError::Store(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// The accounts kept in `dir/users.json`, read and nothing else: no reset asked for is made,
+/// nothing is written. `None` when the file is not there. For a program beside the server
+/// (the `mythos account` command), which must not write the server's file.
+pub fn accounts_kept(dir: &Path) -> Result<Option<Vec<UserView>>, AuthError> {
+    Ok(read_store(&dir.join("users.json"))?.map(|s| s.users.iter().map(view).collect()))
+}
+
+/// Ask, from outside the server, that the account `username` kept in `dir` gets a new
+/// password nobody chose: made here, returned once, kept only as its hash. For whoever holds
+/// the storage and has lost the password; no password is asked for, since the files are
+/// theirs already.
+///
+/// The server's own file is not written: a running server holds the accounts in memory and
+/// writes all of them back at each change and each use of an access token, which would undo
+/// it. The new hash is kept beside it ([`RESETS_FILE`]) and made the account's password when
+/// the server next starts ([`Auth::open`]). A reset asked for again replaces the one waiting,
+/// and one waiting is let go of when the running server sets that account's password or
+/// removes the account: the later word holds. The username is taken as sign-in takes it.
+pub fn ask_password_reset(dir: &Path, username: &str) -> Result<String, AuthError> {
+    let username = username.trim().to_ascii_lowercase();
+    let known = accounts_kept(dir)?.unwrap_or_default();
+    if !known.iter().any(|u| u.username == username) {
+        return Err(AuthError::NoSuchUser(username));
+    }
+    // 96 bits from the system's generator, as 24 hexadecimal digits.
+    let password = random_hex(12);
+    let path = dir.join(RESETS_FILE);
+    let mut asked = read_resets(&path)?.unwrap_or_default();
+    asked.resets.insert(username, hash_password(&password)?);
+    let json = serde_json::to_vec_pretty(&asked).map_err(|e| AuthError::Store(e.to_string()))?;
+    crate::storage::atomic_write_private(&path, &json)
+        .map_err(|e| AuthError::Store(format!("{}: {e}", path.display())))?;
+    Ok(password)
+}
+
+/// Let go of the reset waiting for `username` in `dir`, if one is: its password was set, or
+/// the account removed, by the running server since the reset was asked for, and the later
+/// word holds. Without this the reset would replace, at the next start, a password chosen
+/// after it, or become the password of another account made under the same name.
+fn forget_password_reset(dir: &Path, username: &str) -> Result<(), AuthError> {
+    let path = dir.join(RESETS_FILE);
+    let Some(mut asked) = read_resets(&path)? else {
+        return Ok(());
+    };
+    if asked.resets.remove(username).is_none() {
+        return Ok(());
+    }
+    let written = if asked.resets.is_empty() {
+        std::fs::remove_file(&path)
+    } else {
+        let json =
+            serde_json::to_vec_pretty(&asked).map_err(|e| AuthError::Store(e.to_string()))?;
+        crate::storage::atomic_write_private(&path, &json)
+    };
+    written.map_err(|e| AuthError::Store(format!("{}: {e}", path.display())))
+}
+
+/// Make the password resets asked for in `dir` ([`ask_password_reset`]): each account still
+/// there gets its new hash, the accounts are written, and the file of resets is removed, so
+/// none is made a second time over a password changed since. A file that cannot be read or
+/// removed is an error naming it: the server then does not start with the old passwords as
+/// if nothing had been asked.
+fn apply_password_resets(dir: &Path, users: &Path, mut store: Store) -> Result<Store, AuthError> {
+    let path = dir.join(RESETS_FILE);
+    let Some(asked) = read_resets(&path)? else {
+        return Ok(store);
+    };
+    let mut made = false;
+    for user in &mut store.users {
+        if let Some(hash) = asked.resets.get(&user.username) {
+            user.password_hash = hash.clone();
+            made = true;
+            // Said where the server's start is read: a password changed with no word of it
+            // would leave whoever knew the old one with no way to learn why it stopped.
+            tracing::warn!(
+                "The password of account '{}' was replaced at this start by a reset asked for from the command line (mythos account reset-password).",
+                user.username
+            );
+        }
+    }
+    if made {
+        let json =
+            serde_json::to_vec_pretty(&store).map_err(|e| AuthError::Store(e.to_string()))?;
+        crate::storage::atomic_write_private(users, &json)
+            .map_err(|e| AuthError::Store(format!("{}: {e}", users.display())))?;
+    }
+    std::fs::remove_file(&path).map_err(|e| {
+        AuthError::Store(format!(
+            "{}: the password resets in it are made, and it could not be removed: {e}",
+            path.display()
+        ))
+    })?;
+    Ok(store)
+}
+
 impl Auth {
     /// The accounts kept in `dir/users.json`. A missing file is a controller with no account.
+    /// A password reset asked for since the last start ([`ask_password_reset`]) is made first.
     pub fn open(dir: &Path) -> Result<Self, AuthError> {
         let path = dir.join("users.json");
-        let store = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| {
-                AuthError::Store(format!("{} is not an account store: {e}", path.display()))
-            })?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
-            Err(e) => return Err(AuthError::Store(e.to_string())),
-        };
+        let store = apply_password_resets(dir, &path, read_store(&path)?.unwrap_or_default())?;
         let setup_code = std::env::var(SETUP_CODE_ENV)
             .ok()
             .filter(|c| !c.trim().is_empty())
@@ -505,7 +628,22 @@ impl Auth {
                 .ok_or_else(|| AuthError::NoSuchUser(username.into()))?;
             user.password_hash = hash;
             Ok(())
-        })
+        })?;
+        self.later_word_holds(username);
+        Ok(())
+    }
+
+    /// The account's password was set, or the account removed, here: a reset asked for
+    /// before that no longer waits ([`forget_password_reset`]). The change itself is made
+    /// and kept whether or not the reset could be let go of; when it could not, that is
+    /// said, since the reset would then replace this change at the next start.
+    fn later_word_holds(&self, username: &str) {
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        if let Err(e) = forget_password_reset(dir, username) {
+            tracing::warn!(
+                "A password reset asked for from the command line still waits for account '{username}' and will replace its password at the next start: {e}"
+            );
+        }
     }
 
     fn end_sessions_except(&self, username: &str, keep: Option<&str>) {
@@ -596,6 +734,9 @@ impl Auth {
             }
             Ok(shown)
         })?;
+        if password.is_some() {
+            self.later_word_holds(username);
+        }
         if shown.disabled || password.is_some() {
             self.end_sessions_except(username, None);
         }
@@ -616,6 +757,7 @@ impl Auth {
             Ok(())
         })?;
         self.end_sessions_except(username, None);
+        self.later_word_holds(username);
         Ok(())
     }
 
@@ -697,6 +839,144 @@ fn view(u: &StoredUser) -> UserView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A password lost, the reset asked for beside a running server. Whatever the running
+    /// server writes afterwards (a use of an access token, a new account) does not undo it:
+    /// when the server next starts the account has the new password and not the old, and the
+    /// rest of it is as it was. Made once: a password changed after that start holds over
+    /// the next.
+    #[test]
+    fn a_reset_asked_beside_a_running_server_is_made_when_it_next_starts() {
+        let (dir, server) = auth();
+        let code = server.setup_code().unwrap().to_string();
+        server
+            .set_up(&code, "root", "Root", "a long password")
+            .unwrap();
+        let (_, token) = server.create_token("root", "ci").unwrap();
+
+        let new = ask_password_reset(dir.path(), " Root ").unwrap();
+        assert!(new.len() >= 24, "{new}");
+        assert_eq!(
+            ask_password_reset(dir.path(), "nobody"),
+            Err(AuthError::NoSuchUser("nobody".into()))
+        );
+        // The running server writes its accounts back, twice.
+        assert!(server.from_token(&token).is_some());
+        server
+            .create_user("op", "Operator", Role::Operator, "another long one")
+            .unwrap();
+        assert!(
+            server.sign_in("root", "a long password").is_ok(),
+            "until it restarts, the running server knows the old one"
+        );
+
+        let restarted = Auth::open(dir.path()).unwrap();
+        assert_eq!(
+            restarted.sign_in("root", "a long password").unwrap_err(),
+            AuthError::BadCredentials
+        );
+        let (who, _) = restarted.sign_in("root", &new).unwrap();
+        assert_eq!((who.username.as_str(), who.role), ("root", Role::Admin));
+        assert!(
+            restarted.from_token(&token).is_some(),
+            "its tokens are kept"
+        );
+        assert!(restarted.sign_in("op", "another long one").is_ok());
+        assert!(!dir.path().join(RESETS_FILE).exists());
+        let stored = std::fs::read_to_string(dir.path().join("users.json")).unwrap();
+        assert!(!stored.contains(&new), "kept as a hash only");
+        #[cfg(unix)]
+        assert!(owner_only(&dir.path().join("users.json")));
+
+        restarted
+            .change_own_password("root", &new, "chosen after the reset", None)
+            .unwrap();
+        let again = Auth::open(dir.path()).unwrap();
+        assert!(again.sign_in("root", "chosen after the reset").is_ok());
+        assert!(again.sign_in("root", &new).is_err());
+    }
+
+    /// The later word holds. A reset asked for twice: the second password is the account's
+    /// and the first is not. A password set through the running server after a reset, by the
+    /// account itself or by an administrator, is the account's at the next start, and the
+    /// reset's is not. An account removed and made again under the same name keeps the
+    /// password it was made with. A reset nobody overtook still waits beside them.
+    #[test]
+    fn a_reset_is_overtaken_by_a_later_reset_a_later_password_or_the_accounts_removal() {
+        let (dir, server) = auth();
+        let code = server.setup_code().unwrap().to_string();
+        server
+            .set_up(&code, "root", "Root", "a long password")
+            .unwrap();
+        for name in ["twice", "own", "set", "gone", "waits"] {
+            server
+                .create_user(name, name, Role::Operator, "made with this one")
+                .unwrap();
+        }
+        let first = ask_password_reset(dir.path(), "twice").unwrap();
+        let second = ask_password_reset(dir.path(), "twice").unwrap();
+        let own = ask_password_reset(dir.path(), "own").unwrap();
+        let set = ask_password_reset(dir.path(), "set").unwrap();
+        let gone = ask_password_reset(dir.path(), "gone").unwrap();
+        let waits = ask_password_reset(dir.path(), "waits").unwrap();
+
+        server
+            .change_own_password("own", "made with this one", "chosen by its owner", None)
+            .unwrap();
+        server
+            .update_user("set", None, None, None, Some("set by an administrator"))
+            .unwrap();
+        server.delete_user("gone").unwrap();
+        server
+            .create_user("gone", "another", Role::Viewer, "another account's own")
+            .unwrap();
+        assert!(dir.path().join(RESETS_FILE).exists(), "two still wait");
+
+        let restarted = Auth::open(dir.path()).unwrap();
+        let signs_in = |name: &str, password: &str| restarted.sign_in(name, password).is_ok();
+        assert!(signs_in("twice", &second) && !signs_in("twice", &first));
+        assert!(signs_in("own", "chosen by its owner") && !signs_in("own", &own));
+        assert!(signs_in("set", "set by an administrator") && !signs_in("set", &set));
+        assert!(signs_in("gone", "another account's own") && !signs_in("gone", &gone));
+        assert!(signs_in("waits", &waits) && !signs_in("waits", "made with this one"));
+        assert!(!dir.path().join(RESETS_FILE).exists());
+    }
+
+    /// The reset asked for is kept as a hash, in a file its owner's alone; one asked of no
+    /// account, or where no account is kept, makes no file; a file of resets that cannot be
+    /// read stops the start and is named.
+    #[test]
+    fn a_reset_asked_for_is_kept_as_a_hash_and_an_unreadable_one_is_named() {
+        let (dir, auth) = auth();
+        let resets = dir.path().join(RESETS_FILE);
+        assert!(ask_password_reset(dir.path(), "root").is_err());
+        assert_eq!(accounts_kept(dir.path()), Ok(None));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let code = auth.setup_code().unwrap().to_string();
+        auth.set_up(&code, "root", "Root", "a long password")
+            .unwrap();
+        let before = std::fs::read(dir.path().join("users.json")).unwrap();
+        let new = ask_password_reset(dir.path(), "root").unwrap();
+        assert!(!std::fs::read_to_string(&resets).unwrap().contains(&new));
+        #[cfg(unix)]
+        assert!(owner_only(&resets));
+        assert_eq!(
+            std::fs::read(dir.path().join("users.json")).unwrap(),
+            before,
+            "the server's own file is not written by the ask"
+        );
+        let listed = accounts_kept(dir.path()).unwrap().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].username, "root");
+
+        std::fs::write(&resets, "not json").unwrap();
+        let said = Auth::open(dir.path()).err().unwrap().to_string();
+        assert!(
+            said.contains(RESETS_FILE) && said.contains("is not a list of password resets"),
+            "{said}"
+        );
+    }
 
     /// The file is its owner's alone.
     #[cfg(unix)]
