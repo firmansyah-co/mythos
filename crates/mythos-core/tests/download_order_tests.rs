@@ -1,0 +1,405 @@
+//! A change of which project a node runs (an activation, a download to it, a slice installed
+//! on it) is made one at a time, and a save of the I/O configuration waits for it: what a
+//! download that does not run returns to is the project it found, and nothing answered as made
+//! is taken away with a slice. Run against the real router, I/O manager and tag bus segment,
+//! with a driver that holds its start until the test lets it go.
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use axum::Router;
+use mythos_core::api::{create_router, ApiState};
+use mythos_core::io::{DriverRegistry, IoManager};
+use mythos_core::node::{Node, NodeRole};
+use mythos_core::storage::{ControllerStorage, ProjectConfig};
+use mythos_core::tag::TagCatalog;
+use mythos_pal::DefaultShm;
+use mythos_plugin_sdk::{
+    async_trait, MythosPlugin, PluginContext, PluginError, PluginHealthReport, PluginMetadata,
+    PluginType, ProtocolDriver, SampleValue, TagDeclaration, TagSample,
+};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
+use tower::ServiceExt;
+
+static SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// The tests of this file one at a time: the order they test is one of the whole process, so
+/// one test's held download would be waited for by another's.
+static ONE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The tag bus segment a test makes, removed when the test ends however it ends.
+struct Segment(String);
+
+impl Drop for Segment {
+    fn drop(&mut self) {
+        let _ = DefaultShm::unlink(&self.0);
+    }
+}
+
+/// Where a start told to fail waits: `entered` once one waits, let go by `open`.
+struct Gate {
+    entered: AtomicBool,
+    open: AtomicBool,
+}
+
+static GATES: [Gate; 3] = [
+    Gate {
+        entered: AtomicBool::new(false),
+        open: AtomicBool::new(false),
+    },
+    Gate {
+        entered: AtomicBool::new(false),
+        open: AtomicBool::new(false),
+    },
+    Gate {
+        entered: AtomicBool::new(false),
+        open: AtomicBool::new(false),
+    },
+];
+
+const TAG: &str = "external.Plant.Gated.value";
+
+/// A driver whose configuration is always taken when checked, and whose start, told to
+/// `fail`, waits at its gate and then refuses: a slice that passes the check before an install
+/// and does not run after it, with the moment between the two held open.
+struct Gated;
+
+#[async_trait]
+impl MythosPlugin for Gated {
+    fn metadata(&self) -> PluginMetadata {
+        PluginMetadata {
+            id: "test.gated".into(),
+            name: "starts when let go".into(),
+            version: "0".into(),
+            author: "test".into(),
+            description: String::new(),
+            plugin_type: PluginType::ProtocolDriver,
+            capabilities: vec![],
+        }
+    }
+    async fn init(&mut self, _ctx: &PluginContext) -> Result<(), PluginError> {
+        Ok(())
+    }
+    async fn start(&mut self, _ctx: &PluginContext, config: &Value) -> Result<(), PluginError> {
+        if config["fail"] != true {
+            return Ok(());
+        }
+        let gate = &GATES[config["gate"].as_u64().expect("a gate") as usize];
+        gate.entered.store(true, Ordering::SeqCst);
+        while !gate.open.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Err(PluginError::RuntimeError("told to fail".into()))
+    }
+    async fn stop(&mut self, _ctx: &PluginContext) -> Result<(), PluginError> {
+        Ok(())
+    }
+    async fn health_check(&self) -> Result<PluginHealthReport, PluginError> {
+        Ok(PluginHealthReport::healthy("test"))
+    }
+}
+
+#[async_trait]
+impl ProtocolDriver for Gated {
+    async fn describe_config(&self, _config: &Value) -> Result<Vec<TagDeclaration>, PluginError> {
+        Ok(self.declared_tags())
+    }
+    fn declared_tags(&self) -> Vec<TagDeclaration> {
+        vec![TagDeclaration {
+            uri: TAG.into(),
+            description: "test".into(),
+            writable: false,
+        }]
+    }
+    async fn poll_cycle(&mut self, _ctx: &PluginContext) -> Result<Vec<TagSample>, PluginError> {
+        Ok(vec![TagSample::value(TAG, SampleValue::I32(1))])
+    }
+    async fn write_tag(
+        &mut self,
+        _ctx: &PluginContext,
+        _tag_uri: &str,
+        _value: &Value,
+    ) -> Result<(), PluginError> {
+        Err(PluginError::RuntimeError("not writable".into()))
+    }
+}
+
+/// An I/O configuration of one connection of the gated driver. `interval` tells one
+/// configuration from another on disk.
+fn io_config(gate: usize, fail: bool, interval: u64) -> Value {
+    json!({"connections": [{
+        "id": "c1",
+        "driver": "gated",
+        "poll_interval_ms": interval,
+        "config": {"gate": gate, "fail": fail},
+    }]})
+}
+
+/// A project `id` under `storage` with `io` as its I/O configuration.
+fn project(storage: &ControllerStorage, id: &str, io: &Value) {
+    storage.create_project(&ProjectConfig::new(id, id)).unwrap();
+    std::fs::write(storage.root_dir().join(id).join("io.json"), io.to_string()).unwrap();
+}
+
+/// A slice of a project `id` holding `io`, packed on another node's storage.
+fn slice_of(id: &str, io: &Value) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = ControllerStorage::new(dir.path()).unwrap();
+    project(&storage, id, io);
+    serde_json::to_value(mythos_core::plant::pack(&storage, id).unwrap()).unwrap()
+}
+
+/// The poll interval of the connection in the I/O configuration `storage` holds for `id`,
+/// `None` when there is no such file.
+fn interval_on_disk(storage: &ControllerStorage, id: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(storage.root_dir().join(id).join("io.json")).ok()?;
+    serde_json::from_str::<Value>(&text).ok()?["connections"][0]["poll_interval_ms"].as_u64()
+}
+
+async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(uri);
+    let request = match body {
+        Some(body) => {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            request.body(Body::from(body.to_string()))
+        }
+        None => request.body(Body::empty()),
+    }
+    .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// A request sent from a task of its own, answered when awaited.
+fn sent(
+    app: &Router,
+    method: &'static str,
+    uri: &'static str,
+    body: Option<Value>,
+) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+    let app = app.clone();
+    tokio::spawn(async move { send(&app, method, uri, body).await })
+}
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    _segment: Segment,
+    storage: Arc<ControllerStorage>,
+    io: Arc<IoManager<DefaultShm>>,
+    app: Router,
+}
+
+/// A node running project `plant`, whose connection of the gated driver started.
+async fn rig(gate: usize) -> Rig {
+    GATES[gate].entered.store(false, Ordering::SeqCst);
+    GATES[gate].open.store(false, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(ControllerStorage::new(dir.path()).unwrap());
+    project(&storage, "plant", &io_config(gate, false, 100));
+    let segment = Segment(format!(
+        "mythos_dl_order_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = DefaultShm::unlink(&segment.0);
+    let catalog = Arc::new(RwLock::new(TagCatalog::new()));
+    let mut registry = DriverRegistry::empty();
+    registry.register("gated", || Box::new(Gated));
+    let io = IoManager::<DefaultShm>::new(
+        Arc::clone(&storage),
+        Arc::clone(&catalog),
+        segment.0.clone(),
+        64,
+        registry,
+    );
+    let node = Arc::new(Node::open(&storage.system_dir(), NodeRole::Edge).unwrap());
+    let app = create_router(
+        ApiState::<DefaultShm>::new(Arc::clone(&storage), catalog, None)
+            .with_io_manager(Arc::clone(&io))
+            .with_node(node),
+    );
+    let (status, body) = send(&app, "POST", "/api/v1/projects/plant/activate", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut state = Value::Null;
+    for _ in 0..200 {
+        state = send(&app, "GET", "/api/v1/io/status", None).await.1;
+        if state["connections"][0]["state"] == "RUNNING" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(state["connections"][0]["state"], "RUNNING", "{state}");
+    Rig {
+        _dir: dir,
+        _segment: segment,
+        storage,
+        io,
+        app,
+    }
+}
+
+/// Wait until a start waits at `gate`: the download that holds it is past its install.
+async fn until_entered(gate: usize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !GATES[gate].entered.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "no start reached gate {gate}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Give what was sent while the gate is held the time to act if nothing makes it wait: until
+/// `acted` says it did, or a second. Then let the held start go.
+async fn then_let_go(gate: usize, acted: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !acted() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    GATES[gate].open.store(true, Ordering::SeqCst);
+}
+
+/// A save of the I/O configuration sent while a slice is installed and has not yet run or
+/// been taken away again: when the slice does not run and the project before it is put back,
+/// the save answered as made is in that project, not gone with the slice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_answered_as_made_is_not_taken_away_with_a_slice_that_did_not_run() {
+    let _one = ONE_TEST.lock().await;
+    let rig = rig(0).await;
+
+    let download = sent(
+        &rig.app,
+        "PUT",
+        "/api/v1/slices/plant",
+        Some(json!({"slice": slice_of("plant", &io_config(0, true, 200)), "confirm": true})),
+    );
+    until_entered(0).await;
+    assert_eq!(
+        interval_on_disk(&rig.storage, "plant"),
+        Some(200),
+        "the slice is installed while its start is held"
+    );
+    let save = sent(
+        &rig.app,
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(io_config(0, false, 333)),
+    );
+    let storage = Arc::clone(&rig.storage);
+    then_let_go(0, move || interval_on_disk(&storage, "plant") == Some(333)).await;
+
+    let (status, body) = download.await.unwrap();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = save.await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the save is answered as made: {body}"
+    );
+    assert_eq!(
+        interval_on_disk(&rig.storage, "plant"),
+        Some(333),
+        "what the save wrote is what the project holds"
+    );
+    assert_eq!(body["applied"], true, "and it is what runs: {body}");
+
+    rig.io.shutdown().await;
+}
+
+/// Two slices of one project sent to a node at once, the first of which does not run: the
+/// first returns to the project it found, and the second is then installed over that project
+/// and runs. Never the second's files taken away by the first's return, nor the project the
+/// first kept replaced by the second's install.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_slices_at_once_the_one_that_runs_is_what_the_node_holds() {
+    let _one = ONE_TEST.lock().await;
+    let rig = rig(1).await;
+
+    let first = sent(
+        &rig.app,
+        "PUT",
+        "/api/v1/slices/plant",
+        Some(json!({"slice": slice_of("plant", &io_config(1, true, 200)), "confirm": true})),
+    );
+    until_entered(1).await;
+    let second_slice = slice_of("plant", &io_config(1, false, 250));
+    let second_hash = second_slice["hash"].clone();
+    let second = sent(
+        &rig.app,
+        "PUT",
+        "/api/v1/slices/plant",
+        Some(json!({"slice": second_slice, "confirm": true})),
+    );
+    let storage = Arc::clone(&rig.storage);
+    then_let_go(1, move || interval_on_disk(&storage, "plant") == Some(250)).await;
+
+    let (status, body) = first.await.unwrap();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = second.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "the second runs: {body}");
+    assert_eq!(body["in_force"], true, "{body}");
+    assert_eq!(body["hash"], second_hash, "it holds what was sent: {body}");
+    assert_eq!(
+        interval_on_disk(&rig.storage, "plant"),
+        Some(250),
+        "the node holds the second slice"
+    );
+    assert_eq!(
+        body["previous_kept"], true,
+        "installed over the project the first returned to: {body}"
+    );
+
+    rig.io.shutdown().await;
+}
+
+/// A project activated while a download to this node is being put in force: when the download
+/// does not run, the node returns to what ran before it, and the activation answered as made
+/// is what the node runs afterwards, not undone by that return.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_activation_answered_as_made_is_not_undone_by_a_download_that_did_not_run() {
+    let _one = ONE_TEST.lock().await;
+    let rig = rig(2).await;
+    project(&rig.storage, "bad", &io_config(2, true, 200));
+    project(&rig.storage, "other", &io_config(2, false, 400));
+
+    let download = sent(
+        &rig.app,
+        "POST",
+        "/api/v1/projects/bad/plant/devices/this/download",
+        Some(json!({"confirm": true})),
+    );
+    until_entered(2).await;
+    let activation = sent(&rig.app, "POST", "/api/v1/projects/other/activate", None);
+    let storage = Arc::clone(&rig.storage);
+    then_let_go(2, move || {
+        storage.get_active_project().ok().flatten().as_deref() == Some("other")
+    })
+    .await;
+
+    let (status, body) = download.await.unwrap();
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["state"], "refused", "{body}");
+    let (status, body) = activation.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["project_id"], "other", "{body}");
+    assert_eq!(
+        rig.storage.get_active_project().unwrap().as_deref(),
+        Some("other"),
+        "the project activated is the active one"
+    );
+    let (_, status) = send(&rig.app, "GET", "/api/v1/io/status", None).await;
+    assert_eq!(
+        status["connections"][0]["poll_interval_ms"], 400,
+        "and it is what runs: {status}"
+    );
+
+    rig.io.shutdown().await;
+}
