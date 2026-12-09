@@ -120,6 +120,91 @@ async fn an_agent_can_publish_a_screen() {
     );
 }
 
+/// A service module's tools are steps as the core's are: a step takes the id an earlier step's
+/// answer gave, and a reading run takes a module's reading tools and refuses its others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_modules_tools_run_as_steps_of_one_call() {
+    let rig = rig().await;
+    let steps = |name: &str, steps: Value| {
+        let rig = &rig;
+        let name = name.to_string();
+        async move {
+            let answer = rig
+                .rpc(
+                    "tools/call",
+                    json!({"name": name, "arguments": {"steps": steps}}),
+                )
+                .await;
+            answer["result"].clone()
+        }
+    };
+    let canvas = json!({"title": "Overview", "components": [{"id": "e1", "type": "io_field",
+        "x": 0, "y": 0, "width": 160, "height": 32, "tag": PRESSURE, "label": "Pressure", "unit": "bar"}]});
+
+    let ran = steps(
+        "run_steps",
+        json!([
+            {"id": "screen", "tool": "create_screen",
+             "arguments": {"project_id": "plant", "body": {"name": "Overview", "is_root": true}},
+             "select": {"id": "/body/id"}},
+            {"tool": "save_screen_draft",
+             "arguments": {"project_id": "plant",
+                           "screen_id": {"$step": "screen", "path": "/body/id"}, "body": canvas},
+             "select": {}},
+            {"tool": "release_screens", "arguments": {"project_id": "plant"}, "select": {}},
+            {"id": "shown", "tool": "list_screens",
+             "arguments": {"project_id": "plant", "view": "active"},
+             "select": {"tag": "/body/0/canvasData/components/0/tag"}},
+        ]),
+    )
+    .await;
+    assert_eq!(ran["isError"], false, "{ran}");
+    let report = &ran["structuredContent"];
+    assert_eq!(report["complete"], true, "{report}");
+    assert!(report["steps"][0]["selected"]["id"].is_string(), "{report}");
+    assert_eq!(
+        report["steps"][3]["selected"],
+        json!({"tag": PRESSURE}),
+        "{report}"
+    );
+    assert!(report["steps"][3].get("body").is_none(), "{report}");
+
+    let read = steps(
+        "read_steps",
+        json!([{"tool": "list_screens", "arguments": {"project_id": "plant", "view": "active"},
+                "select": {"name": "/body/0/name"}}]),
+    )
+    .await;
+    assert_eq!(read["isError"], false, "{read}");
+    assert_eq!(
+        read["structuredContent"]["steps"][0]["selected"],
+        json!({"name": "Overview"})
+    );
+
+    let refused = steps(
+        "read_steps",
+        json!([{"tool": "create_screen",
+                "arguments": {"project_id": "plant", "body": {"name": "Second"}}}]),
+    )
+    .await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        refused["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("'create_screen', which is not a reading tool"),
+        "{refused}"
+    );
+    let (_, screens) = rig
+        .tool("list_screens", json!({"project_id": "plant"}))
+        .await;
+    assert_eq!(
+        screens.as_array().unwrap().len(),
+        1,
+        "none was made: {screens}"
+    );
+}
+
 /// The field names every documented body uses, filled in from the tool's own schema, sent to
 /// the module. A schema that drifts from what the module reads fails here.
 #[tokio::test(flavor = "multi_thread")]

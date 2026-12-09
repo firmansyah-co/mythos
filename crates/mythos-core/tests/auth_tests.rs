@@ -413,6 +413,31 @@ async fn an_mcp_client_needs_a_token_and_each_tool_runs_with_its_role() {
 
     let (_, made) = rig.mcp(&engineer_token, create("by_engineer")).await;
     assert_eq!(made["result"]["structuredContent"]["status"], 201, "{made}");
+
+    // A step of a run is its tool's route with the caller's role: no more than a call of it.
+    let steps = |id: &str| {
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "run_steps", "arguments": {"steps": [
+            {"tool": "get_active_project"},
+            {"tool": "create_project", "arguments": {"body": new_project(id)}},
+        ]}}})
+    };
+    let (_, refused) = rig.mcp(&viewer_token, steps("steps_by_viewer")).await;
+    let run = &refused["result"]["structuredContent"];
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert_eq!(run["steps"][0]["status"], 200, "a viewer reads: {refused}");
+    assert_eq!(
+        run["steps"][1]["status"], 403,
+        "and changes nothing: {refused}"
+    );
+    let (_, made) = rig.mcp(&engineer_token, steps("steps_by_engineer")).await;
+    let run = &made["result"]["structuredContent"];
+    assert_eq!(run["steps"][1]["status"], 201, "{made}");
+    assert_eq!(run["complete"], true, "{made}");
+    let (_, listed, _) = rig.send(&admin, "GET", "/api/v1/projects", None).await;
+    let listed = listed.to_string();
+    assert!(!listed.contains("steps_by_viewer"), "{listed}");
+    assert!(listed.contains("steps_by_engineer"), "{listed}");
 }
 
 #[tokio::test]
