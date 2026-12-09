@@ -858,3 +858,117 @@ async fn a_run_that_is_not_of_the_form_is_refused_whole() {
 
     rig.io.shutdown().await;
 }
+
+/// An answer with no body has no body: a selection of it is missing and an argument taken
+/// from it refuses its step, never `null` in its place. A step whose route refused it gives
+/// the route's reason whole, whatever it was to select.
+#[tokio::test]
+async fn an_answer_with_no_body_is_not_null_and_a_refusal_keeps_its_reason() {
+    let rig = rig().await;
+    rig.tool("create_project", new_project("plant")).await;
+    let a_type = |name: Value| {
+        json!({"project_id": "plant",
+               "body": {"name": "DUT_Spec", "kind": "STRUCT",
+                        "members": [{"name": name, "dataType": "BOOL"}]}})
+    };
+
+    let (error, report, _) = rig
+        .steps(
+            "run_steps",
+            json!({"on_error": "continue", "steps": [
+                {"id": "name", "tool": "get_project", "arguments": {"project_id": "plant"},
+                 "select": {"name": "/body/name"}},
+                // An argument inside a list, taken from an answer.
+                {"id": "made", "tool": "create_datatype",
+                 "arguments": a_type(json!({"$step": "name", "path": "/body/name"}))},
+                {"id": "removed", "tool": "delete_datatype",
+                 "arguments": {"project_id": "plant",
+                               "datatype_id": {"$step": "made", "path": "/body/id"}},
+                 "select": {"body": "/body", "status": "/status"}},
+                {"id": "of_nothing", "tool": "create_project",
+                 "arguments": {"body": {"id": {"$step": "removed", "path": "/body"},
+                                        "name": "n", "description": "d", "author": "a"}}},
+                {"id": "gone", "tool": "get_project", "arguments": {"project_id": "no_such"},
+                 "select": {"name": "/body/name"}},
+            ]}),
+        )
+        .await;
+    assert!(error, "{report}");
+    let step = |id: &str| {
+        report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap_or_else(|| panic!("no step {id}: {report}"))
+            .clone()
+    };
+    assert_eq!(step("made")["status"], 201, "{report}");
+    assert_eq!(
+        step("made")["body"]["definition"]["members"][0]["name"],
+        "plant",
+        "the reference inside the list was replaced: {report}"
+    );
+    let removed = step("removed");
+    assert_eq!(removed["status"], 204, "{removed}");
+    assert_eq!(removed["selected"], json!({"status": 204}), "{removed}");
+    assert_eq!(removed["missing"], json!(["body"]), "{removed}");
+    assert!(removed.get("body").is_none(), "{removed}");
+    let of_nothing = step("of_nothing");
+    assert_eq!(
+        of_nothing["error"], "'/body' is not in the answer of step 'removed'",
+        "{of_nothing}"
+    );
+    assert!(
+        of_nothing.get("status").is_none(),
+        "it was not sent: {of_nothing}"
+    );
+    let gone = step("gone");
+    assert_eq!(gone["status"], 404, "{gone}");
+    assert!(
+        gone["body"]["error"].is_string(),
+        "the route's reason is given: {gone}"
+    );
+    assert!(gone.get("selected").is_none(), "{gone}");
+
+    // An answer with no body, not selected from: the step has a status and no body.
+    let (_, _, made) = rig.tool("create_datatype", a_type(json!("flag"))).await;
+    let (error, report, _) = rig
+        .steps(
+            "run_steps",
+            json!({"steps": [{"tool": "delete_datatype",
+                              "arguments": {"project_id": "plant", "datatype_id": made["id"]}}]}),
+        )
+        .await;
+    assert!(!error, "{report}");
+    assert_eq!(
+        report["steps"][0],
+        json!({"id": "0", "tool": "delete_datatype", "status": 204})
+    );
+    // A call of the one tool says the same answer as it always has.
+    let (_, _, made) = rig.tool("create_datatype", a_type(json!("flag"))).await;
+    let (error, status, body) = rig
+        .tool(
+            "delete_datatype",
+            json!({"project_id": "plant", "datatype_id": made["id"]}),
+        )
+        .await;
+    assert!(!error);
+    assert_eq!((status, body), (json!(204), Value::Null));
+
+    rig.io.shutdown().await;
+}
+
+/// As many steps as one call runs are run; one more is refused (above).
+#[tokio::test]
+async fn a_run_of_the_most_steps_there_may_be_is_run() {
+    let rig = rig().await;
+    let steps: Vec<Value> = (0..MAX_STEPS)
+        .map(|_| json!({"tool": "get_active_project", "select": {"status": "/status"}}))
+        .collect();
+    let (error, report, _) = rig.steps("read_steps", json!({"steps": steps})).await;
+    assert!(!error, "{report}");
+    assert_eq!(report["complete"], true, "{report}");
+    assert_eq!(report["steps"].as_array().unwrap().len(), MAX_STEPS);
+    rig.io.shutdown().await;
+}

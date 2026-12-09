@@ -1876,13 +1876,36 @@ impl Found {
     }
 }
 
+/// The most of a route's answer a tool reads.
+const ANSWER_LIMIT: usize = 16 * 1024 * 1024;
+
+/// A route's answer body as a tool gives it: `None` for an empty one, the text for one that is
+/// not JSON. An error when it could not be read whole (longer than `limit`, or broken off):
+/// never an empty one in its place.
+async fn answer_body(body: Body, limit: usize) -> Result<Option<Value>, String> {
+    let bytes = axum::body::to_bytes(body, limit).await.map_err(|_| {
+        format!(
+            "the route's answer could not be read: it is longer than the {limit} bytes a tool \
+             reads, or it broke off"
+        )
+    })?;
+    Ok(if bytes.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned())),
+        )
+    })
+}
+
 /// Send a tool's request through the API router as the caller: the status the route answered
-/// and its body (`null` for an empty one, the text for one that is not JSON).
+/// and its body ([`answer_body`]).
 async fn send(
     state: &McpState,
     credentials: &[(header::HeaderName, header::HeaderValue)],
     mut request: Request<Body>,
-) -> (StatusCode, Value) {
+) -> (StatusCode, Result<Option<Value>, String>) {
     for (name, value) in credentials {
         request.headers_mut().insert(name.clone(), value.clone());
     }
@@ -1891,16 +1914,10 @@ async fn send(
         Err(never) => match never {},
     };
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
-        .await
-        .unwrap_or_default();
-    let body: Value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-    };
-    (status, body)
+    (
+        status,
+        answer_body(response.into_body(), ANSWER_LIMIT).await,
+    )
 }
 
 /// A tool's result: `structured` as it is and as text, the text without the spaces and line
@@ -1931,11 +1948,16 @@ async fn call(
             })
         }
     };
-    let (status, body) = send(state, credentials, request).await;
-    tool_result(
-        json!({ "status": status.as_u16(), "body": body }),
-        !status.is_success(),
-    )
+    match send(state, credentials, request).await {
+        // A call of one tool says an empty answer as `null`, as it always has.
+        (status, Ok(body)) => tool_result(
+            json!({ "status": status.as_u16(), "body": body.unwrap_or(Value::Null) }),
+            !status.is_success(),
+        ),
+        (status, Err(unread)) => {
+            tool_result(json!({ "status": status.as_u16(), "error": unread }), true)
+        }
+    }
 }
 
 /// The most steps one call of a step tool runs.
@@ -1959,20 +1981,23 @@ const STEPS_FORM: &str =
     caller's role, so a step answers exactly what its tool answers. An argument (at any \
     depth) may be taken from an earlier step's answer instead of written out: give \
     {\"$step\": \"<id>\", \"path\": \"<JSON Pointer>\"} in its place, the pointer read in \
-    that step's {status, body} (\"/body/project_id\"; left out, the whole of it). A step's \
-    id is the one it gives, else its position from 0 as text. A step's select, a map of a \
-    name to a JSON Pointer into its {status, body}, makes the answer carry only those values \
-    instead of the body: ask for what the next decision needs, not the whole answer. Nothing \
-    is put in place of what is not there: a pointer in an argument that finds nothing, or \
-    that names a step which did not succeed or did not run, refuses that step with the \
-    reason and sends nothing; a selected pointer that finds nothing is listed in the step's \
-    missing (left out when none is), never given as null. A step that does not succeed (its \
-    route answered other than 2xx, or it could not be sent) stops the run, and each later \
-    step says not_run with why; with on_error \"continue\" the later steps run all the same. \
-    Before anything runs, every step's tool must be one of this list and every id its own: \
-    otherwise the call is refused and nothing is run. The answer lists each step with its \
-    id, tool and status and its body or selected and missing, or its error or not_run; \
-    complete is true only when every step succeeded.";
+    that step's {status, body} (\"/body/project_id\"; left out, the whole of it; an answer \
+    with no body has no body member, so a pointer into it finds nothing). A step's id is the \
+    one it gives, else its position from 0 as text. A step's select, a map of a name to a \
+    JSON Pointer into its {status, body}, makes the answer of a step that succeeded carry \
+    only those values instead of the body: ask for what the next decision needs, not the \
+    whole answer. A step whose route answered other than 2xx gives its body whole, select or \
+    not: it is the route's reason. Nothing is put in place of what is not there: a pointer \
+    in an argument that finds nothing, or that names a step which did not succeed or did not \
+    run, refuses that step with the reason and sends nothing; a selected pointer that finds \
+    nothing is listed in the step's missing (left out when none is), never given as null. A \
+    step that does not succeed (its route answered other than 2xx, its answer could not be \
+    read whole, or it could not be sent) stops the run, and each later step says not_run \
+    with why; with on_error \"continue\" the later steps run all the same. Before anything \
+    runs, every step's tool must be one of this list and every id its own: otherwise the \
+    call is refused and nothing is run. The answer lists each step with its id and tool, and \
+    its status with its body (left out when the route answered none) or selected and \
+    missing, or its error or not_run; complete is true only when every step succeeded.";
 
 /// The step tools.
 pub const STEP_TOOLS: &[StepTool] = &[
@@ -1980,7 +2005,7 @@ pub const STEP_TOOLS: &[StepTool] = &[
         name: "read_steps",
         title: "Run several reading tools in one call",
         read_only: true,
-        description: "Several tools that change nothing, run in one call: fewer round trips, and with select only the values asked for come back. Every step's tool must be marked read only in this list; a call naming one that is not is refused whole and nothing is run (use run_steps for those).",
+        description: "Several reading tools run in one call: fewer round trips, and with select only the values asked for come back. Every step's tool must be marked read only in this list (what such a tool does is what its own description says: watch_runtime, for one, registers a watch list); a call naming a tool that is not is refused whole and nothing is run (use run_steps for those).",
     },
     StepTool {
         name: "run_steps",
@@ -2170,11 +2195,47 @@ fn steps_asked(
     Ok((steps, go_on))
 }
 
-/// What a step that ran answered, kept for the steps after it to take arguments from.
+/// What became of a step, for the steps after it to take arguments from.
 struct Answered {
     id: String,
-    /// `{status, body}` when it was sent and its route answered 2xx; `None` otherwise.
-    succeeded: Option<Value>,
+    /// Whether it was sent, its route answered 2xx and its answer was read.
+    succeeded: bool,
+    /// Its `{status, body}` (no `body` when the route answered none), kept when it succeeded
+    /// and a later step refers to it.
+    answer: Option<Value>,
+}
+
+/// The ids the references in `value` name ([`with_references`]).
+fn referred_to<'a>(value: &'a Value, ids: &mut Vec<&'a str>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(id)) = map.get("$step") {
+                ids.push(id);
+            }
+            map.values().for_each(|value| referred_to(value, ids));
+        }
+        Value::Array(items) => items.iter().for_each(|item| referred_to(item, ids)),
+        _ => {}
+    }
+}
+
+/// The arguments of a step with its references replaced ([`with_references`]), or why the
+/// step is not sent. What a reference brought is checked as a request body is at the door
+/// (`crate::api::raw_value`): the step's request is sent past that door, and an answer is not
+/// a body that went through it.
+fn arguments_of(step: &Step, answered: &[Answered]) -> Result<Map<String, Value>, String> {
+    let asked = Value::Object(step.arguments.clone());
+    let resolved = with_references(&asked, answered)?;
+    let mut named = Vec::new();
+    referred_to(&asked, &mut named);
+    if !named.is_empty() {
+        let bytes = serde_json::to_vec(&resolved).map_err(|e| e.to_string())?;
+        crate::api::raw_value::refuse_in_file("what a reference of this step brought", &bytes)?;
+    }
+    match resolved {
+        Value::Object(arguments) => Ok(arguments),
+        _ => Err("the arguments must be an object".to_string()),
+    }
 }
 
 /// `value` with every `{"$step": id, "path": pointer}` in it replaced by what the pointer finds
@@ -2198,7 +2259,7 @@ fn with_references(value: &Value, answered: &[Answered]) -> Result<Value, String
                     "it refers to step '{id}', which is not a step before it"
                 ));
             };
-            let Some(answer) = &step.succeeded else {
+            let Some(answer) = step.answer.as_ref().filter(|_| step.succeeded) else {
                 return Err(format!("it refers to step '{id}', which did not succeed"));
             };
             answer
@@ -2238,6 +2299,13 @@ async fn run_steps(
             })
         }
     };
+    // The steps a later one refers to: only their answers are kept beyond their report.
+    let mut named = Vec::new();
+    for step in &steps {
+        step.arguments
+            .values()
+            .for_each(|value| referred_to(value, &mut named));
+    }
     let mut answered: Vec<Answered> = Vec::with_capacity(steps.len());
     let mut reports: Vec<Value> = Vec::with_capacity(steps.len());
     // The first step that did not succeed, while the run stops at one.
@@ -2246,63 +2314,81 @@ async fn run_steps(
         let mut report = Map::new();
         report.insert("id".into(), json!(step.id));
         report.insert("tool".into(), json!(step.name));
-        let mut succeeded = None;
+        let mut succeeded = false;
+        let mut kept = None;
         if let Some(by) = &stopped_by {
             report.insert(
                 "not_run".into(),
                 json!(format!("step '{by}' did not succeed")),
             );
         } else {
-            let request = with_references(&Value::Object(step.arguments.clone()), &answered)
-                .and_then(|arguments| match arguments {
-                    Value::Object(arguments) => step.tool.request(&arguments),
-                    _ => Err("the arguments must be an object".to_string()),
-                });
+            let request =
+                arguments_of(step, &answered).and_then(|arguments| step.tool.request(&arguments));
             match request {
                 Err(why) => {
                     report.insert("error".into(), json!(why));
                 }
                 Ok(request) => {
                     let (status, body) = send(state, credentials, request).await;
-                    let answer = json!({ "status": status.as_u16(), "body": body });
                     report.insert("status".into(), json!(status.as_u16()));
-                    match &step.select {
-                        None => {
-                            report.insert("body".into(), answer["body"].clone());
+                    match body {
+                        Err(unread) => {
+                            report.insert("error".into(), json!(unread));
                         }
-                        Some(select) => {
-                            let mut selected = Map::new();
-                            let mut missing = Vec::new();
-                            for (name, pointer) in select {
-                                match answer.pointer(pointer) {
-                                    Some(value) => {
-                                        selected.insert(name.clone(), value.clone());
+                        Ok(body) => {
+                            succeeded = status.is_success();
+                            // An answer with no body has no `body`: a pointer into it finds
+                            // nothing, as into any member that is not there.
+                            let mut answer = Map::new();
+                            answer.insert("status".into(), json!(status.as_u16()));
+                            if let Some(body) = body {
+                                answer.insert("body".into(), body);
+                            }
+                            let answer = Value::Object(answer);
+                            match &step.select {
+                                // What a route says of a request it did not take is its
+                                // reason: given whole, whatever was to be selected.
+                                Some(select) if succeeded => {
+                                    let mut selected = Map::new();
+                                    let mut missing = Vec::new();
+                                    for (name, pointer) in select {
+                                        match answer.pointer(pointer) {
+                                            Some(value) => {
+                                                selected.insert(name.clone(), value.clone());
+                                            }
+                                            None => missing.push(json!(name)),
+                                        }
                                     }
-                                    None => missing.push(json!(name)),
+                                    report.insert("selected".into(), Value::Object(selected));
+                                    if !missing.is_empty() {
+                                        report.insert("missing".into(), Value::Array(missing));
+                                    }
+                                }
+                                _ => {
+                                    if let Some(body) = answer.get("body") {
+                                        report.insert("body".into(), body.clone());
+                                    }
                                 }
                             }
-                            report.insert("selected".into(), Value::Object(selected));
-                            if !missing.is_empty() {
-                                report.insert("missing".into(), Value::Array(missing));
+                            if succeeded && named.contains(&step.id.as_str()) {
+                                kept = Some(answer);
                             }
                         }
-                    }
-                    if status.is_success() {
-                        succeeded = Some(answer);
                     }
                 }
             }
-            if succeeded.is_none() && !go_on {
+            if !succeeded && !go_on {
                 stopped_by = Some(step.id.clone());
             }
         }
         answered.push(Answered {
             id: step.id.clone(),
             succeeded,
+            answer: kept,
         });
         reports.push(Value::Object(report));
     }
-    let complete = answered.iter().all(|a| a.succeeded.is_some());
+    let complete = answered.iter().all(|a| a.succeeded);
     tool_result(json!({ "steps": reports, "complete": complete }), !complete)
 }
 
@@ -2706,6 +2792,61 @@ mod tests {
         assert!(tool("download_plant")
             .description
             .contains("not_in_force (installed and active, nothing of it runs, and why)"));
+    }
+
+    /// An answer that could not be read whole is an error, never an empty answer; an empty
+    /// one is no body, and one that is not JSON is its text.
+    #[tokio::test]
+    async fn an_answer_cut_off_is_an_error_and_an_empty_one_is_no_body() {
+        assert_eq!(answer_body(Body::empty(), 8).await, Ok(None));
+        assert_eq!(
+            answer_body(Body::from("{\"a\":1}"), 8).await,
+            Ok(Some(json!({"a": 1})))
+        );
+        assert_eq!(
+            answer_body(Body::from("plain"), 8).await,
+            Ok(Some(json!("plain")))
+        );
+        let unread = answer_body(Body::from("{\"a\":123}"), 8).await.unwrap_err();
+        assert!(
+            unread.contains("could not be read") && unread.contains("8 bytes"),
+            "{unread}"
+        );
+    }
+
+    /// What a reference brings into a step's arguments is checked as a body is at the door:
+    /// serde_json's own key, in an answer, does not reach a route by way of a reference.
+    #[test]
+    fn a_reference_that_brings_the_raw_value_key_refuses_its_step() {
+        let step = |arguments: Value| Step {
+            id: "next".into(),
+            name: "create_project".into(),
+            tool: Found::Core(TOOLS.iter().find(|t| t.name == "create_project").unwrap()),
+            arguments: arguments.as_object().unwrap().clone(),
+            select: None,
+        };
+        let answered = |body: Value| {
+            vec![Answered {
+                id: "first".into(),
+                succeeded: true,
+                answer: Some(json!({"status": 200, "body": body})),
+            }]
+        };
+        let taking = step(json!({"body": {"$step": "first", "path": "/body"}}));
+        let key = "$serde_json::private::RawValue";
+        let refused = arguments_of(&taking, &answered(json!({ key: "1" }))).unwrap_err();
+        assert!(refused.contains(key), "{refused}");
+        assert_eq!(
+            arguments_of(&taking, &answered(json!({"id": "plant"}))).unwrap(),
+            json!({"body": {"id": "plant"}})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+        // A step that takes nothing from an answer is as its caller wrote it: the door of the
+        // request it came in has read it already.
+        let plain = step(json!({"body": {"id": "plant"}}));
+        assert!(arguments_of(&plain, &[]).is_ok());
     }
 
     #[test]
