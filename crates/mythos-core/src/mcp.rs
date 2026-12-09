@@ -1386,6 +1386,7 @@ pub const ANSWERS: &[Answer] = &[
     Answer::of("get_active_project", active_project_answer),
     Answer::of("get_project", project_answer),
     Answer::of("get_io_status", io_status_answer),
+    Answer::of("list_runtimes", runtimes_answer),
 ];
 
 /// The form of one tool's answer ([`ANSWERS`]).
@@ -1564,6 +1565,153 @@ fn io_status_answer() -> Value {
             }
         },
         "required": ["source", "note", "connections"]
+    })
+}
+
+fn runtimes_answer() -> Value {
+    // In parts: one `json!` of the whole is past the macro's depth.
+    let count = || json!({ "type": ["integer", "null"] });
+    let outputs = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "tag": { "type": "string" },
+                "variable": { "type": "string" },
+                "safe": { "description": "The value the tag takes whenever the program is not running" },
+                "written": { "description": "What the device last confirmed; null when nothing was confirmed yet" },
+                "error": { "type": ["string", "null"], "description": "Why the last write was not confirmed" }
+            },
+            "required": ["tag", "variable", "safe", "written", "error"]
+        }
+    });
+    let forced = json!({
+        "type": ["array", "null"],
+        "description": "The variables held at a value; null when nothing is known",
+        "items": {
+            "type": "object",
+            "properties": { "variable": { "type": "string" }, "value": {} },
+            "required": ["variable", "value"]
+        }
+    });
+    let programs = json!({
+        "type": "array",
+        "description": "Left out for a runtime of one program in its implied task, and while nothing is known",
+        "items": {
+            "type": "object",
+            "properties": { "name": { "type": "string" }, "version": { "type": "string" } },
+            "required": ["name", "version"]
+        }
+    });
+    let tasks = json!({
+        "type": "array",
+        "description": "Left out as programs is",
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "kind": { "type": "object", "description": "type (cycle, cyclic, startup or event) and what that kind takes" },
+                "priority": { "type": "integer" },
+                "programs": { "type": "array", "items": { "type": "string" } },
+                "watchdog_ms": { "type": "integer" },
+                "runs": { "type": "integer" },
+                "overruns": { "type": "integer" },
+                "preemptions": { "type": "integer" },
+                "last_run_us": count(),
+                "longest_run_us": count(),
+                "run_age_us": count()
+            },
+            "required": ["name", "kind", "priority", "programs", "watchdog_ms", "runs", "overruns", "preemptions", "last_run_us", "longest_run_us", "run_age_us"]
+        }
+    });
+    let data = json!({
+        "type": "array",
+        "description": "Its data blocks; left out for a runtime that has none",
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "type": { "type": "string" },
+                "layout": { "type": "string" },
+                "retain": { "type": "boolean" },
+                "members": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string" },
+                            "type": { "type": "string" },
+                            "writer": { "type": ["string", "null"], "description": "The program that writes it; null when none does" }
+                        },
+                        "required": ["name", "type", "writer"]
+                    }
+                }
+            },
+            "required": ["name", "type", "layout", "retain", "members"]
+        }
+    });
+    let mut runtime = json!({
+        "id": { "type": "string" },
+        "project": { "type": ["string", "null"], "description": "The project it was started for; null when none was known then" },
+        "module": { "type": "string" },
+        "program": { "type": "string", "description": "Its program, or the names of its programs joined by ', '" },
+        "version": { "type": "string" },
+        "interval_ms": { "type": ["integer", "null"], "description": "null when it has no cyclic task" },
+        "mode": { "enum": ["run", "stop", "fault", "unreachable"] },
+        "reason": { "type": ["string", "null"], "description": "Why it is in fault, or unreachable" },
+        "scans": { "type": ["integer", "null"], "description": "Since it was last put in run; null when nothing is known, which is not 0" },
+        "last_scan_us": count(),
+        "max_scan_us": count(),
+        "overruns": count()
+    });
+    for (name, form) in [
+        (
+            "outputs_safe",
+            json!({ "type": "boolean", "description": "Whether every output is confirmed at its safe value; it says something only while mode is not run" }),
+        ),
+        ("outputs", outputs),
+        ("pid", count()),
+        ("restarts", json!({ "type": "integer" })),
+        ("forced", forced),
+        (
+            "forced_tags",
+            json!({ "type": "array", "items": { "type": "string" } }),
+        ),
+        ("programs", programs),
+        ("tasks", tasks),
+        ("data", data),
+    ] {
+        runtime[name] = form;
+    }
+    json!({
+        "type": "object",
+        "properties": {
+            "runtimes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": runtime,
+                    "required": ["id", "project", "module", "program", "version", "interval_ms", "mode", "reason", "scans", "last_scan_us", "max_scan_us", "overruns", "outputs_safe", "outputs", "pid", "restarts", "forced", "forced_tags"]
+                }
+            },
+            "modules": {
+                "type": "array",
+                "description": "The runtime modules installed",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "provides": { "type": "string" },
+                        "name": { "type": "string" },
+                        "version": { "type": "string" },
+                        "profile": { "description": "What the module can run, as it declares it" }
+                    },
+                    "required": ["id", "provides", "name", "version", "profile"]
+                }
+            },
+            "problem": { "type": ["string", "null"], "description": "Why the active project's runtimes are not as configured, when they are not" }
+        },
+        "required": ["runtimes", "modules", "problem"]
     })
 }
 
