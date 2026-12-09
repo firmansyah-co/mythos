@@ -88,6 +88,9 @@ pub(crate) struct Layout {
     /// For each program, for each block it declares (in the order of its data), the index of
     /// that block in `blocks`.
     block_of: Vec<Vec<usize>>,
+    /// For each program, for each block it declares, for each member: whether the program is
+    /// its writer (`RuntimeProgram::writes`: its code writes it, or a tag bound in it does).
+    writes: Vec<Vec<Vec<bool>>>,
     /// For each program, its task and its place in that task's programs.
     place: Vec<(usize, usize)>,
     /// The scheduler's tasks, in the order of `tasks`, at a change to RUN.
@@ -209,8 +212,10 @@ impl Layout {
             })
             .collect();
         let mut block_of = Vec::new();
+        let mut writes = Vec::new();
         for (p, plan) in plans.iter().enumerate() {
             let mut of = Vec::new();
+            let mut wrote = Vec::new();
             for (j, u) in plan.program.data.iter().enumerate() {
                 let b = blocks
                     .iter()
@@ -224,14 +229,17 @@ impl Layout {
                 }
                 spec.first.get_or_insert((p, j));
                 spec.uses.push((p, j));
-                for (i, m) in u.members.iter().enumerate() {
-                    if m.written {
-                        spec.writer[i] = Some((p, j));
-                    }
+                let mine: Vec<bool> = (0..u.members.len())
+                    .map(|i| plan.program.writes(j, i))
+                    .collect();
+                for (i, _) in mine.iter().enumerate().filter(|(_, w)| **w) {
+                    spec.writer[i] = Some((p, j));
                 }
+                wrote.push(mine);
                 of.push(b);
             }
             block_of.push(of);
+            writes.push(wrote);
         }
         Ok(Layout {
             plans,
@@ -239,6 +247,7 @@ impl Layout {
             implied,
             blocks,
             block_of,
+            writes,
             place,
             sched: normal,
             sched_online: online,
@@ -731,6 +740,8 @@ impl Shared {
             for (j, u) in layout.plans[p].program.data.iter().enumerate() {
                 for (i, m) in u.members.iter().enumerate() {
                     let r = layout.member_range(p, j, i);
+                    // By its code alone: what a tag bound in it writes is latched before
+                    // the program is handed its block, so it is in what it was handed.
                     if !m.written && w.memory[r.clone()] != w.handed[r] {
                         return Err(format!(
                             "task '{}' program '{}' wrote member '{}' of data block '{}', which its data says it does not write: its data is not the one its code was built with",
@@ -759,11 +770,9 @@ impl Shared {
                 let Some(master) = self.blocks[b].master.as_mut() else {
                     continue;
                 };
-                for (i, m) in layout.plans[p].program.data[j].members.iter().enumerate() {
-                    if m.written {
-                        master[layout.master_range(b, i)]
-                            .copy_from_slice(&memory[layout.member_range(p, j, i)]);
-                    }
+                for (i, _) in layout.writes[p][j].iter().enumerate().filter(|(_, w)| **w) {
+                    master[layout.master_range(b, i)]
+                        .copy_from_slice(&memory[layout.member_range(p, j, i)]);
                 }
             }
         }

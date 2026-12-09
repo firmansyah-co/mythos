@@ -3771,17 +3771,43 @@ END_PROGRAM";
         let checked = super::check(&e, recipe, &project);
         assert_eq!(checked["binding_problems"], json!([said]), "{checked}");
 
-        // R12: a tag read into a member.
+        // R12 as of D5e part 2: a tag read into a member makes the program its writer, and
+        // is built; what names no member is not.
         let mut e = writer_entry();
         e.inputs.push(
             serde_json::from_value(json!({"variable": "S.seen", "tag": "external.P.X.seen"}))
                 .unwrap(),
         );
-        let said = "program 'Writer': S.seen is a member of data block 'S', which only a program writes: a tag cannot be read into it";
-        let (status, refused) = super::build(&e, WRITER, None, &project).unwrap_err();
-        assert_eq!((status, refused), (400, json!({ "error": said })));
         let checked = super::check(&e, WRITER, &project);
-        assert_eq!(checked["binding_problems"], json!([said]), "{checked}");
+        assert_eq!(checked["binding_problems"], json!([]), "{checked}");
+        let built = super::build(&e, WRITER, None, &project).unwrap();
+        let program: mythos_module::protocol::RuntimeProgram =
+            serde_json::from_value(built["instance"]["program"].clone()).unwrap();
+        // level by its code, seen by the tag, spare by nothing; `written` stays the compiler's.
+        let members = &program.data[0].members;
+        assert_eq!(
+            members.iter().map(|m| m.written).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        assert_eq!(
+            (0..3).map(|i| program.writes(0, i)).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        let mut e = writer_entry();
+        e.inputs.push(
+            serde_json::from_value(json!({"variable": "S.nowhere", "tag": "external.P.X.seen"}))
+                .unwrap(),
+        );
+        let checked = super::check(&e, WRITER, &project);
+        assert_eq!(
+            checked["binding_problems"],
+            json!([
+                "input external.P.X.seen: the program has no variable S.nowhere",
+                "program 'Writer': S.nowhere names no member of data block 'S': a tag cannot be read into it"
+            ])
+        );
+        let (status, _) = super::build(&e, WRITER, None, &project).unwrap_err();
+        assert_eq!(status, 400);
     }
 
     /// A function block of the project's library, and two programs of a block that is an
@@ -4090,26 +4116,32 @@ END_PROGRAM";
             "{built}"
         );
 
-        // Written from a tag: what the program owns and an input of its own instance. Never
-        // what a function block writes, and no member of a data block, an input of an instance
-        // block among them: a member is written by a program (ADR-014 §2.4).
-        let set = ["x", "lr", "r.level", "m.start", "t.IN", "d", "t.PT", "a[2]"];
+        // Written from a tag: what the program owns, an input of its own instance, and a
+        // member of a data block it declares and may write, an input of an instance block it
+        // calls among them (D5e part 2: the program is then the member's writer). Never what
+        // a function block writes.
+        let set = [
+            "x",
+            "lr",
+            "r.level",
+            "m.start",
+            "t.IN",
+            "d",
+            "t.PT",
+            "a[2]",
+            "S.level",
+            "S.spare",
+            "Motor1.start",
+        ];
         let checked = super::check(&entry(&set, true), source, &project);
         assert_eq!(checked["binding_problems"], json!([]), "{checked}");
         let instance = |v: &str| {
             format!("setpoint internal.P.Expo.v0: {v} is inside a function block instance and is not one of its inputs, so only the block writes it")
         };
-        let member = |v: &str, block: &str| {
-            format!("program 'Expo': {v} is a member of data block '{block}', which only a program writes: it cannot be a setpoint")
-        };
         for (variable, said) in [
             ("m.running", vec![instance("m.running")]),
-            ("S.level", vec![member("S.level", "S")]),
-            ("Motor1.start", vec![member("Motor1.start", "Motor1")]),
-            (
-                "Motor1.was",
-                vec![instance("Motor1.was"), member("Motor1.was", "Motor1")],
-            ),
+            ("Motor1.running", vec![instance("Motor1.running")]),
+            ("Motor1.was", vec![instance("Motor1.was")]),
         ] {
             let checked = super::check(&entry(&[variable], true), source, &project);
             assert_eq!(

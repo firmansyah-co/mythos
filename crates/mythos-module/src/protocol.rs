@@ -413,6 +413,53 @@ pub struct RuntimeProgram {
     pub data: Vec<DataUse>,
 }
 
+impl RuntimeProgram {
+    /// The data block of this program that `variable` is in, and its top-level member: the
+    /// place of the block in `data`, and of the member in the block's members when `variable`
+    /// names one or a part of one (`S.level`, `S.pos.x`, `S.hist[2]`). `None` when the
+    /// variable's first segment is no data block of the program. Names are compared without
+    /// regard to case.
+    pub fn member_of(&self, variable: &str) -> Option<(usize, Option<usize>)> {
+        let first = first_segment(variable);
+        let j = self
+            .data
+            .iter()
+            .position(|u| u.name.eq_ignore_ascii_case(first))?;
+        let rest = variable.trim_start()[first.len()..].trim_start();
+        let member = rest.strip_prefix('.').map(first_segment);
+        let i = member.and_then(|m| {
+            self.data[j]
+                .members
+                .iter()
+                .position(|n| n.name.eq_ignore_ascii_case(m))
+        });
+        Some((j, i))
+    }
+
+    /// Whether a tag is written into member `i` of the program's `j`th data block: a tag read
+    /// into it or into a part of it, or a setpoint.
+    pub fn tag_writes(&self, j: usize, i: usize) -> bool {
+        let into = |variable: &str| self.member_of(variable) == Some((j, Some(i)));
+        self.inputs.iter().any(|b| into(&b.variable))
+            || self
+                .published
+                .iter()
+                .any(|b| b.writable && into(&b.variable))
+    }
+
+    /// Whether the program is the writer of member `i` of its `j`th data block: its code
+    /// writes it, as the compiler says, or a tag bound in it is written into it (ADR-014,
+    /// D5e part 2). The one rule for the check of a runtime's data, for the hand-over in a
+    /// runtime module and for the writer a status names.
+    pub fn writes(&self, j: usize, i: usize) -> bool {
+        self.data
+            .get(j)
+            .and_then(|u| u.members.get(i))
+            .is_some_and(|m| m.written)
+            || self.tag_writes(j, i)
+    }
+}
+
 /// Which program a value, a running build or a configured program is of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramIdentity {
@@ -607,9 +654,11 @@ fn first_segment(variable: &str) -> &str {
 
 /// Check the data blocks of one runtime against its programs (ADR-014): every name valid,
 /// every block a program declares in the runtime's `data` and laid out as it was built with,
-/// each member written by one program at most, and no tag written into a member. The same
-/// check, word for word, in the core and in a runtime module. Block names are compared without
-/// regard to case.
+/// each member written by one program at most. A tag written into a member, an input or a
+/// setpoint bound in a program that declares the block, makes that program the member's
+/// writer ([`RuntimeProgram::writes`]): refused in a block the program declares CONSTANT, and
+/// when it names no member. The same check, word for word, in the core and in a runtime
+/// module. Block names are compared without regard to case.
 pub fn check_data(programs: &[&RuntimeProgram], data: &[DataBlock]) -> Result<(), String> {
     for (i, b) in data.iter().enumerate() {
         let name = &b.name;
@@ -702,50 +751,71 @@ pub fn check_data(programs: &[&RuntimeProgram], data: &[DataBlock]) -> Result<()
             }
         }
     }
-    for b in data {
-        for (i, m) in b.members.iter().enumerate() {
-            let mut writer: Option<&str> = None;
-            for p in programs {
-                let writes = p
-                    .data
-                    .iter()
-                    .find(|u| u.name.eq_ignore_ascii_case(&b.name))
-                    .is_some_and(|u| u.members[i].written);
-                if !writes {
-                    continue;
-                }
-                if let Some(a) = writer {
-                    return Err(format!(
-                        "data block '{}': member '{}' is written by programs '{a}' and '{}'; a member has one writer",
-                        b.name, m.name, p.name
-                    ));
-                }
-                writer = Some(&p.name);
+    // A tag written into a block: into a member, of a block the program may write.
+    for p in programs {
+        let inputs = p
+            .inputs
+            .iter()
+            .map(|b| (b.variable.as_str(), "a tag cannot be read into it"));
+        let setpoints = p
+            .published
+            .iter()
+            .filter(|b| b.writable)
+            .map(|b| (b.variable.as_str(), "it cannot be a setpoint"));
+        for (variable, refused) in inputs.chain(setpoints) {
+            let Some((j, member)) = p.member_of(variable) else {
+                continue;
+            };
+            let u = &p.data[j];
+            if u.constant {
+                return Err(format!(
+                    "program '{}': {variable} is in data block '{}', which the program declares CONSTANT: {refused}",
+                    p.name, u.name
+                ));
+            }
+            if member.is_none() {
+                return Err(format!(
+                    "program '{}': {variable} names no member of data block '{}': {refused}",
+                    p.name, u.name
+                ));
             }
         }
     }
-    for p in programs {
-        let block_of = |variable: &str| {
-            let first = first_segment(variable);
-            p.data
-                .iter()
-                .find(|u| u.name.eq_ignore_ascii_case(first))
-                .map(|u| u.name.as_str())
-        };
-        for i in &p.inputs {
-            if let Some(b) = block_of(&i.variable) {
-                return Err(format!(
-                    "program '{}': {} is a member of data block '{b}', which only a program writes: a tag cannot be read into it",
-                    p.name, i.variable
-                ));
-            }
-        }
-        for s in p.published.iter().filter(|s| s.writable) {
-            if let Some(b) = block_of(&s.variable) {
-                return Err(format!(
-                    "program '{}': {} is a member of data block '{b}', which only a program writes: it cannot be a setpoint",
-                    p.name, s.variable
-                ));
+    for b in data {
+        for (i, m) in b.members.iter().enumerate() {
+            // The writer so far, and whether its code writes the member (or only a tag does).
+            let mut writer: Option<(&str, bool)> = None;
+            for p in programs {
+                let Some(j) = p
+                    .data
+                    .iter()
+                    .position(|u| u.name.eq_ignore_ascii_case(&b.name))
+                else {
+                    continue;
+                };
+                if !p.writes(j, i) {
+                    continue;
+                }
+                let code = p.data[j].members[i].written;
+                if let Some((a, a_code)) = writer {
+                    let who = match (a_code, code) {
+                        (true, true) => format!("programs '{a}' and '{}'", p.name),
+                        (true, false) => {
+                            format!("program '{a}' and by a tag bound in program '{}'", p.name)
+                        }
+                        (false, true) => {
+                            format!("program '{}' and by a tag bound in program '{a}'", p.name)
+                        }
+                        (false, false) => {
+                            format!("tags bound in programs '{a}' and '{}'", p.name)
+                        }
+                    };
+                    return Err(format!(
+                        "data block '{}': member '{}' is written by {who}; a member has one writer",
+                        b.name, m.name
+                    ));
+                }
+                writer = Some((&p.name, code));
             }
         }
     }
@@ -1856,25 +1926,98 @@ mod tests {
             of: InputOf::Value,
         });
         assert_eq!(check_data(&[&bound], &[block("S")]), Ok(()));
+        // R12 and R13 as of D5e part 2: a tag written into a member makes the program that
+        // binds it the member's writer.
+        let input_into = |p: &mut RuntimeProgram, variable: &str| {
+            p.inputs.push(InputBinding {
+                variable: variable.into(),
+                tag: "external.A.B.c".into(),
+                of: InputOf::Value,
+            })
+        };
+        let setpoint_into = |p: &mut RuntimeProgram, variable: &str| {
+            p.published.push(PublishedBinding {
+                variable: variable.into(),
+                tag: "internal.R.x".into(),
+                writable: true,
+            })
+        };
         let mut input = bound.clone();
-        input.inputs.push(InputBinding {
-            variable: "s.a".into(),
-            tag: "external.A.B.c".into(),
-            of: InputOf::Value,
-        });
+        input_into(&mut input, "s.a");
+        assert_eq!(check_data(&[&input], &[block("S")]), Ok(()));
+        assert_eq!(input.member_of("s.a"), Some((0, Some(0))));
+        assert_eq!(input.member_of(" S . B [ 2 ] "), Some((0, Some(1))));
+        assert_eq!(input.member_of("S.a.deep"), Some((0, Some(0))));
+        assert_eq!(input.member_of("S"), Some((0, None)));
+        assert_eq!(input.member_of("S.nowhere"), Some((0, None)));
+        assert_eq!(input.member_of("Sx.a"), None);
+        assert!(input.tag_writes(0, 0) && input.writes(0, 0));
+        assert!(!input.tag_writes(0, 1) && !input.writes(0, 1));
+        // Its own code may write the member too: it is still the one writer.
+        let mut both = user("r", "S", &["a"]);
+        setpoint_into(&mut both, "S.a");
+        assert_eq!(check_data(&[&both], &[block("S")]), Ok(()));
+        // A read-only published binding and an output write nothing.
+        assert!(!bound.writes(0, 0) && !bound.writes(0, 1));
+
+        // One writer, whoever it is: a program's code, or a tag bound in a program.
+        let coder = user("w", "S", &["a"]);
         assert_eq!(
-            check(&[&input], &[block("S")]),
-            "program 'r': s.a is a member of data block 'S', which only a program writes: a tag cannot be read into it"
+            check(&[&coder, &input], &[block("S")]),
+            "data block 'S': member 'a' is written by program 'w' and by a tag bound in program 'r'; a member has one writer"
         );
-        let mut setpoint = bound.clone();
-        setpoint.published.push(PublishedBinding {
-            variable: "S[0]".into(),
-            tag: "internal.R.x".into(),
-            writable: true,
-        });
         assert_eq!(
-            check(&[&setpoint], &[block("S")]),
-            "program 'r': S[0] is a member of data block 'S', which only a program writes: it cannot be a setpoint"
+            check(&[&input, &coder], &[block("S")]),
+            "data block 'S': member 'a' is written by program 'w' and by a tag bound in program 'r'; a member has one writer"
+        );
+        let mut other = user("q", "S", &[]);
+        setpoint_into(&mut other, "S.A");
+        assert_eq!(
+            check(&[&input, &other], &[block("S")]),
+            "data block 'S': member 'a' is written by tags bound in programs 'r' and 'q'; a member has one writer"
+        );
+        // Another member of the block is another writer's to have.
+        let mut beside = user("q", "S", &[]);
+        setpoint_into(&mut beside, "S.b");
+        assert_eq!(check_data(&[&input, &beside], &[block("S")]), Ok(()));
+
+        // What names no member, and a block the program may not write.
+        for (variable, said) in [
+            (
+                "S[0]",
+                "program 'r': S[0] names no member of data block 'S'",
+            ),
+            ("S", "program 'r': S names no member of data block 'S'"),
+            (
+                "S.nowhere",
+                "program 'r': S.nowhere names no member of data block 'S'",
+            ),
+        ] {
+            let mut setpoint = bound.clone();
+            setpoint_into(&mut setpoint, variable);
+            assert_eq!(
+                check(&[&setpoint], &[block("S")]),
+                format!("{said}: it cannot be a setpoint")
+            );
+            let mut input = bound.clone();
+            input_into(&mut input, variable);
+            assert_eq!(
+                check(&[&input], &[block("S")]),
+                format!("{said}: a tag cannot be read into it")
+            );
+        }
+        let mut reader = user("r", "S", &[]);
+        reader.data[0].constant = true;
+        let mut set = reader.clone();
+        setpoint_into(&mut set, "S.a");
+        assert_eq!(
+            check(&[&set], &[block("S")]),
+            "program 'r': S.a is in data block 'S', which the program declares CONSTANT: it cannot be a setpoint"
+        );
+        input_into(&mut reader, "s.b");
+        assert_eq!(
+            check(&[&reader], &[block("S")]),
+            "program 'r': s.b is in data block 'S', which the program declares CONSTANT: a tag cannot be read into it"
         );
     }
 

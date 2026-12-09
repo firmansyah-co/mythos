@@ -13,7 +13,7 @@ use mythos_module::protocol::{
     CarryReport, DataSupport, DataUse, RetainedValue, RuntimeMode, TaskState, WireInput,
 };
 use mythos_module::RuntimeEngine;
-use mythos_plugin_sdk::{MythosPlugin, PluginContext};
+use mythos_plugin_sdk::{MythosPlugin, PluginContext, ProtocolDriver};
 use mythos_runtime_vm::VmEngine;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -1130,6 +1130,103 @@ fn a_program_that_writes_a_member_its_data_says_it_does_not_write_faults() {
         "D's 1000 reached the master"
     );
     assert!(ints(&mut engine, &["C.got"])[0] < 1000);
+}
+
+const FEEDS: &str = "PROGRAM F
+  VAR_EXTERNAL S : T; END_VAR
+  VAR n : DINT; END_VAR
+  n := n + 1;
+END_PROGRAM";
+
+const SUMS: &str = "PROGRAM C
+  VAR_EXTERNAL S : T; END_VAR
+  VAR got : DINT; END_VAR
+  got := S.a * 1000 + S.b;
+END_PROGRAM";
+
+/// F's code writes nothing of S: a setpoint is bound into `S.a` and a tag is read into `S.b`.
+fn feeder() -> Value {
+    let mut f = program(PAIR, FEEDS);
+    assert_eq!(f["data"][0]["members"][0]["written"], json!(false));
+    assert_eq!(f["data"][0]["members"][1]["written"], json!(false));
+    f["published"] = json!([{"variable": "S.a", "tag": "internal.X.a", "writable": true}]);
+    f["inputs"] = json!([{"variable": "s.B", "tag": "external.X.b"}]);
+    f
+}
+
+/// A tag written into a member makes the program that binds it the member's writer (ADR-014,
+/// D5e part 2): what the tags hold reaches a reader through the master, when the reader is in
+/// another task or runs before the writer, and straight from the writer's copy, when it runs
+/// after it in the same task. No run faults: the program's code wrote nothing.
+#[test]
+fn a_tag_bound_into_a_member_is_handed_over_by_the_program_that_binds_it() {
+    let _one = one_at_a_time();
+    for (what, tasks) in [
+        (
+            "another task",
+            json!([cyclic("f", 3, 1, &["F"]), cyclic("c", 5, 2, &["C"])]),
+        ),
+        (
+            "after it in its task",
+            json!([cyclic("t", 3, 1, &["F", "C"])]),
+        ),
+        (
+            "before it in its task",
+            json!([cyclic("t", 3, 1, &["C", "F"])]),
+        ),
+    ] {
+        let mut engine = start(json!({"run": true, "data": data(PAIR, false),
+            "programs": [feeder(), program(PAIR, SUMS)], "tasks": tasks}));
+        finish(engine.write_tag(&ctx(), "internal.X.a", &json!(7))).unwrap();
+        for (b, want) in [(3, 7003), (4, 7004)] {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let reply = finish(engine.exchange(
+                    &ctx(),
+                    vec![WireInput {
+                        tag: "external.X.b".into(),
+                        value: Some(json!(b)),
+                        good: true,
+                    }],
+                ))
+                .unwrap();
+                assert_ne!(
+                    reply.state.mode,
+                    RuntimeMode::Fault,
+                    "{what}: {:?}",
+                    reply.state
+                );
+                let got = int(&mut engine, "C.got");
+                if got == want {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{what}: never {want}, C.got is {got}"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        // The master holds what the tags wrote: it is what is kept and what a reader is handed.
+        assert_eq!(ints(&mut engine, &["F.S.a", "F.S.b"]), [7, 4], "{what}");
+    }
+}
+
+/// A tag bound into a member excuses nothing of the program's code: code that writes a member
+/// its data says it does not write still faults.
+#[test]
+fn a_tag_bound_into_a_member_does_not_excuse_code_that_writes_against_its_data() {
+    let _one = one_at_a_time();
+    let mut d = program(PAIR, SETS_B_TOO);
+    d["data"][0]["members"][1]["written"] = json!(false);
+    d["published"] = json!([{"variable": "S.b", "tag": "internal.X.b", "writable": true}]);
+    let mut engine = start(json!({"run": true, "data": data(PAIR, false),
+        "programs": [d, program(PAIR, SUMS)],
+        "tasks": [cyclic("d", 5, 1, &["D"]), cyclic("c", 5, 2, &["C"])]}));
+    assert_eq!(
+        until_fault(&mut engine),
+        "task 'd' program 'D' wrote member 'b' of data block 'S', which its data says it does not write: its data is not the one its code was built with"
+    );
 }
 
 const COUNTS_FROM_5: &str = "TYPE T : STRUCT n : DINT := 5; END_STRUCT; END_TYPE";
