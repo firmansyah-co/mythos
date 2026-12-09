@@ -41,6 +41,23 @@ A tool's description says what its answer means and what must not be read into i
 short list the agent has it only after it asks: the server tells it to (`initialize`, and both
 tools' descriptions), and nothing makes it. Use `/mcp` where that is not enough.
 
+### The form of an answer
+
+A tool's result is `{status, body}`: the HTTP status its route answered, and its answer. Ten
+tools also give an `outputSchema`, so that a step's `select`, or a pointer a later step takes
+its argument by, can be written before the tool was ever called, and a client that makes typed
+calls from the list has the type: `get_health`, `list_tags`, `get_tag`, `read_tag_values`,
+`list_projects`, `get_active_project`, `get_project`, `get_io_status`, `read_steps` and
+`run_steps`.
+
+The schema says the form of `body` when the status is 2xx. A result is given whatever the route
+answered, and a client may check every result against the schema, the ones marked `isError`
+too (the MCP TypeScript SDK does). So a refusal (`status` 300 or more, `body` the route's
+reason) and an answer that could not be read whole (`error`) are of the form as well, and such
+a client is left with the route's reason. The other tools say their answer in their
+description, in words. A service module's tool gives no schema: a module cannot declare one
+yet.
+
 ## What is a tool
 
 Every route of the HTTP API is a tool, or is listed in `NOT_TOOLS` in

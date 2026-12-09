@@ -1370,6 +1370,203 @@ pub const TOOLS: &[Tool] = &[
     },
 ];
 
+/// What a tool's route answers when it answers 2xx, for the tools that say it: the `body` of
+/// the tool's result. A tool not named here says its answer's form in words only, in its
+/// description.
+///
+/// Each is checked against what its route answers (`mcp_tests.rs`): an object whose members
+/// are named here names every member the route gives, and every member said to be always there
+/// is.
+pub const ANSWERS: &[Answer] = &[
+    Answer::of("get_health", health_answer),
+    Answer::of("list_tags", tags_answer),
+    Answer::of("read_tag_values", tag_values_answer),
+    Answer::of("get_tag", tag_answer),
+    Answer::of("list_projects", projects_answer),
+    Answer::of("get_active_project", active_project_answer),
+    Answer::of("get_project", project_answer),
+    Answer::of("get_io_status", io_status_answer),
+];
+
+/// The form of one tool's answer ([`ANSWERS`]).
+pub struct Answer {
+    /// The tool's name.
+    pub tool: &'static str,
+    /// The JSON Schema of what its route answers with a 2xx.
+    pub form: fn() -> Value,
+}
+
+impl Answer {
+    const fn of(tool: &'static str, form: fn() -> Value) -> Self {
+        Self { tool, form }
+    }
+}
+
+/// The form of the answer of the tool `name`, when it says one ([`ANSWERS`]).
+pub fn answer_of(name: &str) -> Option<Value> {
+    ANSWERS
+        .iter()
+        .find(|answer| answer.tool == name)
+        .map(|answer| (answer.form)())
+}
+
+/// A tool's `outputSchema`: its result `{status, body}`, where `body` is `answer` when the
+/// route answered 2xx.
+///
+/// A result is given whatever the route answered, and is marked `isError` when that was not
+/// 2xx. The schema takes those results as well: a client that checks every result it is given
+/// against the schema (the MCP TypeScript SDK checks one marked `isError` too) must not find a
+/// route's refusal to be of the wrong form and give its own error in place of the reason.
+fn result_form(answer: Value) -> Value {
+    // Said in few words: the form is in every `tools/list`, and [`INSTRUCTIONS`] says once
+    // what status and body are.
+    json!({
+        "type": "object",
+        "properties": { "status": { "type": "integer" } },
+        "required": ["status"],
+        "anyOf": [
+            // Answered: body is the route's answer.
+            { "properties": { "status": { "maximum": 299 }, "body": answer }, "required": ["body"] },
+            // Refused: body, when there is one, is the route's reason.
+            { "properties": { "status": { "minimum": 300 } } },
+            // The route's answer could not be read whole.
+            { "properties": { "error": { "type": "string" } }, "required": ["error"] }
+        ]
+    })
+}
+
+fn health_answer() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string" },
+            "service": { "type": "string" },
+            "timestamp_ms": { "type": "integer", "description": "The server's clock, Unix time in ms" }
+        },
+        "required": ["status", "service", "timestamp_ms"]
+    })
+}
+
+fn tag_answer() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "uri": { "type": "string" },
+            "slot_id": { "type": "integer", "description": "Its slot on this node's tag bus" },
+            "description": { "type": "string" },
+            "engineering_units": { "type": "string", "description": "Empty when none were stated" },
+            "retention_mode": { "enum": ["VOLATILE", "RETAIN", "PERSISTENT"] },
+            "access_mode": { "enum": ["READ_ONLY", "WRITE_ONLY", "READ_WRITE"] }
+        },
+        "required": ["uri", "slot_id", "description", "engineering_units", "retention_mode", "access_mode"]
+    })
+}
+
+fn tags_answer() -> Value {
+    json!({ "type": "array", "items": tag_answer() })
+}
+
+fn tag_values_answer() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "timestamp_ms": { "type": "integer", "description": "When the values were read, Unix time in ms" },
+            "batch_window_ms": { "type": "integer" },
+            "updates": {
+                "type": "array",
+                "description": "One per tag, in the order of their URIs",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "uri": { "type": "string" },
+                        "slot_id": { "type": "integer", "description": "Left out for a tag of another device of the plant" },
+                        "type": { "type": "string", "description": "The tag's declared type, or UNSPECIFIED" },
+                        "value": { "description": "A number or a boolean; null when the type is UNSPECIFIED or the number is one JSON cannot say (NaN, an infinity). A tag of another device of the plant gives what that device sent" },
+                        "quality": { "enum": ["GOOD", "BAD", "UNCERTAIN"], "description": "The class of quality_name" },
+                        "quality_code": { "type": "integer" },
+                        "quality_name": { "type": "string" },
+                        "timestamp_ns": { "type": "integer" }
+                    },
+                    "required": ["uri", "type", "value", "quality", "quality_code", "quality_name", "timestamp_ns"]
+                }
+            }
+        },
+        "required": ["timestamp_ms", "batch_window_ms", "updates"]
+    })
+}
+
+fn projects_answer() -> Value {
+    json!({ "type": "array", "items": { "type": "string" }, "description": "The id of each project stored" })
+}
+
+fn active_project_answer() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "project_id": { "type": ["string", "null"], "description": "null when no project is active" }
+        },
+        "required": ["project_id"]
+    })
+}
+
+fn project_answer() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The id the project's file says" },
+            "name": { "type": "string" },
+            "version": { "type": "string" },
+            "description": { "type": "string" },
+            "author": { "type": "string" },
+            "created_at_utc": { "type": "string" },
+            "updated_at_utc": { "type": "string" },
+            "project_id": { "type": "string", "description": "The id the project is stored as and addressed by" },
+            "id_problem": { "type": "string", "description": "Only when id is not project_id: what differs" }
+        },
+        "required": ["id", "name", "version", "description", "author", "created_at_utc", "updated_at_utc", "project_id"]
+    })
+}
+
+fn io_status_answer() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "source": { "type": ["string", "null"], "description": "The configuration file in effect" },
+            "note": { "type": ["string", "null"], "description": "Why no field I/O is running, when none is" },
+            "connections": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "driver": { "type": "string" },
+                        "state": { "enum": ["RUNNING", "CONFIG_ERROR", "STOPPED"] },
+                        "detail": { "type": ["string", "null"], "description": "Why it is not running, when it is not" },
+                        "tags": { "type": "array", "items": { "type": "string" }, "description": "The URIs of the tags it feeds" },
+                        "poll_interval_ms": { "type": "integer" },
+                        "cycle_timeout_ms": { "type": "integer" },
+                        "cycles_completed": { "type": "integer" },
+                        "last_cycle_unix_ms": { "type": ["integer", "null"], "description": "null until a poll cycle has finished" },
+                        "last_cycle_error": { "type": ["string", "null"], "description": "Why the last cycle failed as a whole, when it did" },
+                        "tags_good": { "type": ["integer", "null"], "description": "The tags read in the last cycle; null until one has finished" },
+                        "faults": {
+                            "type": "array",
+                            "description": "The tags not read in the last cycle, and why",
+                            "items": {
+                                "type": "object",
+                                "properties": { "uri": { "type": "string" }, "reason": { "type": "string" } },
+                                "required": ["uri", "reason"]
+                            }
+                        }
+                    },
+                    "required": ["id", "driver", "state", "detail", "tags", "poll_interval_ms", "cycle_timeout_ms", "cycles_completed", "last_cycle_unix_ms", "last_cycle_error", "tags_good", "faults"]
+                }
+            }
+        },
+        "required": ["source", "note", "connections"]
+    })
+}
+
 impl Tool {
     /// The tool as `tools/list` describes it.
     pub fn describe(&self) -> Value {
@@ -1390,7 +1587,7 @@ impl Tool {
             properties.insert("body".to_string(), body());
             required.push(json!("body"));
         }
-        json!({
+        let mut described = json!({
             "name": self.name,
             "title": self.title,
             "description": self.description,
@@ -1407,7 +1604,11 @@ impl Tool {
                 "idempotentHint": self.read_only || self.method == "PUT",
                 "openWorldHint": false
             }
-        })
+        });
+        if let Some(answer) = answer_of(self.name) {
+            described["outputSchema"] = result_form(answer);
+        }
+        described
     }
 
     /// The HTTP request this tool's arguments mean, or why the arguments are wrong.
@@ -1864,7 +2065,10 @@ const INSTRUCTIONS: &str =
     report a value with any other quality as a measurement. Saving an I/O configuration or \
     activating a project changes what the controller reads at once. To spend fewer round \
     trips, run several tools in one call with read_steps (reading tools only) or run_steps, \
-    and give a step a select so that only the values needed come back.";
+    and give a step a select so that only the values needed come back. A tool's result is \
+    {status, body}: the HTTP status its route answered, and its answer. Where a tool gives an \
+    outputSchema, that says the form of body when the status is 2xx (otherwise body is the \
+    route's reason), so a select can be written before the tool was ever called.";
 
 /// What it adds at [`SHORT_PATH`].
 const INSTRUCTIONS_SHORT: &str =
@@ -2332,6 +2536,32 @@ impl StepTool {
                 },
                 "required": ["steps"],
                 "additionalProperties": false
+            },
+            // What the words above say of the answer, as a form. A call refused whole gives
+            // words only (isError), and no result of this form.
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "tool": { "type": "string" },
+                                "status": { "type": "integer" },
+                                "body": {},
+                                "selected": { "type": "object" },
+                                "missing": { "type": "array", "items": { "type": "string" } },
+                                "error": { "type": "string" },
+                                "not_run": { "type": "string" }
+                            },
+                            "required": ["id", "tool"]
+                        }
+                    },
+                    "complete": { "type": "boolean" }
+                },
+                "required": ["steps", "complete"]
             },
             "annotations": {
                 "title": self.title,
@@ -3125,6 +3355,20 @@ mod tests {
         // request it came in has read it already.
         let plain = step(json!({"body": {"id": "plant"}}));
         assert!(arguments_of(&plain, &[]).is_ok());
+    }
+
+    /// A form said for a name that is no tool is never listed, and of a name given twice only
+    /// the first is.
+    #[test]
+    fn every_answer_said_is_of_a_tool_and_said_once() {
+        for (i, answer) in ANSWERS.iter().enumerate() {
+            let name = answer.tool;
+            assert!(TOOLS.iter().any(|t| t.name == name), "{name} is no tool");
+            assert!(
+                ANSWERS[..i].iter().all(|other| other.tool != name),
+                "{name} is given twice"
+            );
+        }
     }
 
     /// A module may not declare a tool under a name the core calls: its route would never be

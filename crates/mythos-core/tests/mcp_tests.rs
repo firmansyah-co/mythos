@@ -11,13 +11,13 @@ use axum::{
 use driver_modbus::sim::ModbusSimServer;
 use mythos_core::{
     api::{create_router, ApiState},
-    io::{DriverRegistry, IoManager},
+    io::{ConnectionState, DriverRegistry, IoManager},
     mcp::{
         LOOKUP_TOOLS, MAX_NAMES, MAX_STEPS, MAX_WORDS, NOT_TOOLS, SHORT_PATH, STEP_TOOLS, TOOLS,
         WHOLE_PATH,
     },
     storage::ControllerStorage,
-    tag::TagCatalog,
+    tag::{AccessMode, RetentionMode, TagCatalog},
 };
 use mythos_pal::DefaultShm;
 use mythos_shm::ShmReaderHandle;
@@ -1362,5 +1362,547 @@ async fn describe_tools_refuses_a_name_that_is_no_tool() {
         let description = itself[tool]["description"].as_str().unwrap();
         assert!(description.contains(says), "{description}");
     }
+    rig.io.shutdown().await;
+}
+
+// -----------------------------------------------------------------------------
+// The form a tool says its answer has (outputSchema)
+// -----------------------------------------------------------------------------
+
+fn is_kind(kind: &str, value: &Value) -> bool {
+    match kind {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        other => panic!("'{other}' is no kind this check knows"),
+    }
+}
+
+/// Why `value` is not of the form `schema` says. The keywords read are the ones the tools'
+/// forms use; any other fails the check, so none is passed over unread. With `whole`, an
+/// object whose members the form names may hold no member it does not name: a client is not
+/// asked that much, this test is, so that a member a route gains is noticed here.
+///
+/// `seen` is given each place of the form a value was held against (`said` lists them all).
+fn fits(
+    schema: &Value,
+    value: &Value,
+    whole: bool,
+    at: &str,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let rules = schema
+        .as_object()
+        .ok_or_else(|| format!("{at}: the form is no object"))?;
+    let mut kinded = false;
+    for (keyword, rule) in rules {
+        match keyword.as_str() {
+            "description" => {}
+            "type" => {
+                let kinds: Vec<&str> = match rule {
+                    Value::String(kind) => vec![kind.as_str()],
+                    Value::Array(kinds) => kinds.iter().map(|k| k.as_str().unwrap()).collect(),
+                    other => return Err(format!("{at}: a type of {other}")),
+                };
+                let kind = kinds
+                    .iter()
+                    .find(|kind| is_kind(kind, value))
+                    .ok_or_else(|| format!("{at}: {value} is none of {kinds:?}"))?;
+                seen.insert(format!("{at}:{kind}"));
+                kinded = true;
+            }
+            "enum" => {
+                if !rule.as_array().unwrap().contains(value) {
+                    return Err(format!("{at}: {value} is none of {rule}"));
+                }
+                seen.insert(format!("{at}={value}"));
+                kinded = true;
+            }
+            "minimum" | "maximum" => {
+                if let Some(number) = value.as_f64() {
+                    let bound = rule.as_f64().unwrap();
+                    let within = if keyword == "minimum" {
+                        number >= bound
+                    } else {
+                        number <= bound
+                    };
+                    if !within {
+                        return Err(format!("{at}: {value} is past the {keyword} {rule}"));
+                    }
+                }
+            }
+            "required" => {
+                if let Some(object) = value.as_object() {
+                    for name in rule.as_array().unwrap() {
+                        if !object.contains_key(name.as_str().unwrap()) {
+                            return Err(format!("{at}: there is no {name}"));
+                        }
+                    }
+                }
+            }
+            "properties" => {
+                if let Some(object) = value.as_object() {
+                    let named = rule.as_object().unwrap();
+                    for (name, member) in object {
+                        match named.get(name) {
+                            Some(form) => fits(form, member, whole, &format!("{at}/{name}"), seen)?,
+                            None if whole => {
+                                return Err(format!("{at}: the member '{name}' is not named"))
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            "items" => {
+                if let Some(items) = value.as_array() {
+                    for item in items {
+                        fits(rule, item, whole, &format!("{at}/[]"), seen)?;
+                    }
+                }
+            }
+            "anyOf" => {
+                let mut why = Vec::new();
+                let any = rule.as_array().unwrap().iter().any(|form| {
+                    fits(form, value, whole, at, seen)
+                        .map_err(|e| why.push(e))
+                        .is_ok()
+                });
+                if !any {
+                    return Err(format!("{at}: none of its forms: {}", why.join("; ")));
+                }
+            }
+            other => return Err(format!("{at}: the keyword '{other}' is not read")),
+        }
+    }
+    if !kinded {
+        seen.insert(format!("{at}:any"));
+    }
+    Ok(())
+}
+
+/// Every place of a form that `fits` can hold a value against, named as `fits` names it.
+fn said(schema: &Value, at: &str, places: &mut BTreeSet<String>) {
+    if let Some(values) = schema.get("enum") {
+        for value in values.as_array().unwrap() {
+            places.insert(format!("{at}={value}"));
+        }
+    } else {
+        match schema.get("type") {
+            Some(Value::String(kind)) => {
+                places.insert(format!("{at}:{kind}"));
+            }
+            Some(Value::Array(kinds)) => {
+                for kind in kinds {
+                    places.insert(format!("{at}:{}", kind.as_str().unwrap()));
+                }
+            }
+            _ => {
+                places.insert(format!("{at}:any"));
+            }
+        }
+    }
+    if let Some(members) = schema.get("properties").and_then(Value::as_object) {
+        for (name, form) in members {
+            said(form, &format!("{at}/{name}"), places);
+        }
+    }
+    if let Some(items) = schema.get("items") {
+        said(items, &format!("{at}/[]"), places);
+    }
+}
+
+impl Rig {
+    /// Call a tool; returns its whole result.
+    async fn result(&self, name: &str, arguments: Value) -> Value {
+        let answer = self
+            .rpc("tools/call", json!({"name": name, "arguments": arguments}))
+            .await;
+        assert!(answer["result"].is_object(), "no result: {answer}");
+        answer["result"].clone()
+    }
+}
+
+/// The tools that say the form of their answer, and what is asked of each in the test below.
+fn asked_of(tool: &str) -> Value {
+    match tool {
+        "get_tag" => json!({"uri": PRESSURE}),
+        "get_project" => json!({"project_id": "plant"}),
+        "get_health" | "list_tags" | "read_tag_values" | "list_projects" | "get_active_project"
+        | "get_io_status" => json!({}),
+        other => panic!(
+            "{other} says the form of its answer: say here what to ask of it, so that the \
+             form is held against what its route answers"
+        ),
+    }
+}
+
+/// A tool that gives an `outputSchema` says the form of its result, and a client may refuse a
+/// result that is not of it. So each form is held against what the tool's route answers: with
+/// a project running a device, with none, with a project whose file says another id, and with
+/// the device gone. What no answer here held is listed, not assumed.
+#[tokio::test]
+async fn the_form_a_tool_says_its_answer_has_is_the_one_its_route_answers() {
+    let sim = ModbusSimServer::start("127.0.0.1:0").await.unwrap();
+    sim.set_holding(0, 4242).await;
+    let rig = rig().await;
+    let listed = rig.listed_at(WHOLE_PATH).await;
+    let form_of = |name: &str| {
+        listed
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is not listed"))["outputSchema"]
+            .clone()
+    };
+    let with_form: Vec<String> = listed
+        .iter()
+        .filter(|tool| tool.get("outputSchema").is_some())
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .filter(|name| !STEP_TOOLS.iter().any(|t| t.name == name))
+        .collect();
+    assert_eq!(
+        with_form,
+        [
+            "get_health",
+            "list_tags",
+            "read_tag_values",
+            "get_tag",
+            "list_projects",
+            "get_active_project",
+            "get_project",
+            "get_io_status"
+        ]
+    );
+    let mut seen = BTreeSet::new();
+    let mut places = BTreeSet::new();
+    for name in &with_form {
+        let form = form_of(name);
+        assert_eq!(form["type"], "object", "{name}");
+        said(&form["anyOf"][0]["properties"]["body"], name, &mut places);
+    }
+
+    // An answer: the result as a client would check it, and its body with every member named.
+    macro_rules! answered {
+        ($name:expr, $arguments:expr) => {{
+            let name: &str = $name;
+            let result = rig.result(name, $arguments).await;
+            assert_eq!(result["isError"], false, "{name}: {result}");
+            let form = form_of(name);
+            fits(
+                &form,
+                &result["structuredContent"],
+                false,
+                name,
+                &mut BTreeSet::new(),
+            )
+            .unwrap_or_else(|why| panic!("{why}\n{result}"));
+            fits(
+                &form["anyOf"][0]["properties"]["body"],
+                &result["structuredContent"]["body"],
+                true,
+                name,
+                &mut seen,
+            )
+            .unwrap_or_else(|why| panic!("{why}\n{result}"));
+            result["structuredContent"]["body"].clone()
+        }};
+    }
+
+    // With no project.
+    for name in &with_form {
+        if name != "get_tag" && name != "get_project" {
+            let _ = answered!(name, asked_of(name));
+        }
+    }
+
+    // With a project that runs a device.
+    let (error, status, _) = rig.tool("create_project", new_project("plant")).await;
+    assert!(!error, "status {status}");
+    rig.tool("activate_project", json!({"project_id": "plant"}))
+        .await;
+    let (error, _, body) = rig
+        .tool(
+            "save_io_config",
+            json!({"project_id": "plant", "body": {"connections": [{
+                "id": "plc1", "driver": "modbus", "poll_interval_ms": 50,
+                "config": {"transport": "tcp", "host": "127.0.0.1", "port": sim.port(),
+                    "slave_id": 1, "timeout_ms": 300,
+                    "mappings": [{"uri": PRESSURE, "address": 0, "function_code": 3}]}
+            }]}}),
+        )
+        .await;
+    assert!(!error, "{body}");
+    let mut read = false;
+    for _ in 0..100 {
+        let (_, _, values) = rig.tool("read_tag_values", json!({})).await;
+        let (_, _, status) = rig.tool("get_io_status", json!({})).await;
+        read = values["updates"][0]["quality_name"] == "GOOD"
+            && status["connections"][0]["tags_good"] == 1;
+        if read {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(read, "the device was never read");
+    for name in &with_form {
+        let body = answered!(name, asked_of(name));
+        // A list with nothing in it fits any form of its items.
+        let held = match name.as_str() {
+            "list_tags" | "list_projects" => body.as_array().unwrap().len(),
+            "read_tag_values" => body["updates"].as_array().unwrap().len(),
+            "get_io_status" => body["connections"].as_array().unwrap().len(),
+            _ => 1,
+        };
+        assert_eq!(held, 1, "{name}: {body}");
+    }
+
+    // A project whose file says another id.
+    let copied = rig._dir.path().join("copied");
+    std::fs::create_dir(&copied).unwrap();
+    std::fs::copy(
+        rig._dir.path().join("plant").join("project.active.json"),
+        copied.join("project.active.json"),
+    )
+    .unwrap();
+    let body = answered!("get_project", json!({"project_id": "copied"}));
+    assert!(body["id_problem"].is_string(), "{body}");
+
+    // The device gone: the tag is bad, and the connection says what failed.
+    sim.stop();
+    let mut gone = false;
+    for _ in 0..200 {
+        let (_, _, values) = rig.tool("read_tag_values", json!({})).await;
+        let (_, _, status) = rig.tool("get_io_status", json!({})).await;
+        let connection = &status["connections"][0];
+        gone = values["updates"][0]["quality"] == "BAD"
+            && !connection["faults"].as_array().unwrap().is_empty();
+        if gone {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(gone, "the device was never found gone");
+    let _ = answered!("read_tag_values", json!({}));
+    let _ = answered!("get_io_status", json!({}));
+
+    // What no answer above held: a form is not shown wrong by these, and not shown right.
+    // Whether a cycle failed as a whole is the one place left out of the list: a device gone
+    // is each tag's fault, and a cycle past its deadline on a slow machine is the other.
+    let whole_cycle = "get_io_status/connections/[]/last_cycle_error:string";
+    let unseen: Vec<&str> = places
+        .difference(&seen)
+        .map(String::as_str)
+        .filter(|place| *place != whole_cycle)
+        .collect();
+    assert_eq!(
+        unseen,
+        [
+            "get_io_status/connections/[]/detail:string",
+            "get_io_status/connections/[]/last_cycle_unix_ms:null",
+            "get_io_status/connections/[]/state=\"CONFIG_ERROR\"",
+            "get_io_status/connections/[]/state=\"STOPPED\"",
+            "get_io_status/connections/[]/tags_good:null",
+            "get_tag/access_mode=\"READ_ONLY\"",
+            "get_tag/access_mode=\"WRITE_ONLY\"",
+            "get_tag/retention_mode=\"PERSISTENT\"",
+            "get_tag/retention_mode=\"RETAIN\"",
+            "list_tags/[]/access_mode=\"READ_ONLY\"",
+            "list_tags/[]/access_mode=\"WRITE_ONLY\"",
+            "list_tags/[]/retention_mode=\"PERSISTENT\"",
+            "list_tags/[]/retention_mode=\"RETAIN\"",
+            "read_tag_values/updates/[]/quality=\"UNCERTAIN\"",
+        ],
+        "seen: {seen:#?}"
+    );
+    // The words not seen are the ones their kinds are written as. A kind added to one of
+    // these does not compile here until it is listed, and is then held against the form.
+    let _listed = |state: ConnectionState, access: AccessMode, retention: RetentionMode| {
+        match state {
+            ConnectionState::Running | ConnectionState::ConfigError | ConnectionState::Stopped => {}
+        }
+        match access {
+            AccessMode::ReadOnly | AccessMode::WriteOnly | AccessMode::ReadWrite => {}
+        }
+        match retention {
+            RetentionMode::Volatile | RetentionMode::Retain | RetentionMode::Persistent => {}
+        }
+    };
+    let word = |kind: serde_json::Result<Value>| kind.unwrap();
+    let io = &form_of("get_io_status")["anyOf"][0]["properties"]["body"];
+    assert_eq!(
+        io["properties"]["connections"]["items"]["properties"]["state"]["enum"],
+        json!([
+            word(serde_json::to_value(ConnectionState::Running)),
+            word(serde_json::to_value(ConnectionState::ConfigError)),
+            word(serde_json::to_value(ConnectionState::Stopped)),
+        ])
+    );
+    let tag = &form_of("get_tag")["anyOf"][0]["properties"]["body"];
+    assert_eq!(
+        tag,
+        &form_of("list_tags")["anyOf"][0]["properties"]["body"]["items"]
+    );
+    assert_eq!(
+        tag["properties"]["access_mode"]["enum"],
+        json!([
+            word(serde_json::to_value(AccessMode::ReadOnly)),
+            word(serde_json::to_value(AccessMode::WriteOnly)),
+            word(serde_json::to_value(AccessMode::ReadWrite)),
+        ])
+    );
+    assert_eq!(
+        tag["properties"]["retention_mode"]["enum"],
+        json!([
+            word(serde_json::to_value(RetentionMode::Volatile)),
+            word(serde_json::to_value(RetentionMode::Retain)),
+            word(serde_json::to_value(RetentionMode::Persistent)),
+        ])
+    );
+
+    // A refusal is marked an error and is of the form all the same: a client that checks it
+    // is left with the route's reason, not with an error of its own.
+    for (name, arguments, status) in [
+        ("get_project", json!({"project_id": "nowhere"}), 404),
+        ("get_tag", json!({"uri": "external.No.Such.tag"}), 404),
+    ] {
+        let result = rig.result(name, arguments).await;
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(result["structuredContent"]["status"], status, "{result}");
+        fits(
+            &form_of(name),
+            &result["structuredContent"],
+            false,
+            name,
+            &mut BTreeSet::new(),
+        )
+        .unwrap_or_else(|why| panic!("{why}\n{result}"));
+    }
+
+    // The check itself: what is not of a form is found not to be.
+    let form = form_of("get_io_status");
+    let good = rig.result("get_io_status", json!({})).await["structuredContent"].clone();
+    let check = |value: &Value, whole: bool| fits(&form, value, whole, "", &mut BTreeSet::new());
+    assert_eq!(check(&good, false), Ok(()));
+    let mut less = good.clone();
+    less["body"]["connections"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("state");
+    assert!(check(&less, false)
+        .unwrap_err()
+        .contains("there is no \"state\""));
+    let mut other = good.clone();
+    other["body"]["connections"][0]["state"] = json!("OK");
+    assert!(check(&other, false)
+        .unwrap_err()
+        .contains("\"OK\" is none of"));
+    let mut kind = good.clone();
+    kind["body"]["connections"][0]["cycles_completed"] = json!("7");
+    assert!(check(&kind, false)
+        .unwrap_err()
+        .contains("\"7\" is none of"));
+    let mut more = good.clone();
+    more["body"]["connections"][0]["made_up"] = json!(1);
+    assert_eq!(check(&more, false), Ok(()));
+    assert!(check(&more, true)
+        .unwrap_err()
+        .contains("the member 'made_up' is not named"));
+    // A route's reason is of the form only when the route refused: a 2xx with it is not.
+    let reason = json!({"error": "no"});
+    assert_eq!(
+        check(&json!({"status": 404, "body": reason}), false),
+        Ok(())
+    );
+    assert!(check(&json!({"status": 200, "body": reason}), false).is_err());
+    assert_eq!(check(&json!({"status": 404}), false), Ok(()));
+    assert!(check(&json!({"status": 200}), false).is_err());
+    assert!(check(&json!({"body": good["body"]}), false).is_err());
+    // An answer that could not be read whole (made here: no route of the rig answers 16 MiB).
+    assert_eq!(
+        check(&json!({"status": 200, "error": "could not be read"}), false),
+        Ok(())
+    );
+
+    rig.io.shutdown().await;
+}
+
+/// The step tools say the form of what they answer, the same at both endpoints: a run that
+/// succeeded, one stopped by a step its route refused, and one with a step that was not sent
+/// are each of it, with every member a step can have held against it.
+#[tokio::test]
+async fn the_form_the_step_tools_say_is_the_one_they_answer() {
+    let rig = rig().await;
+    let short = rig.listed_at(SHORT_PATH).await;
+    let whole = rig.listed_at(WHOLE_PATH).await;
+    let form_at = |listed: &[Value], name: &str| {
+        listed.iter().find(|tool| tool["name"] == name).unwrap()["outputSchema"].clone()
+    };
+    let form = form_at(&short, "read_steps");
+    assert!(form.is_object(), "{form}");
+    for name in ["read_steps", "run_steps"] {
+        assert_eq!(form_at(&short, name), form, "{name}");
+        assert_eq!(form_at(&whole, name), form, "{name}");
+    }
+    let mut places = BTreeSet::new();
+    said(&form, "", &mut places);
+    let mut seen = BTreeSet::new();
+
+    let runs = [
+        // Succeeded: values selected, one of them not there, and a body.
+        (
+            "read_steps",
+            json!({"steps": [
+                {"id": "active", "tool": "get_active_project",
+                 "select": {"project": "/body/project_id", "nothing": "/body/nothing"}},
+                {"tool": "list_projects"}
+            ]}),
+            true,
+        ),
+        // Stopped by a step its route refused: the step after it is not run.
+        (
+            "run_steps",
+            json!({"steps": [
+                {"tool": "get_project", "arguments": {"project_id": "nowhere"}},
+                {"tool": "list_projects"}
+            ]}),
+            false,
+        ),
+        // A step that could not be sent: what it was to take is not there.
+        (
+            "read_steps",
+            json!({"steps": [
+                {"id": "active", "tool": "get_active_project"},
+                {"tool": "get_project",
+                 "arguments": {"project_id": {"$step": "active", "path": "/body/nothing"}}}
+            ]}),
+            false,
+        ),
+    ];
+    for (tool, arguments, complete) in runs {
+        let (is_error, reported, text) = rig.steps(tool, arguments).await;
+        assert_eq!(is_error, !complete, "{text}");
+        assert_eq!(reported["complete"], complete, "{text}");
+        fits(&form, &reported, true, "", &mut seen).unwrap_or_else(|why| panic!("{why}\n{text}"));
+    }
+    let unseen: Vec<&String> = places.difference(&seen).collect();
+    assert!(unseen.is_empty(), "{unseen:?}\nseen: {seen:#?}");
+
+    // The check itself: a step with a member the form does not name is not of it.
+    let (_, mut reported, _) = rig
+        .steps("read_steps", json!({"steps": [{"tool": "list_projects"}]}))
+        .await;
+    reported["steps"][0]["made_up"] = json!(1);
+    assert!(fits(&form, &reported, true, "", &mut BTreeSet::new())
+        .unwrap_err()
+        .contains("the member 'made_up' is not named"));
+    reported.as_object_mut().unwrap().remove("complete");
+    assert!(fits(&form, &reported, false, "", &mut BTreeSet::new())
+        .unwrap_err()
+        .contains("there is no \"complete\""));
+
     rig.io.shutdown().await;
 }
