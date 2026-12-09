@@ -593,6 +593,11 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         source: Option<String>,
         cold: bool,
     ) -> Result<ApplyReport, String> {
+        // The one point every start goes through: whatever asked, nothing starts after the
+        // shutdown (a module change found by the watcher, a reload still in flight).
+        if running.shut_down {
+            return Err(SHUT_DOWN.to_string());
+        }
         let registry = self.registry();
         // How each runtime it starts begins is recorded as it starts, under this lock: no other
         // load runs beside it.
