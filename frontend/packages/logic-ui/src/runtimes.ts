@@ -709,11 +709,13 @@ export const api = {
    * Save `instances`, exactly these in this order, as the project's runtimes configuration. With
    * `cold`, every runtime it starts or replaces starts from its initial values. With `revision`,
    * the one a read answered, the core refuses the save (409) if the configuration has changed
-   * since that read, and nothing is saved.
+   * since that read, and nothing is saved. `load` is the runtime this save loads: the core loads
+   * it even when what is saved for it is the configuration it already runs; left out (a save
+   * that only takes a runtime out), every runtime nobody changed is kept as it is.
    */
-  setInstances: (projectId: string, instances: Instance[], cold = false, revision?: string) =>
+  setInstances: (projectId: string, instances: Instance[], cold = false, revision?: string, load?: string) =>
     host().api<ApplyAnswer>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/runtimes${saveQuery(cold, revision)}`,
+      `/api/v1/projects/${encodeURIComponent(projectId)}/runtimes${saveQuery(cold, revision, load)}`,
       json('PUT', { instances })
     ),
 };

@@ -465,7 +465,7 @@ describe('loading into a runtime', () => {
       'POST /projects/plant/logic/programs/Tank/check',
       'POST /projects/plant/logic/programs/Tank/build',
       // With the revision of what it read, so that a save made since is not overwritten.
-      `PUT /projects/plant/runtimes?revision=${read}`,
+      `PUT /projects/plant/runtimes?revision=${read}&load=Tank`,
     ]);
     expect(backend.config?.instances).toEqual([
       other,
@@ -635,7 +635,7 @@ describe('loading into a runtime', () => {
     click(byTestId(container, 'program-load'));
     await settle();
     expect(calls.filter((c) => c.method === 'PUT' && c.path.includes('/projects/plant/runtimes')).map((c) => c.path)).toEqual([
-      `/api/v1/projects/plant/runtimes?revision=${read}`,
+      `/api/v1/projects/plant/runtimes?revision=${read}&load=Tank`,
     ]);
     expect(byTestId(container, 'program-error')?.querySelector('p')?.textContent).toBe(`Program Tank was not loaded: 409 Conflict: ${words()}`);
     expect(backend.config?.instances).toEqual([{ id: 'Tank' }, pump, agent]);
@@ -815,7 +815,7 @@ describe('how a loaded program started', () => {
     expect(writes(calls)).toEqual([
       'POST /projects/plant/logic/programs/Tank/check',
       'POST /projects/plant/logic/programs/Tank/build',
-      `PUT /projects/plant/runtimes?start=cold&revision=${revisionOf(backend.config)}`,
+      `PUT /projects/plant/runtimes?start=cold&revision=${revisionOf(backend.config)}&load=Tank`,
     ]);
     expect(line(container)).toBe('Loaded cold: every variable starts from its initial value, RETAIN ones included.');
 
@@ -824,7 +824,12 @@ describe('how a loaded program started', () => {
     calls.length = 0;
     click(byTestId(container, 'program-load'));
     await settle();
-    expect(writes(calls).at(-1)).toBe(`PUT /projects/plant/runtimes?revision=${revisionOf(backend.config)}`);
+    expect(writes(calls).at(-1)).toBe(`PUT /projects/plant/runtimes?revision=${revisionOf(backend.config)}&load=Tank`);
+    // This second load is of the very build the controller was given by the first. The core
+    // keeps a runtime nobody changed and says nothing of a start, cold asked or not, unless the
+    // save names the runtime it loads: named, it is loaded all the same, and how it started is
+    // said here as the controller said it.
+    expect(line(container)).toBe('Loaded cold: every variable starts from its initial value, RETAIN ones included.');
   });
 });
 

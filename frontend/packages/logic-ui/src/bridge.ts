@@ -470,10 +470,18 @@ const runtimesOf = (projectId: string) =>
 /**
  * The query of a save of the project's runtimes configuration (`PUT …/runtimes`): `start=cold`
  * with `cold`, and the `revision` the read answered, so that the core refuses the save (409)
- * when the configuration has changed since that read instead of overwriting the change.
+ * when the configuration has changed since that read instead of overwriting the change. `load`
+ * is the runtime this save loads: the core then loads it even when what is saved for it is the
+ * configuration it already runs (online, or cold with `cold`, and in RUN or STOP as its `run`
+ * says). Without it the core keeps such a runtime as it is, `start=cold` or not, and a load of a
+ * build that already runs would do nothing while this UI had said what it does.
  */
-export function saveQuery(cold: boolean, revision: string | undefined): string {
-  const keys = [...(cold ? ['start=cold'] : []), ...(revision === undefined ? [] : [`revision=${encodeURIComponent(revision)}`])];
+export function saveQuery(cold: boolean, revision: string | undefined, load?: string): string {
+  const keys = [
+    ...(cold ? ['start=cold'] : []),
+    ...(revision === undefined ? [] : [`revision=${encodeURIComponent(revision)}`]),
+    ...(load === undefined ? [] : [`load=${encodeURIComponent(load)}`]),
+  ];
   return keys.length === 0 ? '' : `?${keys.join('&')}`;
 }
 const json = (method: string, body: unknown): RequestInit => ({
@@ -552,7 +560,8 @@ export const api = {
    * the core refuses the save (409, its words in the error) and nothing is changed. A core that
    * gives no revision is sent the save without one, as before there was a revision. With `cold`, what this starts
    * starts from its initial values, RETAIN ones included; otherwise a new version of a running
-   * program is changed online.
+   * program is changed online. An instance put in is named to the core as the one loaded
+   * (`load`), so it is loaded even when the core already runs this very build.
    */
   setInstance: async (
     projectId: string,
@@ -563,7 +572,8 @@ export const api = {
     const saved = await host().api<StoredRuntimes>(runtimesOf(projectId));
     const others = (saved.config?.instances ?? []).filter((other) => other.id !== id);
     return host().api<ApplyAnswer>(
-      `${runtimesOf(projectId)}${saveQuery(cold, typeof saved.revision === 'string' ? saved.revision : undefined)}`,
+      // An instance put in is named as the one loaded; one taken out loads nothing.
+      `${runtimesOf(projectId)}${saveQuery(cold, typeof saved.revision === 'string' ? saved.revision : undefined, instance ? id : undefined)}`,
       json('PUT', { instances: instance ? [...others, instance] : others })
     );
   },

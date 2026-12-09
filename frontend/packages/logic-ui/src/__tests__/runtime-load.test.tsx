@@ -148,7 +148,7 @@ describe('loading a configured runtime', () => {
       'POST /projects/plant/logic/runtimes/Line/check',
       'POST /projects/plant/logic/runtimes/Line/build',
       // With the revision of the one read it planned from.
-      `PUT /projects/plant/runtimes?revision=${read}`,
+      `PUT /projects/plant/runtimes?revision=${read}&load=Line`,
     ]);
     // Read once: not again after the question.
     expect(calls.filter((c) => c.method === 'GET' && /\/projects\/plant\/runtimes$/.test(c.path))).toHaveLength(1);
@@ -195,7 +195,7 @@ describe('loading a configured runtime', () => {
       'POST /projects/plant/logic/runtimes/Line/check',
       'POST /projects/plant/logic/runtimes/Line/build',
       'POST /projects/plant/logic/runtimes/Old/build',
-      `PUT /projects/plant/runtimes?revision=${read}`,
+      `PUT /projects/plant/runtimes?revision=${read}&load=Line`,
     ]);
     const question = asked[0]?.question ?? '';
     expect(question).toContain(
@@ -382,7 +382,7 @@ describe('loading a configured runtime', () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]?.question).not.toContain('Mixer');
     // The plan is sent with the revision of the read it was made from, and the core refuses it.
-    expect(coreSaves(calls).map((c) => c.path)).toEqual([`/api/v1/projects/plant/runtimes?revision=${read}`]);
+    expect(coreSaves(calls).map((c) => c.path)).toEqual([`/api/v1/projects/plant/runtimes?revision=${read}&load=Line`]);
     expect(sentIds(coreSaves(calls)[0])).toEqual(['Spare', 'Line']);
     expect(backend.config).toEqual({ instances: [spare, agent] });
     expect(byTestId(container, 'load-refused')?.querySelector('p')?.textContent).toBe(
@@ -503,7 +503,7 @@ describe('loading a configured runtime', () => {
       'POST /projects/plant/logic/runtimes/Line/build',
       'POST /projects/plant/logic/runtimes/Old/build',
       'POST /projects/plant/logic/runtimes/Third/build',
-      `PUT /projects/plant/runtimes?revision=${read}`,
+      `PUT /projects/plant/runtimes?revision=${read}&load=Line`,
     ]);
     expect(asked[0]?.question).toContain('Runtime Third gives up the moved program');
     expect(sentIds(coreSaves(calls)[0])).toEqual(['Line', 'Old', 'Third']);
@@ -539,7 +539,7 @@ describe('loading a configured runtime', () => {
     const question = asked[1]?.question ?? '';
     expect(question).toContain('Load runtime Line cold? Every runtime this save starts or replaces starts from its initial values, RETAIN variables included.');
     expect(question).toContain('Runtime Old gives up the moved program: it is built again from the project\'s saved programs and restarts cold (not the same programs).');
-    expect(coreSaves(calls).map((c) => c.path)).toEqual([`/api/v1/projects/plant/runtimes?start=cold&revision=${read}`]);
+    expect(coreSaves(calls).map((c) => c.path)).toEqual([`/api/v1/projects/plant/runtimes?start=cold&revision=${read}&load=Line`]);
     expect(sentIds(coreSaves(calls)[0])).toEqual(['Line', 'Old']);
   });
 
@@ -578,7 +578,7 @@ describe('loading a configured runtime', () => {
     const misspelt = await post(`${runtimes}?revison=${read.revision}`, { instances: [a] });
     expect([misspelt.status, ((await misspelt.json()) as { error: string }).error]).toEqual([
       400,
-      "'revison' is not something this save takes, so nothing was saved: it takes start and revision",
+      "'revison' is not something this save takes, so nothing was saved: it takes start, revision and load",
     ]);
     const saved = await post(`${runtimes}?start=cold&revision=${read.revision}`, { instances: [a] });
     expect(saved.status).toBe(200);

@@ -409,7 +409,7 @@ export const useRuntimes = create<RuntimesState>((set, get) => {
     if (gone()) return false;
     let answer: ApplyAnswer;
     try {
-      answer = await api.setInstances(projectId, plan.instances, cold, revision);
+      answer = await api.setInstances(projectId, plan.instances, cold, revision, plan.runtime);
     } catch (cause) {
       if (refusalOf(cause).status === 409) {
         return refuse("The project's runtimes were changed since this Load read them, so nothing was loaded. Load again.", cause);

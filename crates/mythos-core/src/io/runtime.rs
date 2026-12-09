@@ -636,6 +636,19 @@ impl IoRuntime {
         source: Option<String>,
         registry: &DriverRegistry,
     ) -> ApplyReport {
+        self.apply_loading(config, source, registry, None).await
+    }
+
+    /// [`Self::apply`], with connection `again` replaced by what `config` says of it even when
+    /// that is what runs: never kept. A load that names what it loads is carried out on it,
+    /// not found to have nothing to do.
+    pub async fn apply_loading(
+        &mut self,
+        config: IoConfig,
+        source: Option<String>,
+        registry: &DriverRegistry,
+        again: Option<&str>,
+    ) -> ApplyReport {
         let mut report = ApplyReport::default();
         let wanted: HashSet<&str> = config.connections.iter().map(|c| c.id.as_str()).collect();
 
@@ -678,8 +691,9 @@ impl IoRuntime {
             }
             let identity = registry.identity(&connection.driver);
             if let Some(running) = self.connections.get(&connection.id) {
-                let unchanged =
-                    running.config == *connection && Some(&running.identity) == identity.as_ref();
+                let unchanged = running.config == *connection
+                    && Some(&running.identity) == identity.as_ref()
+                    && again != Some(connection.id.as_str());
                 if unchanged {
                     report.kept.push(connection.id.clone());
                     continue;

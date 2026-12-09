@@ -1357,11 +1357,15 @@ pub const TOOLS: &[Tool] = &[
         query: &[
             (
                 "start",
-                "cold to start every program this starts or replaces from its initial values, RETAIN variables included; leave it out to change running programs online",
+                "cold to start every program this starts or replaces from its initial values, RETAIN variables included; leave it out to change running programs online. A runtime whose saved configuration is the one it runs is neither started nor replaced, and is kept as it is (changes.kept), unless load names it",
             ),
             (
                 "revision",
                 "the revision get_runtimes_config answered: the save is refused with 409, and nothing is saved or applied, if the configuration has changed since that read; left out, the save is made whatever is stored and can overwrite a save made since the read",
+            ),
+            (
+                "load",
+                "the id of the instance you are loading: it is loaded again even when what is saved for it is the configuration it runs, replaced in place by the same build (online, or from its initial values with start=cold) and put in RUN or left in STOP as its run says. Without it a save of an unchanged runtime does nothing to it, start=cold included. An id that is no instance of the body is refused with 400 and nothing is saved",
             ),
         ],
         body: Some(runtimes_config_body),
@@ -3305,9 +3309,17 @@ mod tests {
             .unwrap();
         assert_eq!(
             saving.query.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-            ["start", "revision"],
+            ["start", "revision", "load"],
             "the save's query keys are those the route takes"
         );
+        // What a save does to a runtime nobody changed, and how one is loaded all the same.
+        let key = |name: &str| saving.query.iter().find(|(k, _)| *k == name).unwrap().1;
+        assert!(key("start").contains(
+            "A runtime whose saved configuration is the one it runs is neither started nor replaced, and is kept as it is (changes.kept), unless load names it"
+        ));
+        assert!(key("load").contains(
+            "it is loaded again even when what is saved for it is the configuration it runs"
+        ));
         assert!(tool("list_runtimes")
             .contains("lists them in data, each member with its writer: the program that writes it, null when none does"));
         let (used, held) = data_schemas();

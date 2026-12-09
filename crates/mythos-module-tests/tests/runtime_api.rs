@@ -1675,6 +1675,139 @@ async fn a_retain_file_holding_serde_json_s_own_key_is_not_read_and_the_load_say
     rig.io.shutdown().await;
 }
 
+/// The configuration a runtime already runs, saved again, does nothing to it: it is kept, cold
+/// asked or not, in the mode it is in. A save that names the runtime it loads (`?load=`) is
+/// carried out on it all the same: replaced by the same build, online or cold as asked, and put
+/// in RUN or left in STOP as its `run` says, like a runtime the save changed.
+#[tokio::test]
+async fn a_save_of_the_configuration_that_runs_loads_only_the_runtime_it_names() {
+    const SAVE: &str = "/api/v1/projects/plant/runtimes";
+    let rig = rig().await;
+    let save = |query: &'static str| {
+        let rig = &rig;
+        async move {
+            rig.send(
+                &rig.engineer,
+                "PUT",
+                &format!("{SAVE}{query}"),
+                Some(counter("v1")),
+            )
+            .await
+        }
+    };
+    let names = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_string())
+            .collect()
+    };
+    const COUNTER: &str = "runtime:counter";
+
+    let (status, body) = save("").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["started"], json!([COUNTER]), "{body}");
+    let (total, n) = rig
+        .counted_when("it has counted to 100", |_, n, mode| {
+            mode == "run" && n > 100
+        })
+        .await;
+
+    // Saved again as it is, and asked cold: nothing of it is started or replaced, so nothing
+    // starts cold. It is kept, and both counters go on.
+    let (status, body) = save("?start=cold").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let changes = &body["changes"];
+    assert!(
+        names(&changes["kept"]).contains(&COUNTER.to_string()),
+        "{body}"
+    );
+    assert_eq!(changes["swapped"], json!([]), "{body}");
+    assert_eq!(changes["restarted"], json!([]), "{body}");
+    assert_eq!(changes["runtimes"], json!([]), "{body}");
+    // Longer than the server keeps a watch answer (1 s): what is read is from after the save.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let (total_kept, n_kept, mode) = rig.counted().await;
+    assert!(
+        total_kept >= total && n_kept >= n && mode == "run",
+        "kept: both went on from total {total}, n {n}: total {total_kept}, n {n_kept}, {mode}"
+    );
+
+    // The same save, naming the runtime it loads: replaced in place by the same build, and cold
+    // as asked. Both counters start again, the RETAIN one too.
+    let (status, body) = save("?start=cold&load=counter").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let changes = &body["changes"];
+    assert_eq!(changes["swapped"], json!([COUNTER]), "{body}");
+    assert!(
+        !names(&changes["kept"]).contains(&COUNTER.to_string()),
+        "{body}"
+    );
+    let load = &changes["runtimes"][0];
+    assert_eq!(load["runtime"], "counter", "{body}");
+    assert_eq!(load["start"], "cold", "{body}");
+    assert_eq!(load["why"], "a cold load was asked for", "{body}");
+    rig.counted_when("both counters started again", |total, n, mode| {
+        mode == "run" && n < n_kept && total < total_kept
+    })
+    .await;
+
+    // Named and not cold: the same build takes over what the one before it held.
+    let (total, n) = rig
+        .counted_when("it counts again", |_, n, mode| mode == "run" && n > 20)
+        .await;
+    let (status, body) = save("?load=counter").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let changes = &body["changes"];
+    assert_eq!(changes["swapped"], json!([COUNTER]), "{body}");
+    assert_eq!(changes["runtimes"][0]["start"], "online", "{body}");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let (total_on, n_on, mode) = rig.counted().await;
+    assert!(
+        total_on >= total && n_on >= n && mode == "run",
+        "online: both went on from total {total}, n {n}: total {total_on}, n {n_on}, {mode}"
+    );
+
+    // Stopped by hand. Its configuration says run, and saved again as it is it stays stopped:
+    // an unchanged save is no statement of whether it runs.
+    let (status, body) = rig
+        .send(&rig.engineer, "POST", "/api/v1/runtimes/counter/stop", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.counted_when("it is stopped", |_, _, mode| mode == "stop")
+        .await;
+    let (status, body) = save("").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        names(&body["changes"]["kept"]).contains(&COUNTER.to_string()),
+        "{body}"
+    );
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(rig.counted().await.2, "stop", "kept as it was");
+
+    // Named, it is loaded as a save that changed it would load it: its `run` is said again.
+    let (status, body) = save("?load=counter").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["swapped"], json!([COUNTER]), "{body}");
+    rig.counted_when("it runs, as its configuration says", |_, _, mode| {
+        mode == "run"
+    })
+    .await;
+
+    // A name that is no runtime of the save is refused, and nothing is written.
+    let (_, before) = rig.send(&rig.engineer, "GET", SAVE, None).await;
+    let (status, body) = save("?load=tank").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        "load=tank names no runtime of this configuration, so nothing was saved: load takes the id of one of its instances"
+    );
+    let (_, after) = rig.send(&rig.engineer, "GET", SAVE, None).await;
+    assert_eq!(before["revision"], after["revision"]);
+    assert!(before["revision"].is_string(), "{before}");
+    rig.io.shutdown().await;
+}
+
 /// At a cold load no value kept is given and the first keep replaces the retain file; one that
 /// does not read is not written over. It is said, moved aside as it was, and the runtime's values
 /// are kept in a new file in its place.

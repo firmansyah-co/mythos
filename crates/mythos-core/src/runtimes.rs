@@ -76,6 +76,11 @@ pub fn is_runtime_connection(id: &str) -> bool {
     id.starts_with(CONNECTION_PREFIX)
 }
 
+/// The id of the field I/O connection that runtime instance `id` runs as.
+pub fn connection_id(id: &str) -> String {
+    format!("{CONNECTION_PREFIX}{id}")
+}
+
 // -----------------------------------------------------------------------------
 // Configuration
 // -----------------------------------------------------------------------------
@@ -948,6 +953,8 @@ struct StatesInner {
     carrying: HashMap<String, Vec<PendingCarry>>,
     /// Whether the load under way starts its programs cold.
     cold_load: bool,
+    /// The instance the load under way loads again whatever runs ([`RuntimeStates::begin_loads`]).
+    load_again: Option<String>,
     /// What the load under way did to each runtime it started.
     loads: Vec<RuntimeLoad>,
     /// Woken whenever a watch is answered.
@@ -1055,8 +1062,10 @@ impl RuntimeStates {
     /// runtime stops a driver it still holds to start it again in place. Whether it is a new
     /// statement of what the instance is to do: `Some` with the mark of the asks before it
     /// ([`StatesInner::asks`]) when its configuration is not the one of the driver it replaces
-    /// (a save that loads or replaces it, whose `run` says whether it runs), `None` when it is
-    /// the same (a new build of the same module put in its place, which nobody saved).
+    /// (a save that loads or replaces it, whose `run` says whether it runs), or when the load
+    /// under way loads the instance again by name ([`Self::begin_loads`]: somebody asked for
+    /// it, so its `run` is said again); `None` when it is the same and nobody asked (a new
+    /// build of the same module put in its place, which nobody saved).
     ///
     /// The driver it replaces is the newest one of the instance started before it and not yet
     /// dropped: what the I/O runtime runs the instance with. Not the one that reports at that
@@ -1066,13 +1075,14 @@ impl RuntimeStates {
     fn started(&self, id: &str, generation: u64, config: &Value) -> Option<u64> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
         let asks = inner.asks;
+        let again = inner.load_again.as_deref() == Some(id);
         let configs = inner.configs.entry(id.to_string()).or_default();
         let same = configs
             .range(..generation)
             .next_back()
             .is_some_and(|(_, replaced)| replaced == config);
         configs.insert(generation, config.clone());
-        (!same).then_some(asks)
+        (again || !same).then_some(asks)
     }
 
     /// Driver `generation` of instance `id` is gone: the I/O runtime no longer holds it, and
@@ -1275,10 +1285,14 @@ impl RuntimeStates {
             .collect()
     }
 
-    /// A load begins: whether it starts its programs cold, and nothing recorded yet.
-    pub(crate) fn begin_loads(&self, cold: bool) {
+    /// A load begins: whether it starts its programs cold, and nothing recorded yet. `again`
+    /// is the instance it loads again even when what is saved for it is the configuration it
+    /// runs: the driver that starts for it during this load is a statement of whether it runs,
+    /// as one of a changed configuration is ([`Self::started`]).
+    pub(crate) fn begin_loads(&self, cold: bool, again: Option<&str>) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
         inner.cold_load = cold;
+        inner.load_again = again.map(str::to_string);
         inner.loads.clear();
     }
 
@@ -1286,6 +1300,7 @@ impl RuntimeStates {
     pub(crate) fn end_loads(&self) -> Vec<RuntimeLoad> {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
         inner.cold_load = false;
+        inner.load_again = None;
         std::mem::take(&mut inner.loads)
     }
 

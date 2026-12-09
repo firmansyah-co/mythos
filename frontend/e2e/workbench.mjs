@@ -1309,6 +1309,18 @@ END_FUNCTION_BLOCK
   check('the controller runs it in the VM runtime module', loadedRuntime?.id === 'Doubler' && loadedRuntime.module === 'vm' && loadedRuntime.mode === 'run' && loadedRuntime.scans > 0, JSON.stringify(loadedRuntime));
   check('the editor says it runs', (await evaluate(`__t.text('[data-testid="runtime-mode"]')[0]`)) === 'RUN');
   check('at the version that was built', (await evaluate(`__t.text('[data-testid="runtime-version"]')[0]`)) === `Doubler · version ${loadedRuntime?.version}` && builtNote.includes(loadedRuntime?.version));
+  // Loaded again as it is, and cold. The controller already runs this very build and keeps a
+  // runtime nobody changed, so before logic 0.15.5 nothing started while the question had said
+  // every variable starts from its initial value. A Load names its runtime now (`load=`), and the
+  // controller loads it all the same: the editor says cold because the controller said cold.
+  await evaluate(`window.__asked = []; window.confirm = (message) => { window.__asked.push(message); return true; }; __t.clickTestId('program-load-cold')`); await sleep(3000);
+  const askedCold = await evaluate(`window.__asked`);
+  check('Load cold asks first, and says every variable starts from its initial value', askedCold.length === 1 && askedCold[0].includes('Every variable starts from its initial value, RETAIN variables included'), JSON.stringify(askedCold));
+  const coldNote = await evaluate(`__t.text('[data-testid="program-start"]')[0]`);
+  check('Load cold of the build that already runs starts it cold, as the controller says', coldNote === 'Loaded cold: every variable starts from its initial value, RETAIN ones included.', coldNote);
+  const coldRuntime = (await (await api(base + '/api/v1/runtimes')).json()).runtimes[0];
+  check('and it runs again at the same version', coldRuntime?.id === 'Doubler' && coldRuntime.mode === 'run' && coldRuntime.version === loadedRuntime?.version, JSON.stringify(coldRuntime));
+  check('no error is left on screen after the cold load', !(await evaluate(`__t.has('[data-testid="program-error"]')`)), (await evaluate(`__t.text('[data-testid="program-error"]')`)).join(' '));
   // What the program publishes can be put on a screen: the HMI's tag picker offers it (C5).
   const editorTab = (text) => evaluate(`(() => { const t = [...document.querySelectorAll('.editorbar__tab-label')].find((el) => el.textContent.includes(${JSON.stringify(text)})); if (!t) throw new Error('no tab: ' + ${JSON.stringify(text)}); t.click(); return true; })()`);
   await editorTab('Boiler overview'); await sleep(600);

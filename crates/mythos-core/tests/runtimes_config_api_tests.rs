@@ -352,7 +352,7 @@ async fn start_and_revision_combine_and_a_key_the_save_does_not_take_is_refused(
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(
         body,
-        json!({"error": "'revison' is not something this save takes, so nothing was saved: it takes start and revision"})
+        json!({"error": "'revison' is not something this save takes, so nothing was saved: it takes start, revision and load"})
     );
     assert_eq!(rig.stored("plant_a"), None, "nothing was written");
     // A key given twice is not one of them.
