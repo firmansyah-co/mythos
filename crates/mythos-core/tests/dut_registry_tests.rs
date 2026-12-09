@@ -563,3 +563,82 @@ async fn alias_base_type_must_resolve() {
         "primitive base rejected: {created}"
     );
 }
+
+/// Every file under `dir` with its bytes, and every directory, by path from `dir`.
+fn everything_under(dir: &std::path::Path) -> std::collections::BTreeMap<String, Option<Vec<u8>>> {
+    fn walk(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        found: &mut std::collections::BTreeMap<String, Option<Vec<u8>>>,
+    ) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if path.is_dir() {
+                found.insert(name, None);
+                walk(root, &path, found);
+            } else {
+                found.insert(name, Some(std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut found = std::collections::BTreeMap::new();
+    walk(dir, dir, &mut found);
+    found
+}
+
+/// Each route that changes the data types (create, save, release, delete), asked of a project
+/// that is not there, of an id that is no project id, and of a type that is not there: refused
+/// with the status that says which, in words, and nothing under the storage root is made,
+/// changed or removed. No directory for the project that is not there, in particular.
+#[tokio::test]
+async fn a_change_asked_of_no_project_no_valid_id_or_no_type_is_refused_and_writes_nothing() {
+    let (dir, storage) = seeded();
+    let app = build_app(&storage);
+    let (status, created) = call(&app, "POST", &base(), bottle_struct()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_owned();
+    let before = everything_under(dir.path());
+
+    let changes = |project: &str, dut: &str| {
+        let types = format!("/api/v1/projects/{project}/datatypes");
+        [
+            ("POST", types.clone(), machine_state_enum()),
+            ("PUT", format!("{types}/{dut}/draft"), machine_state_enum()),
+            ("POST", format!("{types}/{dut}/release"), Value::Null),
+            ("DELETE", format!("{types}/{dut}"), Value::Null),
+        ]
+    };
+    let mut asked = 0;
+    for (project, dut, expected, skip_create) in [
+        ("no_such_project", id.as_str(), StatusCode::NOT_FOUND, false),
+        ("..%2Fescaped", id.as_str(), StatusCode::BAD_REQUEST, false),
+        (
+            "name%20with%20space",
+            id.as_str(),
+            StatusCode::BAD_REQUEST,
+            false,
+        ),
+        // A create names no type, so it has none to miss.
+        (PROJECT, "dut_missing", StatusCode::NOT_FOUND, true),
+    ] {
+        for (method, path, body) in changes(project, dut) {
+            if skip_create && path.ends_with("/datatypes") {
+                continue;
+            }
+            let (status, answer) = call(&app, method, &path, body).await;
+            assert_eq!(status, expected, "{method} {path}: {answer}");
+            assert!(
+                answer["error"].as_str().is_some_and(|e| !e.is_empty()),
+                "{method} {path} says why: {answer}"
+            );
+            asked += 1;
+        }
+    }
+    assert_eq!(asked, 15);
+    assert_eq!(everything_under(dir.path()), before);
+}
