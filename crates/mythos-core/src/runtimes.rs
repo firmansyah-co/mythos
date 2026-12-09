@@ -3976,17 +3976,22 @@ mod tests {
         assert!(!states.0.read().unwrap().watches.contains_key("tank"));
     }
 
-    /// The fastest of several runs of `work`: what the work costs, not what the machine did
-    /// meanwhile.
-    fn fastest(work: &dyn Fn()) -> Duration {
-        (0..15)
-            .map(|_| {
-                let start = Instant::now();
-                work();
-                start.elapsed()
+    /// The fastest run of each of two works, the two taken in turn: what each costs, not what
+    /// the machine did meanwhile. In turn, because a machine that moves the test to a slower
+    /// processor, or takes the processor away for a while, then slows both alike; measured one
+    /// after the other, such a stretch fell on one of them alone and read as its cost (a
+    /// macOS runner: 13 µs beside 84 µs, on work that costs the same).
+    fn fastest_of_each(one: &dyn Fn(), other: &dyn Fn()) -> (Duration, Duration) {
+        let timed = |work: &dyn Fn()| {
+            let start = Instant::now();
+            work();
+            start.elapsed()
+        };
+        (0..200)
+            .map(|_| (timed(one), timed(other)))
+            .fold((Duration::MAX, Duration::MAX), |best, run| {
+                (best.0.min(run.0), best.1.min(run.1))
             })
-            .min()
-            .unwrap()
     }
 
     /// The lock of the runtime states is the one every runtime of the server shares: each
@@ -4019,14 +4024,12 @@ mod tests {
         let reply = replying(&values);
 
         let first = rotation(0);
-        let renewal = |states: &RuntimeStates| {
-            fastest(&|| assert_eq!(states.watch("tank", &first, None), Ok(())))
-        };
-        let keeping = |states: &RuntimeStates| {
-            fastest(&|| states.watch_answer("tank", None, &union, Ok(reply.clone())))
-        };
-        let (renew_one, renew_many) = (renewal(&one), renewal(&many));
-        let (keep_one, keep_many) = (keeping(&one), keeping(&many));
+        let renewal =
+            |states: &RuntimeStates| assert_eq!(states.watch("tank", &first, None), Ok(()));
+        let keeping =
+            |states: &RuntimeStates| states.watch_answer("tank", None, &union, Ok(reply.clone()));
+        let (renew_one, renew_many) = fastest_of_each(&|| renewal(&one), &|| renewal(&many));
+        let (keep_one, keep_many) = fastest_of_each(&|| keeping(&one), &|| keeping(&many));
         assert!(
             renew_many < renew_one * 4,
             "asking again with one list of 256 costs {renew_one:?} beside no other list, and {renew_many:?} beside 255 others"
