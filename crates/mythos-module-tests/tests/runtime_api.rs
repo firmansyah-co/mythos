@@ -2875,6 +2875,28 @@ fn freeze(pid: u64, freeze: bool) {
         .status()
         .unwrap();
     assert!(done.success(), "kill {signal} {pid}");
+    if !freeze {
+        return;
+    }
+    // `kill` returns when the signal is sent, not when the process has stopped: a process
+    // not stopped yet answers one more request (a macOS runner: the write that was to time
+    // out was answered 200). Wait until the system says it is stopped (state `T`).
+    let state = || {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let asked = std::time::Instant::now();
+    while !state().starts_with('T') {
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(10),
+            "process {pid} is not stopped 10 s after SIGSTOP: state '{}'",
+            state()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// The I/O runtime starts a runtime's driver again in place after a write that timed out. The
@@ -2916,7 +2938,15 @@ async fn a_runtime_started_again_in_place_is_still_its_projects_whatever_the_mar
             Some(json!({"value": 30})),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+    // Said with the runtime as it is now: a write answered while process `pid` is stopped
+    // was answered by something else, and its pid and scans say what (a macOS runner
+    // answered 200 here twice, with the process reported stopped the second time).
+    assert_eq!(
+        status,
+        StatusCode::BAD_GATEWAY,
+        "{answer}; frozen pid {pid}, runtime before {before}, now {}",
+        rig.tank().await
+    );
     let after = rig
         .tank_when("a new process has exchanged", |t| {
             t["pid"].as_u64().is_some_and(|p| p != pid) && !t["scans"].is_null()
