@@ -54,9 +54,9 @@ async fn test_cli_subcommand_dispatch_and_argument_parsing() {
 }
 
 /// `mythos account reset-password`: the account kept in a storage root gets a new password,
-/// said once; the server started on that root afterwards takes the new one and not the old.
-/// A root that keeps no account, and a username that is not there, are refused in words, and
-/// nothing is made in the root.
+/// said once, made when the server next starts on that root; until then the server's own
+/// file is as it was. A root that keeps no account, and a username that is not there, are
+/// refused in words, and nothing is made in the root.
 #[test]
 fn a_lost_password_is_replaced_from_the_command_line() {
     use mythos_cli::{execute_account, AccountCommands};
@@ -80,6 +80,8 @@ fn a_lost_password_is_replaced_from_the_command_line() {
         auth.set_up(&code, "root", "Root", "a long password")
             .unwrap();
     }
+    let users = system.join("users.json");
+    let before = std::fs::read(&users).unwrap();
     let listed = asked(AccountCommands::List {
         storage: Some(root.path().to_path_buf()),
     })
@@ -91,15 +93,18 @@ fn a_lost_password_is_replaced_from_the_command_line() {
         unknown.contains("there is no account 'rot'") && unknown.contains("the accounts are: root"),
         "{unknown}"
     );
+    assert_eq!(std::fs::read_dir(&system).unwrap().count(), 1, "{unknown}");
 
-    let said = asked(reset("root")).unwrap();
+    // As sign-in takes a username: any letter case, spaces around it.
+    let said = asked(reset(" Root ")).unwrap();
     let password = said
         .lines()
         .next()
         .and_then(|l| l.strip_prefix("New password of 'root': "))
         .unwrap_or_else(|| panic!("{said}"))
         .to_string();
-    assert!(said.contains("Restart the server"), "{said}");
+    assert!(said.contains("next starts: restart"), "{said}");
+    assert_eq!(std::fs::read(&users).unwrap(), before);
 
     // As the server does when it starts on that root.
     let auth = Auth::open(&system).unwrap();

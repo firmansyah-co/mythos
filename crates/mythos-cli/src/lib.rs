@@ -91,16 +91,18 @@ pub struct ServiceTarget {
 pub enum AccountCommands {
     /// The accounts kept there: username, role, and whether it is switched off
     List {
-        /// The storage root of the server (default: the platform's, as mythos-server uses)
+        /// The storage root of the server (default: MYTHOS_STORAGE_ROOT, else the platform's,
+        /// as mythos-server takes its own)
         #[arg(long)]
         storage: Option<PathBuf>,
     },
     /// Give an account a new password, printed once. For whoever holds the storage: no
-    /// password is asked for. Restart the server afterwards
+    /// password is asked for. It takes effect when the server next starts
     ResetPassword {
         /// The account's username
         username: String,
-        /// The storage root of the server (default: the platform's, as mythos-server uses)
+        /// The storage root of the server (default: MYTHOS_STORAGE_ROOT, else the platform's,
+        /// as mythos-server takes its own)
         #[arg(long)]
         storage: Option<PathBuf>,
     },
@@ -194,25 +196,35 @@ fn service_spec(target: &ServiceTarget, server: PathBuf, port: u16) -> service::
     }
 }
 
-/// The accounts kept in the storage root `storage` (the platform's when `None`). A root that
+/// The storage root an account command works on: the one named, else `MYTHOS_STORAGE_ROOT`
+/// (`from_env`), else the platform's. The order `mythos-server` takes its own in.
+fn account_root(named: Option<PathBuf>, from_env: Option<std::ffi::OsString>) -> PathBuf {
+    named
+        .or_else(|| from_env.filter(|v| !v.is_empty()).map(PathBuf::from))
+        .unwrap_or_else(mythos_core::storage::default_projects_dir)
+}
+
+/// The system directory of the storage root `root`, and the accounts kept there. A root that
 /// keeps none is said so, and nothing is made there: not the root, not an empty account file.
-fn accounts_in(storage: Option<PathBuf>) -> Result<mythos_core::auth::Auth, String> {
-    let root = storage.unwrap_or_else(mythos_core::storage::default_projects_dir);
+fn accounts_in(
+    root: &std::path::Path,
+) -> Result<(PathBuf, Vec<mythos_core::auth::UserView>), String> {
     let system = root.join(".mythos-system");
-    if !system.join("users.json").is_file() {
-        return Err(format!(
-            "no accounts are kept in {}: the server run with this storage root has no account yet (name another root with --storage)",
+    match mythos_core::auth::accounts_kept(&system).map_err(|e| e.to_string())? {
+        Some(users) if !users.is_empty() => Ok((system, users)),
+        _ => Err(format!(
+            "no accounts are kept in {}: the server run with this storage root has no account yet (name another root with --storage, or set MYTHOS_STORAGE_ROOT)",
             root.display()
-        ));
+        )),
     }
-    mythos_core::auth::Auth::open(&system).map_err(|e| e.to_string())
 }
 
 /// `mythos account …`. What it says is returned, for `execute_command` to print.
 pub fn execute_account(action: AccountCommands) -> Result<String, String> {
+    let from_env = std::env::var_os("MYTHOS_STORAGE_ROOT");
     match action {
         AccountCommands::List { storage } => {
-            let users = accounts_in(storage)?.users();
+            let (_, users) = accounts_in(&account_root(storage, from_env))?;
             Ok(users
                 .iter()
                 .map(|u| {
@@ -226,17 +238,19 @@ pub fn execute_account(action: AccountCommands) -> Result<String, String> {
                 .collect())
         }
         AccountCommands::ResetPassword { username, storage } => {
-            let accounts = accounts_in(storage)?;
-            let known = accounts.users();
+            let root = account_root(storage, from_env);
+            let (system, known) = accounts_in(&root)?;
+            // As sign-in takes a username.
+            let username = username.trim().to_ascii_lowercase();
             let Some(user) = known.iter().find(|u| u.username == username) else {
                 let names: Vec<&str> = known.iter().map(|u| u.username.as_str()).collect();
                 return Err(format!(
-                    "there is no account '{username}'; the accounts are: {}",
+                    "there is no account '{username}' in {}; the accounts are: {}",
+                    root.display(),
                     names.join(", ")
                 ));
             };
-            let password = accounts
-                .reset_password(&username)
+            let password = mythos_core::auth::ask_password_reset(&system, &username)
                 .map_err(|e| e.to_string())?;
             let off = if user.disabled {
                 "\nThe account is switched off: it cannot sign in until an administrator switches it on."
@@ -246,8 +260,10 @@ pub fn execute_account(action: AccountCommands) -> Result<String, String> {
             Ok(format!(
                 "New password of '{username}': {password}\n\
                  It is shown this once and kept only as its hash; change it after signing in.\n\
-                 Restart the server: it reads the accounts when it starts, and a change of accounts \
-                 made in the workbench before then replaces this one.{off}\n"
+                 It becomes the account's password when the server on {} next starts: restart \
+                 the server now. Until then the server takes the old password, and nothing it \
+                 does meanwhile undoes this.{off}\n",
+                root.display()
             ))
         }
     }
@@ -484,4 +500,25 @@ pub async fn execute_command(
         },
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    /// The root is taken in the order the server takes its own: named, the environment's,
+    /// the platform's. An empty environment value names none.
+    #[test]
+    fn an_account_command_works_on_the_root_the_server_would_take() {
+        let named = Some(PathBuf::from("/named"));
+        let env = Some(std::ffi::OsString::from("/from-env"));
+        assert_eq!(account_root(named, env.clone()), PathBuf::from("/named"));
+        assert_eq!(account_root(None, env), PathBuf::from("/from-env"));
+        let platform = mythos_core::storage::default_projects_dir();
+        assert_eq!(account_root(None, None), platform);
+        assert_eq!(
+            account_root(None, Some(std::ffi::OsString::new())),
+            platform
+        );
+    }
 }
