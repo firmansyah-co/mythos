@@ -403,3 +403,88 @@ async fn an_activation_answered_as_made_is_not_undone_by_a_download_that_did_not
 
     rig.io.shutdown().await;
 }
+
+/// Hold the change lock: a save of `plant`'s I/O configuration whose start waits at `gate`.
+/// Whatever is sent next waits for it, in the order sent.
+async fn a_save_holding_the_lock(
+    rig: &Rig,
+    gate: usize,
+) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+    let save = sent(
+        &rig.app,
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(io_config(gate, true, 300)),
+    );
+    until_entered(gate).await;
+    save
+}
+
+/// What a download returns to when it does not run is read once it has the lock, not while it
+/// waits for it: a project activated while the download waited is the one it returns to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_download_that_did_not_run_returns_to_the_project_activated_while_it_waited() {
+    let _one = ONE_TEST.lock().await;
+    let rig = rig(2).await;
+    project(&rig.storage, "bad", &io_config(2, true, 200));
+    project(&rig.storage, "other", &io_config(2, false, 400));
+
+    let save = a_save_holding_the_lock(&rig, 2).await;
+    // Behind the save: the activation first, then the download.
+    let activation = sent(&rig.app, "POST", "/api/v1/projects/other/activate", None);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let download = sent(
+        &rig.app,
+        "POST",
+        "/api/v1/projects/bad/plant/devices/this/download",
+        Some(json!({"confirm": true})),
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    GATES[2].open.store(true, Ordering::SeqCst);
+
+    let _ = save.await.unwrap();
+    let (status, body) = activation.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = download.await.unwrap();
+    assert_eq!(body["state"], "refused", "{body}");
+    assert_eq!(
+        rig.storage.get_active_project().unwrap().as_deref(),
+        Some("other"),
+        "the project activated is the active one"
+    );
+
+    rig.io.shutdown().await;
+}
+
+/// The same of a slice installed here: it returns to the project activated while it waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slice_that_did_not_run_returns_to_the_project_activated_while_it_waited() {
+    let _one = ONE_TEST.lock().await;
+    let rig = rig(1).await;
+    project(&rig.storage, "other", &io_config(1, false, 400));
+
+    let save = a_save_holding_the_lock(&rig, 1).await;
+    let activation = sent(&rig.app, "POST", "/api/v1/projects/other/activate", None);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let download = sent(
+        &rig.app,
+        "PUT",
+        "/api/v1/slices/fresh",
+        Some(json!({"slice": slice_of("fresh", &io_config(1, true, 200)), "confirm": true})),
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    GATES[1].open.store(true, Ordering::SeqCst);
+
+    let _ = save.await.unwrap();
+    let (status, body) = activation.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = download.await.unwrap();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        rig.storage.get_active_project().unwrap().as_deref(),
+        Some("other"),
+        "the project activated is the active one"
+    );
+
+    rig.io.shutdown().await;
+}
