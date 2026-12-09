@@ -603,7 +603,7 @@ pub async fn put_config<S: PlatformShm + 'static>(
 
     let bytes = serde_json::to_vec_pretty(&config)
         .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let _saving = super::CONFIG_SAVES.lock().await;
+    let _saving = super::CONFIG_SAVES.write().await;
     let storage = &state.storage;
     storage.editing_project(&project, || {
         // Resolved again under the lock: never written into a directory made again for it.

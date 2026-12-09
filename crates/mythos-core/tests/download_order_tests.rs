@@ -488,3 +488,46 @@ async fn a_slice_that_did_not_run_returns_to_the_project_activated_while_it_wait
 
     rig.io.shutdown().await;
 }
+
+/// A data type made while a slice is installed and has not yet run or been taken away again:
+/// when the slice does not run and the project before it is put back, the type answered as
+/// made is in that project, not gone with the slice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_data_type_answered_as_made_is_not_taken_away_with_a_slice_that_did_not_run() {
+    let _one = ONE_TEST.lock().await;
+    let rig = rig(0).await;
+
+    let download = sent(
+        &rig.app,
+        "PUT",
+        "/api/v1/slices/plant",
+        Some(json!({"slice": slice_of("plant", &io_config(0, true, 200)), "confirm": true})),
+    );
+    until_entered(0).await;
+    let made = sent(
+        &rig.app,
+        "POST",
+        "/api/v1/projects/plant/datatypes",
+        Some(json!({"name": "DUT_Kept", "kind": "STRUCT",
+                    "members": [{"name": "Level", "dataType": "REAL"}]})),
+    );
+    let types = rig.storage.root_dir().join("plant").join("datatypes");
+    then_let_go(0, move || types.exists()).await;
+
+    let (status, body) = download.await.unwrap();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = made.await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "the type is answered as made: {body}"
+    );
+    let (status, listed) = send(&rig.app, "GET", "/api/v1/projects/plant/datatypes", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(
+        listed.to_string().contains("DUT_Kept"),
+        "the type made is in the project: {listed}"
+    );
+
+    rig.io.shutdown().await;
+}

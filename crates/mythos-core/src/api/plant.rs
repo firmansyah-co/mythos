@@ -473,7 +473,7 @@ async fn download_one<S: PlatformShm + 'static>(
             }
             // One change of what this node runs at a time ([`super::CONFIG_SAVES`]), from
             // reading what ran before to this one running or that one running again.
-            let _changing = super::CONFIG_SAVES.lock().await;
+            let _changing = super::CONFIG_SAVES.write().await;
             let was_active = state.storage.get_active_project().ok().flatten();
             match run_here(state, &device.project).await {
                 Ok(why_not) => {
@@ -659,7 +659,7 @@ pub async fn put_slice<S: PlatformShm + 'static>(
     // second download waits (it would otherwise replace the project this one kept to return
     // to), and so does a save of the I/O configuration or of the runtimes (it would otherwise
     // be written into a slice that is then taken away again, and answered as made).
-    let _changing = super::CONFIG_SAVES.lock().await;
+    let _changing = super::CONFIG_SAVES.write().await;
     let was_active = state.storage.get_active_project().ok().flatten();
     let previous = match plant::install(&state.storage, &project, &upload.slice) {
         Ok(previous) => previous,

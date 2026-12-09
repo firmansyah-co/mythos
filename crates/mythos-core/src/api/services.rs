@@ -81,6 +81,15 @@ pub async fn project_route<S: PlatformShm + 'static>(
     // whether or not a module of that name exists. The module is given the project by its
     // directory name, the one id it is stored as, however the request spelled it (ids that
     // differ only in letter case are one id).
+    // A request that may change the project's files waits for a change of what this node runs
+    // (`super::CONFIG_SAVES`): the module writes them from its own process, and a slice being
+    // installed over the project may yet be taken away again. Taken before the project is
+    // resolved: the directory is then the one the request is answered from.
+    let _changing = if method == Method::GET || method == Method::HEAD {
+        None
+    } else {
+        Some(super::CONFIG_SAVES.read().await)
+    };
     let id = match super::project_at_door(&state.storage, &id) {
         Ok(id) => id,
         Err(refused) => return refused.into_response(),

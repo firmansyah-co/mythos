@@ -103,6 +103,8 @@ pub async fn create<S: PlatformShm + 'static>(
     Json(payload): Json<CreateDataTypeRequest>,
 ) -> Result<(StatusCode, Json<crate::datatype::DataTypeEntry>), ApiError> {
     let _guard = DATATYPE_WRITES.lock().await;
+    // Not while a slice installed over the project may yet be taken away again.
+    let _changing = super::CONFIG_SAVES.read().await;
     let created = changing(&state.storage, &project, |store| {
         store.create_type(payload.definition)
     })?;
@@ -127,6 +129,8 @@ pub async fn save_draft<S: PlatformShm + 'static>(
     Json(payload): Json<SaveDataTypeRequest>,
 ) -> Result<Json<crate::datatype::DataTypeEntry>, ApiError> {
     let _guard = DATATYPE_WRITES.lock().await;
+    // Not while a slice installed over the project may yet be taken away again.
+    let _changing = super::CONFIG_SAVES.read().await;
     let saved = changing(&state.storage, &project, |store| {
         store.save_draft(&dut, payload.definition)
     })?;
@@ -139,6 +143,8 @@ pub async fn release<S: PlatformShm + 'static>(
     Path((project, dut)): Path<(String, String)>,
 ) -> Result<Json<crate::datatype::DataTypeEntry>, ApiError> {
     let _guard = DATATYPE_WRITES.lock().await;
+    // Not while a slice installed over the project may yet be taken away again.
+    let _changing = super::CONFIG_SAVES.read().await;
     Ok(Json(changing(&state.storage, &project, |store| {
         store.release(&dut)
     })?))
@@ -150,6 +156,8 @@ pub async fn delete<S: PlatformShm + 'static>(
     Path((project, dut)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let _guard = DATATYPE_WRITES.lock().await;
+    // Not while a slice installed over the project may yet be taken away again.
+    let _changing = super::CONFIG_SAVES.read().await;
     changing(&state.storage, &project, |store| store.delete_draft(&dut))?;
     Ok(StatusCode::NO_CONTENT)
 }
