@@ -396,14 +396,23 @@ mod tests {
         let reader = {
             let done = done.clone();
             std::thread::spawn(move || {
-                let mut torn = 0usize;
+                let (mut torn, mut whole, mut refused) = (0usize, 0usize, Vec::new());
                 while !done.load(Ordering::Relaxed) {
-                    let bytes = std::fs::read(&file).unwrap();
-                    if serde_json::from_slice::<NodeIdentity>(&bytes).is_err() {
-                        torn += 1;
+                    match std::fs::read(&file) {
+                        Ok(bytes) if serde_json::from_slice::<NodeIdentity>(&bytes).is_ok() => {
+                            whole += 1
+                        }
+                        Ok(_) => torn += 1,
+                        // Windows refuses to open a file in the moment another is renamed
+                        // over it ("Access is denied"): the reader is told, and reads nothing
+                        // wrong. Elsewhere a rename is never in a reader's way.
+                        Err(e)
+                            if cfg!(windows)
+                                && e.kind() == std::io::ErrorKind::PermissionDenied => {}
+                        Err(e) => refused.push(e.to_string()),
                     }
                 }
-                torn
+                (torn, whole, refused)
             })
         };
         let writers: Vec<_> = [first, second]
@@ -430,7 +439,9 @@ mod tests {
             .flat_map(|t| t.join().unwrap())
             .collect();
         done.store(true, Ordering::Relaxed);
-        let torn = reader.join().unwrap();
+        let (torn, whole, refused) = reader.join().unwrap();
+        assert!(refused.is_empty(), "a read failed: {:?}", refused.first());
+        assert!(whole > 0, "the reader read the file whole at least once");
         assert!(
             failed.is_empty(),
             "{} changes failed, first: {:?}",
