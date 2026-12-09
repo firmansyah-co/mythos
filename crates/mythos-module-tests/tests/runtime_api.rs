@@ -2938,7 +2938,15 @@ async fn a_runtime_started_again_in_place_is_still_its_projects_whatever_the_mar
             Some(json!({"value": 30})),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+    // Said with the runtime as it is now: a write answered while process `pid` is stopped
+    // was answered by something else, and its pid and scans say what (a macOS runner
+    // answered 200 here twice, with the process reported stopped the second time).
+    assert_eq!(
+        status,
+        StatusCode::BAD_GATEWAY,
+        "{answer}; frozen pid {pid}, runtime before {before}, now {}",
+        rig.tank().await
+    );
     let after = rig
         .tank_when("a new process has exchanged", |t| {
             t["pid"].as_u64().is_some_and(|p| p != pid) && !t["scans"].is_null()
