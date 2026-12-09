@@ -369,7 +369,14 @@ describe('bindings', () => {
     const hist: Variable = { path: 'hist', type: 'ARRAY [1..4] OF INT', section: 'local', bindable: false, bindable_elements: true };
     const flags: Variable = { path: 'flags', type: 'ARRAY [0..1] OF BOOL', section: 'local', bindable: false, bindable_elements: true };
     const texts8: Variable = { path: 'lines', type: 'ARRAY [1..2] OF STRING[8]', section: 'local', bindable: false, bindable_elements: false };
-    const entry = { ...entryOf('Tank'), published: [{ variable: 'HIST[ 2 ]', tag: 'internal.P.Tank.h2', writable: false }] };
+    const entry = {
+      ...entryOf('Tank'),
+      published: [{ variable: 'HIST[ 2 ]', tag: 'internal.P.Tank.h2', writable: false }],
+      outputs: [
+        { variable: 'flags[1]', tag: 'external.P.V1.open', safe: true },
+        { variable: 'hist[1]', tag: 'external.P.P1.speed', safe: 7 },
+      ],
+    };
     const { container } = await opened(
       tank({
         programs: [{ entry, source: TANK }],
@@ -378,9 +385,15 @@ describe('bindings', () => {
     );
     // The stored binding of an element is under its array, with which element, and is no orphan.
     const row = [...container.querySelectorAll('[data-testid="variable-row"]')].find((r) => r.querySelector('td')?.textContent === 'hist');
-    expect(row?.querySelector('[data-testid="binding-element"]')?.textContent).toBe('[ 2 ]');
-    expect(row?.querySelectorAll('[data-testid="binding"]').length).toBe(1);
+    expect([...(row?.querySelectorAll('[data-testid="binding-element"]') ?? [])].map((e) => e.textContent)).toEqual(['[1]', '[ 2 ]']);
+    expect(row?.querySelectorAll('[data-testid="binding"]').length).toBe(2);
     expect(container.querySelector('.logic-binding-orphan')).toBeNull();
+    // An element's binding is of the element's type: the safe value of a BOOL element is TRUE
+    // or FALSE and shows what is stored, and that of an INT element is a number.
+    const safeFlag = byLabel(container, 'Safe value of flags[1]') as HTMLSelectElement;
+    expect([safeFlag.tagName, safeFlag.value]).toEqual(['SELECT', 'true']);
+    const safeHist = byLabel(container, 'Safe value of hist[1]') as HTMLInputElement;
+    expect([safeHist.tagName, safeHist.type, safeHist.value]).toEqual(['INPUT', 'number', '7']);
     // The array itself is not bound: no "Bind hist", and an element only once it is written.
     expect(byLabel(container, 'Bind hist')).toBeNull();
     const add = byLabel(container, 'Bind an element of hist') as HTMLSelectElement;
@@ -389,7 +402,7 @@ describe('bindings', () => {
     typeInto(byLabel(container, 'Element of hist'), ' 3 ');
     expect((byLabel(container, 'Bind an element of hist') as HTMLSelectElement).disabled).toBe(false);
     typeInto(byLabel(container, 'Bind an element of hist'), 'output');
-    expect(doc().entry.outputs.map((o) => o.variable)).toEqual(['hist[3]']);
+    expect(doc().entry.outputs.map((o) => o.variable)).toEqual(['flags[1]', 'hist[1]', 'hist[3]']);
     expect((byLabel(container, 'Element of hist') as HTMLInputElement).value).toBe('');
     // GOOD is offered for an element of an array of BOOL only.
     expect([...(byLabel(container, 'Bind an element of flags') as HTMLSelectElement).options].map((o) => o.value)).toEqual([

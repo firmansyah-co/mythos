@@ -1139,16 +1139,21 @@ fn bindable(symbol: &Symbol) -> bool {
 /// runtime module reads a bound variable and a watched one.
 fn subscripts(variable: &str) -> Result<(&str, Vec<i64>), String> {
     let Some(open) = variable.find('[') else {
-        return Ok((variable, Vec::new()));
+        return Ok((variable.trim(), Vec::new()));
     };
     let inner = variable[open + 1..]
         .strip_suffix(']')
         .ok_or_else(|| format!("{variable} is not a variable or an element of an array"))?;
+    // One spelling of a subscript, as in the runtime module: `2`, never `02`, `+2` or `-0`.
+    let plain = |part: &str| {
+        let part = part.trim();
+        part.parse::<i64>().ok().filter(|v| v.to_string() == part)
+    };
     let indices = inner
         .split(',')
-        .map(|part| part.trim().parse::<i64>())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| format!("the subscripts of {variable} are not whole numbers"))?;
+        .map(plain)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| format!("the subscripts of {variable} are not whole numbers"))?;
     Ok((variable[..open].trim(), indices))
 }
 
@@ -3282,7 +3287,23 @@ mod tests {
         for (variable, said) in [
             ("hist[2]", None),
             ("HIST[ 4 ]", None),
+            (" hist[3]", None),
+            // A plain name with spaces about it is the name, here as in the runtime module.
+            (" speed ", None),
             ("hist[5]", Some("subscript 5 of hist is outside 1..4")),
+            // One spelling of a subscript: the core tells bound tags by the variable's text.
+            (
+                "hist[02]",
+                Some("the subscripts of hist[02] are not whole numbers"),
+            ),
+            (
+                "hist[+2]",
+                Some("the subscripts of hist[+2] are not whole numbers"),
+            ),
+            (
+                "hist[-0]",
+                Some("the subscripts of hist[-0] are not whole numbers"),
+            ),
             ("hist[1, 2]", Some("hist has 1 subscripts, not 2")),
             (
                 "hist[x]",

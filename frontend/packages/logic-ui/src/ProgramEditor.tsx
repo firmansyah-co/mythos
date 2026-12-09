@@ -1158,7 +1158,13 @@ function VariablesPanel({
                                 {subscriptsOf(row.variable)}
                               </span>
                             )}
-                            <BindingEditor doc={doc} row={row} variable={variable} readOnly={readOnly} />
+                            {/* An element's binding is of the element's type: a BOOL element has TRUE or FALSE as its safe value. */}
+                            <BindingEditor
+                              doc={doc}
+                              row={row}
+                              variable={isElement(row.variable) ? { ...variable, type: elementTypeOf(variable.type) ?? variable.type } : variable}
+                              readOnly={readOnly}
+                            />
                           </div>
                         ))}
                         {variable.bindable_elements === true && (

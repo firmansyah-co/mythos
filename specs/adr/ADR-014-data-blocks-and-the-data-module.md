@@ -532,9 +532,12 @@ tag is written into a variable the program owns and into an input of its own ins
 **D5e part 1 is built** (`plugins/runtime-vm`, `plugins/logic`, `frontend/packages/logic-ui`).
 A binding's `variable` may name one element of an array as a watch does, `hist[2]`, or
 `grid[1, 3]` with two dimensions: the subscripts are whole numbers within the array's bounds,
-one per dimension, and the array itself stays unbound ("name one element"). A TIME is bound as
-**its whole milliseconds**, toward zero, the unit TIA Portal and CODESYS show one in: the tag
-bus carries numbers, and a TIME in a program is nanoseconds. A tag value whose nanoseconds do
+one per dimension, and the array itself stays unbound ("name one element"). A subscript has
+one spelling, `2`, never `02` or `+2`: the core tells which tags a forced variable holds by the
+variable's text. A TIME is bound as **its whole milliseconds**, toward zero, the unit TIA
+Portal and CODESYS show one in: the tag bus carries numbers, and a TIME in a program is
+nanoseconds. That is so of every binding: an input, a setpoint, a published tag and an output,
+whose safe value is in milliseconds too. A watch still shows a TIME as the program holds it. A tag value whose nanoseconds do
 not fit a TIME is refused as any value outside its type is, and the variable keeps what it
 had. A check's `variables` say of an array `bindable_elements`, and the program editor binds an
 element from the array's row.

@@ -1125,8 +1125,12 @@ END_PROGRAM";
             {"variable": "back", "tag": "internal.T.back"},
             {"variable": "HIST[ 3 ]", "tag": "internal.T.third"},
             {"variable": "hold", "tag": "internal.T.hold", "writable": true},
-            {"variable": "held", "tag": "internal.T.held"},
+            {"variable": " held ", "tag": "internal.T.held"},
             {"variable": "hist[2]", "tag": "internal.T.second", "writable": true},
+        ],
+        "outputs": [
+            {"variable": "longer", "tag": "external.T.longer", "safe": 0},
+            {"variable": "hist[3]", "tag": "external.T.third", "safe": 0},
         ],
     });
     let mut engine = start(json!({"run": true, "program": program(source, 10, bindings)}));
@@ -1157,6 +1161,17 @@ END_PROGRAM";
         Some(WireValue::I64(500))
     );
     assert_eq!(value(&reply, "internal.T.back"), Some(WireValue::I64(-500)));
+    // An output is written in the tag's unit too, the unit its safe value is in: 500, never
+    // the program's 500 700 000 nanoseconds.
+    let written = |tag: &str| {
+        reply
+            .outputs
+            .iter()
+            .find(|o| o.tag == tag)
+            .map(|o| o.value.clone())
+    };
+    assert_eq!(written("external.T.longer"), Some(json!(500)));
+    assert_eq!(written("external.T.third"), Some(json!(42)));
 
     // A setpoint: milliseconds into a TIME, and a number into one element.
     finish(engine.write_tag(&ctx(), "internal.T.hold", &json!(1500))).unwrap();
@@ -1175,6 +1190,15 @@ END_PROGRAM";
         "{refused}"
     );
 
+    // One spelling of a subscript everywhere a variable is named: a force too.
+    let refused = finish(engine.force(&ctx(), "hist[02]".into(), json!(1)))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("the subscripts of hist[02] are not whole numbers"),
+        "{refused}"
+    );
+
     // What is not one element, or not a type a tag carries, is refused with why.
     for (variable, said) in [
         (
@@ -1183,6 +1207,14 @@ END_PROGRAM";
         ),
         ("hist[4]", "subscript 4 of hist is outside 1..3"),
         ("hist[1, 1]", "hist has 1 subscripts, not 2"),
+        (
+            "hist[02]",
+            "the subscripts of hist[02] are not whole numbers",
+        ),
+        (
+            "hist[+2]",
+            "the subscripts of hist[+2] are not whole numbers",
+        ),
         ("wait[1]", "wait is a TIME, not an array"),
         ("nowhere[1]", "the program has no variable nowhere"),
     ] {

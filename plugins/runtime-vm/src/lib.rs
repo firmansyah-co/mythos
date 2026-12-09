@@ -265,10 +265,18 @@ fn subscripts(variable: &str) -> Result<(&str, Vec<i64>), String> {
         .ok_or_else(|| format!("{variable} is not a variable or an element of an array"))?;
     let indices = inner
         .split(',')
-        .map(|part| part.trim().parse::<i64>())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| format!("the subscripts of {variable} are not whole numbers"))?;
+        .map(plain_subscript)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| format!("the subscripts of {variable} are not whole numbers"))?;
     Ok((&variable[..open], indices))
+}
+
+/// A subscript written as the whole number it is: `2`, `-1`. One spelling only, never `02`,
+/// `+2` or `-0`: the core tells which tags a forced variable holds by the variable's text, so
+/// two spellings of one element would be two variables to it.
+fn plain_subscript(part: &str) -> Option<i64> {
+    let part = part.trim();
+    part.parse::<i64>().ok().filter(|v| v.to_string() == part)
 }
 
 /// The type's name and the place of what `variable` names in `entry`, the symbol of `name`
@@ -910,6 +918,16 @@ fn to_json(value: VmValue) -> Value {
     }
 }
 
+/// A variable's value as its tag is written: as [`to_json`], and a TIME as its whole
+/// milliseconds, toward zero, as [`to_sample`] publishes one. The safe value of an output is
+/// in the tag's unit too.
+fn to_tag(value: VmValue) -> Value {
+    match value {
+        VmValue::Time(ns) => json!(ns / TIME_TAG_UNIT_NS),
+        other => to_json(other),
+    }
+}
+
 /// A watched variable as it is sent: its value, or why there is none to send.
 fn watched(read: Option<VmValue>) -> (Option<Value>, Option<String>) {
     match read {
@@ -1346,7 +1364,7 @@ impl RuntimeEngine for VmEngine {
                 outputs.extend(plan.outputs.iter().filter_map(|(var, tag)| {
                     read(image, var.offset, var.ty).map(|v| WireOutput {
                         tag: tag.clone(),
-                        value: to_json(v),
+                        value: to_tag(v),
                     })
                 }));
             }
@@ -1810,6 +1828,34 @@ mod tests {
         assert_eq!(out(-1_999_999), -1);
         assert_eq!(out(999_999), 0);
         assert_eq!(out(i64::MIN), i64::MIN / 1_000_000);
+        // An output is written in the same unit as a published tag, and as its safe value.
+        assert_eq!(to_tag(VmValue::Time(250_500_000)), json!(250));
+        assert_eq!(to_tag(VmValue::Time(-1_999_999)), json!(-1));
+        assert_eq!(to_tag(VmValue::Int(7)), json!(7));
+        assert_eq!(to_tag(VmValue::Bool(true)), json!(true));
+        // A watch still shows a TIME as the program holds it.
+        assert_eq!(to_json(VmValue::Time(250_500_000)), json!(250_500_000));
+    }
+
+    #[test]
+    fn a_subscript_has_one_spelling() {
+        assert_eq!(subscripts("hist[2]"), Ok(("hist", vec![2])));
+        assert_eq!(subscripts("grid[ -1 , 30 ]"), Ok(("grid", vec![-1, 30])));
+        assert_eq!(subscripts("hist[0]"), Ok(("hist", vec![0])));
+        for other in [
+            "hist[02]",
+            "hist[+2]",
+            "hist[-0]",
+            "hist[2.0]",
+            "hist[]",
+            "hist[1,]",
+            "hist[0x2]",
+        ] {
+            assert_eq!(
+                subscripts(other),
+                Err(format!("the subscripts of {other} are not whole numbers")),
+            );
+        }
     }
 
     #[test]
