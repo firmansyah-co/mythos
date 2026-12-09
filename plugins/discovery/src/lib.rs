@@ -50,6 +50,7 @@ pub fn manifest() -> ModuleManifest {
             body: None,
             query: vec![],
             needs: vec![],
+            answer: None,
         }],
         always_on: true,
         profile: serde_json::Value::Null,

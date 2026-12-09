@@ -139,6 +139,28 @@ pub struct RouteDecl {
     /// binding to a tag that does not exist. Anything else is refused when the module is found.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// JSON Schema of what it answers with a 2xx, when the module says it: the server gives
+    /// it in the tool's `outputSchema`, as the form of the `body` of the tool's result. A
+    /// client may refuse an answer that is not of it, so it must be true of every 2xx.
+    ///
+    /// The server gives it only when a client can compile it, and leaves it out with a warning
+    /// otherwise (a client compiles every tool's form when it lists the tools, and one it
+    /// cannot compile fails the listing whole). So every schema in it is an object of these
+    /// keywords only, each of its kind: `type`, `enum`, `const`, `minimum`, `maximum`,
+    /// `minItems`, `maxItems`, `minLength`, `maxLength`, `required`, `properties`, `items`,
+    /// `additionalProperties`, `anyOf`, `oneOf`, `allOf`, `title`, `description`. No `$ref`,
+    /// `$defs` or `$id`: the form is put inside the form of the tool's result, so a reference
+    /// to its own root would not resolve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Value>,
+}
+
+impl RouteDecl {
+    /// The route, saying the form of what it answers with a 2xx ([`RouteDecl::answer`]).
+    pub fn answering(mut self, form: Value) -> Self {
+        self.answer = Some(form);
+        self
+    }
 }
 
 /// What a route may ask for in [`RouteDecl::needs`].
