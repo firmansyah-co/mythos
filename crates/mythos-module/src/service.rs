@@ -308,6 +308,50 @@ pub struct ServiceSession {
     stderr: JoinHandle<()>,
 }
 
+/// Gives a call's place among the requests waiting for an answer back when the call ends,
+/// however it ends.
+struct Forget<'a> {
+    pending: &'a Pending,
+    id: u64,
+}
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
+}
+
+/// Held while a request is written. Let go before the request is written whole (its deadline
+/// passed, its caller went away, the write failed), a part of it may be in the pipe, and
+/// whatever is written after that would be read as the rest of it: the process is given up
+/// ([`ServiceSession::alive`]), and the next request starts another.
+struct CutOff<'a> {
+    ended: &'a Mutex<Option<String>>,
+    label: &'a str,
+    whole: bool,
+}
+
+/// What a request finds of a process given up by [`CutOff`].
+const CUT_OFF: &str = "a request to the module was cut off part written (the module was not \
+    reading, or the request's caller went away): the process is given up and the next request \
+    starts another";
+
+impl Drop for CutOff<'_> {
+    fn drop(&mut self) {
+        if self.whole {
+            return;
+        }
+        let mut ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
+        if ended.is_none() {
+            warn!("module {}: {CUT_OFF}", self.label);
+            *ended = Some(CUT_OFF.to_string());
+        }
+    }
+}
+
 /// How long a service may take to answer a request.
 pub const SERVICE_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -445,31 +489,71 @@ impl ServiceSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
+        // However this call ends (answered, out of time, its caller gone), its place among the
+        // requests waiting for an answer is given back.
+        let _forget = Forget {
+            pending: &self.pending,
+            id,
+        };
         let mut line = serde_json::to_string(&Request { id, call })
             .map_err(|e| format!("request cannot be encoded: {e}"))?;
         line.push('\n');
-        {
-            let mut stdin = self.stdin.lock().await;
-            if let Err(e) = stdin.write_all(line.as_bytes()).await {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
-                return Err(format!("the module process cannot be written to: {e}"));
+        // The request is written within the deadline too, its turn at the stream included. A
+        // module that has stopped reading takes what its pipe holds and no more: a longer
+        // request would wait on it for good, holding the stream, and every request after it
+        // would wait for the stream with no deadline begun.
+        let began = AtomicBool::new(false);
+        let written = AtomicBool::new(false);
+        let exchange = async {
+            {
+                let mut stdin = self.stdin.lock().await;
+                // Given up while this request waited for its turn (the one before it was not
+                // written whole): what is in the pipe ends in a part of a request, and this
+                // one written after it would be read as the rest of that.
+                let given_up = self.ended.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(reason) = given_up {
+                    return Err(reason);
+                }
+                // Made after the stream was taken, so let go before it: a request cut off
+                // part written gives the process up while it still holds the stream, and the
+                // one waiting behind it finds it given up.
+                let mut cut_off = CutOff {
+                    ended: &self.ended,
+                    label: &self.label,
+                    whole: false,
+                };
+                began.store(true, Ordering::SeqCst);
+                stdin
+                    .write_all(line.as_bytes())
+                    .await
+                    .map_err(|e| format!("the module process cannot be written to: {e}"))?;
+                let _ = stdin.flush().await;
+                cut_off.whole = true;
             }
-            let _ = stdin.flush().await;
-        }
-        let response = match tokio::time::timeout(deadline, rx).await {
-            Ok(Ok(response)) => response,
-            Ok(Err(_)) => return Err(self.end_reason()),
-            Err(_) => {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
+            written.store(true, Ordering::SeqCst);
+            rx.await.map_err(|_| self.end_reason())
+        };
+        let response = match tokio::time::timeout(deadline, exchange).await {
+            Ok(answer) => answer?,
+            Err(_) if written.load(Ordering::SeqCst) => {
                 return Err(format!(
                     "the module did not answer within {} s",
                     deadline.as_secs()
+                ));
+            }
+            // It held the stream and was not taken whole: the process was given up as the
+            // write was let go ([`CutOff`]).
+            Err(_) if began.load(Ordering::SeqCst) => {
+                return Err(format!(
+                    "the module did not take a request within {deadline:?}: it is not reading"
+                ));
+            }
+            // Nothing of it was written: the requests before it had the stream all that time.
+            // Whether the module reads is theirs to find, each at its own deadline.
+            Err(_) => {
+                return Err(format!(
+                    "the request was not given to the module within {deadline:?}: the requests \
+                     before it were still being written"
                 ));
             }
         };
