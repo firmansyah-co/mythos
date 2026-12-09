@@ -141,9 +141,11 @@ impl RunningService {
             }
         }
         // Checked under the slot's lock, which the shutdown's stop of this service takes after
-        // the flag is set: a process started before the flag is the one that stop takes; none
-        // is started after it (a request still in flight, one brought by call-home, the
-        // always-on loop).
+        // the flag is set: a process this service started before the flag is the one that stop
+        // takes, and none is started after it (a request still in flight, one brought by
+        // call-home, the always-on loop). A service the shutdown did not see (put in the map
+        // by a `sync` running beside it) is stopped by that `sync`, which looks at the flag
+        // again once it has put it there.
         if self.shut_down.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(SHUT_DOWN.to_string());
         }
@@ -325,6 +327,9 @@ impl ServiceHost {
                     module.manifest.version
                 );
                 old.stop().await;
+                if self.stopped_by_a_shutdown_beside(&next).await {
+                    continue;
+                }
                 if module.manifest.always_on {
                     next.keep_running();
                 }
@@ -334,6 +339,9 @@ impl ServiceHost {
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(name.clone(), Arc::clone(&next));
                 info!("service module '{name}' {} found", module.manifest.version);
+                if self.stopped_by_a_shutdown_beside(&next).await {
+                    continue;
+                }
                 if module.manifest.always_on {
                     next.keep_running();
                 }
@@ -350,6 +358,17 @@ impl ServiceHost {
                 old.stop().await;
             }
         }
+    }
+
+    /// Whether the host was shut down while `sync` was putting `service` in the map; if so it
+    /// is stopped here. The shutdown sets its flag before it reads the map, so either it saw
+    /// `service` there and stopped it, or this sees the flag: none is left running.
+    async fn stopped_by_a_shutdown_beside(&self, service: &RunningService) -> bool {
+        if !self.shut_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        service.stop().await;
+        true
     }
 
     /// Stop every service, for process shutdown. None is started again in this process.

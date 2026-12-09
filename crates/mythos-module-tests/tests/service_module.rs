@@ -487,12 +487,43 @@ async fn nothing_starts_a_service_again_after_the_shutdown() {
     let after = running(rig.services.statuses().await);
     assert_eq!(after, [("notes".to_string(), None, 1)], "was pid {before}");
 
-    // A new build found after the shutdown is not started either.
-    install(rig.modules.path(), Path::new(FIXTURE));
+    rig.io.shutdown().await;
+}
+
+/// A module found after the shutdown (the watcher still runs while the process exits) is not
+/// taken in: the services stay the ones that were stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_module_found_after_the_shutdown_is_not_taken_in() {
+    let rig = rig().await;
+    rig.pid().await;
+    rig.services.shutdown().await;
+    let listed = |statuses: Vec<mythos_core::services::ServiceStatus>| {
+        statuses
+            .into_iter()
+            .map(|s| (s.provides, s.pid, s.starts))
+            .collect::<Vec<_>>()
+    };
+    let before = listed(rig.services.statuses().await);
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_hmi-module-under-test"),
+        rig.modules.path().join(exe_name("mythos-module-hmi")),
+    )
+    .unwrap();
     rig.io.rescan().await;
+    let found: Vec<String> = rig
+        .io
+        .service_modules()
+        .iter()
+        .map(|m| m.manifest.provides.clone())
+        .collect();
+    assert!(
+        found.contains(&"hmi".to_string()),
+        "the new module is found: {found:?}"
+    );
     rig.services.sync(rig.io.service_modules()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(running(rig.services.statuses().await), after);
+    assert_eq!(listed(rig.services.statuses().await), before);
+    assert!(rig.services.get("hmi").is_none());
     rig.io.shutdown().await;
 }
 
