@@ -54,7 +54,7 @@ const VARIABLES = [
   variable('ok', 'BOOL', 'input'),
   variable('speed', 'INT', 'output'),
   variable('run', 'BOOL', 'output'),
-  variable('t.ET', 'TIME', 'local', false),
+  variable('t.ET', 'TIME', 'local'),
   variable('note', 'STRING[8]', 'local', false),
 ];
 const compiles = (): CheckResult => ({ ok: true, diagnostics: [], variables: VARIABLES, code_size: 120, memory_size: 16, binding_problems: [] });
@@ -137,7 +137,7 @@ describe('reading the programs', () => {
       'okBOOLinput—',
       'speedINToutput—',
       'runBOOLoutput—',
-      't.ETTIMElocal——',
+      't.ETTIMElocal—',
       'noteSTRING[8]local——',
     ]);
     expect(calls.some((call) => call.path.split('?')[0]?.endsWith('/watch'))).toBe(false);
@@ -365,18 +365,55 @@ describe('bindings', () => {
     });
   });
 
+  it('binds one element of an array, shows the bindings of its elements under it, and none as naming no variable', async () => {
+    const hist: Variable = { path: 'hist', type: 'ARRAY [1..4] OF INT', section: 'local', bindable: false, bindable_elements: true };
+    const flags: Variable = { path: 'flags', type: 'ARRAY [0..1] OF BOOL', section: 'local', bindable: false, bindable_elements: true };
+    const texts8: Variable = { path: 'lines', type: 'ARRAY [1..2] OF STRING[8]', section: 'local', bindable: false, bindable_elements: false };
+    const entry = { ...entryOf('Tank'), published: [{ variable: 'HIST[ 2 ]', tag: 'internal.P.Tank.h2', writable: false }] };
+    const { container } = await opened(
+      tank({
+        programs: [{ entry, source: TANK }],
+        check: () => ({ ...compiles(), variables: [...VARIABLES, hist, flags, texts8] }),
+      })
+    );
+    // The stored binding of an element is under its array, with which element, and is no orphan.
+    const row = [...container.querySelectorAll('[data-testid="variable-row"]')].find((r) => r.querySelector('td')?.textContent === 'hist');
+    expect(row?.querySelector('[data-testid="binding-element"]')?.textContent).toBe('[ 2 ]');
+    expect(row?.querySelectorAll('[data-testid="binding"]').length).toBe(1);
+    expect(container.querySelector('.logic-binding-orphan')).toBeNull();
+    // The array itself is not bound: no "Bind hist", and an element only once it is written.
+    expect(byLabel(container, 'Bind hist')).toBeNull();
+    const add = byLabel(container, 'Bind an element of hist') as HTMLSelectElement;
+    expect(add.disabled).toBe(true);
+    expect([...add.options].map((o) => o.value)).toEqual(['', 'input', 'output', 'published']);
+    typeInto(byLabel(container, 'Element of hist'), ' 3 ');
+    expect((byLabel(container, 'Bind an element of hist') as HTMLSelectElement).disabled).toBe(false);
+    typeInto(byLabel(container, 'Bind an element of hist'), 'output');
+    expect(doc().entry.outputs.map((o) => o.variable)).toEqual(['hist[3]']);
+    expect((byLabel(container, 'Element of hist') as HTMLInputElement).value).toBe('');
+    // GOOD is offered for an element of an array of BOOL only.
+    expect([...(byLabel(container, 'Bind an element of flags') as HTMLSelectElement).options].map((o) => o.value)).toEqual([
+      '',
+      'input',
+      'good',
+      'output',
+      'published',
+    ]);
+    // An array whose elements no tag carries offers nothing.
+    expect(byLabel(container, 'Bind an element of lines')).toBeNull();
+  });
+
   it('offers GOOD only for a BOOL, and TRUE or FALSE as the safe value of a BOOL output', async () => {
     const { container } = await opened(tank());
     const kinds = (label: string) => [...(byLabel(container, label) as HTMLSelectElement).options].map((o) => o.value);
     expect(kinds('Bind level')).toEqual(['', 'input', 'output', 'published']);
     expect(kinds('Bind ok')).toEqual(['', 'input', 'good', 'output', 'published']);
-    // A TIME cannot be bound: there is nothing to choose.
-    expect(byLabel(container, 'Bind t.ET')).toBeNull();
-    // Nor a STRING, and the table says why: a tag holds no text.
+    // A TIME is bound as any number is (its whole milliseconds), never as whether a tag is GOOD.
+    expect(kinds('Bind t.ET')).toEqual(['', 'input', 'output', 'published']);
+    // A STRING cannot be bound, and the table says why: a tag holds no text.
     expect(byLabel(container, 'Bind note')).toBeNull();
     const titles = [...container.querySelectorAll('[data-testid="not-bindable"]')].map((e) => e.getAttribute('title'));
-    expect(titles).toContain('A tag carries a number, never text: a STRING cannot be bound to one.');
-    expect(titles).toContain('Only BOOL, integer and real variables can be bound to a tag.');
+    expect(titles).toEqual(['A tag carries a number, never text: a STRING cannot be bound to one.']);
 
     typeInto(byLabel(container, 'Bind run'), 'output');
     const safe = byLabel(container, 'Safe value of run') as HTMLSelectElement;

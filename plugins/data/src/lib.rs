@@ -126,12 +126,17 @@ struct State {
     unreadable: Vec<(String, String)>,
     blocks: Vec<BlockEntry>,
     /// Each function block a source of the project's library declares, as `(its name as
-    /// declared, the stem of its source)`, by source in byte order and then as declared.
+    /// declared, the stem of its source)`, by source in byte order and then as declared. A
+    /// name is here once, without regard to case: the first declaration is the one a block is
+    /// an instance of, and a second is the library's mistake, which the logic module tells.
     function_blocks: Vec<(String, String)>,
     /// Why the library could not be listed, when it could not: which function blocks it
     /// declares is then not known, and a block whose type is no type of the project does not
     /// check, with this.
     library_unreadable: Option<String>,
+    /// The library sources that could not be read, each as `(stem, why)`: what they declare
+    /// is not known, so [`State::function_blocks`] is then only what the others declare.
+    library_unread: Vec<(String, String)>,
 }
 
 impl State {
@@ -146,6 +151,26 @@ impl State {
         self.function_blocks
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(&block.ty))
+    }
+
+    /// Why the function blocks the library declares are not all known, when they are not: the
+    /// library could not be listed, or sources of it could not be read.
+    fn library_problem(&self) -> Option<String> {
+        if let Some(why) = &self.library_unreadable {
+            return Some(format!("{LIBRARY_NAME} cannot be read ({why})"));
+        }
+        if self.library_unread.is_empty() {
+            return None;
+        }
+        Some(
+            self.library_unread
+                .iter()
+                .map(|(stem, why)| {
+                    format!("{LIBRARY_NAME}/{stem}{TYPE_EXTENSION} cannot be read ({why})")
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
     }
 
     /// The stem of every type file, readable or not, by file name in byte order.
@@ -309,11 +334,15 @@ pub fn library_source_stem(file_name: &str) -> Option<&str> {
     library_name(stem).then_some(stem)
 }
 
-/// The function blocks the project's library declares ([`State::function_blocks`]), or why
-/// the library could not be listed. A source is read as far as the parser reads it: one with
-/// a mistake still declares the function blocks the parser found. A source that is not text,
-/// or that cannot be read, declares none here; the logic module says what is wrong with it.
-fn read_function_blocks(data: &Path) -> Result<Vec<(String, String)>, String> {
+/// The function blocks a library declares and the sources of it that could not be read.
+type LibraryRead = (Vec<(String, String)>, Vec<(String, String)>);
+
+/// The function blocks the project's library declares ([`State::function_blocks`]) with the
+/// sources that could not be read ([`State::library_unread`]), or why the library could not
+/// be listed. A source is read as far as the parser reads it: one with a mistake still
+/// declares the function blocks the parser found. What a source that is not text, or that
+/// cannot be read, declares is not known, and it is answered as that.
+fn read_function_blocks(data: &Path) -> Result<LibraryRead, String> {
     let Some(project) = data.parent() else {
         return Err(format!(
             "{}: the module's data directory has no parent, so the project's library cannot be found",
@@ -325,10 +354,11 @@ fn read_function_blocks(data: &Path) -> Result<Vec<(String, String)>, String> {
         .fold(project.to_path_buf(), |d, part| d.join(part));
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
         Err(e) => return Err(e.to_string()),
     };
     let mut sources = Vec::new();
+    let mut unread = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         // Not followed: a link is not a regular file directly in the library.
@@ -339,13 +369,14 @@ fn read_function_blocks(data: &Path) -> Result<Vec<(String, String)>, String> {
         let Some(stem) = file_name.to_str().and_then(library_source_stem) else {
             continue;
         };
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        sources.push((stem.to_string(), text));
+        match std::fs::read_to_string(entry.path()) {
+            Ok(text) => sources.push((stem.to_string(), text)),
+            Err(e) => unread.push((stem.to_string(), e.to_string())),
+        }
     }
     sort_types(&mut sources);
-    let mut found = Vec::new();
+    sort_types(&mut unread);
+    let mut found: Vec<(String, String)> = Vec::new();
     for (stem, text) in sources {
         let (read, _) =
             mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(&text)).source();
@@ -354,18 +385,20 @@ fn read_function_blocks(data: &Path) -> Result<Vec<(String, String)>, String> {
             .iter()
             .filter(|p| p.kind == PouKind::FunctionBlock)
         {
-            found.push((pou.name.clone(), stem.clone()));
+            if !found.iter().any(|(n, _)| n.eq_ignore_ascii_case(&pou.name)) {
+                found.push((pou.name.clone(), stem.clone()));
+            }
         }
     }
-    Ok(found)
+    Ok((found, unread))
 }
 
 fn read_state(data: &Path) -> Result<State, Refusal> {
     let blocks = read_blocks(data)?;
     let (types, unreadable) = read_types(data)?;
-    let (function_blocks, library_unreadable) = match read_function_blocks(data) {
-        Ok(found) => (found, None),
-        Err(why) => (Vec::new(), Some(why)),
+    let (function_blocks, library_unread, library_unreadable) = match read_function_blocks(data) {
+        Ok((found, unread)) => (found, unread, None),
+        Err(why) => (Vec::new(), Vec::new(), Some(why)),
     };
     Ok(State {
         types,
@@ -373,6 +406,7 @@ fn read_state(data: &Path) -> Result<State, Refusal> {
         blocks,
         function_blocks,
         library_unreadable,
+        library_unread,
     })
 }
 
@@ -406,16 +440,17 @@ fn check(state: &State) -> Result<Vec<DataLayout>, Vec<Diagnostic>> {
             })
             .collect());
     }
-    // A type that is no type of the project while the library could not be listed: whether it
-    // is a function block there is not known, and that is the reason given.
-    if let Some(why) = &state.library_unreadable {
+    // A type that is no type of the project, and no function block of what was read of the
+    // library, while the library or a source of it could not be read: whether it is a
+    // function block there is not known, and that is the reason given.
+    if let Some(why) = state.library_problem() {
         let unknown: Vec<Diagnostic> = state
             .blocks
             .iter()
-            .filter(|b| state.find_stem(&b.ty).is_none())
+            .filter(|b| state.find_stem(&b.ty).is_none() && state.instance_of(b).is_none())
             .map(|b| {
                 Diagnostic::whole(format!(
-                    "data block '{}' is a {}, which is no type of the project; whether it is a function block of the library is not known: {LIBRARY_NAME} cannot be read ({why})",
+                    "data block '{}' is a {}, which is no type of the project; whether it is a function block of the library is not known: {why}",
                     b.name, b.ty
                 ))
             })
@@ -425,21 +460,20 @@ fn check(state: &State) -> Result<Vec<DataLayout>, Vec<Diagnostic>> {
         }
     }
     // One stand-in source for each library source that declares a function block some block
-    // is an instance of, each function block once.
-    let mut stands: Vec<(String, String)> = Vec::new();
-    let mut stood: Vec<&str> = Vec::new();
-    for (name, stem) in state.blocks.iter().filter_map(|b| state.instance_of(b)) {
-        if stood.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-            continue;
-        }
-        stood.push(name);
-        let text = format!("FUNCTION_BLOCK {name}\nEND_FUNCTION_BLOCK\n");
-        let source = format!("{LIBRARY_NAME}/{stem}{TYPE_EXTENSION}");
-        match stands.iter_mut().find(|(s, _)| *s == source) {
-            Some((_, all)) => all.push_str(&text),
-            None => stands.push((source, text)),
-        }
-    }
+    // is an instance of, each function block once; and for a function block a block is named
+    // as, so that the name is refused here as the logic module refuses it with the library.
+    let named = state.function_blocks.iter().filter(|(name, _)| {
+        state
+            .blocks
+            .iter()
+            .any(|b| b.name.eq_ignore_ascii_case(name))
+    });
+    let wanted = state
+        .blocks
+        .iter()
+        .filter_map(|b| state.instance_of(b))
+        .chain(named);
+    let stands = stand_ins(wanted);
     let names: Vec<String> = state.types.iter().map(|(s, _)| source_name(s)).collect();
     let mut library: Vec<(&str, &str)> = names
         .iter()
@@ -459,7 +493,8 @@ fn check(state: &State) -> Result<Vec<DataLayout>, Vec<Diagnostic>> {
         library: &library,
         data: &data,
         ..Default::default()
-    })?;
+    })
+    .map_err(|found| of_whole_stand_ins(found, &stands))?;
     layouts.retain(|l| {
         !state
             .blocks
@@ -467,6 +502,73 @@ fn check(state: &State) -> Result<Vec<DataLayout>, Vec<Diagnostic>> {
             .any(|b| b.name.eq_ignore_ascii_case(&l.name) && state.instance_of(b).is_some())
     });
     Ok(layouts)
+}
+
+/// The stand-in sources of `function_blocks`, each `(name, stem)`: per library source, a
+/// function block of each name with no variable, under the source's own name. A name is stood
+/// in for once.
+fn stand_ins<'a>(
+    function_blocks: impl Iterator<Item = &'a (String, String)>,
+) -> Vec<(String, String)> {
+    let mut stands: Vec<(String, String)> = Vec::new();
+    let mut stood: Vec<&str> = Vec::new();
+    for (name, stem) in function_blocks {
+        if stood.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        stood.push(name);
+        let text = format!("FUNCTION_BLOCK {name}\nEND_FUNCTION_BLOCK\n");
+        let source = format!("{LIBRARY_NAME}/{stem}{TYPE_EXTENSION}");
+        match stands.iter_mut().find(|(s, _)| *s == source) {
+            Some((_, all)) => all.push_str(&text),
+            None => stands.push((source, text)),
+        }
+    }
+    stands
+}
+
+/// `found` with each diagnostic raised in a stand-in said of the whole library source: the
+/// stand-in's lines are not the source's, so a line and a column would point at nothing.
+fn of_whole_stand_ins(mut found: Vec<Diagnostic>, stands: &[(String, String)]) -> Vec<Diagnostic> {
+    for d in &mut found {
+        if stands
+            .iter()
+            .any(|(name, _)| d.source.as_deref() == Some(name))
+        {
+            let mut whole = Diagnostic::whole(std::mem::take(&mut d.message));
+            whole.source = d.source.take();
+            *d = whole;
+        }
+    }
+    found
+}
+
+/// The function blocks a block's type may be, of those the library declares: one that no type
+/// of the project hides (a type of the project comes first) and that can be a block's type at
+/// all, which a function block named as the standard's or a keyword cannot.
+fn offered(state: &State) -> Vec<&(String, String)> {
+    let free: Vec<&(String, String)> = state
+        .function_blocks
+        .iter()
+        .filter(|(name, _)| state.find_stem(name).is_none())
+        .collect();
+    let stands = |of: &[&(String, String)]| {
+        let stands = stand_ins(of.iter().copied());
+        let library: Vec<(&str, &str)> = stands
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
+        check_project(&Sources {
+            library: &library,
+            ..Default::default()
+        })
+        .is_ok()
+    };
+    // All at once when all stand; each alone only when one does not.
+    if stands(&free) {
+        return free;
+    }
+    free.into_iter().filter(|f| stands(&[*f])).collect()
 }
 
 /// Each block of `state` as an answer gives it: with its layout, size and members when the
@@ -504,40 +606,62 @@ fn blocks_json(state: &State, layouts: Option<&[DataLayout]>) -> Vec<Value> {
 }
 
 /// `answer`, the answer of `GET /blocks` or `POST /check`, with what a block's type may be
-/// besides a type of the project: `function_blocks`, the function blocks the library declares,
-/// or `null` with `library_problem` saying why when the library could not be listed.
+/// besides a type of the project: `function_blocks`, the function blocks of the library a
+/// block may be an instance of ([`offered`]), or `null` when the library could not be listed.
+/// `library_problem` says why whenever they are not all known: with `null`, and with a list
+/// that is only what the sources that could be read declare.
 fn listing(state: &State, mut answer: Value) -> Value {
-    match &state.library_unreadable {
-        None => {
-            answer["function_blocks"] = state
-                .function_blocks
-                .iter()
-                .map(|(name, stem)| json!({ "name": name, "source": stem }))
-                .collect();
-        }
-        Some(why) => {
-            answer["function_blocks"] = Value::Null;
-            answer["library_problem"] = json!(format!("{LIBRARY_NAME} cannot be read ({why})"));
-        }
+    answer["function_blocks"] = match &state.library_unreadable {
+        None => offered(state)
+            .into_iter()
+            .map(|(name, stem)| json!({ "name": name, "source": stem }))
+            .collect(),
+        Some(_) => Value::Null,
+    };
+    if let Some(why) = state.library_problem() {
+        answer["library_problem"] = json!(why);
     }
     answer
 }
 
-/// The blocks of `after` whose layout is not what it was `before` the write, new ones among
-/// them; `null` when the state before did not check, since what it was is not known.
-fn changed(before: Option<&[DataLayout]>, after: &[DataLayout]) -> Value {
-    let Some(before) = before else {
+/// A state that checked, with its layouts.
+type Checked<'a> = (&'a State, &'a [DataLayout]);
+
+/// The blocks of `after` that are not laid out as they were `before` the write, new ones among
+/// them, in declaration order; `null` when the state before did not check, since what it was
+/// is not known. A block that is an instance of a function block has no layout here, so it is
+/// one of them unless it was an instance of that function block before: a block that was
+/// laid out and is now an instance is not what the programs built with it hold.
+fn changed(before: Option<Checked>, after: Checked) -> Value {
+    let Some((old, old_layouts)) = before else {
         return Value::Null;
     };
-    Value::Array(
-        after
+    let (new, new_layouts) = after;
+    let layout_of = |layouts: &'_ [DataLayout], name: &str| {
+        layouts
             .iter()
-            .filter(|a| {
-                !before
-                    .iter()
-                    .any(|b| b.name.eq_ignore_ascii_case(&a.name) && b.layout == a.layout)
-            })
-            .map(|a| json!(a.name))
+            .find(|l| l.name.eq_ignore_ascii_case(name))
+            .map(|l| l.layout.clone())
+    };
+    let same = |b: &BlockEntry| {
+        let Some(was) = old
+            .blocks
+            .iter()
+            .find(|o| o.name.eq_ignore_ascii_case(&b.name))
+        else {
+            return false;
+        };
+        match (new.instance_of(b), old.instance_of(was)) {
+            (Some((now, _)), Some((then, _))) => now.eq_ignore_ascii_case(then),
+            (None, None) => layout_of(new_layouts, &b.name) == layout_of(old_layouts, &was.name),
+            _ => false,
+        }
+    };
+    Value::Array(
+        new.blocks
+            .iter()
+            .filter(|b| !same(b))
+            .map(|b| json!(b.name))
             .collect(),
     )
 }
@@ -724,7 +848,7 @@ pub fn manifest() -> ModuleManifest {
             route("GET", "/types/:type", "viewer", "get_data_type",
                 "A user type's Structured Text source: one TYPE … END_TYPE declaring that type. Reads only; nothing is written, built or loaded.", None),
             route("PUT", "/types/:type", "engineer", "save_data_type",
-                "Make or replace a user type: writes its source, one TYPE … END_TYPE declaring the type of the path's name exactly and nothing else (a structure, or a name for an array type), to its own file. The project's types and data blocks are checked with the compiler first, with this source in; if they do not check, nothing is written and the answer gives the diagnostics. Answers each data block with its layout, and 'changed': the blocks whose layout this changed (null when the stored state did not check). A new type named as a function block of the project's library that a data block is an instance of is refused, with nothing written. Nothing is built or loaded: programs built with an old layout must be built again in the logic module.",
+                "Make or replace a user type: writes its source, one TYPE … END_TYPE declaring the type of the path's name exactly and nothing else (a structure, or a name for an array type), to its own file. The project's types and data blocks are checked with the compiler first, with this source in; if they do not check, nothing is written and the answer gives the diagnostics. Answers each data block with its layout, and 'changed': the blocks whose layout this changed (null when the stored state did not check; an instance of a function block is not laid out here and is listed only when it was not that instance before). A new type named as a function block of the project's library that a data block is an instance of is refused, with nothing written. Nothing is built or loaded: programs built with an old layout must be built again in the logic module.",
                 Some(json!({
                     "type": "object",
                     "required": ["source"],
@@ -733,7 +857,7 @@ pub fn manifest() -> ModuleManifest {
             route("DELETE", "/types/:type", "engineer", "delete_data_type",
                 "Remove a user type's file. Refused while a data block has the type, or when the project's types and data blocks would not check without it; then nothing is removed. The data module cannot see programs: one that declares a variable of the type no longer compiles. Nothing is built or loaded.", None),
             route("GET", "/blocks", "viewer", "list_data_blocks",
-                "The project's data blocks in declaration order, and whether the project's types and data blocks check ('ok', with the compiler's diagnostics). When they check, each block has its layout hash, size and top-level members (name, type, offset, size); when they do not, a block has only its name, type and retain. A block whose type is a function block of the project's library has 'instance' (the library source declaring it) and never a layout, size or members: it is laid out when a program is built. 'function_blocks' lists the function blocks the project's library declares, each a type a block may have besides a type of the project; it is null, with 'library_problem' saying why, when the library could not be listed. Reads only; nothing is written, built or loaded.", None)
+                "The project's data blocks in declaration order, and whether the project's types and data blocks check ('ok', with the compiler's diagnostics). When they check, each block has its layout hash, size and top-level members (name, type, offset, size); when they do not, a block has only its name, type and retain. A block whose type is a function block of the project's library has 'instance' (the library source declaring it) and never a layout, size or members: it is laid out when a program is built. 'function_blocks' lists the function blocks of the project's library a block can be an instance of, each a type a block may have besides a type of the project: a name once (its first declaration), none that a type of the project hides, none named as the standard's or a keyword. It is null, with 'library_problem' saying why, when the library could not be listed; when a library source could not be read, 'library_problem' names it and the list is only what the other sources declare. Reads only; nothing is written, built or loaded.", None)
                 .answering(json!({
                     "type": "object",
                     "properties": {
@@ -789,7 +913,7 @@ pub fn manifest() -> ModuleManifest {
                     "required": ["ok", "diagnostics", "blocks", "function_blocks"]
                 })),
             route("PUT", "/blocks/:block", "engineer", "save_data_block",
-                "Make or replace a data block: a named instance of a structure type of the project, shared by the programs that declare it in VAR_EXTERNAL, and whether the runtime retains it. The type may instead be a function block that a source of the project's library (the logic module's) declares: the block is then that instance's memory, the one program that calls it writes all of it, and another program reads its outputs by declaring it VAR_EXTERNAL CONSTANT; such a block is answered with 'instance' and without a layout, which it gets when a program is built. A function block of a package or of the standard library is not taken. Writes blocks.json, a new block appended, a replaced one in its place. The project's types and data blocks are checked with the compiler first; if they do not check, nothing is written and the answer gives the diagnostics. Answers each data block with its layout, and 'changed': the blocks whose layout this changed or that are new, never an instance of a function block (null when the stored state did not check). Nothing is built or loaded.",
+                "Make or replace a data block: a named instance of a structure type of the project, shared by the programs that declare it in VAR_EXTERNAL, and whether the runtime retains it. The type may instead be a function block that a source of the project's library (the logic module's) declares: the block is then that instance's memory, the one program that calls it writes all of it, and another program reads its outputs by declaring it VAR_EXTERNAL CONSTANT; such a block is answered with 'instance' and without a layout, which it gets when a program is built. A function block of a package or of the standard library is not taken. Writes blocks.json, a new block appended, a replaced one in its place. The project's types and data blocks are checked with the compiler first; if they do not check, nothing is written and the answer gives the diagnostics. Answers each data block with its layout, and 'changed': the blocks whose layout this changed or that are new (null when the stored state did not check); an instance of a function block is not laid out here, and is listed when it is new or was not an instance of that function block before, a block that had a layout among them. Nothing is built or loaded.",
                 Some(json!({
                     "type": "object",
                     "required": ["type", "retain"],
@@ -1023,7 +1147,7 @@ fn save_type(call: &HttpCall, data: &Path, name: &str) -> Result<Value, Refusal>
     let given = body::<SourceBody>(call)?;
     let old = read_state(data)?;
     let before = check(&old).ok();
-    let (new, created) = with_type(old, name, given.source.clone())?;
+    let (new, created) = with_type(old.clone(), name, given.source.clone())?;
     let after = check(&new).map_err(|d| {
         refused_with(
             400,
@@ -1042,7 +1166,7 @@ fn save_type(call: &HttpCall, data: &Path, name: &str) -> Result<Value, Refusal>
         "name": name,
         "created": created,
         "blocks": blocks_json(&new, Some(&after)),
-        "changed": changed(before.as_deref(), &after),
+        "changed": changed(before.as_deref().map(|b| (&old, b)), (&new, &after)),
     }))
 }
 
@@ -1084,7 +1208,8 @@ fn delete_type(data: &Path, name: &str) -> Result<(String, Value), Refusal> {
 fn save_block(call: &HttpCall, data: &Path, name: &str) -> Result<Value, Refusal> {
     let given = body::<BlockBody>(call)?;
     let mut state = read_state(data)?;
-    let before = check(&state).ok();
+    let old = state.clone();
+    let before = check(&old).ok();
     let entry = BlockEntry {
         name: name.to_string(),
         ty: given.ty,
@@ -1116,7 +1241,7 @@ fn save_block(call: &HttpCall, data: &Path, name: &str) -> Result<Value, Refusal
     Ok(json!({
         "created": created,
         "blocks": blocks_json(&state, Some(&after)),
-        "changed": changed(before.as_deref(), &after),
+        "changed": changed(before.as_deref().map(|b| (&old, b)), (&state, &after)),
     }))
 }
 

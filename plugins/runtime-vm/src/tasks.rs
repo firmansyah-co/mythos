@@ -28,7 +28,9 @@
 //! all, and a task run that faults, or that a change of mode drops, hands nothing over. Every
 //! copy is made by the scheduler thread between two pieces, never while a piece runs.
 
-use crate::{describe, restore, snapshot, to_vm, watchdog_limit, Plan, BUDGET, DEFAULT_WATCHDOG};
+use crate::{
+    describe, from_tag, restore, snapshot, to_vm, watchdog_limit, Plan, BUDGET, DEFAULT_WATCHDOG,
+};
 use mythos_logic_vm::sched::{self, Kind, Next};
 use mythos_logic_vm::{cold_start, write, ElemType, Frame, Piece, Program, Run, Value as VmValue};
 use mythos_module::protocol::{
@@ -1014,7 +1016,8 @@ impl Shared {
                     write(memory, var.offset, VmValue::Bool(*good));
                 }
                 InputOf::Value => {
-                    if let (true, Some(v)) = (*good, value.as_ref().and_then(|v| to_vm(var.ty, v)))
+                    if let (true, Some(v)) =
+                        (*good, value.as_ref().and_then(|v| from_tag(var.ty, v)))
                     {
                         write(memory, var.offset, v);
                     }

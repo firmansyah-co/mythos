@@ -394,6 +394,39 @@ describe('a block of a function block of the library', () => {
     expect(byTestId(container, 'block-instance-hint')).toBeNull();
   });
 
+  it('a library source that could not be read is said beside the function blocks of the others', async () => {
+    const { container } = await opened(
+      plant({ functionBlocks: MOTORS, libraryProblem: 'logic/library/Latin.st cannot be read (stream did not contain valid UTF-8)' })
+    );
+    expect(byTestId(container, 'block-library-problem')?.textContent).toBe(
+      'The function blocks of a library source that could not be read are NOT KNOWN: logic/library/Latin.st cannot be read (stream did not contain valid UTF-8)'
+    );
+    expect(optionsOf(container).map(([value]) => value)).toEqual(['Alarm', 'Recipe', 'Motor']);
+  });
+
+  it('a block retyped to a function block is said to have changed, as an instance whose layout is not known', async () => {
+    const backend = plant({ functionBlocks: MOTORS });
+    const { container } = await opened(backend);
+    choose(container, 'Alarm');
+    click(radio(container, 'no'));
+    click(saveButton(container));
+    await settle();
+    expect(byTestId(container, 'block-save-changed')?.textContent).toBe('Data blocks laid out anew or new: Line1.');
+    choose(container, 'Motor');
+    click(saveButton(container));
+    await settle();
+    expect(backend.blocks).toContainEqual({ name: 'Line1', type: 'Motor', retain: false });
+    // Never "No data block's layout changed": the block had a layout and has none now.
+    expect(byTestId(container, 'block-save-changed')?.textContent).toBe(
+      'Data blocks laid out anew or new: Line1 (an instance of a function block: its layout is NOT KNOWN here).'
+    );
+    // Saved again as it is: nothing changed.
+    click(radio(container, 'yes'));
+    click(saveButton(container));
+    await settle();
+    expect(byTestId(container, 'block-save-changed')?.textContent).toBe("No data block's layout changed.");
+  });
+
   it('a library that could not be listed is said, and no function block is offered', async () => {
     const { container } = await opened(plant({ functionBlocks: 'fails' }));
     expect(byTestId(container, 'block-library-problem')?.textContent).toBe(

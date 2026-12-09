@@ -84,7 +84,8 @@ export interface FunctionBlockAnswer {
 /**
  * `GET /blocks` and `POST /check`: whether the state checks, why not, and the blocks.
  * `GET /blocks` also answers the function blocks of the project's library, each a type a block
- * may have: `null` when the library could not be listed, with why in `library_problem`.
+ * may have: `null` when the library could not be listed, with why in `library_problem`. With a
+ * list and `library_problem`, the list is what the library sources that could be read declare.
  */
 export interface CheckAnswer {
   ok: boolean;

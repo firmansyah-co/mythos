@@ -57,14 +57,38 @@ export function bindingsOf(entry: Lists): BindingRow[] {
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** The bindings of `variable` (names in IEC 61131-3 do not differ by case). */
-export function bindingsOfVariable(rows: BindingRow[], variable: string): BindingRow[] {
-  return rows.filter((row) => same(row.variable, variable));
+/** Whether a binding names one element of an array, `name[2]` or `name[1, 3]`, as the module reads it. */
+export const isElement = (variable: string): boolean => variable.includes('[');
+
+/** The variable a binding's name is of: the name itself, or the array of the element it names. */
+export function baseOf(variable: string): string {
+  const open = variable.indexOf('[');
+  return (open < 0 ? variable : variable.slice(0, open)).trim();
 }
 
-/** The bindings that name no variable of the program as last checked. */
+/** The subscripts of an element binding as written, brackets included; nothing for a plain name. */
+export function subscriptsOf(variable: string): string {
+  const open = variable.indexOf('[');
+  return open < 0 ? '' : variable.slice(open);
+}
+
+/** The type of an array's elements, by the name the compiler gives the array's type; `null` for no array. */
+export function elementTypeOf(type: string): string | null {
+  const of = type.indexOf('] OF ');
+  return type.startsWith('ARRAY [') && of >= 0 ? type.slice(of + 5) : null;
+}
+
+/**
+ * The bindings of `variable` (names in IEC 61131-3 do not differ by case): those that name it,
+ * and those that name one of its elements.
+ */
+export function bindingsOfVariable(rows: BindingRow[], variable: string): BindingRow[] {
+  return rows.filter((row) => same(baseOf(row.variable), variable));
+}
+
+/** The bindings that name no variable of the program as last checked, nor an element of one. */
 export function orphans(rows: BindingRow[], variables: Variable[]): BindingRow[] {
-  return rows.filter((row) => !variables.some((v) => same(v.path, row.variable)));
+  return rows.filter((row) => !variables.some((v) => same(v.path, baseOf(row.variable))));
 }
 
 /**

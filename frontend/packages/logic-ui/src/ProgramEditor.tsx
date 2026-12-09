@@ -24,6 +24,8 @@ import {
   addBinding,
   bindingsOf,
   bindingsOfVariable,
+  elementTypeOf,
+  isElement,
   KIND_LABEL,
   orphans,
   parseSafeNumber,
@@ -32,6 +34,7 @@ import {
   setSafe,
   setTag,
   setWritable,
+  subscriptsOf,
   type BindingRow,
   type Kind,
 } from './bindings';
@@ -692,6 +695,60 @@ function SettingsPanel({ doc, readOnly }: { doc: ProgramDoc; readOnly: boolean }
   );
 }
 
+/**
+ * Binds one element of an array: its subscripts, written as in the program (`2`, or `1, 3`),
+ * and the kind of binding. The module checks the subscripts against the array's bounds and says
+ * what is wrong with them; nothing is checked here but that something is written.
+ */
+function ElementBinder({
+  variable,
+  readOnly,
+  bind,
+}: {
+  variable: Variable;
+  readOnly: boolean;
+  bind: (kind: Kind, element: string) => void;
+}) {
+  const [subscripts, setSubscripts] = useState('');
+  const written = subscripts.trim() !== '';
+  const elementType = elementTypeOf(variable.type);
+  return (
+    <span className="logic-binding__element" data-testid="element-binder">
+      <span className="mono">[</span>
+      <input
+        className="mono logic-binding__subscripts"
+        aria-label={`Element of ${variable.path}`}
+        placeholder="element"
+        size={6}
+        value={subscripts}
+        disabled={readOnly}
+        onChange={(event) => setSubscripts(event.target.value)}
+      />
+      <span className="mono">]</span>
+      <select
+        className="logic-binding__add"
+        aria-label={`Bind an element of ${variable.path}`}
+        value=""
+        disabled={readOnly || !written}
+        title={written ? undefined : 'Write which element first: its subscripts, as in the program.'}
+        onChange={(event) => {
+          const kind = event.target.value as Kind;
+          if (!KINDS.includes(kind)) return;
+          bind(kind, `${variable.path}[${subscripts.trim()}]`);
+          setSubscripts('');
+        }}
+      >
+        <option value="">Bind…</option>
+        {KINDS.filter((kind) => kind !== 'good' || elementType === 'BOOL').map((kind) => (
+          <option key={kind} value={kind}>
+            {KIND_LABEL[kind]}
+          </option>
+        ))}
+      </select>
+    </span>
+  );
+}
+
 function BindingEditor({
   doc,
   row,
@@ -1095,15 +1152,23 @@ function VariablesPanel({
                       </td>
                       <td className="grow">
                         {own.map((row) => (
-                          <BindingEditor
-                            key={`${row.kind}:${row.index}`}
-                            doc={doc}
-                            row={row}
+                          <div key={`${row.kind}:${row.index}`}>
+                            {isElement(row.variable) && (
+                              <span className="mono" data-testid="binding-element">
+                                {subscriptsOf(row.variable)}
+                              </span>
+                            )}
+                            <BindingEditor doc={doc} row={row} variable={variable} readOnly={readOnly} />
+                          </div>
+                        ))}
+                        {variable.bindable_elements === true && (
+                          <ElementBinder
                             variable={variable}
                             readOnly={readOnly}
+                            bind={(kind, element) => setSettings(entry.name, addBinding(entry, kind, element))}
                           />
-                        ))}
-                        {variable.bindable ? (
+                        )}
+                        {variable.bindable_elements === true ? null : variable.bindable ? (
                           <select
                             className="logic-binding__add"
                             aria-label={`Bind ${variable.path}`}
@@ -1129,7 +1194,7 @@ function VariablesPanel({
                               title={
                                 variable.type.startsWith('STRING[')
                                   ? 'A tag carries a number, never text: a STRING cannot be bound to one.'
-                                  : 'Only BOOL, integer and real variables can be bound to a tag.'
+                                  : 'Only BOOL, integer, real and TIME variables can be bound to a tag; a TIME is its whole milliseconds.'
                               }
                             >
                               —

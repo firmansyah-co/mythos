@@ -326,6 +326,9 @@ struct Project {
     /// data blocks (or not a file), `data/types` is not a directory, a type file is not text.
     /// The stored data is then taken as not checking, and no program is refused for it.
     problems: Vec<Diagnostic>,
+    /// The stem of each type file that is not text. It is a type of the project all the same,
+    /// as the data module counts it: a block of that name is no instance of a function block.
+    unreadable_types: Vec<String>,
     /// Library sources that cannot be read as text, each a diagnostic naming its source: a
     /// mistake of the library, which refuses every program as any other does.
     unreadable_library: Vec<Diagnostic>,
@@ -479,6 +482,7 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
         blocks = read_blocks(&blocks_path);
     }
     let mut problems = Vec::new();
+    let mut unreadable_types = Vec::new();
     let unreadable_blocks = |why: String| {
         Diagnostic::whole(format!(
             "data/blocks.json cannot be read as the project's data blocks: {why}"
@@ -511,6 +515,7 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
                 let name = named("data/types", &stem);
                 let message = format!("{name} cannot be read as a type's source: {why}");
                 problems.push(of_source(name, message));
+                unreadable_types.push(stem);
             }
             read.texts
                 .into_iter()
@@ -541,6 +546,7 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
             .collect(),
         blocks,
         problems,
+        unreadable_types,
         unreadable_library,
         packages,
         unreadable_packages,
@@ -587,14 +593,31 @@ fn function_blocks_in(text: &str) -> Vec<String> {
 }
 
 /// Whether `name` is a type of the project, as the data module decides it: a type file of
-/// that stem, compared without regard to case.
+/// that stem, text or not, compared without regard to case.
 fn is_project_type(project: &Project, name: &str) -> bool {
     project.types.iter().any(|(source, _)| {
         source
             .strip_prefix("data/types/")
             .and_then(|f| f.strip_suffix(SOURCE_EXTENSION))
             .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
-    })
+    }) || project
+        .unreadable_types
+        .iter()
+        .any(|stem| stem.eq_ignore_ascii_case(name))
+}
+
+/// Each function block a source of the project's own library declares, as `(its name as
+/// declared, the source)`, by source and then as declared.
+fn declared_function_blocks(project: &Project) -> Vec<(String, &str)> {
+    project
+        .library
+        .iter()
+        .flat_map(|(source, text)| {
+            function_blocks_in(text)
+                .into_iter()
+                .map(move |name| (name, source.as_str()))
+        })
+        .collect()
 }
 
 /// The data blocks that are an instance of a function block of the project's own library
@@ -611,15 +634,7 @@ fn instance_blocks(project: &Project) -> Vec<(&BlockEntry, String, &str)> {
     if wanted.is_empty() {
         return Vec::new();
     }
-    let declared: Vec<(String, &str)> = project
-        .library
-        .iter()
-        .flat_map(|(source, text)| {
-            function_blocks_in(text)
-                .into_iter()
-                .map(move |name| (name, source.as_str()))
-        })
-        .collect();
+    let declared = declared_function_blocks(project);
     wanted
         .into_iter()
         .filter_map(|b| {
@@ -637,8 +652,10 @@ fn instance_blocks(project: &Project) -> Vec<(&BlockEntry, String, &str)> {
 /// A block that is an instance of a function block of the library ([`instance_blocks`]) is
 /// checked here by its name and by the function block being declared, exactly as the data
 /// module checked it when it was saved: the compiler is given a function block of that name
-/// with no variable in place of the library source. The library itself is not compiled here,
-/// so that a mistake in it is told once, as the library's, and not as the data's.
+/// with no variable in place of the library source, and so is a function block a block is
+/// named as. The library itself is not compiled here, so that a mistake in it is told once,
+/// as the library's, and not as the data's. A diagnostic raised in a stand-in is said of the
+/// whole source: the stand-in's lines are not the source's.
 fn check_stored_data(project: &Project) -> Result<(), Vec<Diagnostic>> {
     if !project.problems.is_empty() {
         return Err(project.problems.clone());
@@ -648,7 +665,19 @@ fn check_stored_data(project: &Project) -> Result<(), Vec<Diagnostic>> {
     }
     let mut stands: Vec<(String, String)> = Vec::new();
     let mut stood: Vec<String> = Vec::new();
-    for (_, name, source) in instance_blocks(project) {
+    let named = declared_function_blocks(project)
+        .into_iter()
+        .filter(|(name, _)| {
+            project
+                .blocks
+                .iter()
+                .any(|b| b.name.eq_ignore_ascii_case(name))
+        });
+    let wanted = instance_blocks(project)
+        .into_iter()
+        .map(|(_, name, source)| (name, source))
+        .chain(named);
+    for (name, source) in wanted {
         if stood.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
             continue;
         }
@@ -668,6 +697,19 @@ fn check_stored_data(project: &Project) -> Result<(), Vec<Diagnostic>> {
         ..Default::default()
     })
     .map(|_| ())
+    .map_err(|mut found| {
+        for d in &mut found {
+            if stands
+                .iter()
+                .any(|(name, _)| d.source.as_deref() == Some(name))
+            {
+                let mut whole = Diagnostic::whole(std::mem::take(&mut d.message));
+                whole.source = d.source.take();
+                *d = whole;
+            }
+        }
+        found
+    })
 }
 
 /// What refuses every program before it is compiled, each with where it is: a library source
@@ -1075,32 +1117,90 @@ fn check_entry(entry: &ProgramEntry) -> Result<(), String> {
     Ok(())
 }
 
-/// A variable a tag can be bound to: a BOOL, an integer or a real. It is decided by the type's
-/// name, as the runtime module decides it: an array, a structure, an instance, a TIME and a
-/// STRING each have another. A STRING is not bindable because a tag holds no text
+/// A type a tag can be bound to: a BOOL, an integer, a real or a TIME (on the tag bus a whole
+/// number of milliseconds, as the runtime module carries it). It is decided by the type's name,
+/// as the runtime module decides it: an array, a structure, an instance and a STRING each have
+/// another. A STRING is not bindable because a tag holds no text
 /// (`mythos_plugin_sdk::SampleValue` is a BOOL or a number, and so is a tag's slot).
-fn bindable(symbol: &Symbol) -> bool {
+fn bindable_type(name: &str) -> bool {
     matches!(
-        symbol.ty.as_str(),
-        "BOOL" | "SINT" | "INT" | "DINT" | "LINT" | "REAL" | "LREAL"
+        name,
+        "BOOL" | "SINT" | "INT" | "DINT" | "LINT" | "REAL" | "LREAL" | "TIME"
     )
+}
+
+/// A variable a tag can be bound to by its own path ([`bindable_type`]). An array is bound by
+/// one of its elements ([`bound`]).
+fn bindable(symbol: &Symbol) -> bool {
+    bindable_type(&symbol.ty)
+}
+
+/// `name[2]` or `name[1, 3]` as the name and its subscripts; a plain name has none. As the
+/// runtime module reads a bound variable and a watched one.
+fn subscripts(variable: &str) -> Result<(&str, Vec<i64>), String> {
+    let Some(open) = variable.find('[') else {
+        return Ok((variable, Vec::new()));
+    };
+    let inner = variable[open + 1..]
+        .strip_suffix(']')
+        .ok_or_else(|| format!("{variable} is not a variable or an element of an array"))?;
+    let indices = inner
+        .split(',')
+        .map(|part| part.trim().parse::<i64>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| format!("the subscripts of {variable} are not whole numbers"))?;
+    Ok((variable[..open].trim(), indices))
+}
+
+/// What a binding's `variable` names among `symbols`: a variable, or one element of an array
+/// (`hist[2]`), as a symbol of that element's type; or why it names neither, in the runtime
+/// module's words.
+fn bound(symbols: &[Symbol], variable: &str) -> Result<Symbol, String> {
+    let (name, indices) = subscripts(variable)?;
+    let symbol = symbols
+        .iter()
+        .find(|s| s.path.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("the program has no variable {name}"))?;
+    match (&symbol.array, indices.is_empty()) {
+        (None, true) => Ok(symbol.clone()),
+        (None, false) => Err(format!("{name} is a {}, not an array", symbol.ty)),
+        (Some(_), true) => Err(format!(
+            "{name} is an {}; name one element, as in {name}[…]",
+            symbol.ty
+        )),
+        (Some(array), false) => {
+            if indices.len() != array.bounds.len() {
+                return Err(format!(
+                    "{name} has {} subscripts, not {}",
+                    array.bounds.len(),
+                    indices.len()
+                ));
+            }
+            for (index, (lo, hi)) in indices.iter().zip(&array.bounds) {
+                if index < lo || index > hi {
+                    return Err(format!("subscript {index} of {name} is outside {lo}..{hi}"));
+                }
+            }
+            let mut element = symbol.clone();
+            element.path = variable.to_string();
+            element.ty = array.element_type.clone();
+            element.size = array.element_size;
+            element.array = None;
+            Ok(element)
+        }
+    }
 }
 
 /// Every binding against the compiled program's variables. Each problem names its binding.
 fn check_bindings(entry: &ProgramEntry, symbols: &[Symbol]) -> Vec<String> {
     let mut problems = Vec::new();
     let mut look = |kind: &str, variable: &str, tag: &str| -> Option<Symbol> {
-        match symbols
-            .iter()
-            .find(|s| s.path.eq_ignore_ascii_case(variable))
-        {
-            None => {
-                problems.push(format!(
-                    "{kind} {tag}: the program has no variable {variable}"
-                ));
+        match bound(symbols, variable) {
+            Err(why) => {
+                problems.push(format!("{kind} {tag}: {why}"));
                 None
             }
-            Some(s) if !bindable(s) => {
+            Ok(s) if !bindable(&s) => {
                 // The tag bus carries numbers and BOOLs (`SampleValue`): a STRING has no tag
                 // to be bound to, as an array or a structure has none.
                 let text = if s.ty.starts_with("STRING[") {
@@ -1109,12 +1209,12 @@ fn check_bindings(entry: &ProgramEntry, symbols: &[Symbol]) -> Vec<String> {
                     ""
                 };
                 problems.push(format!(
-                    "{kind} {tag}: {variable} is of type {}; only BOOL, integer and real variables can be bound to a tag{text}",
+                    "{kind} {tag}: {variable} is of type {}; only BOOL, integer, real and TIME variables can be bound to a tag{text}",
                     s.ty
                 ));
                 None
             }
-            Some(s) => Some(s.clone()),
+            Ok(s) => Some(s),
         }
     };
     let mut good_not_bool = Vec::new();
@@ -1187,6 +1287,9 @@ fn variables(symbols: &[Symbol]) -> Vec<Value> {
                 "section": s.section,
                 "array": s.array,
                 "bindable": bindable(s),
+                // An array is bound by one of its elements, named `path[i]`: whether an
+                // element can be.
+                "bindable_elements": s.array.as_ref().is_some_and(|a| bindable_type(&a.element_type)),
                 // Bound only to be read (an output, a published tag that is not a setpoint):
                 // only its function block writes it.
                 "private": s.private,
@@ -1733,7 +1836,7 @@ fn route(
 fn settings_schema() -> Value {
     let binding = |extra: Value| {
         let mut properties = json!({
-            "variable": { "type": "string", "description": "A variable of the program" },
+            "variable": { "type": "string", "description": "A BOOL, integer, real or TIME variable of the program by its path (a member as m.speed), or one element of an array of those as hist[2] (hist[1, 3] with two dimensions). A TIME is bound as its whole milliseconds." },
             "tag": { "type": "string", "description": "A tag URI" }
         });
         if let (Some(p), Some(e)) = (properties.as_object_mut(), extra.as_object()) {
@@ -1909,7 +2012,7 @@ pub fn manifest() -> ModuleManifest {
                 "Remove a program and its source from a project. A runtime that already runs it is not touched. A program made again under its name is another program to the core (each program is marked when it is made, and its builds carry the mark since 0.8.0): it is not changed online from the deleted one's running build, nor given the RETAIN values kept for it.",
                 None, &[]),
             route("POST", "/programs/:program/check", "viewer", "check_logic_program",
-                "Compile a program, Structured Text, Ladder Diagram, Function Block Diagram or Sequential Function Chart, without building it: every mistake in it as a diagnostic with the range it is about (line, col, end_line, end_col, counted from 1, the end exclusive; all 0 when it is about the whole program; in a diagram the range is the element's tag in the document and 'element' names it: pou, local_id, x, y, or the interface's variable, or a chart's action or transition by name, or ('inline') the local_id of the action or transition of the chart whose inline body in LD or FBD the element is in, and the characters of its text, with the line of the text when it has several), or its variables (hidden: made by the diagram front-end for itself), what its bindings get wrong and the version a build of it would have. A Ladder Diagram that compiles also gives 'power', to watch for power flow: for each output of an element that carries power ('output') and each input where links join ('input'), the hidden variable assigned when it is evaluated in the scan (or on: ON whenever its network runs); for each network ('network': its elements' local_ids), the variable that is TRUE when it ran in the last scan. A Function Block Diagram that compiles gives 'values' of the same shape: for every output of every element (a block's by its formal parameter, ENO among them; '' for a variable's), the hidden variable holding the value it gave when it was evaluated in the scan, of the output's own type (or on: ENO always TRUE), with 'ran' where the value is computed only where that BOOL is TRUE (a function under EN); for each network the variable that is TRUE when it ran. A Sequential Function Chart that compiles gives 'chart' of the same shape: for each step ('step': 'X') the variable that is TRUE while it is active and ('step': 'T') its elapsed time, a TIME; for each transition ('transition': true) the variable holding its condition, with 'ran', the variable that is TRUE when the transition was enabled and its condition evaluated in the last scan; for each action of an action block ('action': 'Q', by the action's local_id) the variable holding the state of the action it names. A chart also gives 'bodies': for every action and transition condition written in LD or FBD, the entries of its 'power' (LD) or 'values' (FBD), each with 'body', the body it is in: {'action': name} (an action of the POU), {'transition': name} (a transition of the POU), {'inline': local_id} (written in the action of an action block or in the transition of that local_id), or {'wired': local_id} (a network drawn in the chart that gives that transition its condition), with 'language' ld or fbd; a body's elements' local_ids are its own, and its networks' variables are FALSE where the body did not run in the scan (an action whose Q was FALSE, a transition not enabled). With 'source' it checks that text instead of the saved one.",
+                "Compile a program, Structured Text, Ladder Diagram, Function Block Diagram or Sequential Function Chart, without building it: every mistake in it as a diagnostic with the range it is about (line, col, end_line, end_col, counted from 1, the end exclusive; all 0 when it is about the whole program; in a diagram the range is the element's tag in the document and 'element' names it: pou, local_id, x, y, or the interface's variable, or a chart's action or transition by name, or ('inline') the local_id of the action or transition of the chart whose inline body in LD or FBD the element is in, and the characters of its text, with the line of the text when it has several), or its variables (hidden: made by the diagram front-end for itself; bindable: a tag can be bound to it by its path; bindable_elements: it is an array one element of which can be bound, named as hist[2]), what its bindings get wrong and the version a build of it would have. A Ladder Diagram that compiles also gives 'power', to watch for power flow: for each output of an element that carries power ('output') and each input where links join ('input'), the hidden variable assigned when it is evaluated in the scan (or on: ON whenever its network runs); for each network ('network': its elements' local_ids), the variable that is TRUE when it ran in the last scan. A Function Block Diagram that compiles gives 'values' of the same shape: for every output of every element (a block's by its formal parameter, ENO among them; '' for a variable's), the hidden variable holding the value it gave when it was evaluated in the scan, of the output's own type (or on: ENO always TRUE), with 'ran' where the value is computed only where that BOOL is TRUE (a function under EN); for each network the variable that is TRUE when it ran. A Sequential Function Chart that compiles gives 'chart' of the same shape: for each step ('step': 'X') the variable that is TRUE while it is active and ('step': 'T') its elapsed time, a TIME; for each transition ('transition': true) the variable holding its condition, with 'ran', the variable that is TRUE when the transition was enabled and its condition evaluated in the last scan; for each action of an action block ('action': 'Q', by the action's local_id) the variable holding the state of the action it names. A chart also gives 'bodies': for every action and transition condition written in LD or FBD, the entries of its 'power' (LD) or 'values' (FBD), each with 'body', the body it is in: {'action': name} (an action of the POU), {'transition': name} (a transition of the POU), {'inline': local_id} (written in the action of an action block or in the transition of that local_id), or {'wired': local_id} (a network drawn in the chart that gives that transition its condition), with 'language' ld or fbd; a body's elements' local_ids are its own, and its networks' variables are FALSE where the body did not run in the scan (an action whose Q was FALSE, a transition not enabled). With 'source' it checks that text instead of the saved one.",
                 Some(json!({
                     "type": "object",
                     "properties": { "source": { "type": "string" } }
@@ -3138,7 +3241,13 @@ mod tests {
             false,
             "an array is not bound to one tag"
         );
-        assert_eq!(var("t.ET")["bindable"], false, "nor a TIME");
+        assert_eq!(
+            var("hist")["bindable_elements"],
+            true,
+            "one of its elements is"
+        );
+        assert_eq!(var("level")["bindable_elements"], false);
+        assert_eq!(var("t.ET")["bindable"], true, "a TIME is, as milliseconds");
         assert_eq!(var("note")["type"], "STRING[8]");
         assert_eq!(
             var("note")["bindable"],
@@ -3156,7 +3265,7 @@ mod tests {
             wrong["binding_problems"],
             json!([
                 "input external.P.LT1.level: the program has no variable flow",
-                "output external.P.P1.speed: hist is of type ARRAY [1..4] OF INT; only BOOL, integer and real variables can be bound to a tag",
+                "output external.P.P1.speed: hist is an ARRAY [1..4] OF INT; name one element, as in hist[…]",
                 "input external.P.LT1.level: level takes whether the tag is GOOD, so it must be a BOOL",
                 "published internal.P.Tank.setpoint: two variables are published as it"
             ])
@@ -3166,9 +3275,37 @@ mod tests {
         assert_eq!(
             check(&e, TANK)["binding_problems"],
             json!([
-                "output external.P.P1.speed: note is of type STRING[8]; only BOOL, integer and real variables can be bound to a tag (a tag carries a number, never text)"
+                "output external.P.P1.speed: note is of type STRING[8]; only BOOL, integer, real and TIME variables can be bound to a tag (a tag carries a number, never text)"
             ])
         );
+        // One element of an array is bound, named as a watch names it; never one it has not.
+        for (variable, said) in [
+            ("hist[2]", None),
+            ("HIST[ 4 ]", None),
+            ("hist[5]", Some("subscript 5 of hist is outside 1..4")),
+            ("hist[1, 2]", Some("hist has 1 subscripts, not 2")),
+            (
+                "hist[x]",
+                Some("the subscripts of hist[x] are not whole numbers"),
+            ),
+            (
+                "hist[2",
+                Some("hist[2 is not a variable or an element of an array"),
+            ),
+            ("level[1]", Some("level is a INT, not an array")),
+        ] {
+            let mut e = entry();
+            e.outputs[0].variable = variable.into();
+            let problems: Vec<String> = said
+                .iter()
+                .map(|why| format!("output external.P.P1.speed: {why}"))
+                .collect();
+            assert_eq!(
+                check(&e, TANK)["binding_problems"],
+                json!(problems),
+                "{variable}"
+            );
+        }
     }
 
     #[test]
@@ -3775,6 +3912,38 @@ END_PROGRAM";
         assert_eq!(built["project_problems"], json!(problems), "{built}");
     }
 
+    /// The stored data is checked with a stand-in for each function block it names, as the data
+    /// module checks it: a block named as a function block is refused there as here, and what
+    /// is wrong with a stand-in is said of the whole source, whose lines the stand-in has not.
+    #[test]
+    fn the_stored_data_is_refused_for_a_function_blocks_name_as_the_data_module_refuses_it() {
+        let dir = project_dir();
+        dir.types(SHARED);
+        dir.library(
+            "Odd",
+            "FUNCTION_BLOCK Motor\nEND_FUNCTION_BLOCK\n\n\nFUNCTION_BLOCK TON\nEND_FUNCTION_BLOCK\n",
+        );
+        // No block is an instance of Motor; one is named as it.
+        dir.blocks(&[("motor", "Shared", false)]);
+        let said: Vec<String> = check_stored_data(&dir.project())
+            .unwrap_err()
+            .into_iter()
+            .map(|d| d.message)
+            .collect();
+        assert_eq!(
+            said,
+            ["data block 'motor': motor is also the name of a type or POU of the project; a data block needs its own"]
+        );
+        // TON is declared on line 4 of the source and on line 1 of its stand-in: neither is said.
+        dir.blocks(&[("T1", "TON", false)]);
+        let found = check_stored_data(&dir.project()).unwrap_err();
+        let of_source: Vec<&Diagnostic> = found.iter().filter(|d| d.source.is_some()).collect();
+        assert_eq!(of_source.len(), 1, "{found:?}");
+        let mut whole = Diagnostic::whole("TON is a name of the standard; choose another");
+        whole.source = Some("logic/library/Odd.st".into());
+        assert_eq!(*of_source[0], whole);
+    }
+
     #[test]
     fn a_library_source_is_not_deleted_while_a_block_is_an_instance_of_its_function_block() {
         let dir = project_dir();
@@ -3816,8 +3985,16 @@ END_PROGRAM";
             "TYPE Motor : STRUCT rpm : INT; END_STRUCT; END_TYPE\n",
         );
         assert_eq!(delete().0.status, 200);
+        // A type file of that name that is not text is a type of the project all the same, as
+        // the data module counts it: the blocks are no instance of the function block.
         dir.library("Motors", DRIVES);
-        std::fs::remove_file(dir.root.path().join("data").join("types").join("Motor.st")).unwrap();
+        let type_file = dir.root.path().join("data").join("types").join("Motor.st");
+        std::fs::write(&type_file, b"TYPE Motor (* caf\xe9 *)").unwrap();
+        assert!(instance_blocks(&dir.project()).is_empty());
+        assert_eq!(delete().0.status, 200);
+        dir.library("Motors", DRIVES);
+        std::fs::remove_file(type_file).unwrap();
+        assert_eq!(delete().0.status, 409);
         dir.blocks(&[]);
         let (reply, event) = delete();
         assert_eq!(
@@ -3827,10 +4004,10 @@ END_PROGRAM";
         assert!(event.is_some());
     }
 
-    /// Every BOOL, integer and real variable a program can name is read out as a tag, at any
-    /// depth: a member of a structure, an input, an output or a variable of a function block
-    /// instance, a member of a data block, and every variable of a data block that is an
-    /// instance of a function block.
+    /// Every BOOL, integer, real and TIME variable a program can name is read out as a tag, at
+    /// any depth: a member of a structure, an input, an output or a variable of a function
+    /// block instance, a member of a data block, every variable of a data block that is an
+    /// instance of a function block, and one element of an array.
     #[test]
     fn every_number_and_bool_a_program_names_is_published_as_a_tag_whatever_holds_it() {
         let dir = project_dir();
@@ -3839,7 +4016,7 @@ END_PROGRAM";
         dir.blocks(&[("S", "Shared", false), ("Motor1", "Motor", true)]);
         let project = dir.project();
         let source = "PROGRAM Expo
-VAR m : Motor; r : Shared; t : TON; d : TIME; lr : LREAL; si : SINT; li : LINT; x : BOOL; END_VAR
+VAR m : Motor; r : Shared; t : TON; d : TIME; lr : LREAL; si : SINT; li : LINT; x : BOOL; a : ARRAY [1..3] OF INT; END_VAR
 VAR_EXTERNAL S : Shared; Motor1 : Motor; END_VAR
   m(start := x); Motor1(start := x); S.level := 1; t(IN := x, PT := d);
 END_PROGRAM";
@@ -3873,6 +4050,11 @@ END_PROGRAM";
             "Motor1.running",
             "Motor1.starts",
             "Motor1.was",
+            "d",
+            "t.PT",
+            "t.ET",
+            "a[1]",
+            "a[3]",
         ];
         let checked = super::check(&entry(&read, false), source, &project);
         assert_eq!(checked["ok"], true, "{checked}");
@@ -3890,7 +4072,7 @@ END_PROGRAM";
         // Written from a tag: what the program owns and an input of its own instance. Never
         // what a function block writes, and no member of a data block, an input of an instance
         // block among them: a member is written by a program (ADR-014 §2.4).
-        let set = ["x", "lr", "r.level", "m.start", "t.IN"];
+        let set = ["x", "lr", "r.level", "m.start", "t.IN", "d", "t.PT", "a[2]"];
         let checked = super::check(&entry(&set, true), source, &project);
         assert_eq!(checked["binding_problems"], json!([]), "{checked}");
         let instance = |v: &str| {

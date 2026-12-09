@@ -360,6 +360,18 @@ button.logic-diagnostic:hover {
   color: var(--c-text-muted);
 }
 
+/* One element of an array, bound from the array's row: the subscripts, then the kind. */
+.logic-binding__element {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.logic-binding__subscripts {
+  width: 64px;
+}
+
 .logic-binding-orphan {
   display: flex;
   gap: 8px;

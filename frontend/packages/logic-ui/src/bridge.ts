@@ -163,6 +163,8 @@ export interface Variable {
   /** `input`, `output`, `local`, … as the compiler names the section. */
   section: string;
   bindable: boolean;
+  /** An array whose elements a tag can be bound to, each named `path[i]`; absent from an older module. */
+  bindable_elements?: boolean;
   /** Made by the diagram front-end for itself (`__LD_…`, `__FBD_…`, `__EDGE_…`), not declared. */
   hidden?: boolean;
 }
