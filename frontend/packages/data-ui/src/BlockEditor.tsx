@@ -70,6 +70,15 @@ function whyNotKnown(saved: BlockAnswer | null, blocksOk: boolean | null): strin
 export const INSTANCE_HINT =
   'A block of a function block is that instance: the one program that calls it writes all of it, and another program reads it declared VAR_EXTERNAL CONSTANT.';
 
+/**
+ * A block the save answered as changed, as the notice names it. An instance of a function block
+ * is said to be one: the module does not lay it out, so "laid out anew" is not known of it.
+ */
+function changedName(name: string, blocks: BlockAnswer[] | null): string {
+  const block = blocks?.find((b) => sameName(b.name, name));
+  return block?.instance === undefined ? name : `${name} (an instance of a function block: its layout is ${NOT_KNOWN} here)`;
+}
+
 /** The type and retain fields. Nothing is chosen for a new block: the module asks both. */
 function Choice({ doc, saved, may }: { doc: BlockDoc; saved: BlockAnswer | null; may: boolean }) {
   const types = useData((state) => state.types);
@@ -129,7 +138,9 @@ function Choice({ doc, saved, may }: { doc: BlockDoc; saved: BlockAnswer | null;
         )}
         {libraryProblem !== null && (
           <span className="field__error" data-testid="block-library-problem">
-            Which function blocks the library declares is {NOT_KNOWN}: {libraryProblem}
+            {functionBlocks === null
+              ? `Which function blocks the library declares is ${NOT_KNOWN}: ${libraryProblem}`
+              : `The function blocks of a library source that could not be read are ${NOT_KNOWN}: ${libraryProblem}`}
           </span>
         )}
         {ofFunctionBlock && (
@@ -811,7 +822,7 @@ export function BlockEditor({ name, onRemoved }: { name: string; onRemoved: (nam
                 ? 'Which blocks changed is not known (the project did not check before this save).'
                 : doc.saveAnswer.changed.length === 0
                   ? "No data block's layout changed."
-                  : `Data blocks laid out anew or new: ${doc.saveAnswer.changed.join(', ')}.`}
+                  : `Data blocks laid out anew or new: ${doc.saveAnswer.changed.map((changed) => changedName(changed, blocks)).join(', ')}.`}
             </span>
           </p>
         </div>

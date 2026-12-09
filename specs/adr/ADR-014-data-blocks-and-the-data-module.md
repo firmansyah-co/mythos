@@ -327,7 +327,8 @@ Each is one slice, built through the workflow topology, with its own evidence fi
 | D5b (done) | Data module and logic module: such a block stored, checked and built into a runtime | D5a, D2, D3 |
 | D5c (done) | Workbench: a function block type in the data block editor | D5b |
 | D5d | Workbench: the instance data block made when a function block call is placed in a program (the call options of TIA Portal: an instance data block, or an instance in the program) | D5c |
-| D5e | Every variable exposable as a tag: an element of an array, a TIME, a setpoint into a member of a data block (an input of an instance block among them); a STRING needs text on the tag bus | D5b |
+| D5e part 1 (done) | Every variable exposable as a tag: an element of an array and a TIME bound to a tag | D5b |
+| D5e part 2 | A setpoint into a member of a data block (an input of an instance block among them); a STRING needs text on the tag bus | D5e part 1 |
 | T2 | Tier 2: data segments between runtimes of one device | D2; after alarms and historian |
 | T3 | Tier 3: data blocks between devices | T2 and the IEC 62443 foundation |
 
@@ -483,13 +484,31 @@ in the library is told once, as the library's. What keeps the two apart:
   type …"), told by both modules, and mended by giving the block another type or deleting it.
 - In a runtime the caller writes every member, so a second caller, or another program that
   sets an input, is refused by the rule of one writer per member, in that rule's words.
+- A block named as a function block of the library is refused by both modules, whether or not
+  a block is an instance of it. A function or a program of the library of a block's name is
+  told by the logic module alone: the data module learns only the function blocks.
+
+The two modules hold no lock in common: a block saved as an instance at the moment its library
+source is deleted can pass both checks. Nothing is corrupted by it; the block then does not
+check ("there is no type …"), as after a library source saved without the function block.
+
+What the data module cannot read it does not guess. A library source that cannot be read (not
+text, or no permission) is answered in `library_problem`, and a block whose type is neither a
+type of the project nor a function block of the sources that were read does not check, with
+"whether it is a function block of the library is not known". What the compiler says of a
+stand-in is answered for the whole library source, since the stand-in's lines are not the
+source's. A write answers a block in `changed` when it is an instance and was not that
+instance before: a block that had a layout and is now an instance is not what the programs
+built with it hold.
 
 A function block of a package is not taken as a block's type: the data module does not read
 packages. Nor is one of the standard library.
 
 **D5c is built in the workbench** (`frontend/packages/data-ui`). `GET /blocks` and
-`POST /check` answer `function_blocks`, the function blocks the project's library declares
-(`null`, with `library_problem`, when the library could not be listed). The block editor
+`POST /check` answer `function_blocks`, the function blocks of the project's library a block
+can be an instance of: a name once (its first declaration), none hidden by a type of the
+project, none named as the standard's or a keyword (`null`, with `library_problem`, when the
+library could not be listed). The block editor
 offers them after the project's types, says what a block of one is, and shows a saved one as
 an instance with its library source; its layout, size and members are NOT KNOWN there, with
 the reason that the data module does not lay out an instance. A runtime that carries the
@@ -500,20 +519,34 @@ source saved or deleted in the logic module makes the editor read the blocks aga
 MythOS follows TIA Portal and CODESYS: a function block call has an instance data block that is
 an object of the project, and every variable can be given to the HMI as a tag. The block of
 D5a to D5c is that object. An instance declared in a program's own variables, as CODESYS has
-it, stays. Two things follow and are **not built**: D5d, the workbench making the instance
-data block when a call is placed, and D5e, the variables that cannot be a tag yet.
+it, stays. Two things follow: D5d, the workbench making the instance data block when a call
+is placed (**not built**), and D5e, the variables that could not be a tag (part 1 built).
 
 **What can be a tag, measured** (`plugins/logic/src/lib.rs`,
 `every_number_and_bool_a_program_names_is_published_as_a_tag_whatever_holds_it`). Every BOOL,
-integer and real variable a program can name is published as a tag to be read, at any depth: a
-member of a structure, an input, an output or a variable of a function block instance, a
-member of a data block, and every variable of an instance block. A tag is written into a
-variable the program owns and into an input of its own instance. Refused today: an element of
-an array (the array is one variable, and no element is named), a TIME, a STRING, a tag written
-into what a function block writes, and a tag written into any member of a data block, an input
-of an instance block among them.
+integer, real and TIME variable a program can name is published as a tag to be read, at any
+depth: a member of a structure, an input, an output or a variable of a function block instance,
+a member of a data block, every variable of an instance block, and one element of an array. A
+tag is written into a variable the program owns and into an input of its own instance.
 
-**Not built.** D5d, D5e, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
+**D5e part 1 is built** (`plugins/runtime-vm`, `plugins/logic`, `frontend/packages/logic-ui`).
+A binding's `variable` may name one element of an array as a watch does, `hist[2]`, or
+`grid[1, 3]` with two dimensions: the subscripts are whole numbers within the array's bounds,
+one per dimension, and the array itself stays unbound ("name one element"). A subscript has
+one spelling, `2`, never `02` or `+2`: the core tells which tags a forced variable holds by the
+variable's text. A TIME is bound as **its whole milliseconds**, toward zero, the unit TIA
+Portal and CODESYS show one in: the tag bus carries numbers, and a TIME in a program is
+nanoseconds. That is so of every binding: an input, a setpoint, a published tag and an output,
+whose safe value is in milliseconds too. A watch still shows a TIME as the program holds it. A tag value whose nanoseconds do
+not fit a TIME is refused as any value outside its type is, and the variable keeps what it
+had. A check's `variables` say of an array `bindable_elements`, and the program editor binds an
+element from the array's row.
+
+**Refused today**, and D5e part 2: a STRING (a tag holds no text), a tag written into what a
+function block writes, and a tag written into any member of a data block, an input of an
+instance block among them.
+
+**Not built.** D5d, D5e part 2, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
 and since C8d-1 also in the workbench, which edits and loads runtimes and tasks. A retained block that moves into a configured
 runtime loses its kept values, since the core keeps them per runtime id, and no warning of the
 build says so (only RETAIN variables are

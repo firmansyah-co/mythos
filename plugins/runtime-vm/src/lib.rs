@@ -196,6 +196,19 @@ fn elem_of(name: &str) -> Option<ElemType> {
     })
 }
 
+/// The type of a variable a tag can be bound to: a BOOL, an integer, a real, or a TIME. On the
+/// tag bus a TIME is a whole number of milliseconds, as TIA Portal and CODESYS give a TIME to
+/// an HMI ([`TIME_TAG_UNIT_NS`]); in the program's memory it is nanoseconds.
+fn bound_type(name: &str) -> Option<ElemType> {
+    match name {
+        "TIME" => Some(ElemType::Time),
+        other => elem_of(other),
+    }
+}
+
+/// The nanoseconds in the unit a TIME has on the tag bus: one millisecond.
+const TIME_TAG_UNIT_NS: i64 = 1_000_000;
+
 /// Why a variable of the type `name` cannot be bound, beyond its not being a number: the tag
 /// bus carries numbers and BOOLs (`SampleValue`), and no text.
 fn not_on_the_bus(name: &str) -> &'static str {
@@ -252,20 +265,25 @@ fn subscripts(variable: &str) -> Result<(&str, Vec<i64>), String> {
         .ok_or_else(|| format!("{variable} is not a variable or an element of an array"))?;
     let indices = inner
         .split(',')
-        .map(|part| part.trim().parse::<i64>())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| format!("the subscripts of {variable} are not whole numbers"))?;
+        .map(plain_subscript)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| format!("the subscripts of {variable} are not whole numbers"))?;
     Ok((&variable[..open], indices))
 }
 
-/// Where a watched variable is and what it is, or why it cannot be read.
-fn locate(plan: &Plan, variable: &str) -> Result<(u32, Shape, String), String> {
-    let (name, indices) = subscripts(variable)?;
-    let entry = plan
-        .symbols
-        .get(&name.trim().to_ascii_lowercase())
-        .ok_or_else(|| format!("the program has no variable {name}"))?;
-    let (type_name, offset) = match (&entry.array, indices.is_empty()) {
+/// A subscript written as the whole number it is: `2`, `-1`. One spelling only, never `02`,
+/// `+2` or `-0`: the core tells which tags a forced variable holds by the variable's text, so
+/// two spellings of one element would be two variables to it.
+fn plain_subscript(part: &str) -> Option<i64> {
+    let part = part.trim();
+    part.parse::<i64>().ok().filter(|v| v.to_string() == part)
+}
+
+/// The type's name and the place of what `variable` names in `entry`, the symbol of `name`
+/// with `indices` its subscripts ([`subscripts`]): the variable itself, or one element of an
+/// array. Why not, when it names neither.
+fn element(entry: &SymbolEntry, name: &str, indices: &[i64]) -> Result<(String, u64), String> {
+    Ok(match (&entry.array, indices.is_empty()) {
         (None, true) => (entry.ty.clone(), u64::from(entry.offset)),
         (None, false) => return Err(format!("{name} is a {}, not an array", entry.ty)),
         (Some(_), true) => {
@@ -295,7 +313,18 @@ fn locate(plan: &Plan, variable: &str) -> Result<(u32, Shape, String), String> {
                 u64::from(entry.offset) + at * u64::from(array.element_size),
             )
         }
-    };
+    })
+}
+
+/// Where a watched variable is and what it is, or why it cannot be read.
+fn locate(plan: &Plan, variable: &str) -> Result<(u32, Shape, String), String> {
+    let (name, indices) = subscripts(variable)?;
+    let name = name.trim();
+    let entry = plan
+        .symbols
+        .get(&name.to_ascii_lowercase())
+        .ok_or_else(|| format!("the program has no variable {name}"))?;
+    let (type_name, offset) = element(entry, name, &indices)?;
     let shape = watchable(&type_name).ok_or_else(|| {
         format!(
             "{variable} is a {type_name}; only a BOOL, a number, a TIME or a STRING has a value to show"
@@ -479,31 +508,38 @@ fn plan_program(program: RuntimeProgram) -> Result<Plan, PluginError> {
         .iter()
         .map(|s| (s.path.to_ascii_lowercase(), s))
         .collect();
-    let resolve = |variable: &str| -> Result<Var, PluginError> {
+    // A bound variable is a variable or one element of an array, named as a watch names it.
+    let symbol_of = |variable: &str| -> Result<(&SymbolEntry, String, Vec<i64>), PluginError> {
+        let (name, indices) = subscripts(variable).map_err(invalid)?;
+        let name = name.trim();
         let entry = symbols
-            .get(&variable.to_ascii_lowercase())
-            .ok_or_else(|| invalid(format!("the program has no variable {variable}")))?;
-        let ty = elem_of(&entry.ty).ok_or_else(|| {
+            .get(&name.to_ascii_lowercase())
+            .ok_or_else(|| invalid(format!("the program has no variable {name}")))?;
+        Ok((*entry, name.to_string(), indices))
+    };
+    let resolve = |variable: &str| -> Result<Var, PluginError> {
+        let (entry, name, indices) = symbol_of(variable)?;
+        let (type_name, offset) = element(entry, &name, &indices).map_err(invalid)?;
+        let ty = bound_type(&type_name).ok_or_else(|| {
             invalid(format!(
-                "{variable} is a {}; only BOOL, integer and real variables can be bound to a tag{}",
-                entry.ty,
-                not_on_the_bus(&entry.ty)
+                "{variable} is a {type_name}; only BOOL, integer, real and TIME variables can be bound to a tag{}",
+                not_on_the_bus(&type_name)
             ))
         })?;
-        if entry.offset as usize + ty.size() as usize > memory_size {
+        if offset + u64::from(ty.size()) > memory_size as u64 {
             return Err(invalid(format!(
                 "{variable} lies outside the program's memory"
             )));
         }
         Ok(Var {
-            offset: entry.offset,
+            offset: offset as u32,
             ty,
         })
     };
 
     // A tag written into a variable: never one only its function block writes.
     let writable = |variable: &str, what: &str| -> Result<(), PluginError> {
-        match symbols.get(&variable.to_ascii_lowercase()) {
+        match symbol_of(variable).ok().map(|(entry, ..)| entry) {
             Some(entry) if entry.private => Err(invalid(format!(
                 "{variable} is inside a function block instance and is not one of its inputs, so only the block writes it; it cannot be {what}"
             ))),
@@ -882,6 +918,16 @@ fn to_json(value: VmValue) -> Value {
     }
 }
 
+/// A variable's value as its tag is written: as [`to_json`], and a TIME as its whole
+/// milliseconds, toward zero, as [`to_sample`] publishes one. The safe value of an output is
+/// in the tag's unit too.
+fn to_tag(value: VmValue) -> Value {
+    match value {
+        VmValue::Time(ns) => json!(ns / TIME_TAG_UNIT_NS),
+        other => to_json(other),
+    }
+}
+
 /// A watched variable as it is sent: its value, or why there is none to send.
 fn watched(read: Option<VmValue>) -> (Option<Value>, Option<String>) {
     match read {
@@ -919,13 +965,28 @@ fn watched_text(memory: &[u8], offset: u32, n: u16) -> (Option<Value>, Option<St
     }
 }
 
+/// A tag's value as a bound variable of type `ty` ([`to_vm`]). A TIME is a whole number of
+/// milliseconds on the bus: `None` for anything else, and for one whose nanoseconds do not fit.
+fn from_tag(ty: ElemType, value: &Value) -> Option<VmValue> {
+    match ty {
+        ElemType::Time => match to_vm(ElemType::Lint, value)? {
+            VmValue::Lint(ms) => ms.checked_mul(TIME_TAG_UNIT_NS).map(VmValue::Time),
+            _ => None,
+        },
+        other => to_vm(other, value),
+    }
+}
+
+/// A bound variable's value as its tag carries it. A TIME is its whole milliseconds, toward
+/// zero ([`TIME_TAG_UNIT_NS`]).
 fn to_sample(value: VmValue) -> SampleValue {
     match value {
         VmValue::Bool(b) => SampleValue::Bool(b),
         VmValue::Sint(v) => SampleValue::I16(v as i16),
         VmValue::Int(v) => SampleValue::I16(v),
         VmValue::Dint(v) => SampleValue::I32(v),
-        VmValue::Lint(v) | VmValue::Time(v) => SampleValue::I64(v),
+        VmValue::Time(v) => SampleValue::I64(v / TIME_TAG_UNIT_NS),
+        VmValue::Lint(v) => SampleValue::I64(v),
         VmValue::Real(v) => SampleValue::F32(v),
         VmValue::Lreal(v) => SampleValue::F64(v),
     }
@@ -1232,7 +1293,7 @@ impl ProtocolDriver for VmEngine {
                 "{tag_uri} is not a setpoint: its variable is published read-only"
             )));
         }
-        let v = to_vm(var.ty, value).ok_or_else(|| {
+        let v = from_tag(var.ty, value).ok_or_else(|| {
             invalid(format!(
                 "{value} does not fit the variable behind {tag_uri}"
             ))
@@ -1303,7 +1364,7 @@ impl RuntimeEngine for VmEngine {
                 outputs.extend(plan.outputs.iter().filter_map(|(var, tag)| {
                     read(image, var.offset, var.ty).map(|v| WireOutput {
                         tag: tag.clone(),
-                        value: to_json(v),
+                        value: to_tag(v),
                     })
                 }));
             }
@@ -1731,6 +1792,70 @@ mod tests {
         );
         assert_eq!(to_vm(ElemType::Sint, &json!(-129)), None);
         assert_eq!(to_vm(ElemType::Time, &json!(1)), None);
+    }
+
+    /// A TIME on the tag bus is whole milliseconds; in the program it is nanoseconds.
+    #[test]
+    fn a_time_is_its_whole_milliseconds_on_the_tag_bus_and_never_wrapped() {
+        let ms = |v: Value| from_tag(ElemType::Time, &v);
+        assert_eq!(ms(json!(250)), Some(VmValue::Time(250_000_000)));
+        assert_eq!(ms(json!(-1)), Some(VmValue::Time(-1_000_000)));
+        assert_eq!(ms(json!(0)), Some(VmValue::Time(0)));
+        // A real is rounded as it is for any integer, a half to even.
+        assert_eq!(ms(json!(2.5)), Some(VmValue::Time(2_000_000)));
+        // The most milliseconds whose nanoseconds are a TIME, and the first that are not.
+        let most = i64::MAX / TIME_TAG_UNIT_NS;
+        assert_eq!(
+            ms(json!(most)),
+            Some(VmValue::Time(most * TIME_TAG_UNIT_NS))
+        );
+        assert_eq!(ms(json!(most + 1)), None);
+        assert_eq!(ms(json!(-most - 1)), None);
+        assert_eq!(ms(json!("250")), None);
+        assert_eq!(ms(json!(true)), None);
+        // Any other type is taken as before.
+        assert_eq!(
+            from_tag(ElemType::Int, &json!(42)),
+            to_vm(ElemType::Int, &json!(42))
+        );
+        // Out: toward zero, so a time not yet a whole millisecond is 0 from either side.
+        let out = |ns: i64| match to_sample(VmValue::Time(ns)) {
+            SampleValue::I64(v) => v,
+            other => panic!("a TIME is published as {other:?}"),
+        };
+        assert_eq!(out(250_000_000), 250);
+        assert_eq!(out(1_999_999), 1);
+        assert_eq!(out(-1_999_999), -1);
+        assert_eq!(out(999_999), 0);
+        assert_eq!(out(i64::MIN), i64::MIN / 1_000_000);
+        // An output is written in the same unit as a published tag, and as its safe value.
+        assert_eq!(to_tag(VmValue::Time(250_500_000)), json!(250));
+        assert_eq!(to_tag(VmValue::Time(-1_999_999)), json!(-1));
+        assert_eq!(to_tag(VmValue::Int(7)), json!(7));
+        assert_eq!(to_tag(VmValue::Bool(true)), json!(true));
+        // A watch still shows a TIME as the program holds it.
+        assert_eq!(to_json(VmValue::Time(250_500_000)), json!(250_500_000));
+    }
+
+    #[test]
+    fn a_subscript_has_one_spelling() {
+        assert_eq!(subscripts("hist[2]"), Ok(("hist", vec![2])));
+        assert_eq!(subscripts("grid[ -1 , 30 ]"), Ok(("grid", vec![-1, 30])));
+        assert_eq!(subscripts("hist[0]"), Ok(("hist", vec![0])));
+        for other in [
+            "hist[02]",
+            "hist[+2]",
+            "hist[-0]",
+            "hist[2.0]",
+            "hist[]",
+            "hist[1,]",
+            "hist[0x2]",
+        ] {
+            assert_eq!(
+                subscripts(other),
+                Err(format!("the subscripts of {other} are not whole numbers")),
+            );
+        }
     }
 
     #[test]

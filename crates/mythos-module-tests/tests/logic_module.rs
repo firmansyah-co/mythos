@@ -618,6 +618,130 @@ async fn a_program_is_written_checked_built_loaded_and_runs_the_plant() {
     rig.close().await;
 }
 
+/// One element of an array and a TIME are setpoints (ADR-014, D5e part 1): bound in the logic
+/// module, built, loaded, and written as tags, the TIME in whole milliseconds. The program
+/// commands `level * gains[2]` while `hold` is longer than a second, `level` otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_element_of_an_array_and_a_time_are_setpoints_of_a_built_program() {
+    const GAIN: &str = "internal.Plant.Tank.gain2";
+    const HOLD: &str = "internal.Plant.Tank.hold";
+    let rig = rig().await;
+    let tank = format!("{PROGRAMS}/Tank");
+    rig.eng("POST", PROGRAMS, Some(json!({"name": "Tank"})), 201)
+        .await;
+    let source = "PROGRAM Tank
+VAR_INPUT level : INT; END_VAR
+VAR gains : ARRAY [1..3] OF INT; hold : TIME := T#2s; END_VAR
+VAR_OUTPUT speed : INT; END_VAR
+  IF hold > T#1s THEN
+    speed := level * gains[2];
+  ELSE
+    speed := level;
+  END_IF;
+END_PROGRAM
+";
+    rig.eng(
+        "PUT",
+        &format!("{tank}/source"),
+        Some(json!({"source": source})),
+        200,
+    )
+    .await;
+    let bound = |element: &str| {
+        json!({
+            "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+            "inputs": [{"variable": "level", "tag": LEVEL}],
+            "outputs": [{"variable": "speed", "tag": SPEED, "safe": 7}],
+            "published": [
+                {"variable": element, "tag": GAIN, "writable": true},
+                {"variable": "hold", "tag": HOLD, "writable": true}
+            ]
+        })
+    };
+
+    // An element the array has not is told by the check and not built.
+    rig.eng(
+        "PUT",
+        &format!("{tank}/settings"),
+        Some(bound("gains[4]")),
+        200,
+    )
+    .await;
+    let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
+    assert_eq!(
+        checked["binding_problems"],
+        json!(["published internal.Plant.Tank.gain2: subscript 4 of gains is outside 1..3"]),
+        "{checked}"
+    );
+    rig.eng("POST", &format!("{tank}/build"), None, 400).await;
+
+    rig.eng(
+        "PUT",
+        &format!("{tank}/settings"),
+        Some(bound("gains[2]")),
+        200,
+    )
+    .await;
+    let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
+    assert_eq!(checked["binding_problems"], json!([]), "{checked}");
+    let gains = checked["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["path"] == "gains")
+        .unwrap();
+    assert_eq!(
+        (&gains["bindable"], &gains["bindable_elements"]),
+        (&json!(false), &json!(true)),
+        "{checked}"
+    );
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(rig.io_config()),
+        200,
+    )
+    .await;
+    let built = rig.eng("POST", &format!("{tank}/build"), None, 200).await;
+    assert_eq!(built["warnings"], json!([]), "{built}");
+    let applied = rig
+        .eng(
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(json!({"instances": [built["instance"]]})),
+            200,
+        )
+        .await;
+    assert_eq!(
+        applied["changes"]["started"],
+        json!(["runtime:Tank"]),
+        "{applied}"
+    );
+    let write = |tag: &'static str, value: i64| {
+        let rig = &rig;
+        async move {
+            rig.eng(
+                "PUT",
+                &format!("/api/v1/tags/{tag}/value"),
+                Some(json!({"value": value})),
+                200,
+            )
+            .await
+        }
+    };
+
+    // Level 20; gains[2] is 0 and hold 2 s as declared.
+    rig.speed_is("level * 0", 0).await;
+    write(GAIN, 30).await;
+    rig.speed_is("gains[2] is 30: level * 30", 600).await;
+    // 500 is half a second, never 500 ns: the program stops multiplying.
+    write(HOLD, 500).await;
+    rig.speed_is("hold is 500 ms: the level", 20).await;
+    write(HOLD, 1001).await;
+    rig.speed_is("hold is 1001 ms: level * 30 again", 600).await;
+    rig.close().await;
+}
+
 /// A program that calls a block of a library package (ADR-015 step 1, P1c): the package added
 /// through the server, the program checked, built with it, loaded, and it runs the plant; the
 /// library check answers the package's block with its id.

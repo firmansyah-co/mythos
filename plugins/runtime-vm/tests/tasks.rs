@@ -1103,3 +1103,129 @@ fn the_module_refuses_what_only_it_can_check() {
         "{missing}"
     );
 }
+
+/// One element of an array and a TIME are bound to tags (ADR-014, slice D5e). On the tag bus
+/// a TIME is a whole number of milliseconds, toward zero; in the program it is nanoseconds.
+#[test]
+fn an_element_of_an_array_and_a_time_are_bound_to_tags_a_time_as_whole_milliseconds() {
+    const WAIT: &str = "external.T.wait";
+    const FIRST: &str = "external.T.first";
+    let source = "PROGRAM Expo
+VAR_INPUT wait : TIME; hold : TIME; END_VAR
+VAR hist : ARRAY [1..3] OF INT; longer : TIME; back : TIME; held : TIME; END_VAR
+  hist[3] := hist[1] * 2;
+  longer := wait + wait + T#700us;
+  back := T#0s - longer;
+  held := hold + hold;
+END_PROGRAM";
+    let bindings = json!({
+        "inputs": [{"variable": "wait", "tag": WAIT}, {"variable": "hist[1]", "tag": FIRST}],
+        "published": [
+            {"variable": "longer", "tag": "internal.T.longer"},
+            {"variable": "back", "tag": "internal.T.back"},
+            {"variable": "HIST[ 3 ]", "tag": "internal.T.third"},
+            {"variable": "hold", "tag": "internal.T.hold", "writable": true},
+            {"variable": " held ", "tag": "internal.T.held"},
+            {"variable": "hist[2]", "tag": "internal.T.second", "writable": true},
+        ],
+        "outputs": [
+            {"variable": "longer", "tag": "external.T.longer", "safe": 0},
+            {"variable": "hist[3]", "tag": "external.T.third", "safe": 0},
+        ],
+    });
+    let mut engine = start(json!({"run": true, "program": program(source, 10, bindings)}));
+    let value = |r: &ExchangeReply, tag: &str| {
+        r.samples
+            .iter()
+            .find(|s| s.uri == tag)
+            .and_then(|s| s.value)
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let reply = loop {
+        let r = exchange(
+            &mut engine,
+            vec![
+                input(WAIT, Some(json!(250)), true),
+                input(FIRST, Some(json!(21)), true),
+            ],
+        );
+        if value(&r, "internal.T.third") == Some(WireValue::I16(42)) {
+            break r;
+        }
+        assert!(Instant::now() < deadline, "never 42: {:?}", r.samples);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // 250 ms twice and 700 µs is 500.7 ms: the tag carries 500, and -500 of its negation.
+    assert_eq!(
+        value(&reply, "internal.T.longer"),
+        Some(WireValue::I64(500))
+    );
+    assert_eq!(value(&reply, "internal.T.back"), Some(WireValue::I64(-500)));
+    // An output is written in the tag's unit too, the unit its safe value is in: 500, never
+    // the program's 500 700 000 nanoseconds.
+    let written = |tag: &str| {
+        reply
+            .outputs
+            .iter()
+            .find(|o| o.tag == tag)
+            .map(|o| o.value.clone())
+    };
+    assert_eq!(written("external.T.longer"), Some(json!(500)));
+    assert_eq!(written("external.T.third"), Some(json!(42)));
+
+    // A setpoint: milliseconds into a TIME, and a number into one element.
+    finish(engine.write_tag(&ctx(), "internal.T.hold", &json!(1500))).unwrap();
+    finish(engine.write_tag(&ctx(), "internal.T.second", &json!(7))).unwrap();
+    let set = until(&mut engine, "the setpoints are taken", |r| {
+        value(r, "internal.T.held") == Some(WireValue::I64(3000))
+            && value(r, "internal.T.second") == Some(WireValue::I16(7))
+    });
+    assert_eq!(value(&set, "internal.T.hold"), Some(WireValue::I64(1500)));
+    // Milliseconds whose nanoseconds a TIME cannot hold are refused, never wrapped.
+    let refused = finish(engine.write_tag(&ctx(), "internal.T.hold", &json!(i64::MAX)))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("does not fit the variable behind internal.T.hold"),
+        "{refused}"
+    );
+
+    // One spelling of a subscript everywhere a variable is named: a force too.
+    let refused = finish(engine.force(&ctx(), "hist[02]".into(), json!(1)))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("the subscripts of hist[02] are not whole numbers"),
+        "{refused}"
+    );
+
+    // What is not one element, or not a type a tag carries, is refused with why.
+    for (variable, said) in [
+        (
+            "hist",
+            "hist is an ARRAY [1..3] OF INT; name one element, as in hist[…]",
+        ),
+        ("hist[4]", "subscript 4 of hist is outside 1..3"),
+        ("hist[1, 1]", "hist has 1 subscripts, not 2"),
+        (
+            "hist[02]",
+            "the subscripts of hist[02] are not whole numbers",
+        ),
+        (
+            "hist[+2]",
+            "the subscripts of hist[+2] are not whole numbers",
+        ),
+        ("wait[1]", "wait is a TIME, not an array"),
+        ("nowhere[1]", "the program has no variable nowhere"),
+    ] {
+        let bindings = json!({"published": [{"variable": variable, "tag": "internal.T.x"}]});
+        let mut engine = VmEngine::default();
+        let refused = finish(engine.start(
+            &ctx(),
+            &json!({"run": true, "program": program(source, 10, bindings)}),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains(said), "{variable}: {refused}");
+    }
+}

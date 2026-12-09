@@ -111,6 +111,8 @@ export interface Backend {
    * module's library; none by default. `'fails'`: the library could not be listed.
    */
   functionBlocks?: Array<{ name: string; source: string }> | 'fails';
+  /** Why a library source could not be read: `functionBlocks` is then what the others declare. */
+  libraryProblem?: string;
   /** The compiler: by default every state checks, each block laid out by its type's text. */
   compile?: (types: Record<string, string>, blocks: Backend['blocks']) => Compiled;
   /** The module's one-declaration rule: by default every source declares its one type. */
@@ -308,11 +310,21 @@ export function server(backend: Backend): Call[] {
       const laid = compiled.ok ? compiled.layouts[b.name] : undefined;
       return laid ? { name: b.name, type: b.type, retain: b.retain, ...laid } : { name: b.name, type: b.type, retain: b.retain };
     });
-  const changed = (before: Compiled, after: Compiled) => {
+  // As the module answers it (plugins/data/src/tests.rs,
+  // a_block_that_becomes_an_instance_or_stops_being_one_is_said_to_have_changed): an instance is
+  // unchanged only when it was an instance of that function block before.
+  const changed = (before: Compiled, after: Compiled, was: Backend['blocks'], now: Backend['blocks']) => {
     if (!before.ok || !after.ok) return null;
-    return Object.entries(after.layouts)
-      .filter(([name, laid]) => before.layouts[name]?.layout !== laid.layout)
-      .map(([name]) => name);
+    return now
+      .filter((b) => {
+        const old = was.find((o) => o.name.toUpperCase() === b.name.toUpperCase());
+        const of = instanceOf(backend.types, b);
+        const ofOld = old === undefined ? undefined : instanceOf(backend.types, old);
+        if (old === undefined) return true;
+        if (of !== undefined || ofOld !== undefined) return of?.name.toUpperCase() !== ofOld?.name.toUpperCase();
+        return before.layouts[old.name]?.layout !== after.layouts[b.name]?.layout;
+      })
+      .map((b) => b.name);
   };
 
   if (backend.active !== undefined) useController.setState({ activeProjectId: backend.active });
@@ -409,7 +421,7 @@ export function server(backend: Backend): Call[] {
           const problem = backend.declarationProblem?.(param, source) ?? null;
           if (problem !== null) return error(400, problem);
           backend.types = { ...next, [param]: backend.stores?.(source) ?? source };
-          return Response.json({ name: param, created: existing === undefined, blocks: blocksJson(backend.blocks, after), changed: changed(before, after) });
+          return Response.json({ name: param, created: existing === undefined, blocks: blocksJson(backend.blocks, after), changed: changed(before, after, backend.blocks, backend.blocks) });
         }
         if (method === 'DELETE') {
           const stem = findStem(param);
@@ -435,7 +447,10 @@ export function server(backend: Backend): Call[] {
           blocks: blocksJson(backend.blocks, compiled),
           ...(backend.functionBlocks === 'fails'
             ? { function_blocks: null, library_problem: 'Not a directory (os error 20)' }
-            : { function_blocks: backend.functionBlocks ?? [] }),
+            : {
+                function_blocks: backend.functionBlocks ?? [],
+                ...(backend.libraryProblem === undefined ? {} : { library_problem: backend.libraryProblem }),
+              }),
         });
       }
       if (kind === 'blocks' && param !== undefined) {
@@ -454,8 +469,9 @@ export function server(backend: Backend): Call[] {
           const next = at >= 0 ? backend.blocks.map((b, k) => (k === at ? entry : b)) : [...backend.blocks, entry];
           const after = compile(backend.types, next);
           if (!after.ok) return refused(400, `data block '${param}' does not check and was not saved`, after.diagnostics);
+          const was = backend.blocks;
           backend.blocks = next;
-          return Response.json({ created: at < 0, blocks: blocksJson(next, after), changed: changed(before, after) });
+          return Response.json({ created: at < 0, blocks: blocksJson(next, after), changed: changed(before, after, was, next) });
         }
         if (method === 'DELETE') {
           if (at < 0) return error(404, `the project has no data block '${param}'`);
