@@ -88,6 +88,9 @@ pub(crate) struct Layout {
     /// For each program, for each block it declares (in the order of its data), the index of
     /// that block in `blocks`.
     block_of: Vec<Vec<usize>>,
+    /// For each program, for each block it declares, for each member: whether the program is
+    /// its writer (`RuntimeProgram::writes`: its code writes it, or a tag bound in it does).
+    writes: Vec<Vec<Vec<bool>>>,
     /// For each program, its task and its place in that task's programs.
     place: Vec<(usize, usize)>,
     /// The scheduler's tasks, in the order of `tasks`, at a change to RUN.
@@ -209,8 +212,10 @@ impl Layout {
             })
             .collect();
         let mut block_of = Vec::new();
+        let mut writes = Vec::new();
         for (p, plan) in plans.iter().enumerate() {
             let mut of = Vec::new();
+            let mut wrote = Vec::new();
             for (j, u) in plan.program.data.iter().enumerate() {
                 let b = blocks
                     .iter()
@@ -224,14 +229,17 @@ impl Layout {
                 }
                 spec.first.get_or_insert((p, j));
                 spec.uses.push((p, j));
-                for (i, m) in u.members.iter().enumerate() {
-                    if m.written {
-                        spec.writer[i] = Some((p, j));
-                    }
+                let mine: Vec<bool> = (0..u.members.len())
+                    .map(|i| plan.program.writes(j, i))
+                    .collect();
+                for (i, _) in mine.iter().enumerate().filter(|(_, w)| **w) {
+                    spec.writer[i] = Some((p, j));
                 }
+                wrote.push(mine);
                 of.push(b);
             }
             block_of.push(of);
+            writes.push(wrote);
         }
         Ok(Layout {
             plans,
@@ -239,6 +247,7 @@ impl Layout {
             implied,
             blocks,
             block_of,
+            writes,
             place,
             sched: normal,
             sched_online: online,
@@ -270,6 +279,21 @@ impl Layout {
     fn copy_range(&self, p: usize, j: usize) -> std::ops::Range<usize> {
         let u = &self.plans[p].program.data[j];
         u.offset as usize..u.offset as usize + u.size as usize
+    }
+
+    /// Where a variable at `offset` of program `p` lies in the master of a data block, when it
+    /// is in a member the program is the writer of: the block, and the offset in its master. A
+    /// program's copy of a block is laid out as the master is (`spread` copies it whole).
+    fn in_master(&self, p: usize, offset: u32) -> Option<(usize, u32)> {
+        let at = offset as usize;
+        let j = (0..self.block_of[p].len()).find(|&j| self.copy_range(p, j).contains(&at))?;
+        let i = (0..self.writes[p][j].len()).find(|&i| self.member_range(p, j, i).contains(&at))?;
+        self.writes[p][j][i].then(|| {
+            (
+                self.block_of[p][j],
+                offset - self.plans[p].program.data[j].offset,
+            )
+        })
     }
 
     /// Whether a variable is named by its program: the runtime has several.
@@ -731,6 +755,8 @@ impl Shared {
             for (j, u) in layout.plans[p].program.data.iter().enumerate() {
                 for (i, m) in u.members.iter().enumerate() {
                     let r = layout.member_range(p, j, i);
+                    // By its code alone: what a tag bound in it writes is latched before
+                    // the program is handed its block, so it is in what it was handed.
                     if !m.written && w.memory[r.clone()] != w.handed[r] {
                         return Err(format!(
                             "task '{}' program '{}' wrote member '{}' of data block '{}', which its data says it does not write: its data is not the one its code was built with",
@@ -746,8 +772,32 @@ impl Shared {
         Ok(())
     }
 
+    /// A setpoint is written to a variable of program `p`: into its image at once, and its
+    /// program takes it when its task next begins a run. A member of a data block that the
+    /// program is the writer of is the master's too at once: every other program takes it at
+    /// its next run, a warm restart and the host's kept value have it, whether or not the
+    /// writer's task ever runs again (a startup task does not).
+    pub fn set(&mut self, layout: &Layout, p: usize, offset: u32, value: VmValue) {
+        let live = &mut self.programs[p];
+        live.setpoints.retain(|(at, _)| *at != offset);
+        live.setpoints.push((offset, value));
+        write(&mut live.image, offset, value);
+        self.set_master(layout, p, offset, value);
+    }
+
+    /// The same value in the master, for a member of a data block that program `p` writes.
+    fn set_master(&mut self, layout: &Layout, p: usize, offset: u32, value: VmValue) {
+        if let Some((b, at)) = layout.in_master(p, offset) {
+            if let Some(master) = self.blocks[b].master.as_mut() {
+                write(master, at, value);
+            }
+        }
+    }
+
     /// Task `k`'s run has ended: each of its programs, in order, holds its forces and copies
-    /// the members it writes into the master.
+    /// the members it writes into the master. Then the setpoints written since the run began
+    /// are put back over what it copied, as `finish` puts them back over the images: the run
+    /// did not see them, and what it hands over must not undo them.
     fn hand_out(&mut self, layout: &Layout, k: usize, work: &mut [Work]) {
         for &p in &layout.tasks[k].programs {
             if !layout.declares(p) {
@@ -759,12 +809,16 @@ impl Shared {
                 let Some(master) = self.blocks[b].master.as_mut() else {
                     continue;
                 };
-                for (i, m) in layout.plans[p].program.data[j].members.iter().enumerate() {
-                    if m.written {
-                        master[layout.master_range(b, i)]
-                            .copy_from_slice(&memory[layout.member_range(p, j, i)]);
-                    }
+                for (i, _) in layout.writes[p][j].iter().enumerate().filter(|(_, w)| **w) {
+                    master[layout.master_range(b, i)]
+                        .copy_from_slice(&memory[layout.member_range(p, j, i)]);
                 }
+            }
+        }
+        for &p in &layout.tasks[k].programs {
+            for n in 0..self.programs[p].setpoints.len() {
+                let (offset, value) = self.programs[p].setpoints[n];
+                self.set_master(layout, p, offset, value);
             }
         }
     }
@@ -1272,8 +1326,13 @@ pub(crate) fn schedule(layout: Arc<Layout>, control: Arc<Control>, quit: Arc<Ato
                         runs[k] = None;
                         continue;
                     }
-                    // So a forced value is what a later program of the task takes.
+                    // So a forced value is what a later program of the task takes; and in
+                    // what the program was handed, so that a force released before the task
+                    // run ends is not taken for a write of the program.
                     hold(&g.programs[p].forces, &mut work[p].memory);
+                    if layout.declares(p) {
+                        hold(&g.programs[p].forces, &mut work[p].handed);
+                    }
                     g.hand_in(&layout, next, &mut work);
                 }
                 task_run.at += 1;

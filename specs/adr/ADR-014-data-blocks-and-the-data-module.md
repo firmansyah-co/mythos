@@ -89,11 +89,21 @@ in program text: the data block is the global declaration. `CONFIGURATION` text 
   or `VAR_OUTPUT`, a call of it when it is a function block instance). A member written by two
   programs is refused, naming both. The unit is the top-level member: a structure member or an
   array member counts as a whole, because an index computed at run time cannot be attributed.
-- A member no program writes can be marked **writable from outside** in the data block's
-  definition: a setpoint or a recipe value. It is written through the path a published
-  writable variable has today (the runtime applies it between runs), never by a direct write
-  into a running program's memory. A member that is neither written by a program nor writable
-  from outside keeps its initial value, and the build says so as a warning.
+- A member is **written from outside**, a setpoint or a recipe value or a field tag, by a
+  binding in one program that declares the block: an input, or a published binding that is
+  writable, naming the member (`S.level`, or a part of it). That program is then the member's
+  writer, exactly as if its code wrote it, so the rule of one writer holds and the hand-over
+  needs nothing new: the value takes the path a bound variable of the program has today (the
+  runtime applies it between runs), never a direct write into a running program's memory.
+  An input is taken when the program's task begins a run and handed over when that run ends.
+  A setpoint is in the master copy when it is written, as it is in the program's own values:
+  every other program takes it at its next run, and it is what is kept when the runtime
+  leaves RUN, whether or not the writer's task runs again (a startup task does not). A run
+  in progress when it was written did not see it, and what that run hands over does not undo
+  it.
+  Built as D5e part 2; before it, the plan was a mark in the data block's definition, which
+  would have said the same thing in a second place. A member that no program writes, by code
+  or by a binding, keeps its initial value.
 - When a program **starts in a task run**, the runtime copies into its copy every member it
   does not write: from the copy of the member's writer when that writer is an earlier program
   of the same task that has already ended in this task run, otherwise from the master copy.
@@ -328,7 +338,8 @@ Each is one slice, built through the workflow topology, with its own evidence fi
 | D5c (done) | Workbench: a function block type in the data block editor | D5b |
 | D5d | Workbench: the instance data block made when a function block call is placed in a program (the call options of TIA Portal: an instance data block, or an instance in the program) | D5c |
 | D5e part 1 (done) | Every variable exposable as a tag: an element of an array and a TIME bound to a tag | D5b |
-| D5e part 2 | A setpoint into a member of a data block (an input of an instance block among them); a STRING needs text on the tag bus | D5e part 1 |
+| D5e part 2 (done) | A tag written into a member of a data block, an input of an instance block among them: an input or a setpoint bound in the one program that is then the member's writer | D5e part 1 |
+| D5e part 3 | A STRING as a tag: needs text on the tag bus | D5e part 2 |
 | T2 | Tier 2: data segments between runtimes of one device | D2; after alarms and historian |
 | T3 | Tier 3: data blocks between devices | T2 and the IEC 62443 foundation |
 
@@ -366,7 +377,9 @@ compiled to before.
 protocol takes a runtime's `data` (the blocks, each with its layout hash and `retain`) and, in
 each program, the `DataUse` the compiler gave it; `check_data` refuses a bad block name, a
 layout or members that differ from the program's, a CONSTANT block written, a member with two
-writers, an input or a setpoint bound to a member, and members that overlap. The VM runtime
+writers (a tag bound into a member makes the binding program its writer, since D5e part 2; an
+input or a setpoint that names no member, or is in a block the program declares CONSTANT, is
+refused), and members that overlap. The VM runtime
 module (0.6.0, profile `data` tier 1) keeps one master of each block that a program declares,
 and each program has its own copy in its image. A task run hands over as a whole at its end:
 the master and the images change together, so a program of another task never sees a block
@@ -542,11 +555,24 @@ not fit a TIME is refused as any value outside its type is, and the variable kee
 had. A check's `variables` say of an array `bindable_elements`, and the program editor binds an
 element from the array's row.
 
-**Refused today**, and D5e part 2: a STRING (a tag holds no text), a tag written into what a
-function block writes, and a tag written into any member of a data block, an input of an
-instance block among them.
+**D5e part 2 is built** (`crates/mythos-module/src/protocol.rs`, `RuntimeProgram::writes`;
+`plugins/runtime-vm/src/tasks.rs`; `crates/mythos-core/src/runtimes.rs`). A tag is written
+into a member of a data block by an input or a setpoint bound in a program that declares the
+block and may write it. That program is the member's writer: in the check of a runtime's data,
+in the hand-over (its copy is the one handed to the others and given to the master), and in
+the writer the status names. The compiler's `written` stays what the code does, and the fault
+for code that writes a member its data says it does not write stays by the code alone: a tag
+is latched before the program is handed its block, so it is never taken for such a write. An
+input of an instance block is written this way from its caller, with the parameter left
+unconnected in the call, as in TIA Portal; a parameter the call connects is assigned by the
+call at every run, after the tag. Refused, each in its own words: a second writer, whether a
+program's code or a tag bound in another program; a block the program declares CONSTANT; what
+names no member; what a function block writes (an output or a variable of an instance block).
 
-**Not built.** D5d, D5e part 2, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
+**Refused today**: a STRING (a tag holds no text; D5e part 3) and a tag written into what a
+function block writes.
+
+**Not built.** D5d, D5e part 3, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
 and since C8d-1 also in the workbench, which edits and loads runtimes and tasks. A retained block that moves into a configured
 runtime loses its kept values, since the core keeps them per runtime id, and no warning of the
 build says so (only RETAIN variables are

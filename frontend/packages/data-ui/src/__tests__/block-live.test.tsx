@@ -163,7 +163,7 @@ describe('where and in which runtime a data block shows live values (R1, R2, R6)
     expect(shown(container, 'n')).toEqual({ text: '7', state: 'live', title: null });
     expect(byTestId(container, 'live-note')?.textContent).toBe(LIVE_NOTE);
     expect(LIVE_NOTE).toBe(
-      "Each value is the member as its writer's task last completed a run, the value every other program of the runtime takes: read from the writer's own copy. The runtime has no read of its master copy."
+      "Each value is the member as its writer's task last completed a run, or as a setpoint written since set it, the value every other program of the runtime takes: read from the writer's own copy. The runtime has no read of its master copy."
     );
     // The loaded runtimes are read again while the editor is open.
     const before = loadedCalls(calls).length;

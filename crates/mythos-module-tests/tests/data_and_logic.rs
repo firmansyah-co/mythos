@@ -415,6 +415,123 @@ async fn a_type_and_a_block_made_in_the_data_module_run_in_two_programs_built_by
     rig.close().await;
 }
 
+/// Declares `S` and writes none of it in its code: what it writes comes from its bindings.
+const FEEDER: &str = "PROGRAM Feeder
+VAR_EXTERNAL S : Shared; END_VAR
+VAR scans : DINT; END_VAR
+  scans := scans + 1;
+END_PROGRAM";
+
+/// A tag is written into a member of a data block (ADR-014, D5e part 2): the program that
+/// binds it is the member's writer, so what the tag holds is handed over to the program that
+/// reads the block, a field tag and an operator's setpoint alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tag_bound_into_a_member_of_a_data_block_is_handed_over_as_its_writers() {
+    const SPARE: &str = "internal.Plant.S.spare";
+    let rig = rig().await;
+    rig.shared().await;
+    rig.program(
+        "Feeder",
+        FEEDER,
+        json!({"interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+               "inputs": [{"variable": "S.level", "tag": LEVEL}],
+               "published": [{"variable": "S.spare", "tag": SPARE, "writable": true}]}),
+    )
+    .await;
+    rig.program(
+        "Reader",
+        READER,
+        json!({"interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+               "outputs": [{"variable": "speed", "tag": SPEED, "safe": 7}]}),
+    )
+    .await;
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(rig.io_config()),
+        200,
+    )
+    .await;
+    let f = rig.build("Feeder").await;
+    let r = rig.build("Reader").await;
+    // The compiler's word stays what it is: Feeder's code writes no member.
+    assert_eq!(
+        f["instance"]["program"]["data"][0]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["written"].clone())
+            .collect::<Vec<_>>(),
+        [json!(false), json!(false)],
+        "{f}"
+    );
+    let applied = rig
+        .eng(
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(json!({ "instances": [composed("tank", &[&f, &r])] })),
+            200,
+        )
+        .await;
+    assert_eq!(
+        applied["changes"]["started"],
+        json!(["runtime:tank"]),
+        "{applied}"
+    );
+    // Level 20 reaches Reader through S.level, which only the tag writes; spare is its 5.
+    rig.speed_is("20 * 10 + 5, the level from the tag", 205)
+        .await;
+    rig.sim.set_input(0, 31).await;
+    rig.speed_is("the member follows the tag", 315).await;
+    // The operator's setpoint into the other member.
+    rig.eng(
+        "PUT",
+        &format!("/api/v1/tags/{SPARE}/value"),
+        Some(json!({"value": 9})),
+        200,
+    )
+    .await;
+    rig.speed_is("31 * 10 + the setpoint's 9", 319).await;
+    // Each member's writer is the program whose binding writes it.
+    let runtime = rig
+        .runtime_when("the status names the block", |t| t["data"].is_array())
+        .await;
+    assert_eq!(
+        runtime["data"][0]["members"],
+        json!([
+            {"name": "level", "type": "INT", "writer": "Feeder"},
+            {"name": "spare", "type": "INT", "writer": "Feeder"}
+        ]),
+        "{runtime}"
+    );
+
+    // One writer still: a program whose code writes the member the tag is written into.
+    rig.program(
+        "Writer",
+        WRITER,
+        json!({"interval_ms": 20, "runtime": "vm", "target": "pc", "run": true}),
+    )
+    .await;
+    let w = rig.build("Writer").await;
+    let refused = rig
+        .eng(
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(json!({ "instances": [composed("tank", &[&f, &r, &w])] })),
+            400,
+        )
+        .await;
+    assert!(
+        refused["error"].as_str().unwrap().contains(
+            "data block 'S': member 'level' is written by program 'Writer' and by a tag bound in program 'Feeder'; a member has one writer"
+        ),
+        "{refused}"
+    );
+    rig.speed_is("the refused save changed nothing that runs", 319)
+        .await;
+    rig.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_single_program_with_a_block_loads_as_built() {
     let rig = rig().await;
@@ -1757,6 +1874,102 @@ fn drive_line(programs: &[&str]) -> Value {
     json!({ "module": "vm", "target": "pc", "run": true, "tasks": [
         { "name": "fast", "kind": { "type": "cyclic", "interval_ms": 20 }, "priority": 1, "programs": programs }
     ]})
+}
+
+/// Calls the instance with its input left unconnected: the input is the block's to keep, as
+/// in TIA Portal, and here a tag writes it.
+const DRIVE_UNCONNECTED: &str = "PROGRAM Drive
+VAR_EXTERNAL Motor1 : Motor; END_VAR
+  Motor1();
+END_PROGRAM";
+
+/// An input of an instance data block is written from a tag bound in the program that calls
+/// the instance (ADR-014, D5e part 2), and a reader of the block may not bind one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_of_an_instance_block_is_written_from_a_tag_bound_in_its_caller() {
+    let rig = rig().await;
+    rig.eng(
+        "PUT",
+        &format!("{LIBRARY}/Motors"),
+        Some(json!({ "source": MOTORS })),
+        200,
+    )
+    .await;
+    rig.eng(
+        "PUT",
+        &format!("{BLOCKS}/Motor1"),
+        Some(json!({ "type": "Motor", "retain": false })),
+        200,
+    )
+    .await;
+    rig.program(
+        "Drive",
+        DRIVE_UNCONNECTED,
+        json!({"interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+               "inputs": [{"variable": "Motor1.level", "tag": LEVEL}]}),
+    )
+    .await;
+    let panel = json!({"interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+                       "outputs": [{"variable": "speed", "tag": SPEED, "safe": 7}]});
+    rig.program("Panel", PANEL, panel.clone()).await;
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(rig.io_config()),
+        200,
+    )
+    .await;
+    let built = rig
+        .build_runtime("Line", drive_line(&["Drive", "Panel"]))
+        .await;
+    rig.eng(
+        "PUT",
+        CORE_RUNTIMES,
+        Some(json!({ "instances": [built["instance"]] })),
+        200,
+    )
+    .await;
+    // Level 20 into the instance's input, its gain of 10, and Panel's 5.
+    rig.speed_is("the instance took its input from the tag", 205)
+        .await;
+    rig.sim.set_input(0, 31).await;
+    rig.speed_is("the input follows the tag", 315).await;
+
+    // What the function block writes is not a tag's to write, in its caller either.
+    let mut wrong = json!({"interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+                           "inputs": [{"variable": "Motor1.speed", "tag": LEVEL}]});
+    rig.eng(
+        "PUT",
+        &format!("{PROGRAMS}/Drive/settings"),
+        Some(wrong.take()),
+        200,
+    )
+    .await;
+    let checked = rig
+        .eng("POST", &format!("{PROGRAMS}/Drive/check"), None, 200)
+        .await;
+    assert_eq!(
+        checked["binding_problems"],
+        json!([format!("input {LEVEL}: Motor1.speed is inside a function block instance and is not one of its inputs, so only the block writes it")]),
+    );
+    // A reader declares the block CONSTANT: no tag of its is written into it.
+    let mut reads = panel;
+    reads["inputs"] = json!([{"variable": "Motor1.level", "tag": LEVEL}]);
+    rig.eng(
+        "PUT",
+        &format!("{PROGRAMS}/Panel/settings"),
+        Some(reads),
+        200,
+    )
+    .await;
+    let checked = rig
+        .eng("POST", &format!("{PROGRAMS}/Panel/check"), None, 200)
+        .await;
+    assert_eq!(
+        checked["binding_problems"],
+        json!(["program 'Panel': Motor1.level is in data block 'Motor1', which the program declares CONSTANT: a tag cannot be read into it"]),
+    );
+    rig.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -4,8 +4,9 @@
 // The core has no read of a block's master copy: each program of the runtime that declares the
 // block has its own copy, which the watch of that program's variables reads. A member is read
 // from its writer's copy, which the VM makes equal to the master after every completed run of
-// the writer's task (plugins/runtime-vm/src/tasks.rs `finish`, pinned in RUN by
-// plugins/runtime-vm/tests/data_blocks.rs): the value every other program takes. A member no
+// the writer's task and at every setpoint written into the member (plugins/runtime-vm/src/
+// tasks.rs `finish` and `set`, pinned in RUN by plugins/runtime-vm/tests/data_blocks.rs): the
+// value every other program takes. A member no
 // program writes keeps its initial or kept value in every copy, so any declaring program's copy
 // is its value; the runtime names only writers, so in a runtime of several programs a block no
 // program writes has no program known to declare it, and is not read.

@@ -1266,7 +1266,8 @@ impl ProtocolDriver for VmEngine {
     }
 
     /// An operator writes a setpoint: a published variable marked writable. It is in the
-    /// program's image at once, and its program takes it when its task next begins a run.
+    /// program's image at once, and its program takes it when its task next begins a run. A
+    /// member of a data block is in the block's master at once too (`Shared::set`).
     async fn write_tag(
         &mut self,
         _ctx: &PluginContext,
@@ -1310,9 +1311,7 @@ impl ProtocolDriver for VmEngine {
                 "{tag_uri} is forced by an engineer, so the setpoint was not taken"
             )));
         }
-        live.setpoints.retain(|(offset, _)| *offset != var.offset);
-        live.setpoints.push((var.offset, v));
-        write(&mut live.image, var.offset, v);
+        g.set(&running.layout, p, var.offset, v);
         Ok(())
     }
 }

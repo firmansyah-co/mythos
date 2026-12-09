@@ -261,9 +261,12 @@ impl RuntimeInstance {
                         writer: programs
                             .iter()
                             .find(|p| {
-                                p.data.iter().any(|u| {
+                                p.data.iter().enumerate().any(|(j, u)| {
                                     u.name.eq_ignore_ascii_case(&b.name)
-                                        && u.members.iter().any(|w| w.name == m.name && w.written)
+                                        && u.members
+                                            .iter()
+                                            .enumerate()
+                                            .any(|(i, w)| w.name == m.name && p.writes(j, i))
                                 })
                             })
                             .map(|p| p.name.clone()),
@@ -4601,9 +4604,14 @@ mod tests {
             (&|i| i["programs"][1]["data"][0]["members"][0]["written"] = json!(true),
              "runtime 't': data block 'S': member 'x' is written by programs 'a' and 'b'; a member has one writer"),
             (&|i| i["programs"][1]["inputs"] = json!([{"variable": "s.x", "tag": "external.A.B.c"}]),
-             "runtime 't': program 'b': s.x is a member of data block 'S', which only a program writes: a tag cannot be read into it"),
-            (&|i| i["programs"][1]["published"] = json!([{"variable": "S.y", "tag": "internal.A.b.q", "writable": true}]),
-             "runtime 't': program 'b': S.y is a member of data block 'S', which only a program writes: it cannot be a setpoint"),
+             "runtime 't': data block 'S': member 'x' is written by program 'a' and by a tag bound in program 'b'; a member has one writer"),
+            (&|i| {
+                i["programs"][1]["data"][0]["constant"] = json!(true);
+                i["programs"][1]["published"] = json!([{"variable": "S.y", "tag": "internal.A.b.q", "writable": true}]);
+            },
+             "runtime 't': program 'b': S.y is in data block 'S', which the program declares CONSTANT: it cannot be a setpoint"),
+            (&|i| i["programs"][1]["published"] = json!([{"variable": "S[0]", "tag": "internal.A.b.q", "writable": true}]),
+             "runtime 't': program 'b': S[0] names no member of data block 'S': it cannot be a setpoint"),
         ];
         for (change, message) in cases {
             assert_eq!(with(change), message);

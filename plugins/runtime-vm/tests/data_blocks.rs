@@ -13,7 +13,7 @@ use mythos_module::protocol::{
     CarryReport, DataSupport, DataUse, RetainedValue, RuntimeMode, TaskState, WireInput,
 };
 use mythos_module::RuntimeEngine;
-use mythos_plugin_sdk::{MythosPlugin, PluginContext};
+use mythos_plugin_sdk::{MythosPlugin, PluginContext, ProtocolDriver};
 use mythos_runtime_vm::VmEngine;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -1130,6 +1130,238 @@ fn a_program_that_writes_a_member_its_data_says_it_does_not_write_faults() {
         "D's 1000 reached the master"
     );
     assert!(ints(&mut engine, &["C.got"])[0] < 1000);
+}
+
+const FEEDS: &str = "PROGRAM F
+  VAR_EXTERNAL S : T; END_VAR
+  VAR n : DINT; END_VAR
+  n := n + 1;
+END_PROGRAM";
+
+const SUMS: &str = "PROGRAM C
+  VAR_EXTERNAL S : T; END_VAR
+  VAR got : DINT; END_VAR
+  got := S.a * 1000 + S.b;
+END_PROGRAM";
+
+/// F's code writes nothing of S: a setpoint is bound into `S.a` and a tag is read into `S.b`.
+fn feeder() -> Value {
+    let mut f = program(PAIR, FEEDS);
+    assert_eq!(f["data"][0]["members"][0]["written"], json!(false));
+    assert_eq!(f["data"][0]["members"][1]["written"], json!(false));
+    f["published"] = json!([{"variable": "S.a", "tag": "internal.X.a", "writable": true}]);
+    f["inputs"] = json!([{"variable": "s.B", "tag": "external.X.b"}]);
+    f
+}
+
+/// A tag written into a member makes the program that binds it the member's writer (ADR-014,
+/// D5e part 2): what the tags hold reaches a reader through the master, when the reader is in
+/// another task or runs before the writer, and straight from the writer's copy, when it runs
+/// after it in the same task. No run faults: the program's code wrote nothing.
+#[test]
+fn a_tag_bound_into_a_member_is_handed_over_by_the_program_that_binds_it() {
+    let _one = one_at_a_time();
+    for (what, tasks) in [
+        (
+            "another task",
+            json!([cyclic("f", 3, 1, &["F"]), cyclic("c", 5, 2, &["C"])]),
+        ),
+        (
+            "after it in its task",
+            json!([cyclic("t", 3, 1, &["F", "C"])]),
+        ),
+        (
+            "before it in its task",
+            json!([cyclic("t", 3, 1, &["C", "F"])]),
+        ),
+    ] {
+        let mut engine = start(json!({"run": true, "data": data(PAIR, true),
+            "programs": [feeder(), program(PAIR, SUMS)], "tasks": tasks}));
+        finish(engine.write_tag(&ctx(), "internal.X.a", &json!(7))).unwrap();
+        for (b, want) in [(3, 7003), (4, 7004)] {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let reply = finish(engine.exchange(
+                    &ctx(),
+                    vec![WireInput {
+                        tag: "external.X.b".into(),
+                        value: Some(json!(b)),
+                        good: true,
+                    }],
+                ))
+                .unwrap();
+                assert_ne!(
+                    reply.state.mode,
+                    RuntimeMode::Fault,
+                    "{what}: {:?}",
+                    reply.state
+                );
+                let got = int(&mut engine, "C.got");
+                if got == want {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{what}: never {want}, C.got is {got}"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        // The master holds what the tags wrote: it is what is kept, in RUN and in STOP, and
+        // what every copy starts a warm restart from.
+        assert_eq!(kept_block(&mut engine).bytes, pair_hex(7, 4), "{what}");
+        set_mode(&mut engine, false, false);
+        assert_eq!(kept_block(&mut engine).bytes, pair_hex(7, 4), "{what}");
+        set_mode(&mut engine, true, false);
+        assert_eq!(
+            ints(&mut engine, &["F.S.a", "F.S.b", "C.S.a", "C.S.b"]),
+            [7, 4, 7, 4],
+            "{what}"
+        );
+    }
+}
+
+fn pair_hex(a: i32, b: i32) -> String {
+    dint_hex(a) + &dint_hex(b)
+}
+
+/// A setpoint into a member is the master's when it is written, not when its writer's task
+/// next ends a run: a task that next runs in a minute and a startup task (which never runs
+/// again) both leave the member to the tag alone. Every other program takes the value at its
+/// next run, and it is what is kept when the runtime leaves RUN before the writer runs again.
+#[test]
+fn a_setpoint_into_a_member_is_the_masters_at_once() {
+    let _one = one_at_a_time();
+    for (what, writer) in [
+        ("a task a minute apart", cyclic("f", 60_000, 1, &["F"])),
+        (
+            "a startup task",
+            json!({"name": "f", "kind": {"type": "startup"}, "priority": 31, "programs": ["F"]}),
+        ),
+    ] {
+        let mut engine = start(json!({"run": true, "data": data(PAIR, true),
+            "programs": [feeder(), program(PAIR, SUMS)],
+            "tasks": [writer, cyclic("c", 3, 2, &["C"])]}));
+        // F's one run is over, and C has run: neither has anything of the setpoint yet.
+        until(&mut engine, &["F.n", "C.got"], 10, |v| v[0] == 1);
+        assert_eq!(kept_block(&mut engine).bytes, pair_hex(0, 0), "{what}");
+
+        finish(engine.write_tag(&ctx(), "internal.X.a", &json!(7))).unwrap();
+        assert_eq!(kept_block(&mut engine).bytes, pair_hex(7, 0), "{what}");
+        until(&mut engine, &["C.got"], 10, |v| v == [7000]);
+        // Not by a run of the writer: it has not run again.
+        assert_eq!(int(&mut engine, "F.n"), 1, "{what}");
+
+        set_mode(&mut engine, false, false);
+        assert_eq!(kept_block(&mut engine).bytes, pair_hex(7, 0), "{what}");
+        set_mode(&mut engine, true, false);
+        assert_eq!(ints(&mut engine, &["F.S.a", "C.S.a"]), [7, 7], "{what}");
+    }
+}
+
+const FEEDS_SLOWLY: &str = "PROGRAM F
+  VAR_EXTERNAL S : T; END_VAR
+  VAR n : DINT; i : DINT; acc : DINT; END_VAR
+  FOR i := 1 TO 20000 DO
+    acc := acc + (i MOD 7);
+  END_FOR;
+  n := n + 1;
+END_PROGRAM";
+
+const SEES_SLOWLY: &str = "PROGRAM Q
+  VAR_EXTERNAL S : T; END_VAR
+  VAR got : DINT; i : DINT; acc : DINT; END_VAR
+  FOR i := 1 TO 20000 DO
+    acc := acc + (i MOD 7);
+  END_FOR;
+  got := S.a;
+END_PROGRAM";
+
+fn slow_feeder() -> Value {
+    let mut f = program(PAIR, FEEDS_SLOWLY);
+    f["published"] = json!([{"variable": "S.a", "tag": "internal.X.a", "writable": true}]);
+    f
+}
+
+/// A run of the writer's task that was in progress when a setpoint was written did not see
+/// it: what that run hands over at its end must not put the member back to what it was. The
+/// writer runs without pause, so nearly every setpoint here is written during a run; after
+/// each, the master is read until two more runs of the writer have ended.
+#[test]
+fn a_run_in_progress_does_not_undo_a_setpoint_written_during_it() {
+    let _one = one_at_a_time();
+    // One program: its variables are named without it.
+    let mut engine = start(json!({"run": true, "data": data(PAIR, true),
+        "programs": [slow_feeder()], "tasks": [cycle("f", 1, &["F"])]}));
+    until(&mut engine, &["n"], 10, |v| v[0] >= 1);
+    for value in 1..=20 {
+        finish(engine.write_tag(&ctx(), "internal.X.a", &json!(value))).unwrap();
+        let from = int(&mut engine, "n");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert_eq!(
+                kept_block(&mut engine).bytes,
+                pair_hex(value, 0),
+                "after {} more runs",
+                int(&mut engine, "n") - from
+            );
+            assert_eq!(int(&mut engine, "S.a"), i64::from(value));
+            if int(&mut engine, "n") >= from + 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the writer stopped running");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    assert_ne!(feed(&mut engine).state.mode, RuntimeMode::Fault);
+}
+
+/// A force on a member a tag writes, set while its program runs and released while a later
+/// program of the same task run does, is not a write of the program: the runtime does not
+/// fault. Forces are set and released at many distances, so that some pairs fall either side
+/// of the step from F to Q within one task run.
+#[test]
+fn a_force_set_and_released_within_a_task_run_is_not_taken_for_a_write() {
+    let _one = one_at_a_time();
+    let mut engine = start(json!({"run": true, "data": data(PAIR, false),
+        "programs": [slow_feeder(), program(PAIR, SEES_SLOWLY)],
+        "tasks": [cycle("t", 1, &["F", "Q"])]}));
+    until(&mut engine, &["Q.got"], 10, |v| v == [0]);
+    until(&mut engine, &["F.n"], 10, |v| v[0] >= 1);
+    for round in 0..240u64 {
+        // A value of its own each round: a force leaves its value in the member, so the
+        // same value again would differ from nothing.
+        force(&mut engine, "F.S.a", 100 + round as i64);
+        std::thread::sleep(Duration::from_micros(round % 16 * 500));
+        finish(engine.unforce(&ctx(), None)).unwrap();
+        let state = feed(&mut engine).state;
+        assert_ne!(
+            state.mode,
+            RuntimeMode::Fault,
+            "round {round}: {:?}",
+            state.fault
+        );
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let state = feed(&mut engine).state;
+    assert_ne!(state.mode, RuntimeMode::Fault, "{:?}", state.fault);
+}
+
+/// A tag bound into a member excuses nothing of the program's code: code that writes a member
+/// its data says it does not write still faults.
+#[test]
+fn a_tag_bound_into_a_member_does_not_excuse_code_that_writes_against_its_data() {
+    let _one = one_at_a_time();
+    let mut d = program(PAIR, SETS_B_TOO);
+    d["data"][0]["members"][1]["written"] = json!(false);
+    d["published"] = json!([{"variable": "S.b", "tag": "internal.X.b", "writable": true}]);
+    let mut engine = start(json!({"run": true, "data": data(PAIR, false),
+        "programs": [d, program(PAIR, SUMS)],
+        "tasks": [cyclic("d", 5, 1, &["D"]), cyclic("c", 5, 2, &["C"])]}));
+    assert_eq!(
+        until_fault(&mut engine),
+        "task 'd' program 'D' wrote member 'b' of data block 'S', which its data says it does not write: its data is not the one its code was built with"
+    );
 }
 
 const COUNTS_FROM_5: &str = "TYPE T : STRUCT n : DINT := 5; END_STRUCT; END_TYPE";
