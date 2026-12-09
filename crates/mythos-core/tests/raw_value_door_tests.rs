@@ -209,10 +209,10 @@ async fn the_mcp_endpoint_refuses_the_key_in_a_tool_s_arguments_and_runs_no_tool
                     {{"id": "plant", "name": "Plant", "author": "a", "description": {description}}}}}}}}}"#
         )
     };
-    for pad in ["1", "1e400"] {
+    for (pad, path) in [("1", "/mcp"), ("1e400", "/mcp"), ("1", "/mcp/short")] {
         let (status, body) = post(
             &router,
-            "/mcp",
+            path,
             &call(pad, r#"{"\u0024serde_json::private::RawValue": "\"d\""}"#),
         )
         .await;

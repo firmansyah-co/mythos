@@ -399,6 +399,16 @@ async fn an_mcp_client_needs_a_token_and_each_tool_runs_with_its_role() {
     let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
     let (status, _) = rig.mcp(&As::Nobody, list.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // The short list is no way round: it asks for the same credentials.
+    let (status, _, _) = rig
+        .send(&As::Nobody, "POST", "/mcp/short", Some(list.clone()))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, short, _) = rig
+        .send(&viewer_token, "POST", "/mcp/short", Some(list.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(short["result"]["tools"].as_array().unwrap().len(), 4);
     let (status, tools) = rig.mcp(&viewer_token, list).await;
     assert_eq!(status, StatusCode::OK);
     assert!(tools["result"]["tools"].as_array().unwrap().len() > 30);
