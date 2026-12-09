@@ -592,7 +592,8 @@ fn everything_under(dir: &std::path::Path) -> std::collections::BTreeMap<String,
 }
 
 /// Each route that changes the data types (create, save, release, delete), asked of a project
-/// that is not there, of an id that is no project id, and of a type that is not there: refused
+/// that is not there, of a directory holding no project, of an id that is no project id, and
+/// of a type that is not there: refused
 /// with the status that says which, in words, and nothing under the storage root is made,
 /// changed or removed. No directory for the project that is not there, in particular.
 #[tokio::test]
@@ -602,6 +603,9 @@ async fn a_change_asked_of_no_project_no_valid_id_or_no_type_is_refused_and_writ
     let (status, created) = call(&app, "POST", &base(), bottle_struct()).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id = created["id"].as_str().unwrap().to_owned();
+    // A directory under the root that holds no project: its name is a valid id, and it is
+    // no project to change.
+    std::fs::create_dir(dir.path().join("no_project_file")).unwrap();
     let before = everything_under(dir.path());
 
     let changes = |project: &str, dut: &str| {
@@ -616,6 +620,7 @@ async fn a_change_asked_of_no_project_no_valid_id_or_no_type_is_refused_and_writ
     let mut asked = 0;
     for (project, dut, expected, skip_create) in [
         ("no_such_project", id.as_str(), StatusCode::NOT_FOUND, false),
+        ("no_project_file", id.as_str(), StatusCode::NOT_FOUND, false),
         ("..%2Fescaped", id.as_str(), StatusCode::BAD_REQUEST, false),
         (
             "name%20with%20space",
@@ -639,6 +644,6 @@ async fn a_change_asked_of_no_project_no_valid_id_or_no_type_is_refused_and_writ
             asked += 1;
         }
     }
-    assert_eq!(asked, 15);
+    assert_eq!(asked, 19);
     assert_eq!(everything_under(dir.path()), before);
 }
