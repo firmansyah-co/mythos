@@ -341,7 +341,7 @@ export const LIVE_HEADING = 'Live values, per runtime';
 
 /** Whose value a cell shows, under every table of live values. */
 export const LIVE_NOTE =
-  "Each value is the member as its writer's task last completed a run, the value every other program of the runtime takes: read from the writer's own copy. The runtime has no read of its master copy.";
+  "Each value is the member as its writer's task last completed a run, or as a setpoint written since set it, the value every other program of the runtime takes: read from the writer's own copy. The runtime has no read of its master copy.";
 
 /** Said instead of any value while the project the controller runs is not known. */
 export const ACTIVE_NOT_KNOWN = 'The project the controller runs is not known: no value of this block is shown.';

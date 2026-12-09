@@ -95,6 +95,12 @@ in program text: the data block is the global declaration. `CONFIGURATION` text 
   writer, exactly as if its code wrote it, so the rule of one writer holds and the hand-over
   needs nothing new: the value takes the path a bound variable of the program has today (the
   runtime applies it between runs), never a direct write into a running program's memory.
+  An input is taken when the program's task begins a run and handed over when that run ends.
+  A setpoint is in the master copy when it is written, as it is in the program's own values:
+  every other program takes it at its next run, and it is what is kept when the runtime
+  leaves RUN, whether or not the writer's task runs again (a startup task does not). A run
+  in progress when it was written did not see it, and what that run hands over does not undo
+  it.
   Built as D5e part 2; before it, the plan was a mark in the data block's definition, which
   would have said the same thing in a second place. A member that no program writes, by code
   or by a binding, keeps its initial value.

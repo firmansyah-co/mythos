@@ -281,6 +281,21 @@ impl Layout {
         u.offset as usize..u.offset as usize + u.size as usize
     }
 
+    /// Where a variable at `offset` of program `p` lies in the master of a data block, when it
+    /// is in a member the program is the writer of: the block, and the offset in its master. A
+    /// program's copy of a block is laid out as the master is (`spread` copies it whole).
+    fn in_master(&self, p: usize, offset: u32) -> Option<(usize, u32)> {
+        let at = offset as usize;
+        let j = (0..self.block_of[p].len()).find(|&j| self.copy_range(p, j).contains(&at))?;
+        let i = (0..self.writes[p][j].len()).find(|&i| self.member_range(p, j, i).contains(&at))?;
+        self.writes[p][j][i].then(|| {
+            (
+                self.block_of[p][j],
+                offset - self.plans[p].program.data[j].offset,
+            )
+        })
+    }
+
     /// Whether a variable is named by its program: the runtime has several.
     pub fn several(&self) -> bool {
         self.plans.len() > 1
@@ -757,8 +772,32 @@ impl Shared {
         Ok(())
     }
 
+    /// A setpoint is written to a variable of program `p`: into its image at once, and its
+    /// program takes it when its task next begins a run. A member of a data block that the
+    /// program is the writer of is the master's too at once: every other program takes it at
+    /// its next run, a warm restart and the host's kept value have it, whether or not the
+    /// writer's task ever runs again (a startup task does not).
+    pub fn set(&mut self, layout: &Layout, p: usize, offset: u32, value: VmValue) {
+        let live = &mut self.programs[p];
+        live.setpoints.retain(|(at, _)| *at != offset);
+        live.setpoints.push((offset, value));
+        write(&mut live.image, offset, value);
+        self.set_master(layout, p, offset, value);
+    }
+
+    /// The same value in the master, for a member of a data block that program `p` writes.
+    fn set_master(&mut self, layout: &Layout, p: usize, offset: u32, value: VmValue) {
+        if let Some((b, at)) = layout.in_master(p, offset) {
+            if let Some(master) = self.blocks[b].master.as_mut() {
+                write(master, at, value);
+            }
+        }
+    }
+
     /// Task `k`'s run has ended: each of its programs, in order, holds its forces and copies
-    /// the members it writes into the master.
+    /// the members it writes into the master. Then the setpoints written since the run began
+    /// are put back over what it copied, as `finish` puts them back over the images: the run
+    /// did not see them, and what it hands over must not undo them.
     fn hand_out(&mut self, layout: &Layout, k: usize, work: &mut [Work]) {
         for &p in &layout.tasks[k].programs {
             if !layout.declares(p) {
@@ -774,6 +813,12 @@ impl Shared {
                     master[layout.master_range(b, i)]
                         .copy_from_slice(&memory[layout.member_range(p, j, i)]);
                 }
+            }
+        }
+        for &p in &layout.tasks[k].programs {
+            for n in 0..self.programs[p].setpoints.len() {
+                let (offset, value) = self.programs[p].setpoints[n];
+                self.set_master(layout, p, offset, value);
             }
         }
     }
@@ -1281,8 +1326,13 @@ pub(crate) fn schedule(layout: Arc<Layout>, control: Arc<Control>, quit: Arc<Ato
                         runs[k] = None;
                         continue;
                     }
-                    // So a forced value is what a later program of the task takes.
+                    // So a forced value is what a later program of the task takes; and in
+                    // what the program was handed, so that a force released before the task
+                    // run ends is not taken for a write of the program.
                     hold(&g.programs[p].forces, &mut work[p].memory);
+                    if layout.declares(p) {
+                        hold(&g.programs[p].forces, &mut work[p].handed);
+                    }
                     g.hand_in(&layout, next, &mut work);
                 }
                 task_run.at += 1;
