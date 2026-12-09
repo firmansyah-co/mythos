@@ -549,6 +549,35 @@ describe('variables', () => {
   });
 });
 
+describe('an instance data block declared in VAR_EXTERNAL', () => {
+  const declared = (iface: string) => {
+    const r = new Run(TEMPLATE('Main').replace('<interface/>', iface));
+    r.step((m) => declareVariable(m, 0, { name: 'motor1', type: 'Motor', section: 'externalVars' }, r.source.pous[0]?.vars ?? []));
+    return r.text;
+  };
+  const VARIABLE = '<variable name="motor1"><type><derived name="Motor"/></type></variable>';
+
+  it('is written in a section of its own, after the others', () => {
+    expect(declared('<interface/>')).toContain(`<interface><externalVars>${VARIABLE}</externalVars></interface>`);
+    expect(declared('<interface><localVars><variable name="n"><type><INT/></type></variable></localVars></interface>')).toContain(
+      `<localVars><variable name="n"><type><INT/></type></variable></localVars><externalVars>${VARIABLE}</externalVars></interface>`
+    );
+  });
+
+  it('joins the blocks the program declares already, and never a CONSTANT section', () => {
+    const LINE = '<variable name="Line"><type><derived name="LineState"/></type></variable>';
+    expect(declared(`<interface><externalVars>${LINE}</externalVars></interface>`)).toContain(`<interface><externalVars>${LINE}${VARIABLE}</externalVars></interface>`);
+    expect(declared(`<interface><externalVars constant="true">${LINE}</externalVars></interface>`)).toContain(
+      `<interface><externalVars constant="true">${LINE}</externalVars><externalVars>${VARIABLE}</externalVars></interface>`
+    );
+  });
+
+  it('is a declared variable of the program when the document is read again', () => {
+    const again = open(declared('<interface/>'));
+    expect(again.ok && again.source.pous[0]?.vars).toEqual([{ name: 'motor1', type: 'Motor', section: 'externalVars' }]);
+  });
+});
+
 describe('the compiler runs what the editor writes', () => {
   it('writes the seal-in and timer rungs the compiler tests run (editor_seal_in.xml)', () => {
     fixture('editor_seal_in.xml', sealIn().text);
@@ -572,7 +601,7 @@ function guardedFixture(name: string, text: string): void {
  * with the boxes the module's answer gives (libraryanswer.ts): Motor with its instance, its power
  * at RUN and from RUNNING; Scale with EN and ENO.
  */
-function withLibrary(): Run {
+function withLibrary(instance: 'localVars' | 'externalVars' = 'localVars'): Run {
   const own = motorLibrary();
   const r = new Run(TEMPLATE('Main'));
   r.step((m) => addNetwork(m, 0, 0));
@@ -608,7 +637,7 @@ function withLibrary(): Run {
     ['done', 'BOOL', 'outputVars'],
     ['rpm', 'INT', 'outputVars'],
     ['scaled', 'INT', 'outputVars'],
-    ['motor1', 'Motor', 'localVars'],
+    ['motor1', 'Motor', instance],
   ] as const) {
     r.step((m) => declareVariable(m, 0, { name, type, section }, r.source.pous[0]?.vars ?? []));
   }
@@ -632,6 +661,22 @@ describe('the compiler runs what the editor writes with the library', () => {
     const problems = check(pou, opened.source.pous[0]?.vars ?? [], own, { boxes: own, why: null });
     expect([...problems.elements.values(), ...problems.networks.values()].flat()).toEqual([]);
     guardedFixture('../ladder_library/editor_library.xml', r.text);
+  });
+
+  it('writes the same rungs with the instance in a data block the compiler tests run (editor_instance_block.xml)', () => {
+    const r = withLibrary('externalVars');
+    expect(r.rung(0)).toBe('contact start Motor[motor1 SPEED:=speed RPM=>rpm] coil running');
+    expect(r.text).toContain('<externalVars><variable name="motor1"><type><derived name="Motor"/></type></variable></externalVars>');
+    expect(r.text).not.toContain('<localVars>');
+    // The editor's own check takes the instance as declared, whichever section declares it.
+    const opened = open(r.text);
+    if (!opened.ok) throw new Error(opened.error);
+    const pou = opened.model.pous[0];
+    if (!pou) throw new Error('no POU');
+    const own = motorLibrary();
+    const problems = check(pou, opened.source.pous[0]?.vars ?? [], own, { boxes: own, why: null });
+    expect([...problems.elements.values(), ...problems.networks.values()].flat()).toEqual([]);
+    guardedFixture('../ladder_library/editor_instance_block.xml', r.text);
   });
 });
 

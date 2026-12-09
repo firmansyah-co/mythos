@@ -83,6 +83,35 @@ const backendOf = (lang: Lang, text: string, library: LibraryCheck | (() => Libr
   ...over,
 });
 
+const BLOCKS = '/api/v1/projects/plant/data/blocks';
+/** The calls made to the data module's blocks. */
+const dataCalls = (calls: Call[]) => calls.filter((c) => c.path.startsWith(BLOCKS));
+
+/**
+ * The data module's two routes an instance data block is made through, over `blocks`:
+ * `GET /blocks` and `PUT /blocks/:block`, each refused with `refuses`' words when it gives any.
+ */
+function dataModule(blocks: Array<{ name: string; type: string; retain: boolean }>, refuses: { get?: string; put?: string } = {}) {
+  const refusal = (status: number, error: string) => Response.json({ error }, { status });
+  return {
+    blocks,
+    intercept: (call: Call): Response | undefined => {
+      if (!call.path.startsWith(BLOCKS)) return undefined;
+      const name = call.path.slice(BLOCKS.length).replace(/^\//, '');
+      if (call.method === 'GET' && name === '') {
+        return refuses.get ? refusal(502, refuses.get) : Response.json({ ok: true, diagnostics: [], blocks, function_blocks: [] });
+      }
+      if (call.method === 'PUT' && name !== '') {
+        if (refuses.put) return refusal(400, refuses.put);
+        const body = call.body as { type: string; retain: boolean };
+        blocks.push({ name: decodeURIComponent(name), type: body.type, retain: body.retain });
+        return Response.json({ created: true, blocks, changed: [decodeURIComponent(name)] });
+      }
+      return refusal(405, `the fake data module has no ${call.method} ${call.path}`);
+    },
+  };
+}
+
 async function opened(lang: Lang, backend: Backend) {
   const calls = server(backend);
   useShell.setState({ project: project('plant'), view: 'project' });
@@ -346,6 +375,117 @@ for (const lang of [LD, FBD]) {
       typeInto(type, 'motor');
       press('Enter', {}, type);
       expect(pinsInText(p, source(), 'Motor')).toEqual({ pins: 'RUN,SPEED / RUNNING,RPM', instance: 'motor1' });
+    });
+  });
+
+  describe(`the instance data block of a library function block called in a ${lang.name}`, () => {
+    const DECLARED = '<externalVars><variable name="motor1"><type><derived name="Motor"/></type></variable></externalVars>';
+    /** Place a Motor in an empty program: the editor names its instance motor1 and offers to declare it. */
+    async function placed(data: ReturnType<typeof dataModule>) {
+      const { calls, container } = await opened(lang, backendOf(lang, lang.empty, checksWith(MOTOR, SCALE), { intercept: data.intercept }));
+      click(byTestId(container, `${p}-add-network`));
+      click(item(container, p, 'box:Motor'));
+      const section = container.querySelector('[aria-label="Section of motor1"]') as HTMLSelectElement;
+      return { calls, container, section };
+    }
+    const note = (container: HTMLElement) => byTestId(container, `${p}-edit-note`)?.textContent ?? null;
+    const refused = (container: HTMLElement) => byTestId(container, `${p}-edit-error`)?.textContent ?? null;
+
+    it('is the first choice: the block is saved to the project, then declared in VAR_EXTERNAL', async () => {
+      const data = dataModule([]);
+      const { calls, container, section } = await placed(data);
+      expect([...section.options].map((o) => [o.value, o.textContent])).toEqual([
+        ['externalVars', 'Instance data block (VAR_EXTERNAL)'],
+        ['inputVars', 'Input (VAR_INPUT)'],
+        ['outputVars', 'Output (VAR_OUTPUT)'],
+        ['localVars', 'Local (VAR)'],
+      ]);
+      expect(section.value).toBe('externalVars');
+      expect(dataCalls(calls)).toEqual([]);
+      click(byTestId(container, 'ld-declare'));
+      await until('the declaration is written', () => source().includes(DECLARED));
+      expect(dataCalls(calls)).toEqual([
+        { method: 'GET', path: BLOCKS, body: undefined },
+        { method: 'PUT', path: `${BLOCKS}/motor1`, body: { type: 'Motor', retain: false } },
+      ]);
+      expect(data.blocks).toEqual([{ name: 'motor1', type: 'Motor', retain: false }]);
+      expect(note(container)).toBe(
+        'Data block motor1, an instance of Motor, was saved to the project. Its declaration is in this document, which is not saved yet.'
+      );
+      expect(refused(container)).toBeNull();
+      expect(byTestId(container, 'ld-declare-offer')).toBeNull();
+    });
+
+    it('a block that is that instance already is used as it is, and not written', async () => {
+      const data = dataModule([{ name: 'Motor1', type: 'MOTOR', retain: true }]);
+      const { calls, container } = await placed(data);
+      click(byTestId(container, 'ld-declare'));
+      await until('the declaration is written', () => source().includes(DECLARED));
+      expect(dataCalls(calls).map((c) => c.method)).toEqual(['GET']);
+      expect(data.blocks).toEqual([{ name: 'Motor1', type: 'MOTOR', retain: true }]);
+      expect(note(container)).toBe(
+        'Data block motor1 is an instance of Motor already: it is used as it is. Its declaration is in this document, which is not saved yet.'
+      );
+    });
+
+    it('a block of that name with another type: nothing is written, nothing declared', async () => {
+      const data = dataModule([{ name: 'motor1', type: 'LineState', retain: false }]);
+      const { calls, container } = await placed(data);
+      const before = source();
+      click(byTestId(container, 'ld-declare'));
+      await until('the refusal is said', () => refused(container));
+      expect(refused(container)).toBe('Data block motor1 is a LineState, not an instance of Motor: give the instance another name.');
+      expect(dataCalls(calls).map((c) => c.method)).toEqual(['GET']);
+      expect(source()).toBe(before);
+      expect(note(container)).toBeNull();
+      expect(byTestId(container, 'ld-declare-offer')).not.toBeNull();
+    });
+
+    it('a save the data module refuses is said in its words, and nothing is declared', async () => {
+      const data = dataModule([], { put: "there is no type 'Motor'" });
+      const { calls, container } = await placed(data);
+      const before = source();
+      click(byTestId(container, 'ld-declare'));
+      await until('the refusal is said', () => refused(container));
+      expect(refused(container)).toBe("Data block motor1 was not made: there is no type 'Motor'");
+      expect(dataCalls(calls).map((c) => c.method)).toEqual(['GET', 'PUT']);
+      expect(source()).toBe(before);
+      expect(note(container)).toBeNull();
+    });
+
+    it('when the blocks cannot be read, no block is made and nothing is declared', async () => {
+      const data = dataModule([], { get: 'the data module is not loaded' });
+      const { calls, container } = await placed(data);
+      const before = source();
+      click(byTestId(container, 'ld-declare'));
+      await until('the refusal is said', () => refused(container));
+      expect(refused(container)).toBe("The project's data blocks could not be read, so no block was made: the data module is not loaded");
+      expect(dataCalls(calls).map((c) => c.method)).toEqual(['GET']);
+      expect(source()).toBe(before);
+    });
+
+    it('an instance kept in the program asks the data module nothing', async () => {
+      const data = dataModule([]);
+      const { calls, container, section } = await placed(data);
+      act(() => {
+        section.value = 'localVars';
+        section.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      click(byTestId(container, 'ld-declare'));
+      expect(source()).toContain('<localVars><variable name="motor1"><type><derived name="Motor"/></type></variable></localVars>');
+      await settle();
+      expect(dataCalls(calls)).toEqual([]);
+      expect(note(container)).toBeNull();
+    });
+
+    it('a standard function block has no instance data block to choose', async () => {
+      const data = dataModule([]);
+      const { container } = await opened(lang, backendOf(lang, lang.empty, checksWith(MOTOR, SCALE), { intercept: data.intercept }));
+      click(byTestId(container, `${p}-add-network`));
+      click(item(container, p, 'box:TON'));
+      const section = container.querySelector('[aria-label="Section of ton1"]') as HTMLSelectElement;
+      expect([...section.options].map((o) => o.value)).toEqual(['inputVars', 'outputVars', 'localVars']);
+      expect(section.value).toBe('localVars');
     });
   });
 

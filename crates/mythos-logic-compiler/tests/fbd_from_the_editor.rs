@@ -10,7 +10,9 @@
 
 mod support;
 
-use mythos_logic_compiler::{compile_in, compile_sources, Language, Sources, TargetProfile};
+use mythos_logic_compiler::{
+    compile_in, compile_sources, DataBlock, Language, Sources, TargetProfile,
+};
 use mythos_logic_vm::Value;
 use support::{Run, MOTOR_LIBRARY, MS};
 
@@ -172,4 +174,82 @@ END_PROGRAM",
         started |= start;
     }
     assert!(started, "Motor was called with run");
+}
+
+/// The same networks as the editor writes them when the call's instance is a data block of the
+/// project (ADR-014, D5d): `motor1` declared in `externalVars`. It compiles with the block as an
+/// instance of `Motor`, the program holds the block and not a variable of its own, and it runs
+/// as the same program in ST.
+#[test]
+fn the_network_the_editor_wrote_with_an_instance_data_block_runs_as_the_same_program_in_st() {
+    const MOTOR1: DataBlock = DataBlock {
+        name: "motor1",
+        ty: "Motor",
+    };
+    let path = format!(
+        "{}/tests/fbd_library/editor_instance_block.xml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let compiled = compile_sources(
+        &Sources {
+            tc6: &[("editor_instance_block.xml", &text)],
+            library: &[MOTOR_LIBRARY],
+            data: &[MOTOR1],
+            ..Default::default()
+        },
+        &TargetProfile::pc(),
+    );
+    let blocks: Vec<(&str, &str)> = compiled
+        .as_ref()
+        .unwrap_or_else(|d| panic!("{d:?}"))
+        .data
+        .iter()
+        .map(|u| (u.name.as_str(), u.ty.as_str()))
+        .collect();
+    assert_eq!(blocks, [("motor1", "Motor")]);
+    let mut fbd = Run::of(compiled);
+    let mut st = Run::of(compile_sources(
+        &Sources {
+            st: Some((
+                "main.st",
+                "PROGRAM Main
+VAR_INPUT start : BOOL; speed : INT; END_VAR
+VAR_OUTPUT running : BOOL; rpm : INT; scaled : INT; END_VAR
+VAR_EXTERNAL motor1 : Motor; END_VAR
+motor1(run := start, speed := speed);
+running := motor1.running;
+rpm := motor1.rpm;
+scaled := Scale(raw := rpm, factor := 3);
+END_PROGRAM",
+            )),
+            library: &[MOTOR_LIBRARY],
+            data: &[MOTOR1],
+            ..Default::default()
+        },
+        &TargetProfile::pc(),
+    ));
+    let mut seed: u32 = 0x85eb_ca6b;
+    let mut started = false;
+    for scan in 0..200 {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let start = seed & 1 != 0;
+        let speed = ((seed >> 8) % 100) as i16;
+        for r in [&mut fbd, &mut st] {
+            r.set("start", Value::Bool(start));
+            r.set("speed", Value::Int(speed));
+            r.scan_at(scan * 10);
+        }
+        assert_eq!(fbd.bool("running"), st.bool("running"), "scan {scan}");
+        for var in ["rpm", "scaled"] {
+            assert_eq!(fbd.int(var), st.int(var), "{var} at scan {scan}");
+        }
+        if start {
+            assert_eq!(fbd.int("rpm"), i64::from(speed) * 10, "scan {scan}");
+            started = true;
+        }
+    }
+    assert!(started);
 }

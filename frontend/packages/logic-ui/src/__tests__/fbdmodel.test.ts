@@ -205,7 +205,7 @@ function fixture(name: string, text: string): void {
   expect(text).toBe(readFileSync(path, 'utf8'));
 }
 
-const declareAll = (r: Run, list: ReadonlyArray<readonly [string, string, 'inputVars' | 'outputVars' | 'localVars']>) => {
+const declareAll = (r: Run, list: ReadonlyArray<readonly [string, string, 'inputVars' | 'outputVars' | 'localVars' | 'externalVars']>) => {
   for (const [name, type, section] of list) r.step((m) => declareVariable(m, 0, { name, type, section }, r.source.pous[0]?.vars ?? []));
 };
 
@@ -298,7 +298,7 @@ function mixer(): Run {
  * the module's answer gives (libraryanswer.ts): Motor with its instance and both outputs
  * assigned; Scale, its OUT assigned. An FBD box has no EN or ENO of its own.
  */
-function withLibrary(): Run {
+function withLibrary(instance: 'localVars' | 'externalVars' = 'localVars'): Run {
   const own = motorLibrary();
   const r = new Run(TEMPLATE('Main'));
   r.step((m) => addNetwork(m, 0, 0));
@@ -327,7 +327,7 @@ function withLibrary(): Run {
     ['running', 'BOOL', 'outputVars'],
     ['rpm', 'INT', 'outputVars'],
     ['scaled', 'INT', 'outputVars'],
-    ['motor1', 'Motor', 'localVars'],
+    ['motor1', 'Motor', instance],
   ]);
   return r;
 }
@@ -346,6 +346,19 @@ describe('the compiler runs what the editor writes with the library', () => {
     const problems = check(opened.model.pous[0] as DocModel['pous'][number], opened.source.pous[0]?.vars ?? [], own, { boxes: own, why: null });
     expect([...problems.elements.values(), ...problems.networks.values()].flat()).toEqual([]);
     fixture('../fbd_library/editor_library.xml', r.text);
+  });
+
+  it('writes the same networks with the instance in a data block the compiler tests run (editor_instance_block.xml)', () => {
+    const r = withLibrary('externalVars');
+    expect(r.tree(0)).toBe('Motor[motor1](RUN:=start, SPEED:=speed) RUNNING => running; RPM => rpm');
+    expect(r.text).toContain('<externalVars><variable name="motor1"><type><derived name="Motor"/></type></variable></externalVars>');
+    expect(r.text).not.toContain('<localVars>');
+    const opened = open(r.text);
+    if (!opened.ok) throw new Error(opened.error);
+    const own = motorLibrary();
+    const problems = check(opened.model.pous[0] as DocModel['pous'][number], opened.source.pous[0]?.vars ?? [], own, { boxes: own, why: null });
+    expect([...problems.elements.values(), ...problems.networks.values()].flat()).toEqual([]);
+    fixture('../fbd_library/editor_instance_block.xml', r.text);
   });
 });
 

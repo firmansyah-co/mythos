@@ -54,6 +54,8 @@ import { idsFor, open, ownBoxes, write, type DocModel, type Drawn, type El, type
 import { readLadder, type LdElement, type LdPou } from './ladder';
 import { allInstructions, callable, dragged, Favourites, useLdPalette, useLibraryBoxes, type Instruction } from './LdInstructions';
 import { PouView, type LadderLive } from './LadderView';
+import { declareWith, INSTANCE_BLOCK_OPTION, INSTANCE_BLOCK_SECTION, mayBeInstanceBlock } from './instanceblocks';
+import { useLibrary } from './librarystore';
 
 // ---------------------------------------------------------------------------------------------
 // The session: the document as opened, the models it went through, the ids given out
@@ -329,13 +331,17 @@ export function DeclareOffer({
   name,
   proposed,
   fixedType,
+  instanceBlock = false,
   onDeclare,
 }: {
   name: string;
   proposed: { type: string; section: Section };
   fixedType: boolean;
+  /** The instance of a call that may keep its state in a data block of the project: that is offered, first. */
+  instanceBlock?: boolean;
   onDeclare: (type: string, section: Section) => void;
 }) {
+  const sections: Array<[Section, string]> = instanceBlock ? [[INSTANCE_BLOCK_SECTION, INSTANCE_BLOCK_OPTION], ...SECTIONS] : SECTIONS;
   const [type, setType] = useState(proposed.type);
   const [section, setSection] = useState<Section>(proposed.section);
   useEffect(() => {
@@ -360,7 +366,7 @@ export function DeclareOffer({
         </select>
       )}
       <select aria-label={`Section of ${name}`} value={section} onChange={(e) => setSection(e.target.value as Section)}>
-        {SECTIONS.map(([s, text]) => (
+        {sections.map(([s, text]) => (
           <option key={s} value={s}>
             {text}
           </option>
@@ -452,6 +458,8 @@ export function LadderEditor({
   const [sel, setSel] = useState<Sel | null>(null);
   const [mark, setMark] = useState<{ pou: number; net: number; id: number } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  /** What an edit did beside the document, said until the next edit: an instance data block saved to the project. */
+  const [note, setNote] = useState<string | null>(null);
   /** The element whose first field takes the focus: one just put, or the selection on Enter. */
   const [focusReq, setFocusReq] = useState<{ id: number; token: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -492,6 +500,7 @@ export function LadderEditor({
   // The library's blocks follow its stored check: a change is taken without opening the text
   // again, so the undo history stays, and the document is not rewritten.
   const library = useLibraryBoxes();
+  const projectId = useLibrary((state) => state.projectId);
   const own = useMemo(() => callable(documentOwn, library), [documentOwn, library]);
   const vars: VarInfo[] = useMemo(
     () => [...(pouSource?.vars ?? []), ...(pou?.declared ?? []).map((d) => ({ name: d.name, type: d.type, section: d.section }))],
@@ -507,13 +516,14 @@ export function LadderEditor({
    * one event (an operand and its declaration) both stay.
    */
   const commit = useCallback(
-    (make: (m: DocModel, ids: Ids) => Edited, focus = false) => {
+    (make: (m: DocModel, ids: Ids) => Edited, focus = false): string | null => {
       const now = sessionRef.current;
-      if (!now) return;
+      if (!now) return 'The document is not open.';
+      setNote(null);
       const edited = make(now.history[now.at] as DocModel, now.ids);
       if (!edited.ok) {
         setMessage(edited.error);
-        return;
+        return edited.error;
       }
       setMessage(null);
       const history = [...now.history.slice(0, now.at + 1), edited.model];
@@ -525,9 +535,16 @@ export function LadderEditor({
       const chosen = edited.sel;
       if (focus && chosen?.kind === 'element') setFocusReq({ id: chosen.id, token: Date.now() });
       onText(written.text);
+      return null;
     },
     [onText]
   );
+
+  /** An edit that was not made, and why: no note of an earlier one stays beside it. */
+  const refuse = useCallback((why: string) => {
+    setNote(null);
+    setMessage(why);
+  }, []);
 
   const travel = useCallback(
     (by: -1 | 1) => {
@@ -542,6 +559,7 @@ export function LadderEditor({
       setSession(next);
       setSel(null);
       setMessage(null);
+      setNote(null);
       onText(written.text);
     },
     [onText]
@@ -707,6 +725,11 @@ export function LadderEditor({
           <Plus size={13} aria-hidden /> Network
         </button>
       </div>
+      {note && (
+        <p className="muted" role="status" data-testid="ld-edit-note">
+          {note}
+        </p>
+      )}
       {message && (
         <p className="form__error" role="alert" data-testid="ld-edit-error">
           {message}
@@ -793,8 +816,17 @@ export function LadderEditor({
                     problems={problems?.elements.get(sel.id) ?? []}
                     compiler={diagnostics.filter((d) => d.element?.pou === pou.name && d.element.local_id === sel.id).map((d) => d.message)}
                     onEdit={(f) => commit(f)}
-                    onDeclare={(name, type, section) => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars))}
+                    onDeclare={(name, type, section) =>
+                      declareWith(
+                        projectId,
+                        { name, type, section },
+                        () => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars)),
+                        refuse,
+                        setNote
+                      )
+                    }
                     pouIndex={pouIndex}
+                    isProgram={pou.pouType === 'program'}
                     onLeave={backToDiagram}
                   />
                 )}
@@ -1062,6 +1094,7 @@ function ElementFields({
   onEdit,
   onDeclare,
   pouIndex,
+  isProgram,
   onLeave,
 }: {
   el: El | null;
@@ -1075,17 +1108,28 @@ function ElementFields({
   onEdit: (f: (m: DocModel, ids: Ids) => Edited) => void;
   onDeclare: (name: string, type: string, section: Section) => void;
   pouIndex: number;
+  /** Whether the POU is a program: only a program declares a data block. */
+  isProgram: boolean;
   onLeave: () => void;
 }) {
   if (!el) return null;
   const bools = suggestions.filter((v) => v.type.toUpperCase() === 'BOOL');
   const undeclared = (text: string) =>
     /^[A-Za-z_]\w*$/.test(text.trim()) && !vars.some((v) => v.name.toLowerCase() === text.trim().toLowerCase()) ? text.trim() : null;
-  const offer = (text: string, where: Parameters<typeof declarationFor>[1]) => {
+  const offer = (text: string, where: Parameters<typeof declarationFor>[1], instanceBlock = false) => {
     const name = undeclared(text);
     if (!name) return null;
     const proposed = declarationFor(el, where, own);
-    return <DeclareOffer name={name} proposed={proposed} fixedType={where.instance === true} onDeclare={(type, section) => onDeclare(name, type, section)} />;
+    return (
+      <DeclareOffer
+        name={name}
+        // As TIA Portal's call options have it: the instance data block is the first choice.
+        proposed={instanceBlock ? { ...proposed, section: INSTANCE_BLOCK_SECTION } : proposed}
+        fixedType={where.instance === true}
+        instanceBlock={instanceBlock}
+        onDeclare={(type, section) => onDeclare(name, type, section)}
+      />
+    );
   };
   const declareNow = (text: string, where: Parameters<typeof declarationFor>[1]) => {
     const name = undeclared(text);
@@ -1186,7 +1230,7 @@ function ElementFields({
             onLeave={onLeave}
           />
         )}
-        {def?.kind === 'functionBlock' && el.instance !== '' && offer(el.instance, { instance: true })}
+        {def?.kind === 'functionBlock' && el.instance !== '' && offer(el.instance, { instance: true }, mayBeInstanceBlock(def, isProgram))}
         {el.inputs
           .filter((p) => p.formal !== el.powerIn)
           .map((p) => (
