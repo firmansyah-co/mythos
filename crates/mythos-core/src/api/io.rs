@@ -148,7 +148,7 @@ pub async fn put_config<S: PlatformShm + 'static>(
         .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     // The write and the reload as one step among the configuration saves; the write under the
     // project's edit lock, so a slice installed over the project is never written into.
-    let _saving = super::CONFIG_SAVES.lock().await;
+    let _saving = super::CONFIG_SAVES.write().await;
     state
         .storage
         .write_project_file(&project, IO_CONFIG_FILE, &bytes)

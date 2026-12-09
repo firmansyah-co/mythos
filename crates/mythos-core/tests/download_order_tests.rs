@@ -184,11 +184,11 @@ async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (St
 fn sent(
     app: &Router,
     method: &'static str,
-    uri: &'static str,
+    uri: &str,
     body: Option<Value>,
 ) -> tokio::task::JoinHandle<(StatusCode, Value)> {
-    let app = app.clone();
-    tokio::spawn(async move { send(&app, method, uri, body).await })
+    let (app, uri) = (app.clone(), uri.to_string());
+    tokio::spawn(async move { send(&app, method, &uri, body).await })
 }
 
 struct Rig {
@@ -487,4 +487,145 @@ async fn a_slice_that_did_not_run_returns_to_the_project_activated_while_it_wait
     );
 
     rig.io.shutdown().await;
+}
+
+/// A data type made while a slice is installed and has not yet run or been taken away again:
+/// when the slice does not run and the project before it is put back, the type answered as
+/// made is in that project, not gone with the slice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_data_type_answered_as_made_is_not_taken_away_with_a_slice_that_did_not_run() {
+    let _one = ONE_TEST.lock().await;
+    let rig = rig(0).await;
+
+    let download = sent(
+        &rig.app,
+        "PUT",
+        "/api/v1/slices/plant",
+        Some(json!({"slice": slice_of("plant", &io_config(0, true, 200)), "confirm": true})),
+    );
+    until_entered(0).await;
+    let made = sent(
+        &rig.app,
+        "POST",
+        "/api/v1/projects/plant/datatypes",
+        Some(json!({"name": "DUT_Kept", "kind": "STRUCT",
+                    "members": [{"name": "Level", "dataType": "REAL"}]})),
+    );
+    let types = rig.storage.root_dir().join("plant").join("datatypes");
+    then_let_go(0, move || types.exists()).await;
+
+    let (status, body) = download.await.unwrap();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = made.await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "the type is answered as made: {body}"
+    );
+    let (status, listed) = send(&rig.app, "GET", "/api/v1/projects/plant/datatypes", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(
+        listed.to_string().contains("DUT_Kept"),
+        "the type made is in the project: {listed}"
+    );
+
+    rig.io.shutdown().await;
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target)
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A node whose project `plant` holds a data type, its id, and a slice of that project (the
+/// type with it) that does not run.
+async fn rig_with_a_type() -> (Rig, String, Value) {
+    let rig = rig(0).await;
+    let (status, made) = send(
+        &rig.app,
+        "POST",
+        "/api/v1/projects/plant/datatypes",
+        Some(json!({"name": "DUT_R", "kind": "STRUCT",
+                    "members": [{"name": "Level", "dataType": "REAL"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let other = ControllerStorage::new(dir.path()).unwrap();
+    project(&other, "plant", &io_config(0, true, 200));
+    copy_dir(
+        &rig.storage.root_dir().join("plant/datatypes"),
+        &other.root_dir().join("plant/datatypes"),
+    );
+    let slice = serde_json::to_value(mythos_core::plant::pack(&other, "plant").unwrap()).unwrap();
+    (rig, id, slice)
+}
+
+/// The text of a file of project `plant`, empty when there is none.
+fn text_of(storage: &ControllerStorage, file: &str) -> String {
+    std::fs::read_to_string(storage.root_dir().join("plant").join(file)).unwrap_or_default()
+}
+
+/// The three other changes of the data types made while a slice is installed and has not yet
+/// run or been taken away again: a release, a draft saved and a type deleted, each answered as
+/// made, are in the project once the slice is taken away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_a_draft_and_a_delete_answered_as_made_are_not_taken_away_with_a_slice() {
+    let _one = ONE_TEST.lock().await;
+    const DRAFT: &str = "datatypes/draft/types.json";
+    const ACTIVE: &str = "datatypes/active/types.json";
+    for change in ["release", "draft", "delete"] {
+        let (rig, id, slice) = rig_with_a_type().await;
+        let download = sent(
+            &rig.app,
+            "PUT",
+            "/api/v1/slices/plant",
+            Some(json!({"slice": slice, "confirm": true})),
+        );
+        until_entered(0).await;
+        let types = format!("/api/v1/projects/plant/datatypes/{id}");
+        let made = match change {
+            "release" => sent(&rig.app, "POST", &format!("{types}/release"), None),
+            "draft" => sent(
+                &rig.app,
+                "PUT",
+                &format!("{types}/draft"),
+                Some(json!({"name": "DUT_R", "kind": "STRUCT",
+                            "members": [{"name": "Pressure", "dataType": "REAL"}]})),
+            ),
+            _ => sent(&rig.app, "DELETE", &types, None),
+        };
+        // Whether the change is in the project's files.
+        let there = {
+            let id = id.clone();
+            move |storage: &ControllerStorage| match change {
+                "release" => text_of(storage, ACTIVE).contains(&id),
+                "draft" => text_of(storage, DRAFT).contains("Pressure"),
+                _ => !text_of(storage, DRAFT).contains(&id),
+            }
+        };
+        let (storage, acted) = (Arc::clone(&rig.storage), there.clone());
+        then_let_go(0, move || acted(&storage)).await;
+
+        let (status, body) = download.await.unwrap();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{change}: {body}");
+        let (status, body) = made.await.unwrap();
+        assert!(
+            status.is_success(),
+            "{change} is answered as made: {status} {body}"
+        );
+        assert!(
+            there(&rig.storage),
+            "{change}: what was answered as made is in the project"
+        );
+        rig.io.shutdown().await;
+    }
 }

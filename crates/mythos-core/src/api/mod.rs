@@ -484,10 +484,24 @@ pub(crate) fn not_active_because(
 /// and its reload. Held as well by every change of which project this node runs, from reading
 /// what ran before to the I/O manager matching what runs now: an activation, a download to this
 /// node (`plant::download`) and a slice installed here (`plant::put_slice`), whose return to what
-/// ran before is inside it too. The write itself is under the project's edit lock
+/// ran before is inside it too. Those hold it for writing: one at a time.
+///
+/// Held for reading, any number at once, by every other change of a project's files that a
+/// request makes: a changing request forwarded to a service module (`services::project_route`;
+/// the module writes the project's files from its own process, outside the edit lock) and a
+/// change of the data types (`datatypes`). Such a change waits for a slice being installed to
+/// run or to be taken away again, so it is never written into a slice that is then taken away
+/// and answered as made. An install waits for the changes this server is still waiting on, no
+/// longer: a module's change whose caller went away, or that the server stopped waiting for
+/// (answered 502), may still be written after the install began, and was not answered as
+/// made. None of the service modules of this repository calls this server back, so nothing
+/// that holds the lock for reading waits for a holder for writing; a module that did would
+/// stall its own request until the server stopped waiting for it.
+///
+/// The write itself is under the project's edit lock
 /// ([`crate::storage::ControllerStorage::write_project_file`]), taken inside this one and
 /// released before the reload: this lock is never taken while an edit lock is held.
-pub(crate) static CONFIG_SAVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static CONFIG_SAVES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 /// A project file write ([`crate::storage::ControllerStorage::write_project_file`]) that
 /// failed, as a save answers it: the project gone since the door is 404 as at the door.
@@ -638,7 +652,7 @@ async fn activate_project_handler<S: PlatformShm + 'static>(
     let id = project_at_door(&state.storage, &id)?;
     // One change of what this node runs at a time: a download that does not run returns to the
     // project it found active, which must not be one activated since.
-    let _changing = CONFIG_SAVES.lock().await;
+    let _changing = CONFIG_SAVES.write().await;
     let id = state
         .storage
         .activate_project(&id)
