@@ -481,7 +481,10 @@ pub(crate) fn not_active_because(
 /// Held by a save of a project's I/O configuration and of its runtimes from writing the file
 /// to the I/O manager having been made to match it: of two such saves at once, each answer's
 /// `changes` are its own save's, and a save of one file never reloads between the other's write
-/// and its reload. The write itself is under the project's edit lock
+/// and its reload. Held as well by every change of which project this node runs, from reading
+/// what ran before to the I/O manager matching what runs now: an activation, a download to this
+/// node (`plant::download`) and a slice installed here (`plant::put_slice`), whose return to what
+/// ran before is inside it too. The write itself is under the project's edit lock
 /// ([`crate::storage::ControllerStorage::write_project_file`]), taken inside this one and
 /// released before the reload: this lock is never taken while an edit lock is held.
 pub(crate) static CONFIG_SAVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -633,6 +636,9 @@ async fn activate_project_handler<S: PlatformShm + 'static>(
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     // The marker holds the directory the id resolves to, and the answer names it.
     let id = project_at_door(&state.storage, &id)?;
+    // One change of what this node runs at a time: a download that does not run returns to the
+    // project it found active, which must not be one activated since.
+    let _changing = CONFIG_SAVES.lock().await;
     let id = state
         .storage
         .activate_project(&id)
