@@ -16,7 +16,7 @@ use mythos_module::protocol::{HttpCall, HttpReply, RouteDecl, RouteScope, WireEv
 use mythos_module::{ModuleBinary, ServiceSession};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, Mutex};
@@ -437,6 +437,19 @@ pub struct Forward {
     pub catalog: Option<Arc<tokio::sync::RwLock<crate::tag::TagCatalog>>>,
 }
 
+/// The directory a module keeps its data of a project in, made when it is not there: the one
+/// directory, never the project's above it. A project's directory is away for a moment while a
+/// slice is installed over it (`crate::plant::install`); made again here, holding only this
+/// directory, it would refuse the slice its place and leave the project aside.
+fn module_data_dir(project: &Path, module: &str) -> std::io::Result<PathBuf> {
+    let data = project.join(module);
+    match std::fs::create_dir(&data) {
+        Ok(()) => Ok(data),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && data.is_dir() => Ok(data),
+        Err(e) => Err(e),
+    }
+}
+
 /// What forwarding answered, as an HTTP status and body.
 pub async fn forward(service: &RunningService, request: Forward) -> HttpReply {
     let module = &service.module.manifest;
@@ -483,13 +496,24 @@ pub async fn forward(service: &RunningService, request: Forward) -> HttpReply {
     }
     let (project, data_dir) = match &request.project {
         Some((id, dir)) => {
-            let data = dir.join(&module.provides);
-            if let Err(e) = std::fs::create_dir_all(&data) {
-                return HttpReply::error(
-                    500,
-                    format!("the module's data directory cannot be made: {e}"),
-                );
-            }
+            let data = match module_data_dir(dir, &module.provides) {
+                Ok(data) => data,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return HttpReply::error(
+                        404,
+                        format!(
+                            "there is no project '{id}' just now (it is gone, or a slice is \
+                             being installed over it): nothing was asked of the module"
+                        ),
+                    )
+                }
+                Err(e) => {
+                    return HttpReply::error(
+                        500,
+                        format!("the module's data directory cannot be made: {e}"),
+                    )
+                }
+            };
             (Some(id.clone()), Some(data.display().to_string()))
         }
         None => (None, None),
@@ -564,6 +588,29 @@ pub async fn forward(service: &RunningService, request: Forward) -> HttpReply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A module's data directory is made in a project that is there, and nothing is made of a
+    /// project that is not: its directory away while a slice is installed over it stays away.
+    #[test]
+    fn a_modules_data_directory_never_makes_the_project_above_it() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("plant");
+        let refused = module_data_dir(&project, "hmi").unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::NotFound, "{refused}");
+        assert!(!project.exists(), "the project's directory was not made");
+
+        std::fs::create_dir(&project).unwrap();
+        let data = module_data_dir(&project, "hmi").unwrap();
+        assert_eq!(data, project.join("hmi"));
+        assert!(data.is_dir());
+        // There already: taken as it is.
+        std::fs::write(data.join("kept"), b"1").unwrap();
+        assert_eq!(module_data_dir(&project, "hmi").unwrap(), data);
+        assert!(data.join("kept").is_file());
+        // A file of that name is not a directory to keep data in.
+        std::fs::write(project.join("logic"), b"x").unwrap();
+        assert!(module_data_dir(&project, "logic").is_err());
+    }
 
     #[test]
     fn a_route_matches_segment_by_segment_and_names_its_parameters() {

@@ -491,9 +491,12 @@ pub(crate) fn not_active_because(
 /// the module writes the project's files from its own process, outside the edit lock) and a
 /// change of the data types (`datatypes`). Such a change waits for a slice being installed to
 /// run or to be taken away again, so it is never written into a slice that is then taken away
-/// and answered as made; and an install waits for the changes in flight. A service module
-/// never calls this server back, so nothing that holds it for reading waits for a holder for
-/// writing.
+/// and answered as made. An install waits for the changes this server is still waiting on, no
+/// longer: a module's change whose caller went away, or that the server stopped waiting for
+/// (answered 502), may still be written after the install began, and was not answered as
+/// made. None of the service modules of this repository calls this server back, so nothing
+/// that holds the lock for reading waits for a holder for writing; a module that did would
+/// stall its own request until the server stopped waiting for it.
 ///
 /// The write itself is under the project's edit lock
 /// ([`crate::storage::ControllerStorage::write_project_file`]), taken inside this one and
