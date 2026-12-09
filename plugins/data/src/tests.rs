@@ -459,9 +459,9 @@ async fn a_block_is_refused_for_each_thing_the_compiler_refuses() {
         ("IF", "RecipeData", "data block 'IF': IF is a keyword of IEC 61131-3 and cannot be used as a name"),
         ("TON", "RecipeData", "data block 'TON': TON is a name of the standard; choose another"),
         ("RecipeData", "RecipeData", "data block 'RecipeData': RecipeData is also the name of a type or POU of the project; a data block needs its own"),
-        ("B", "INT", "data block 'B' is a INT; a data block is an instance of a structure type"),
-        ("B", "Levels", "data block 'B' is a Levels; a data block is an instance of a structure type"),
-        ("B", "TON", "data block 'B' is a TON; a data block is an instance of a structure type (a function block type comes later)"),
+        ("B", "INT", "data block 'B' is a INT; a data block is an instance of a structure type or of a function block type"),
+        ("B", "Levels", "data block 'B' is a Levels; a data block is an instance of a structure type or of a function block type"),
+        ("B", "TON", "data block 'B' is a TON; a data block is an instance of a structure type or of a function block type (a function block of the standard library is not taken as a data block's type yet)"),
         ("B", "Nope", "data block 'B': there is no type Nope"),
     ];
     for (name, ty, message) in table {

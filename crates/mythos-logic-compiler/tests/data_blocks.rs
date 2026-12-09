@@ -235,19 +235,15 @@ fn each_refusal_of_a_data_block_has_its_message() {
         ),
         (
             DataBlock { name: "B", ty: "INT" },
-            "data block 'B' is a INT; a data block is an instance of a structure type",
+            "data block 'B' is a INT; a data block is an instance of a structure type or of a function block type",
         ),
         (
             DataBlock { name: "B", ty: "Pair" },
-            "data block 'B' is a Pair; a data block is an instance of a structure type",
-        ),
-        (
-            DataBlock { name: "B", ty: "Valve" },
-            "data block 'B' is a Valve; a data block is an instance of a structure type (a function block type comes later)",
+            "data block 'B' is a Pair; a data block is an instance of a structure type or of a function block type",
         ),
         (
             DataBlock { name: "B", ty: "TON" },
-            "data block 'B' is a TON; a data block is an instance of a structure type (a function block type comes later)",
+            "data block 'B' is a TON; a data block is an instance of a structure type or of a function block type (a function block of the standard library is not taken as a data block's type yet)",
         ),
         (
             DataBlock { name: "B", ty: "Nope" },
@@ -566,6 +562,261 @@ fn the_same_block_in_two_programs_has_one_layout_and_its_own_place_in_each() {
     };
     assert_eq!(place(da), place(db));
     assert_ne!(da.offset, db.offset);
+}
+
+// ---- A data block typed by a function block (ADR-014 §2.6, slice D5) ----------------------
+
+const MOTORS: (&str, &str) = (
+    "motors.st",
+    "FUNCTION_BLOCK Motor
+  VAR_INPUT start : BOOL; stop : BOOL; END_VAR
+  VAR_OUTPUT running : BOOL; starts : DINT; END_VAR
+  VAR was : BOOL; END_VAR
+  IF start AND NOT was THEN starts := starts + 1; END_IF;
+  was := start;
+  running := (running OR start) AND NOT stop;
+END_FUNCTION_BLOCK",
+);
+const MOTOR1: DataBlock = DataBlock {
+    name: "Motor1",
+    ty: "Motor",
+};
+const DRIVE: &str = "PROGRAM Drive
+  VAR go : BOOL; halt : BOOL; END_VAR
+  VAR_EXTERNAL MOTOR1 : Motor; END_VAR
+  Motor1(start := go, stop := halt);
+END_PROGRAM";
+const PANEL: &str = "PROGRAM Panel
+  VAR lamp : BOOL; count : DINT; END_VAR
+  VAR_EXTERNAL CONSTANT Motor1 : Motor; END_VAR
+  lamp := Motor1.running;
+  count := Motor1.starts;
+END_PROGRAM";
+
+/// The block is the instance: the program that calls it runs the block's code on its copy,
+/// every variable of the instance is a member, and the caller writes them all.
+#[test]
+fn a_block_typed_by_a_function_block_is_the_instance_and_its_caller_writes_all_of_it() {
+    let c = compiled(DRIVE, &[MOTORS], &[MOTOR1]);
+    assert_eq!(c.data.len(), 1);
+    let d = &c.data[0];
+    // The project's spelling, not the program's.
+    assert_eq!((d.name.as_str(), d.ty.as_str()), ("Motor1", "Motor"));
+    assert!(!d.constant);
+    let members: Vec<(&str, &str)> = d
+        .members
+        .iter()
+        .map(|m| (m.name.as_str(), m.ty.as_str()))
+        .collect();
+    assert_eq!(
+        members,
+        [
+            ("start", "BOOL"),
+            ("stop", "BOOL"),
+            ("running", "BOOL"),
+            ("starts", "DINT"),
+            ("was", "BOOL")
+        ]
+    );
+    assert_eq!(
+        d.size,
+        d.members.iter().map(|m| m.size).sum::<u32>(),
+        "the members fill the block"
+    );
+    assert_eq!(written(d), ["start", "stop", "running", "starts", "was"]);
+    for m in &d.members {
+        let s = c
+            .symbol(&format!("Motor1.{}", m.name))
+            .unwrap_or_else(|| panic!("a symbol of {}", m.name));
+        assert_eq!(
+            (s.offset, s.size, s.ty.as_str()),
+            (d.offset + m.offset, m.size, m.ty.as_str())
+        );
+        assert_eq!(s.section, Section::External);
+    }
+
+    let mut r = Run::of(Ok(c));
+    r.scan().unwrap();
+    assert!(!r.bool("Motor1.running"));
+    r.set("go", mythos_logic_vm::Value::Bool(true));
+    r.scan().unwrap();
+    r.scan().unwrap();
+    assert!(r.bool("Motor1.running"));
+    assert_eq!(r.int("Motor1.starts"), 1, "its state is kept between calls");
+    r.set("go", mythos_logic_vm::Value::Bool(false));
+    r.set("halt", mythos_logic_vm::Value::Bool(true));
+    r.scan().unwrap();
+    assert!(!r.bool("Motor1.running"));
+}
+
+/// Another program reads the outputs of the instance from its own copy, handed over by what
+/// `Compiled.data` says, and writes nothing of it.
+#[test]
+fn a_program_that_declares_the_instance_constant_reads_what_the_caller_handed_over() {
+    let mut drive = Run::of(with(DRIVE, &[MOTORS], &[MOTOR1]));
+    let mut panel = Run::of(with(PANEL, &[MOTORS], &[MOTOR1]));
+    assert!(panel.c.data[0].constant);
+    assert!(written(&panel.c.data[0]).is_empty());
+    assert_eq!(drive.c.data[0].layout, panel.c.data[0].layout);
+
+    panel.scan().unwrap();
+    assert!(!panel.bool("lamp"));
+    drive.set("go", mythos_logic_vm::Value::Bool(true));
+    drive.scan().unwrap();
+    hand_over(&drive, &mut panel, "Motor1");
+    panel.scan().unwrap();
+    assert!(panel.bool("lamp"));
+    assert_eq!(panel.int("count"), 1);
+}
+
+/// A program that sets an input and never calls the instance writes that member alone: the
+/// one-writer rule of the runtime then sets it against the program that calls the block.
+#[test]
+fn setting_an_input_without_a_call_writes_that_member_alone() {
+    let c = compiled(
+        "PROGRAM P VAR_EXTERNAL Motor1 : Motor; END_VAR VAR x : BOOL; END_VAR
+           Motor1.start := TRUE; x := Motor1.running;
+         END_PROGRAM",
+        &[MOTORS],
+        &[MOTOR1],
+    );
+    assert_eq!(written(&c.data[0]), ["start"]);
+}
+
+#[test]
+fn what_a_program_may_not_do_with_an_instance_block_is_refused_with_its_reason() {
+    for (declared, statement, message) in [
+        (
+            "VAR_EXTERNAL CONSTANT Motor1 : Motor; END_VAR",
+            "Motor1(start := TRUE);",
+            "Motor1 is declared VAR_EXTERNAL CONSTANT: the program reads it and does not call it; the program that calls a data block is its writer",
+        ),
+        (
+            "VAR_EXTERNAL CONSTANT Motor1 : Motor; END_VAR",
+            "Motor1.start := TRUE;",
+            "Motor1 is declared VAR_EXTERNAL CONSTANT: the program reads it and does not write it",
+        ),
+        (
+            "VAR_EXTERNAL Motor1 : Motor; END_VAR",
+            "x := Motor1.was;",
+            "was is an internal variable of Motor; only its inputs and outputs can be named from outside",
+        ),
+        (
+            "VAR_EXTERNAL Motor1 : Motor; END_VAR",
+            "x := Motor1.start;",
+            "Motor1.start is an input of the block; it is set from outside, not read there",
+        ),
+        (
+            "VAR_EXTERNAL Motor1 : Motor; END_VAR",
+            "Motor1.running := TRUE;",
+            "Motor1.running is an output of the block; it cannot be written",
+        ),
+        (
+            "VAR_EXTERNAL Motor1 : RecipeData; END_VAR",
+            "x := TRUE;",
+            "data block Motor1 is a Motor, not a RecipeData",
+        ),
+    ] {
+        let src = format!("PROGRAM P {declared} VAR x : BOOL; END_VAR {statement} END_PROGRAM");
+        let d = refused(&src, &[MOTORS, RECIPES], &[MOTOR1]);
+        assert_eq!(messages(&d), [message], "{statement}");
+    }
+    // A function block the program declares is no type of the project: checked alone, the
+    // project has no such type, and that is what is told.
+    let d = refused(
+        "FUNCTION_BLOCK Mine VAR_INPUT a : BOOL; END_VAR END_FUNCTION_BLOCK
+         PROGRAM P VAR x : BOOL; END_VAR x := TRUE; END_PROGRAM",
+        &[MOTORS],
+        &[DataBlock {
+            name: "B",
+            ty: "Mine",
+        }],
+    );
+    assert_eq!(messages(&d), ["data block 'B': there is no type Mine"]);
+}
+
+/// The project checked alone lays an instance block out as a program does.
+#[test]
+fn check_project_lays_an_instance_block_out_as_its_caller_does() {
+    let layouts = check_project(&Sources {
+        library: &[MOTORS],
+        data: &[MOTOR1],
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(layouts.len(), 1);
+    let l = &layouts[0];
+    assert_eq!((l.name.as_str(), l.ty.as_str()), ("Motor1", "Motor"));
+    let c = compiled(DRIVE, &[MOTORS], &[MOTOR1]);
+    let d = &c.data[0];
+    assert_eq!((&l.layout, l.size), (&d.layout, d.size));
+    assert_eq!(l.members.len(), d.members.len());
+    for (a, b) in l.members.iter().zip(&d.members) {
+        assert_eq!(
+            (&a.name, &a.ty, a.offset, a.size),
+            (&b.name, &b.ty, b.offset, b.size)
+        );
+        assert!(!a.written);
+    }
+    // The layout follows the block's variables: one more, and it is another layout.
+    let grown = MOTORS.1.replace(
+        "VAR was : BOOL; END_VAR",
+        "VAR was : BOOL; n : INT; END_VAR",
+    );
+    let other = check_project(&Sources {
+        library: &[("motors.st", &grown)],
+        data: &[MOTOR1],
+        ..Default::default()
+    })
+    .unwrap();
+    assert_ne!(other[0].layout, l.layout);
+}
+
+/// The same from a Function Block Diagram: the block drawn with the data block's name as its
+/// instance is a call of it, and the program is the writer of the whole block as in ST.
+#[test]
+fn an_fbd_block_named_as_the_data_block_calls_it_as_the_same_program_in_st() {
+    let main = Pou::program("Drive")
+        .fbd()
+        .vars(&[("go", "BOOL"), ("halt", "BOOL"), ("lamp", "BOOL")])
+        .section("externalVars", &[("Motor1", "Motor", None)])
+        .invar(1, 0, 0, "go")
+        .invar(2, 0, 40, "halt")
+        .block(
+            3,
+            120,
+            0,
+            "Motor",
+            Some("Motor1"),
+            &[("start", In::From(&["1"])), ("stop", In::From(&["2"]))],
+            &["running", "starts"],
+        )
+        .outvar(4, 240, 0, "lamp", &["3.running"]);
+    let doc = project(&[main]);
+    let c = compile_sources(
+        &Sources {
+            tc6: &[("main.xml", doc.as_str())],
+            library: &[MOTORS],
+            data: &[MOTOR1],
+            ..Default::default()
+        },
+        &TargetProfile::pc(),
+    )
+    .unwrap_or_else(|d| panic!("{d:?}"));
+    let st = compiled(DRIVE, &[MOTORS], &[MOTOR1]);
+    assert_eq!(c.data[0].layout, st.data[0].layout);
+    assert_eq!(c.data[0].members, st.data[0].members);
+    assert_eq!(
+        written(&c.data[0]),
+        ["start", "stop", "running", "starts", "was"]
+    );
+
+    let mut r = Run::of(Ok(c));
+    r.set("go", mythos_logic_vm::Value::Bool(true));
+    r.scan().unwrap();
+    assert!(r.bool("Motor1.running"));
+    assert!(r.bool("lamp"));
+    assert_eq!(r.int("Motor1.starts"), 1);
 }
 
 /// The layout hash of a block of type `ty`, declared by `types`.

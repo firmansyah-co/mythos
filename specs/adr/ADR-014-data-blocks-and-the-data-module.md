@@ -323,7 +323,9 @@ Each is one slice, built through the workflow topology, with its own evidence fi
 | D4c (done) | Workbench: the library editor (functions and function blocks), in the logic module's UI | C8c |
 | C8d-1 (done) | Workbench: edit and load runtimes and tasks (ADR-013 §2.19), in the logic module's UI | C8c, D2 |
 | C8d-2 | Workbench: the state of a task, and watch and force of a program in a configured runtime | C8d-1, and the core's watch lists |
-| D5 | Data blocks typed by a function block (§2.6) | D2, D3 |
+| D5a (done) | Compiler: a data block typed by a function block of the project's library (§2.6): the block is the instance, its caller writes the whole of it, a `VAR_EXTERNAL CONSTANT` declaration reads it and may not call it | D1 |
+| D5b | Data module and logic module: such a block stored, checked and built into a runtime | D5a, D2, D3 |
+| D5c | Workbench: a function block type in the data block editor | D5b |
 | T2 | Tier 2: data segments between runtimes of one device | D2; after alarms and historian |
 | T3 | Tier 3: data blocks between devices | T2 and the IEC 62443 foundation |
 
@@ -449,9 +451,21 @@ writer's task is current; a structure or array member has no single value and is
 256 names the rest read NOT READ. The page forces nothing and writes nothing; a force on a
 program's copy is shown from the runtime's own list.
 
-**Not built.** D5, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
+**D5a is built in the compiler** (`crates/mythos-logic-compiler/tests/data_blocks.rs`): a
+data block whose type is a function block of the project's library is laid out as that
+instance, each of its variables a member; the program that calls it (`Motor1(start := …);` in
+ST, a block drawn with the data block's name as its instance in FBD) is recorded as the writer
+of every member; a program that only sets an input writes that member alone; a program that
+declares it `VAR_EXTERNAL CONSTANT` reads its outputs and is refused a call. What a program may
+name of the instance is what it may name of any instance: its inputs to set, its outputs to
+read. A function block of the standard library (`TON`) is not taken as a data block's type yet,
+and is refused in those words. **Through the modules nothing changes yet:** the data module
+checks a block against the project's types alone, so a block typed by a function block is still
+refused there ("there is no type …") until D5b.
+
+**Not built.** D5b, D5c, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
 and since C8d-1 also in the workbench, which edits and loads runtimes and tasks. A retained block that moves into a configured
 runtime loses its kept values, since the core keeps them per runtime id, and no warning of the
 build says so (only RETAIN variables are
 warned about). `VAR_GLOBAL` stays refused, and so do `VAR_EXTERNAL` in a function block or function, a
-data block whose type is not a structure, and a per-block initial value.
+data block whose type is neither a structure nor a function block, and a per-block initial value.

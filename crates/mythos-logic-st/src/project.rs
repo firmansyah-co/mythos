@@ -1,7 +1,7 @@
 //! The project a program is compiled in (ADR-014, slice D1): its **library**, sources of
 //! Structured Text holding the project's types, functions and function block types, and its
-//! **data blocks**, named instances of a structure type of the library that a PROGRAM
-//! declares in `VAR_EXTERNAL`.
+//! **data blocks**, named instances of a structure type or of a function block type of the
+//! library (ADR-014 §2.6) that a PROGRAM declares in `VAR_EXTERNAL`.
 //!
 //! **One namespace.** The POUs and types of every library source are added to the program's
 //! syntax tree and checked with it by the one rule of names the checker has: a program may
@@ -28,7 +28,8 @@ use crate::ast::{self, Source};
 use crate::{lexer, library, parser};
 use mythos_logic_ir::Diagnostic;
 
-/// A data block of the project: a named instance of a structure type of the library.
+/// A data block of the project: a named instance of a structure type or of a function block
+/// type of the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataBlock<'a> {
     pub name: &'a str,

@@ -105,12 +105,14 @@ pub struct ExternalLayout {
     /// The variable: an index into the program's `vars`.
     pub var: usize,
     pub name: String,
-    /// Its structure type's name.
+    /// The name of its type: a structure, or a function block (the block is then that
+    /// instance, ADR-014 §2.6).
     pub ty: String,
     /// In the program's memory.
     pub offset: u32,
     pub size: u32,
-    /// Its top-level members, in the order declared, each from the start of the block.
+    /// Its top-level members, in the order declared, each from the start of the block: the
+    /// fields of a structure, or every variable of a function block instance.
     pub members: Vec<MemberLayout>,
     /// Its layout hash ([`layout_hash`]).
     pub layout: String,
@@ -818,6 +820,21 @@ impl Layouts<'_> {
                         name: f.name.clone(),
                         ty: u.ty_name(f.ty),
                         offset: self.structs[s].offsets[k] as u32,
+                        size: self.size(f.ty) as u32,
+                        array: self.array_info(f.ty),
+                    })
+                    .collect(),
+                // A block typed by a function block (ADR-014 §2.6): every variable of the
+                // instance is a member, its inputs, outputs and its own alike, in the order
+                // declared; a store names a member by that order (`Sel::Member`).
+                Ty::Instance(p) => u.pous[p]
+                    .vars
+                    .iter()
+                    .enumerate()
+                    .map(|(k, f)| MemberLayout {
+                        name: f.name.clone(),
+                        ty: u.ty_name(f.ty),
+                        offset: self.pous[p].offsets[k] as u32,
                         size: self.size(f.ty) as u32,
                         array: self.array_info(f.ty),
                     })

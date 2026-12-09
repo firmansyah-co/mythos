@@ -164,7 +164,8 @@ struct Checker {
     library_sources: Vec<String>,
     /// Each data block of the project: its name and its type's, as the project declares them.
     data: Vec<(String, String)>,
-    /// For each data block: its structure type, `None` when its declaration was refused.
+    /// For each data block: its structure or function block type, `None` when its
+    /// declaration was refused.
     blocks: Vec<Option<Ty>>,
     aliases: Vec<Alias>,
     /// For each type declaration of the source: the array type it names, if it names one.
@@ -702,8 +703,9 @@ impl Checker {
         }
     }
 
-    /// Check each data block of the project: its name, and that its type is a structure of
-    /// the library. Each gets its type in `blocks`, or `None` when it is refused.
+    /// Check each data block of the project: its name, and that its type is a structure or a
+    /// function block type of the library. Each gets its type in `blocks`, or `None` when it
+    /// is refused.
     fn data_blocks(&mut self) {
         for k in 0..self.data.len() {
             let ty = self.data_block(k);
@@ -767,9 +769,13 @@ impl Checker {
         }
         let not_a_structure = |extra: &str| {
             format!(
-                "data block '{name}' is a {ty_name}; a data block is an instance of a structure type{extra}"
+                "data block '{name}' is a {ty_name}; a data block is an instance of a structure type or of a function block type{extra}"
             )
         };
+        // Not taken yet: a block of the standard library is read into a compilation only when
+        // a POU names it, so the project checked alone would not know it.
+        let standard =
+            " (a function block of the standard library is not taken as a data block's type yet)";
         let ty_upper = ty_name.to_ascii_uppercase();
         let ty = match self.named(&ty_name) {
             Some(Named::Struct(i)) if project::source_of(self.struct_lines[i]).is_some() => {
@@ -783,11 +789,23 @@ impl Checker {
                 )));
                 None
             }
+            // ADR-014 §2.6 (slice D5): the block is that instance's memory, as an object of
+            // the project. The program that calls it writes the whole of it.
             Some(Named::Pou(p)) if self.unit.pous[p].kind == PouKind::FunctionBlock => {
-                self.diags.push(Diagnostic::whole(not_a_structure(
-                    " (a function block type comes later)",
-                )));
-                None
+                if self.library.get(p).copied().unwrap_or(false) {
+                    self.diags
+                        .push(Diagnostic::whole(not_a_structure(standard)));
+                    None
+                } else if project::source_of(self.pou_spans[p].line).is_some() {
+                    Some(Ty::Instance(p))
+                } else {
+                    // As for a program's own structure: not met through
+                    // `crate::lower_tree_in`, where the project is checked alone first.
+                    self.diags.push(Diagnostic::whole(format!(
+                        "data block '{name}' is a {ty_name}, a function block of the program; a data block is an instance of a function block type of the library"
+                    )));
+                    None
+                }
             }
             Some(Named::Pou(_)) | Some(Named::Alias(_)) => {
                 self.diags.push(Diagnostic::whole(not_a_structure("")));
@@ -796,9 +814,8 @@ impl Checker {
             // What it is could not be read, and that was told.
             Some(Named::Unknown) => None,
             None if crate::library::declares(&ty_upper) => {
-                self.diags.push(Diagnostic::whole(not_a_structure(
-                    " (a function block type comes later)",
-                )));
+                self.diags
+                    .push(Diagnostic::whole(not_a_structure(standard)));
                 None
             }
             None if Ty::from_name(&ty_upper).is_some()
@@ -1777,6 +1794,19 @@ impl Checker {
                 called.span,
                 format!(
                     "{} is inside another function block instance; only that block's body calls it",
+                    called.text()
+                ),
+            );
+            return None;
+        }
+        // A data block typed by a function block (ADR-014 §2.6): the program that calls it
+        // is the writer of the whole block, and one that declares it CONSTANT only reads it.
+        let pou = &self.unit.pous[self.cur];
+        if pou.vars[t.place.var].constant {
+            self.err(
+                called.span,
+                format!(
+                    "{} is declared VAR_EXTERNAL CONSTANT: the program reads it and does not call it; the program that calls a data block is its writer",
                     called.text()
                 ),
             );
