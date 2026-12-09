@@ -12,7 +12,10 @@ use driver_modbus::sim::ModbusSimServer;
 use mythos_core::{
     api::{create_router, ApiState},
     io::{DriverRegistry, IoManager},
-    mcp::{LOOKUP_TOOLS, MAX_STEPS, NOT_TOOLS, SHORT_PATH, STEP_TOOLS, TOOLS, WHOLE_PATH},
+    mcp::{
+        LOOKUP_TOOLS, MAX_NAMES, MAX_STEPS, MAX_WORDS, NOT_TOOLS, SHORT_PATH, STEP_TOOLS, TOOLS,
+        WHOLE_PATH,
+    },
     storage::ControllerStorage,
     tag::TagCatalog,
 };
@@ -1064,6 +1067,11 @@ async fn the_short_list_holds_the_tools_that_find_describe_and_run_the_others() 
             "a run of spaces: {description}"
         );
     }
+    // What a client reads to decide whether a call needs a person's leave.
+    for (tool, reads) in short.iter().zip([true, true, true, false]) {
+        assert_eq!(tool["annotations"]["readOnlyHint"], reads, "{tool}");
+        assert_eq!(tool["annotations"]["destructiveHint"], !reads, "{tool}");
+    }
     eprintln!(
         "tools/list: whole {} tools, {} bytes; short {} tools, {} bytes",
         whole.len(),
@@ -1259,6 +1267,16 @@ async fn find_tools_lists_the_tools_having_every_word_and_no_other() {
         .await;
     assert!(!is_error);
     assert_eq!(found, json!([]));
+    // The most words there may be are looked for.
+    let (is_error, found, _) = rig
+        .lookup(
+            SHORT_PATH,
+            "find_tools",
+            json!({"words": vec!["a"; MAX_WORDS].join(" ")}),
+        )
+        .await;
+    assert!(!is_error);
+    assert_eq!(names_of(found.as_array().unwrap()), having(&["a"]));
     // No words is every tool.
     let (_, found, _) = rig
         .lookup(SHORT_PATH, "find_tools", json!({"words": "   "}))
@@ -1267,6 +1285,11 @@ async fn find_tools_lists_the_tools_having_every_word_and_no_other() {
 
     for (arguments, says) in [
         (json!({"words": 3}), "'words' must be text, not 3"),
+        (json!({"words": null}), "'words' must be text, not null"),
+        (
+            json!({"words": vec!["a"; MAX_WORDS + 1].join(" ")}),
+            "'words' holds more than the 16 words one call looks for",
+        ),
         (
             json!({"word": "tag"}),
             "'word' is not an argument of find_tools",
@@ -1295,6 +1318,10 @@ async fn describe_tools_refuses_a_name_that_is_no_tool() {
             "'no_such', 'nor_this' are no tools of this server (find_tools lists them); nothing was described",
         ),
         (json!({"names": []}), "'names' holds no name"),
+        (
+            json!({"names": vec!["list_tags"; MAX_NAMES + 1]}),
+            "129 names are more than the 128 one call describes",
+        ),
         (json!({}), "'names' is required and must be an array"),
         (
             json!({"names": "list_tags"}),
@@ -1309,6 +1336,31 @@ async fn describe_tools_refuses_a_name_that_is_no_tool() {
         let (is_error, described, text) = rig.lookup(SHORT_PATH, "describe_tools", arguments).await;
         assert!(is_error && described.is_null(), "{described}");
         assert_eq!(text, says);
+    }
+    // The most names there may be are taken, and the schema says the same number.
+    let (is_error, described, text) = rig
+        .lookup(
+            SHORT_PATH,
+            "describe_tools",
+            json!({"names": vec!["list_tags"; MAX_NAMES]}),
+        )
+        .await;
+    assert!(!is_error, "{text}");
+    assert_eq!(names_of(described.as_array().unwrap()), ["list_tags"]);
+    let (_, itself, _) = rig
+        .lookup(
+            SHORT_PATH,
+            "describe_tools",
+            json!({"names": ["describe_tools", "find_tools"]}),
+        )
+        .await;
+    assert_eq!(
+        itself[0]["inputSchema"]["properties"]["names"]["maxItems"],
+        128
+    );
+    for (tool, says) in [(0, "At most 128 names"), (1, "(at most 16)")] {
+        let description = itself[tool]["description"].as_str().unwrap();
+        assert!(description.contains(says), "{description}");
     }
     rig.io.shutdown().await;
 }

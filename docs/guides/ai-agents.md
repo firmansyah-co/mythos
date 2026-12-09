@@ -33,8 +33,8 @@ claude mcp add --transport http mythos http://localhost:8080/mcp/short \
 
 | Tool | What it does |
 |---|---|
-| `find_tools` | Lists every tool's name, title and whether it is marked read only; with `words`, the tools having every word. |
-| `describe_tools` | Gives each named tool as `/mcp` lists it: description, argument schema, annotations. |
+| `find_tools` | Lists every tool's name, title and whether it is marked read only; with `words` (at most 16), the tools whose name, title or description holds every one, as part of a longer word too. |
+| `describe_tools` | Gives each named tool (at most 128 in a call) as `/mcp` lists it: description, argument schema, annotations. |
 | `read_steps`, `run_steps` | Run the tools found, one or several in a call. |
 
 A tool's description says what its answer means and what must not be read into it. At the
@@ -47,4 +47,4 @@ Every route of the HTTP API is a tool, or is listed in `NOT_TOOLS` in
 [`crates/mythos-core/src/mcp.rs`](../../crates/mythos-core/src/mcp.rs) with the reason it cannot
 be one (the telemetry stream, static files). A test reads the router and fails on a route that is
 neither. Each route a service module declares (HMI, logic, discovery) is a tool of its own,
-listed by `tools/list`.
+listed by `tools/list` of `/mcp`.

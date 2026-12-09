@@ -1512,10 +1512,7 @@ impl ModuleTool {
         for service in services.all() {
             let manifest = &service.module.manifest;
             for decl in &manifest.routes {
-                if TOOLS.iter().any(|t| t.name == decl.tool)
-                    || step_tool(&decl.tool).is_some()
-                    || lookup_tool(&decl.tool).is_some()
-                {
+                if core_has(&decl.tool) {
                     tracing::warn!(
                         "module '{}' declares tool '{}', which the core already has; it is left out",
                         manifest.provides,
@@ -1910,17 +1907,23 @@ pub struct LookupTool {
 const FIND_TOOLS: &str = "find_tools";
 const DESCRIBE_TOOLS: &str = "describe_tools";
 
+/// The most words one call of `find_tools` looks for, and the most names one call of
+/// `describe_tools` takes: each is looked for in every tool, so a call's work is bounded by
+/// them and not by how long a body may be.
+pub const MAX_WORDS: usize = 16;
+pub const MAX_NAMES: usize = 128;
+
 /// The tools that tell of the others.
 pub const LOOKUP_TOOLS: &[LookupTool] = &[
     LookupTool {
         name: FIND_TOOLS,
         title: "List the tools, or the ones having given words",
-        description: "The tools of this server, each with its name, its title and whether it is marked read only (read_steps runs only those). With words, only the tools that have every word in their name, their title or their description, upper and lower case alike; when no tool has them the list is empty. A title is not a description: use describe_tools before a tool's first use.",
+        description: "The tools of this server, each with its name, its title and whether it is marked read only (read_steps runs only those). With words (at most 16), only the tools whose name, title or description holds every one of them, upper and lower case alike and as part of a longer word too (\"set\" finds \"reset\"); when no tool holds them the list is empty. A title is not a description: use describe_tools before a tool's first use.",
     },
     LookupTool {
         name: DESCRIBE_TOOLS,
         title: "Describe tools by name",
-        description: "Each named tool as tools/list of /mcp describes it: its description, the schema of its arguments and its annotations. A tool's description says what its answer means and what must not be read into it: read it before the tool's first use. A name that is no tool of this server refuses the call whole and says which; nothing is described in its place.",
+        description: "Each named tool as tools/list of /mcp describes it: its description, the schema of its arguments and its annotations. A tool's description says what its answer means and what must not be read into it: read it before the tool's first use. At most 128 names in a call. A name that is no tool of this server refuses the call whole and says which; nothing is described in its place.",
     },
 ];
 
@@ -1943,7 +1946,7 @@ impl LookupTool {
                 json!({
                     "words": {
                         "type": "string",
-                        "description": "Words with spaces between them; left out, every tool is listed"
+                        "description": format!("At most {MAX_WORDS} words with spaces between them; left out, every tool is listed")
                     }
                 }),
                 json!([]),
@@ -1954,6 +1957,7 @@ impl LookupTool {
                     "names": {
                         "type": "array",
                         "minItems": 1,
+                        "maxItems": MAX_NAMES,
                         "items": { "type": "string" },
                         "description": "The names of the tools to describe, as find_tools lists them"
                     }
@@ -2002,11 +2006,19 @@ fn found_tools(tools: &[Value], arguments: &Map<String, Value>) -> Result<Vec<Va
         return Err(format!("'{unknown}' is not an argument of {FIND_TOOLS}"));
     }
     let words: Vec<String> = match arguments.get("words") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::String(words)) => words
-            .split_whitespace()
-            .map(|word| word.to_lowercase())
-            .collect(),
+        None => Vec::new(),
+        Some(Value::String(words)) => {
+            // Counted before any is kept: a body of a million words is refused by counting.
+            if words.split_whitespace().nth(MAX_WORDS).is_some() {
+                return Err(format!(
+                    "'words' holds more than the {MAX_WORDS} words one call looks for"
+                ));
+            }
+            words
+                .split_whitespace()
+                .map(|word| word.to_lowercase())
+                .collect()
+        }
         Some(other) => return Err(format!("'words' must be text, not {other}")),
     };
     let text_of = |tool: &Value| -> String {
@@ -2050,6 +2062,12 @@ fn described_tools(
     if asked.is_empty() {
         return Err("'names' holds no name".into());
     }
+    if asked.len() > MAX_NAMES {
+        return Err(format!(
+            "{} names are more than the {MAX_NAMES} one call describes",
+            asked.len()
+        ));
+    }
     let mut names: Vec<&str> = Vec::with_capacity(asked.len());
     for name in asked {
         let Value::String(name) = name else {
@@ -2079,6 +2097,12 @@ fn described_tools(
         .iter()
         .filter_map(|name| tools.iter().find(|tool| tool["name"] == **name).cloned())
         .collect())
+}
+
+/// Whether the core has a tool of this name, a route's or one with no route: a module that
+/// declares it is left out, since a call of the name is always the core's.
+fn core_has(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.name == name) || step_tool(name).is_some() || lookup_tool(name).is_some()
 }
 
 /// A tool found by its name: one of the core's routes, or one a service module declares.
@@ -3101,6 +3125,32 @@ mod tests {
         // request it came in has read it already.
         let plain = step(json!({"body": {"id": "plant"}}));
         assert!(arguments_of(&plain, &[]).is_ok());
+    }
+
+    /// A module may not declare a tool under a name the core calls: its route would never be
+    /// reached, and the name would be listed twice.
+    #[test]
+    fn every_name_the_core_calls_is_one_a_module_may_not_declare() {
+        for name in TOOLS
+            .iter()
+            .map(|t| t.name)
+            .chain(STEP_TOOLS.iter().map(|t| t.name))
+            .chain(LOOKUP_TOOLS.iter().map(|t| t.name))
+        {
+            assert!(core_has(name), "{name}");
+        }
+        for name in [
+            "find_tools",
+            "describe_tools",
+            "read_steps",
+            "run_steps",
+            "list_tags",
+        ] {
+            assert!(core_has(name), "{name}");
+        }
+        for name in ["create_screen", "find_tool", ""] {
+            assert!(!core_has(name), "{name}");
+        }
     }
 
     #[test]
