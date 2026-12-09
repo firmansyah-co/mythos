@@ -45,7 +45,12 @@ struct Running {
     /// The configuration last applied and the file it came from, so a module change can be
     /// applied to the same configuration.
     config: Option<(IoConfig, Option<String>)>,
+    /// Set by [`IoManager::shutdown`] and never cleared: nothing is started after it.
+    shut_down: bool,
 }
+
+/// What the status says once field I/O was shut down, and what a reload asked after it answers.
+const SHUT_DOWN: &str = "field I/O has been shut down";
 
 pub struct IoManager<S: PlatformShm + 'static> {
     storage: Arc<ControllerStorage>,
@@ -131,6 +136,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
             running: Mutex::new(Running {
                 runtime: None,
                 config: None,
+                shut_down: false,
             }),
             on_services: StdRwLock::new(None),
             module_settings: StdRwLock::new(None),
@@ -364,6 +370,11 @@ impl<S: PlatformShm + 'static> IoManager<S> {
     ///   tag bus is unavailable. The words are the ones the status says.
     pub async fn reload_or_why(&self, cold: bool) -> Result<Option<ApplyReport>, String> {
         let mut running = self.running.lock().await;
+        // A reload asked before the shutdown and reaching this lock after it (a request still in
+        // flight when the server stops serving) starts nothing: the tags stay "not connected".
+        if running.shut_down {
+            return Err(SHUT_DOWN.to_string());
+        }
 
         let off = self.field_io_off.read().unwrap().clone();
         if let Some(reason) = off {
@@ -571,7 +582,8 @@ impl<S: PlatformShm + 'static> IoManager<S> {
             runtime.shutdown().await;
         }
         running.config = None;
-        self.status.set_not_running("field I/O has been shut down");
+        running.shut_down = true;
+        self.status.set_not_running(SHUT_DOWN);
     }
 
     async fn apply_locked(
@@ -581,6 +593,11 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         source: Option<String>,
         cold: bool,
     ) -> Result<ApplyReport, String> {
+        // The one point every start goes through: whatever asked, nothing starts after the
+        // shutdown (a module change found by the watcher, a reload still in flight).
+        if running.shut_down {
+            return Err(SHUT_DOWN.to_string());
+        }
         let registry = self.registry();
         // How each runtime it starts begins is recorded as it starts, under this lock: no other
         // load runs beside it.

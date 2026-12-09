@@ -182,6 +182,21 @@ async fn a_server_reads_no_field_devices_unless_told_to_and_says_why() {
     assert!(!note.contains("its role is"), "{note}");
 
     io.shutdown().await;
+
+    // A change that reaches the node after the shutdown (a request still in flight when the
+    // server stops serving) is written, and starts nothing: the status says field I/O was
+    // shut down, and no connection runs.
+    let (status, node) = send(&app, "PUT", "/api/v1/node", Some(json!({"field_io": true}))).await;
+    assert_eq!(status, StatusCode::OK, "{node}");
+    assert_eq!(node["field_io"], json!({"on": true, "from_role": false}));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (state, note) = connection_state(&app).await;
+    assert_eq!(state, None, "nothing is started after the shutdown");
+    assert_eq!(note.as_deref(), Some("field I/O has been shut down"));
+    assert_eq!(
+        io.reload_or_why(false).await.err().as_deref(),
+        Some("field I/O has been shut down")
+    );
 }
 
 /// A download to a node whose field I/O does not take what it was given (here: off on the node)
