@@ -492,6 +492,76 @@ async fn an_agent_can_configure_and_read_a_device() {
     rig.io.shutdown().await;
 }
 
+/// An argument that is another route's path is refused by the tool and nothing is sent. The
+/// router takes `/api/v1/projects/active` to the route of the active project whatever was
+/// meant, so `get_project` asked for the id `active` was answered `{project_id}` with a 200,
+/// as if that were a project.
+#[tokio::test]
+async fn an_argument_that_is_another_routes_path_sends_nothing() {
+    let rig = rig().await;
+    let (error, status, _) = rig.tool("create_project", new_project("plant")).await;
+    assert!(!error, "status {status}");
+    rig.tool("activate_project", json!({"project_id": "plant"}))
+        .await;
+
+    for (name, arguments, says) in [
+        (
+            "get_project",
+            json!({"project_id": "active"}),
+            "'active' is no project_id get_project can ask for: /api/v1/projects/active is \
+             another route of the API, and the request would reach it instead (the tool \
+             get_active_project is the one for it); nothing was sent",
+        ),
+        (
+            "get_tag",
+            json!({"uri": "values"}),
+            "'values' is no uri get_tag can ask for: /api/v1/tags/values is another route of \
+             the API, and the request would reach it instead (the tool read_tag_values is the \
+             one for it); nothing was sent",
+        ),
+        (
+            "remove_module",
+            json!({"module_id": "rescan"}),
+            "'rescan' is no module_id remove_module can ask for: /api/v1/modules/rescan is \
+             another route of the API, and the request would reach it instead; nothing was sent",
+        ),
+    ] {
+        let answer = rig
+            .rpc("tools/call", json!({"name": name, "arguments": arguments}))
+            .await;
+        let result = &answer["result"];
+        assert_eq!(result["isError"], true, "{answer}");
+        assert!(result.get("structuredContent").is_none(), "{answer}");
+        assert_eq!(result["content"][0]["text"], says);
+
+        // As a step it is the same: the step says why, has no status, and stops the run.
+        let (is_error, reported, text) = rig
+            .steps(
+                "run_steps",
+                json!({"steps": [
+                    {"tool": name, "arguments": arguments},
+                    {"tool": "list_projects"}
+                ]}),
+            )
+            .await;
+        assert!(is_error, "{text}");
+        assert_eq!(reported["steps"][0]["error"], says, "{text}");
+        assert!(reported["steps"][0].get("status").is_none(), "{text}");
+        assert!(reported["steps"][1]["not_run"].is_string(), "{text}");
+    }
+
+    // The project named `plant` is still read, and the active one by its own tool.
+    let (error, _, project) = rig
+        .tool("get_project", json!({"project_id": "plant"}))
+        .await;
+    assert!(!error, "{project}");
+    assert_eq!(project["project_id"], "plant");
+    let (_, _, active) = rig.tool("get_active_project", json!({})).await;
+    assert_eq!(active, json!({"project_id": "plant"}));
+
+    rig.io.shutdown().await;
+}
+
 /// The field names every documented body uses, filled in from the tool's own schema where it
 /// names them, sent to the route. A schema that drifts from the route's struct fails here.
 #[tokio::test]

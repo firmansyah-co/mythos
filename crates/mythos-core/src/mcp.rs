@@ -1413,6 +1413,8 @@ impl Tool {
     /// The HTTP request this tool's arguments mean, or why the arguments are wrong.
     fn request(&self, arguments: &Map<String, Value>) -> Result<Request<Body>, String> {
         let mut path = String::new();
+        // The path's segments as given, before they are encoded.
+        let mut given: Vec<&str> = Vec::new();
         for segment in self.path.split('/').skip(1) {
             path.push('/');
             match segment.strip_prefix(':') {
@@ -1424,9 +1426,27 @@ impl Tool {
                         .filter(|v| !v.is_empty())
                         .ok_or_else(|| format!("'{name}' is required and must be a string"))?;
                     path.push_str(&percent_encode(value));
+                    given.push(value);
                 }
-                None => path.push_str(segment),
+                None => {
+                    path.push_str(segment);
+                    given.push(segment);
+                }
             }
+        }
+        if let Some((at, other)) = route_taken_instead(self.path, &given) {
+            let param = self.path.split('/').skip(1).nth(at).unwrap_or_default();
+            let name = argument_name(param.trim_start_matches(':'));
+            let its_tool = TOOLS
+                .iter()
+                .find(|t| t.path == other && t.method == self.method)
+                .map(|t| format!(" (the tool {} is the one for it)", t.name))
+                .unwrap_or_default();
+            return Err(format!(
+                "'{}' is no {name} {} can ask for: {other} is another route of the API, and the \
+                 request would reach it instead{its_tool}; nothing was sent",
+                given[at], self.name
+            ));
         }
 
         let mut query: Vec<String> = Vec::new();
@@ -1470,6 +1490,40 @@ impl Tool {
         };
         request.map_err(|e| e.to_string())
     }
+}
+
+/// The route of the core a path made from `pattern` goes to instead of `pattern`'s own, with
+/// the place of the segment that sends it there: `given` is the path's segments as the
+/// arguments gave them, and the router takes a path to the route that has a segment written
+/// out where another has a parameter (`/api/v1/projects/active`, not `/api/v1/projects/:id`,
+/// for the id `active`), whatever the method. `None` when the path goes to `pattern`'s route.
+///
+/// A segment is compared as given: one that is encoded on its way (it holds something other
+/// than a letter, a digit, `-`, `_`, `.` or `~`) is no segment any route writes out. A route
+/// that takes the rest of a path (`*rest`) has no segment written out in a parameter's place
+/// that this looks at: none of the core's is beside a tool's route.
+fn route_taken_instead(pattern: &str, given: &[&str]) -> Option<(usize, &'static str)> {
+    let own: Vec<&str> = pattern.split('/').skip(1).collect();
+    TOOLS
+        .iter()
+        .map(|t| t.path)
+        .chain(NOT_TOOLS.iter().map(|n| n.path))
+        .filter(|other| *other != pattern)
+        .find_map(|other| {
+            let theirs: Vec<&str> = other.split('/').skip(1).collect();
+            if theirs.len() != given.len() || theirs.iter().any(|s| s.starts_with('*')) {
+                return None;
+            }
+            let takes = theirs
+                .iter()
+                .zip(given)
+                .all(|(segment, value)| segment.starts_with(':') || segment == value);
+            // The first segment the two routes write differently decides: the one written out
+            // is taken before the parameter.
+            let at = own.iter().zip(&theirs).position(|(a, b)| a != b)?;
+            (takes && own[at].starts_with(':') && !theirs[at].starts_with(':'))
+                .then_some((at, other))
+        })
 }
 
 fn percent_encode(text: &str) -> String {
@@ -2673,6 +2727,89 @@ async fn run_steps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every pair of routes of the core where an argument of one makes the path of the other:
+    /// found here by trying each written-out segment as the argument, and each is refused with
+    /// the other route named and nothing to send.
+    #[test]
+    fn an_argument_that_makes_another_routes_path_is_refused() {
+        let routes: Vec<&str> = TOOLS
+            .iter()
+            .map(|t| t.path)
+            .chain(NOT_TOOLS.iter().map(|n| n.path))
+            .collect();
+        let mut found = Vec::new();
+        for tool in TOOLS {
+            let own: Vec<&str> = tool.path.split('/').skip(1).collect();
+            for other in &routes {
+                let theirs: Vec<&str> = other.split('/').skip(1).collect();
+                if *other == tool.path || theirs.len() != own.len() {
+                    continue;
+                }
+                // The arguments that would make `other`'s path, when there are any: where the
+                // tool has a parameter, what `other` writes there (or any text, when `other`
+                // has a parameter there too).
+                let mut arguments = Map::new();
+                let mut makes = true;
+                for (a, b) in own.iter().zip(&theirs) {
+                    match (
+                        a.strip_prefix(':'),
+                        b.starts_with(':') || b.starts_with('*'),
+                    ) {
+                        (Some(param), false) => {
+                            arguments.insert(argument_name(param).into(), json!(b));
+                        }
+                        (Some(param), true) => {
+                            arguments.insert(argument_name(param).into(), json!("x"));
+                        }
+                        (None, _) => makes &= a == b,
+                    }
+                }
+                if !makes || arguments.values().all(|v| v == "x") {
+                    continue;
+                }
+                if tool.body.is_some() {
+                    arguments.insert("body".into(), json!({}));
+                }
+                let refused = tool.request(&arguments).expect_err(tool.name);
+                assert!(
+                    refused.contains(&format!("{other} is another route of the API"))
+                        && refused.ends_with("nothing was sent"),
+                    "{}: {refused}",
+                    tool.name
+                );
+                found.push((tool.name, *other));
+            }
+        }
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("get_project", "/api/v1/projects/active"),
+                ("get_tag", "/api/v1/tags/values"),
+                ("remove_module", "/api/v1/modules/install"),
+                ("remove_module", "/api/v1/modules/install-url"),
+                ("remove_module", "/api/v1/modules/rescan"),
+            ]
+        );
+
+        let get_project = TOOLS.iter().find(|t| t.name == "get_project").unwrap();
+        let ask = |id: &str| {
+            let mut arguments = Map::new();
+            arguments.insert("project_id".into(), json!(id));
+            get_project.request(&arguments).map(|r| r.uri().to_string())
+        };
+        assert_eq!(
+            ask("active").unwrap_err(),
+            "'active' is no project_id get_project can ask for: /api/v1/projects/active is \
+             another route of the API, and the request would reach it instead (the tool \
+             get_active_project is the one for it); nothing was sent"
+        );
+        // Only the very text is another route: the router compares a path as it is written.
+        assert_eq!(ask("Active").unwrap(), "/api/v1/projects/Active");
+        assert_eq!(ask("active ").unwrap(), "/api/v1/projects/active%20");
+        assert_eq!(ask("plant").unwrap(), "/api/v1/projects/plant");
+    }
 
     #[test]
     fn the_runtimes_body_schema_takes_what_the_route_takes_and_refuses_what_it_refuses() {

@@ -48,3 +48,8 @@ Every route of the HTTP API is a tool, or is listed in `NOT_TOOLS` in
 be one (the telemetry stream, static files). A test reads the router and fails on a route that is
 neither. Each route a service module declares (HMI, logic, discovery) is a tool of its own,
 listed by `tools/list` of `/mcp`.
+
+An argument that is the path of another route is refused before anything is sent. The API
+takes `/api/v1/projects/active` to the route of the active project, so `get_project` asked for
+the id `active` is told so, and that `get_active_project` is the tool for it; likewise
+`get_tag` for the URI `values`, and `remove_module` for `install`, `install-url` and `rescan`.
