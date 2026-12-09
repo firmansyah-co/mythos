@@ -141,6 +141,13 @@ that very commit when the required checks pass. The squash commit takes the pull
 - A pull request that was **behind `dev`**, or behind another one in the queue: the whole suite
   runs on the new commit. Measured on #182: 13 min in the queue.
 - A red run in the queue takes the pull request out of it. It stays open.
+- **The macOS job does not run in the queue** (2026-12-10). GitHub often has no macOS runner to
+  give, a job it cannot place is cancelled after fifteen minutes, and the queue then took the
+  pull request out though no test had failed (three of five runs on 2026-12-09). macOS is tested
+  on every pull request, where it stays required, and on `dev` after the merge whenever the
+  commit that landed is not a tree its pull request's run tested. What this gives up: two pull
+  requests that break macOS only together are found on `dev` after the merge, not stopped
+  before it.
 
 `scripts/ci-already-verified.sh` decides which of the two it is, from GitHub and never by
 assumption; `scripts/test-ci-scripts.sh` tests it.

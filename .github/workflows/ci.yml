@@ -33,6 +33,8 @@ concurrency:
 jobs:
   # THE SUITE DOES NOT RUN AGAIN ON A TREE ITS PULL REQUEST ALREADY PASSED.
   #
+  # (The macOS job has a rule of its own, written at `macos-tests`: it never runs in the queue.)
+  #
   # In the merge queue: a pull request that contained everything ahead of it (dev did not move,
   # and nothing is before it in the queue) gets a commit with the very tree its own run tested.
   # The suites are skipped for it, a skipped required check counts as passed, and the queue
@@ -63,6 +65,9 @@ jobs:
       pull-requests: read
     outputs:
       verified: ${{ steps.check.outputs.verified }}
+      # True only when the pull request's own run tested this very tree. The queue's run does
+      # not: it has no macOS in it (see `macos-tests`).
+      pull_request_verified: ${{ steps.check.outputs.pull_request_verified }}
     steps:
       - name: Checkout the scripts
         uses: actions/checkout@v4
@@ -324,10 +329,28 @@ jobs:
       - name: Lints, tests and the service
         uses: ./.github/actions/rust-workspace-suite
 
+  # THE macOS JOB DOES NOT RUN IN THE MERGE QUEUE (the owner's decision, 2026-12-10).
+  #
+  # GitHub often has no macOS runner to give ("capacity constraints, jobs targeting macOS arm64
+  # runners may experience longer queue times"). A job it cannot place is cancelled after fifteen
+  # minutes with no step run, the queue reads its required check as failed and takes the pull
+  # request out. On 2026-12-09 that happened to three of the five runs of the queue (#244 twice,
+  # #245 once); none had a failing test. ci-rerun-unacquired.yml cannot help there: the pull
+  # request is out of the queue before the rerun starts.
+  #
+  # So in the queue this job is skipped, and a skipped required check counts as passed. macOS is
+  # still tested in two places:
+  #   - on every pull request, where it stays a required check (and is rerun when not placed);
+  #   - on dev after the merge, whenever the commit that landed is not a tree its pull request's
+  #     run tested (`pull_request_verified`), that is, whenever the queue put the pull request on
+  #     something its own run had not seen.
+  # WHAT THIS GIVES UP, said plainly: two pull requests that each pass on macOS and break it only
+  # together are no longer stopped by the queue. dev goes red on its push run instead, after the
+  # merge. Linux and Windows are still tested in the queue on what lands.
   macos-tests:
     name: Rust Workspace on macos-latest
     needs: already-verified
-    if: ${{ !cancelled() && needs.already-verified.outputs.verified != 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.already-verified.outputs.pull_request_verified != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:

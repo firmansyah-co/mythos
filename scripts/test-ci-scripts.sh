@@ -44,6 +44,18 @@ expect() { # name, wanted first line, command...
         FAILED=1
     fi
 }
+expect_second() { # name, wanted second line, command...
+    local name="$1" wanted="$2" out
+    shift 2
+    out="$(PATH="$WORK/bin:$PATH" FIXTURES="$FIXTURES" "$@" 2>&1)"
+    if [ "$(printf '%s\n' "$out" | sed -n 2p)" = "$wanted" ]; then
+        echo "ok   $name"
+    else
+        echo "FAIL $name: wanted '$wanted' as the second line, got:"
+        printf '%s\n' "$out" | sed 's/^/       /'
+        FAILED=1
+    fi
+}
 
 # ---- ci-already-verified.sh -------------------------------------------------------------------
 R=o/r; SHA=aaa; HEAD=bbb; PARENT=ccc
@@ -60,8 +72,10 @@ verified_world() { # a merge whose tree was tested and passed; each test then br
 V="$HERE/ci-already-verified.sh"
 verified_world 1
 expect "a tree tested and passed on its pull request is verified" "verified=true" "$V" $R $SHA ci.yml
+expect_second "and by its pull request, whose run has macOS in it" "pull_request_verified=true" "$V" $R $SHA ci.yml
 verified_world 2; put "repos/$R/git/commits/$HEAD" '{"tree":{"sha":"T2"}}'
 expect "a tree that is not the one tested is not verified" "verified=false" "$V" $R $SHA ci.yml
+expect_second "nor by its pull request" "pull_request_verified=false" "$V" $R $SHA ci.yml
 verified_world 3; put "repos/$R/compare/$PARENT...$HEAD" '{"behind_by":2}'
 expect "a head that did not contain dev is not verified" "verified=false" "$V" $R $SHA ci.yml
 verified_world 4; put "repos/$R/pulls?state=all&head=o:feat/x&per_page=100" "[{\"head\":{\"sha\":\"$HEAD\"},\"base\":{\"ref\":\"dev\"}},{\"head\":{\"sha\":\"$HEAD\"},\"base\":{\"ref\":\"feat/base\"}}]"
@@ -89,6 +103,7 @@ queue_run() { # status, conclusion, branch, sha: the merge_group runs GitHub lis
 }
 queued_world 1
 expect "in the queue, a tree its pull request tested and passed is verified" "verified=true" "$V" $R $SHA ci.yml "$QREF"
+expect_second "and by its pull request" "pull_request_verified=true" "$V" $R $SHA ci.yml "$QREF"
 queued_world 2; put "repos/$R/git/commits/$HEAD" '{"tree":{"sha":"T2"}}'
 expect "in the queue, a tree that dev changed is not verified" "verified=false" "$V" $R $SHA ci.yml "$QREF"
 queued_world 3; put "repos/$R/compare/$PARENT...$HEAD" '{"behind_by":1}'
@@ -113,8 +128,18 @@ landed_world() { # a merge whose tree is NOT the one its pull request tested: de
 export CI_VERIFIED_QUEUE_WAIT=0 CI_VERIFIED_QUEUE_TRIES=2
 landed_world 1; queue_run completed '"success"' "gh-readonly-queue/dev/pr-7-$PARENT" $SHA
 expect "on dev, the commit the queue tested and passed is verified" "verified=true" "$V" $R $SHA ci.yml
+# The queue does not run macOS: its run alone leaves the macOS job to run on dev.
+expect_second "but not by its pull request, whose run tested another tree: macOS runs" "pull_request_verified=false" "$V" $R $SHA ci.yml
+verified_world l1b; queue_run completed '"success"' "gh-readonly-queue/dev/pr-7-$PARENT" $SHA
+expect "on dev, the commit the queue passed whose tree its pull request tested is verified" "verified=true" "$V" $R $SHA ci.yml
+expect_second "and by its pull request: macOS is not run again" "pull_request_verified=true" "$V" $R $SHA ci.yml
+landed_world 1c; queue_run completed '"success"' "gh-readonly-queue/dev/pr-7-$PARENT" $SHA
+rm "$FIXTURES/$(printf '%s' "repos/$R/commits/$SHA/pulls" | tr -c 'A-Za-z0-9._-' '_')"
+expect "on dev, the queue's passed run verifies it when its pull request cannot be asked for" "verified=true" "$V" $R $SHA ci.yml
+expect_second "and macOS runs, since nothing says its pull request tested this tree" "pull_request_verified=false" "$V" $R $SHA ci.yml
 landed_world 2; queue_run completed '"failure"' "gh-readonly-queue/dev/pr-7-$PARENT" $SHA
 expect "on dev, a queue run that did not pass does not verify it" "verified=false" "$V" $R $SHA ci.yml
+expect_second "nor is it verified by its pull request" "pull_request_verified=false" "$V" $R $SHA ci.yml
 landed_world 3; queue_run completed '"success"' "gh-readonly-queue/dev/pr-7-$PARENT" other
 expect "on dev, a queue run of another commit does not verify it" "verified=false" "$V" $R $SHA ci.yml
 landed_world 4; queue_run completed '"success"' "feat/x" $SHA
@@ -123,6 +148,7 @@ landed_world 5; queue_run in_progress null "gh-readonly-queue/dev/pr-7-$PARENT" 
 expect "on dev, a queue run that has not ended does not verify it" "verified=false" "$V" $R $SHA ci.yml
 verified_world l6; queue_run completed '"failure"' "gh-readonly-queue/dev/pr-7-$PARENT" $SHA
 expect "on dev, a tree its pull request tested is verified whatever the queue's run says" "verified=true" "$V" $R $SHA ci.yml
+expect_second "and by its pull request" "pull_request_verified=true" "$V" $R $SHA ci.yml
 
 # ---- ci-rerun-unacquired.sh -------------------------------------------------------------------
 NOTE='[{"message":"The job was not acquired by Runner of type hosted even after multiple attempts"}]'
