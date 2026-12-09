@@ -43,14 +43,15 @@ tools' descriptions), and nothing makes it. Use `/mcp` where that is not enough.
 
 ### The form of an answer
 
-A tool's result is `{status, body}`: the HTTP status its route answered, and its answer. Ten
-tools also give an `outputSchema`, so that a step's `select`, or a pointer a later step takes
+The result of a tool that has a route is `{status, body}`: the HTTP status the route answered,
+and its answer. Ten tools also give an `outputSchema`, so that a step's `select`, or a pointer a later step takes
 its argument by, can be written before the tool was ever called, and a client that makes typed
 calls from the list has the type: `get_health`, `list_tags`, `get_tag`, `read_tag_values`,
 `list_projects`, `get_active_project`, `get_project`, `get_io_status`, `read_steps` and
 `run_steps`.
 
-The schema says the form of `body` when the status is 2xx. A result is given whatever the route
+For a tool that has a route, the schema says the form of `body` when the status is 2xx; for
+the two step tools, the form of the list of steps they answer. A result is given whatever the route
 answered, and a client may check every result against the schema, the ones marked `isError`
 too (the MCP TypeScript SDK does). So a refusal (`status` 300 or more, `body` the route's
 reason) and an answer that could not be read whole (`error`) are of the form as well, and such
