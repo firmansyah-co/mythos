@@ -1649,6 +1649,7 @@ fn route(
         body,
         query: Default::default(),
         needs: needs.iter().map(|n| (*n).to_string()).collect(),
+        answer: None,
     }
 }
 
@@ -1777,7 +1778,32 @@ pub fn manifest() -> ModuleManifest {
         profile: Value::Null,
         routes: vec![
             route("GET", "/programs", "viewer", "list_logic_programs",
-                "A project's control programs with their settings and bindings, each with its language: st (Structured Text), ld (Ladder Diagram), fbd (Function Block Diagram) or sfc (Sequential Function Chart).", None, &[]),
+                "A project's control programs with their settings and bindings, each with its language: st (Structured Text), ld (Ladder Diagram), fbd (Function Block Diagram) or sfc (Sequential Function Chart).", None, &[])
+                .answering(json!({
+                    "type": "object",
+                    "properties": {
+                        "programs": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "created": { "type": "string", "description": "A mark given when the program was made; left out for one made before there was a mark" },
+                                    "language": { "type": "string", "description": "st, ld, fbd or sfc" },
+                                    "interval_ms": { "type": "integer" },
+                                    "runtime": { "type": "string", "description": "The runtime module that runs it" },
+                                    "target": { "type": "string" },
+                                    "run": { "type": "boolean", "description": "Whether it is put in RUN when it is loaded" },
+                                    "inputs": { "type": "array", "items": { "type": "object" }, "description": "The tags read into its variables" },
+                                    "outputs": { "type": "array", "items": { "type": "object" }, "description": "Its variables written to field tags, each with its safe value" },
+                                    "published": { "type": "array", "items": { "type": "object" }, "description": "Its variables published as tags" }
+                                },
+                                "required": ["name", "language", "interval_ms", "runtime", "target", "run", "inputs", "outputs", "published"]
+                            }
+                        }
+                    },
+                    "required": ["programs"]
+                })),
             route("POST", "/programs", "engineer", "create_logic_program",
                 "Add a program to a project, in Structured Text (st, the default), Ladder Diagram (ld), Function Block Diagram (fbd) or Sequential Function Chart (sfc): an empty PROGRAM, not run when loaded until its settings say so. A Ladder Diagram starts as a PLCopen TC6 XML v2.01 document holding the PROGRAM, with the two power rails and no rung; a Function Block Diagram as one holding the PROGRAM with an empty FBD body; a Sequential Function Chart as one holding the PROGRAM with one initial step, Start, and nothing else.",
                 Some(json!({

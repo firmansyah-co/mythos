@@ -45,11 +45,13 @@ tools' descriptions), and nothing makes it. Use `/mcp` where that is not enough.
 
 The result of a tool that has a route is `{status, body}`: the HTTP status the route answered,
 and its answer. It is `{status, error}` when the answer could not be read whole, and words only
-(no structured result) when the call was refused before anything was sent. Ten tools also give an `outputSchema`, so that a step's `select`, or a pointer a later step takes
-its argument by, can be written before the tool was ever called, and a client that makes typed
-calls from the list has the type: `get_health`, `list_tags`, `get_tag`, `read_tag_values`,
-`list_projects`, `get_active_project`, `get_project`, `get_io_status`, `read_steps` and
-`run_steps`.
+(no structured result) when the call was refused before anything was sent. Some tools also give an `outputSchema`, so that
+a step's `select`, or a pointer a later step takes its argument by, can be written before the
+tool was ever called, and a client that makes typed calls from the list has the type. Of the
+core: `get_health`, `list_tags`, `get_tag`, `read_tag_values`, `list_projects`,
+`get_active_project`, `get_project`, `get_io_status`, `list_runtimes`, `read_steps` and
+`run_steps`. Of the service modules: `list_screens` (HMI), `list_logic_programs` (logic) and
+`list_data_blocks` (data).
 
 For a tool that has a route, the schema says the form of `body` when the status is 2xx; for
 the two step tools, the form of the list of steps they answer. A result is given whatever the route
@@ -57,8 +59,17 @@ answered, and a client may check every result against the schema, the ones marke
 too (the MCP TypeScript SDK does). So a refusal (`status` 300 or more, `body` the route's
 reason) and an answer that could not be read whole (`error`) are of the form as well, and such
 a client is left with the route's reason. The other tools say their answer in their
-description, in words. A service module's tool gives no schema: a module cannot declare one
-yet.
+description, in words. A service module says the form of what a route answers in the route's
+declaration (`answer`, a JSON Schema of the 2xx body), and the server gives it as the tool's
+`outputSchema` in the same result form. It is given only when a client can compile it: a
+client compiles every tool's form when it lists the tools, and one it cannot compile fails the
+listing whole. So a module's form is of these keywords only, each of its kind, and every schema
+in it an object: `type`, `enum`, `const`, `minimum`, `maximum`, `minItems`, `maxItems`,
+`minLength`, `maxLength`, `required`, `properties`, `items`, `additionalProperties`, `anyOf`,
+`oneOf`, `allOf`, `title`, `description`. Nothing that refers elsewhere (`$ref`, `$defs`, `$id`):
+the form sits inside the result's form, where a reference to its own root would not resolve.
+Any other form is left out with a warning in the server's log, and the tool is listed without
+one.
 
 ## What is a tool
 

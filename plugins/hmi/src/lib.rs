@@ -56,6 +56,7 @@ fn route(
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect(),
         needs: vec![],
+        answer: None,
     }
 }
 
@@ -145,7 +146,32 @@ pub fn manifest() -> ModuleManifest {
         profile: serde_json::Value::Null,
         routes: vec![
             route("GET", "/screens", "viewer", "list_screens",
-                "A project's HMI screens with their canvases.", None, &[VIEW]),
+                "A project's HMI screens with their canvases.", None, &[VIEW])
+                .answering(json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "name": { "type": "string" },
+                            "is_root": { "type": "boolean" },
+                            "subscreens": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": { "type": "string" },
+                                        "name": { "type": "string" },
+                                        "type": { "type": "string" }
+                                    },
+                                    "required": ["id", "name", "type"]
+                                }
+                            },
+                            "canvasData": { "description": "The screen's canvas, as it was saved" }
+                        },
+                        "required": ["id", "name", "is_root", "subscreens", "canvasData"]
+                    }
+                })),
             route("POST", "/screens", "engineer", "create_screen",
                 "Add an empty screen to a project's draft.",
                 Some(json!({

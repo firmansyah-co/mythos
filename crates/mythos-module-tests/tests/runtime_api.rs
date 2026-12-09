@@ -3365,3 +3365,140 @@ async fn a_run_asked_survives_a_module_restart_and_a_save_that_keeps_the_runtime
         .await;
     rig.io.shutdown().await;
 }
+
+#[path = "../../mythos-core/tests/support/forms.rs"]
+mod forms;
+
+/// `list_runtimes` as the MCP tool answers it, held against the form the tool says, every
+/// member named.
+async fn listed_in_its_form(
+    rig: &Rig,
+    form: &Value,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> Value {
+    let answer = rig.mcp("list_runtimes", json!({})).await;
+    let result = &answer["result"];
+    assert_eq!(result["isError"], false, "{answer}");
+    let body = result["structuredContent"]["body"].clone();
+    forms::fits(form, &body, true, "", seen).unwrap_or_else(|why| panic!("{why}\n{body}"));
+    body
+}
+
+/// The form `list_runtimes` says its answer has is the one its route answers: with no runtime,
+/// with one that runs and writes an output, with a variable forced, stopped, and with a
+/// runtime of two programs in tasks that share a data block. What no answer here held is
+/// listed, not assumed. (The core's own test has no runtime module: `mcp_tests.rs`.)
+#[tokio::test]
+async fn the_form_list_runtimes_says_is_the_one_a_runtime_is_listed_in() {
+    let form = mythos_core::mcp::answer_of("list_runtimes").expect("list_runtimes says a form");
+    let mut places = std::collections::BTreeSet::new();
+    forms::said(&form, "", &mut places);
+    let mut seen = std::collections::BTreeSet::new();
+    let rig = rig().await;
+
+    let none = listed_in_its_form(&rig, &form, &mut seen).await;
+    assert_eq!(none["runtimes"], json!([]), "{none}");
+    assert!(!none["modules"].as_array().unwrap().is_empty(), "{none}");
+
+    for (path, body) in [
+        ("/api/v1/projects/plant/io", rig.io_config()),
+        ("/api/v1/projects/plant/runtimes", runtimes("level")),
+    ] {
+        let (status, answer) = rig.send(&rig.engineer, "PUT", path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    rig.speed_is("the program commands 300", 300).await;
+    rig.tank_when("it runs and its output is confirmed", |tank| {
+        tank["mode"] == "run" && tank["outputs"][0]["written"] == 300
+    })
+    .await;
+    let running = listed_in_its_form(&rig, &form, &mut seen).await;
+    assert_eq!(running["runtimes"][0]["mode"], "run", "{running}");
+
+    let (status, answer) = rig
+        .send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/runtimes/tank/force",
+            Some(json!({"variable": "speed", "value": 444})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    rig.tank_when("the force is listed", |tank| {
+        tank["forced"].as_array().is_some_and(|f| !f.is_empty())
+    })
+    .await;
+    let forced = listed_in_its_form(&rig, &form, &mut seen).await;
+    assert_eq!(
+        forced["runtimes"][0]["forced_tags"],
+        json!([SPEED]),
+        "{forced}"
+    );
+
+    let (status, answer) = rig
+        .send(&rig.engineer, "POST", "/api/v1/runtimes/tank/stop", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    rig.tank_when("it is stopped with its output safe", |tank| {
+        tank["mode"] == "stop" && tank["outputs_safe"] == true
+    })
+    .await;
+    listed_in_its_form(&rig, &form, &mut seen).await;
+
+    // Two programs in tasks, sharing a block.
+    let (status, body) = rig.save(sharing("v1", true)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.shared_when("Bumper counts and Taker follows", |v, _, got| {
+        v > 3 && got > 0
+    })
+    .await;
+    let shared = listed_in_its_form(&rig, &form, &mut seen).await;
+    let runtime = &shared["runtimes"][0];
+    assert_eq!(runtime["id"], "shared", "{shared}");
+    for member in ["programs", "tasks", "data"] {
+        assert!(
+            !runtime[member].as_array().unwrap().is_empty(),
+            "{member}: {shared}"
+        );
+    }
+
+    // What no answer above held: a form is not shown wrong by these, and not shown right.
+    // Left out of the list is what a runtime says only until its module has answered and its
+    // tasks have run: each answer above was asked for after that, and a slow machine may show
+    // one all the same.
+    let by_the_moment = [
+        "/runtimes/[]/forced:null",
+        "/runtimes/[]/last_scan_us:null",
+        "/runtimes/[]/max_scan_us:null",
+        "/runtimes/[]/overruns:null",
+        "/runtimes/[]/pid:null",
+        "/runtimes/[]/reason:string",
+        "/runtimes/[]/scans:null",
+        "/runtimes/[]/tasks/[]/last_run_us:null",
+        "/runtimes/[]/tasks/[]/longest_run_us:null",
+        "/runtimes/[]/tasks/[]/run_age_us:null",
+    ];
+    for place in by_the_moment {
+        assert!(places.contains(place), "{place} is no place of the form");
+    }
+    let unseen: Vec<&str> = places
+        .difference(&seen)
+        .map(String::as_str)
+        .filter(|place| !by_the_moment.contains(place))
+        .collect();
+    assert_eq!(
+        unseen,
+        [
+            "/problem:string",
+            "/runtimes/[]/data/[]/members/[]/writer:null",
+            "/runtimes/[]/interval_ms:null",
+            "/runtimes/[]/mode=\"fault\"",
+            "/runtimes/[]/mode=\"unreachable\"",
+            "/runtimes/[]/outputs/[]/error:string",
+            "/runtimes/[]/project:null",
+        ],
+        "seen: {seen:#?}"
+    );
+
+    rig.io.shutdown().await;
+}

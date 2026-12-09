@@ -464,7 +464,7 @@ fn release_body() -> Value {
         "properties": {
             "variable": {
                 "type": "string",
-                "description": "The forced variable to release, named as it was forced; leave it out to release every one"
+                "description": "The forced variable to release, named as it was forced; leave it out to release every one, in every program of the runtime"
             }
         }
     })
@@ -1329,7 +1329,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "release_runtime_forces",
         title: "Release forced variables of a program",
-        description: "Release one forced variable (body.variable), or every forced variable of the program (no variable). The program decides the value again from its next scan, so an output bound to it may change at once. A variable that is not forced is refused. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
+        description: "Release one forced variable (body.variable), or every forced variable of the runtime, in every program it runs (no variable). The program decides the value again from its next scan, so an output bound to it may change at once. A variable that is not forced is refused. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
         method: "POST",
         path: "/api/v1/runtimes/:runtime/release",
         query: RUNTIME_PROJECT,
@@ -1390,6 +1390,7 @@ pub const ANSWERS: &[Answer] = &[
     Answer::of("get_active_project", active_project_answer),
     Answer::of("get_project", project_answer),
     Answer::of("get_io_status", io_status_answer),
+    Answer::of("list_runtimes", runtimes_answer),
 ];
 
 /// The form of one tool's answer ([`ANSWERS`]).
@@ -1568,6 +1569,153 @@ fn io_status_answer() -> Value {
             }
         },
         "required": ["source", "note", "connections"]
+    })
+}
+
+fn runtimes_answer() -> Value {
+    // In parts: one `json!` of the whole is past the macro's depth.
+    let count = || json!({ "type": ["integer", "null"] });
+    let outputs = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "tag": { "type": "string" },
+                "variable": { "type": "string" },
+                "safe": { "description": "The value the tag takes whenever the program is not running" },
+                "written": { "description": "What the device last confirmed; null when nothing was confirmed yet" },
+                "error": { "type": ["string", "null"], "description": "Why the last write was not confirmed" }
+            },
+            "required": ["tag", "variable", "safe", "written", "error"]
+        }
+    });
+    let forced = json!({
+        "type": ["array", "null"],
+        "description": "The variables held at a value; null when nothing is known",
+        "items": {
+            "type": "object",
+            "properties": { "variable": { "type": "string" }, "value": {} },
+            "required": ["variable", "value"]
+        }
+    });
+    let programs = json!({
+        "type": "array",
+        "description": "Left out for a runtime of one program in its implied task, and while nothing is known",
+        "items": {
+            "type": "object",
+            "properties": { "name": { "type": "string" }, "version": { "type": "string" } },
+            "required": ["name", "version"]
+        }
+    });
+    let tasks = json!({
+        "type": "array",
+        "description": "Left out as programs is",
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "kind": { "type": "object", "description": "type (cycle, cyclic, startup or event) and what that kind takes" },
+                "priority": { "type": "integer" },
+                "programs": { "type": "array", "items": { "type": "string" } },
+                "watchdog_ms": { "type": "integer" },
+                "runs": { "type": "integer" },
+                "overruns": { "type": "integer" },
+                "preemptions": { "type": "integer" },
+                "last_run_us": count(),
+                "longest_run_us": count(),
+                "run_age_us": count()
+            },
+            "required": ["name", "kind", "priority", "programs", "watchdog_ms", "runs", "overruns", "preemptions", "last_run_us", "longest_run_us", "run_age_us"]
+        }
+    });
+    let data = json!({
+        "type": "array",
+        "description": "Its data blocks; left out for a runtime that has none",
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "type": { "type": "string" },
+                "layout": { "type": "string" },
+                "retain": { "type": "boolean" },
+                "members": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string" },
+                            "type": { "type": "string" },
+                            "writer": { "type": ["string", "null"], "description": "The program that writes it; null when none does" }
+                        },
+                        "required": ["name", "type", "writer"]
+                    }
+                }
+            },
+            "required": ["name", "type", "layout", "retain", "members"]
+        }
+    });
+    let mut runtime = json!({
+        "id": { "type": "string" },
+        "project": { "type": ["string", "null"], "description": "The project it was started for; null when none was known then" },
+        "module": { "type": "string" },
+        "program": { "type": "string", "description": "Its program, or the names of its programs joined by ', '" },
+        "version": { "type": "string" },
+        "interval_ms": { "type": ["integer", "null"], "description": "null when it has no cyclic task" },
+        "mode": { "enum": ["run", "stop", "fault", "unreachable"] },
+        "reason": { "type": ["string", "null"], "description": "Why it is in fault, or unreachable" },
+        "scans": { "type": ["integer", "null"], "description": "Since it was last put in run; null when nothing is known, which is not 0" },
+        "last_scan_us": count(),
+        "max_scan_us": count(),
+        "overruns": count()
+    });
+    for (name, form) in [
+        (
+            "outputs_safe",
+            json!({ "type": "boolean", "description": "Whether every output is confirmed at its safe value; it says something only while mode is not run" }),
+        ),
+        ("outputs", outputs),
+        ("pid", count()),
+        ("restarts", json!({ "type": "integer" })),
+        ("forced", forced),
+        (
+            "forced_tags",
+            json!({ "type": "array", "items": { "type": "string" } }),
+        ),
+        ("programs", programs),
+        ("tasks", tasks),
+        ("data", data),
+    ] {
+        runtime[name] = form;
+    }
+    json!({
+        "type": "object",
+        "properties": {
+            "runtimes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": runtime,
+                    "required": ["id", "project", "module", "program", "version", "interval_ms", "mode", "reason", "scans", "last_scan_us", "max_scan_us", "overruns", "outputs_safe", "outputs", "pid", "restarts", "forced", "forced_tags"]
+                }
+            },
+            "modules": {
+                "type": "array",
+                "description": "The runtime modules installed",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "provides": { "type": "string" },
+                        "name": { "type": "string" },
+                        "version": { "type": "string" },
+                        "profile": { "description": "What the module can run, as it declares it" }
+                    },
+                    "required": ["id", "provides", "name", "version", "profile"]
+                }
+            },
+            "problem": { "type": ["string", "null"], "description": "Why the active project's runtimes are not as configured, when they are not" }
+        },
+        "required": ["runtimes", "modules", "problem"]
     })
 }
 
@@ -1765,6 +1913,128 @@ struct ModuleTool {
     decl: mythos_module::protocol::RouteDecl,
 }
 
+/// How deep a form a module says may nest ([`form_problem`]).
+const FORM_DEPTH: usize = 32;
+
+/// What stops `form`, the form a module says a route answers in, from being given to a client,
+/// in words naming the place `at`; `None` when it is given.
+///
+/// A client compiles the `outputSchema` of every tool when it lists them, and one that does
+/// not compile fails the listing whole. So a form is of these keywords only, each of the kind
+/// JSON Schema gives it, and every schema in it an object: `type` (one of the seven types, or
+/// a list of them), `enum`, `const`, `minimum`, `maximum`, `minItems`, `maxItems`, `minLength`,
+/// `maxLength`, `required`, `properties`, `items`, `additionalProperties`, `anyOf`, `oneOf`,
+/// `allOf`, `title`, `description`. Nothing that refers elsewhere (`$ref`, `$defs`, `$id`): the
+/// form is given inside the form of the tool's result, where a reference to its own root
+/// would point at another schema.
+fn form_problem(form: &Value, at: &str, depth: usize) -> Option<String> {
+    const TYPES: [&str; 7] = [
+        "null", "boolean", "object", "array", "number", "integer", "string",
+    ];
+    let place = if at.is_empty() { "the form" } else { at };
+    let Some(members) = form.as_object() else {
+        return Some(format!("{place} is no object"));
+    };
+    if depth > FORM_DEPTH {
+        return Some(format!("{place} is nested deeper than {FORM_DEPTH}"));
+    }
+    let wrong = |key: &str, what: &str| Some(format!("{place}: '{key}' is {what}"));
+    let distinct = |list: &[Value]| {
+        list.iter()
+            .enumerate()
+            .all(|(i, one)| !list[..i].contains(one))
+    };
+    for (key, value) in members {
+        match key.as_str() {
+            "title" | "description" => {
+                if !value.is_string() {
+                    return wrong(key, "no text");
+                }
+            }
+            "type" => {
+                let named = |v: &Value| v.as_str().is_some_and(|t| TYPES.contains(&t));
+                let ok = named(value)
+                    || value.as_array().is_some_and(|list| {
+                        !list.is_empty() && list.iter().all(named) && distinct(list)
+                    });
+                if !ok {
+                    return wrong(
+                        key,
+                        "neither one of the seven types of JSON Schema nor a list of them",
+                    );
+                }
+            }
+            "enum" => {
+                if !value.as_array().is_some_and(|list| !list.is_empty()) {
+                    return wrong(key, "no list of at least one value");
+                }
+            }
+            "const" => {}
+            "minimum" | "maximum" => {
+                if !value.is_number() {
+                    return wrong(key, "no number");
+                }
+            }
+            "minItems" | "maxItems" | "minLength" | "maxLength" => {
+                if !value.is_u64() {
+                    return wrong(key, "no whole number of 0 or more");
+                }
+            }
+            "required" => {
+                let ok = value
+                    .as_array()
+                    .is_some_and(|list| list.iter().all(Value::is_string) && distinct(list));
+                if !ok {
+                    return wrong(key, "no list of names, each once");
+                }
+            }
+            "properties" => {
+                let Some(properties) = value.as_object() else {
+                    return wrong(key, "no object");
+                };
+                for (name, schema) in properties {
+                    let problem = form_problem(schema, &format!("{at}/{name}"), depth + 1);
+                    if problem.is_some() {
+                        return problem;
+                    }
+                }
+            }
+            "items" => {
+                let problem = form_problem(value, &format!("{at}/[]"), depth + 1);
+                if problem.is_some() {
+                    return problem;
+                }
+            }
+            "additionalProperties" => {
+                if !value.is_boolean() {
+                    let problem = form_problem(value, &format!("{at}/*"), depth + 1);
+                    if problem.is_some() {
+                        return problem;
+                    }
+                }
+            }
+            "anyOf" | "oneOf" | "allOf" => {
+                let Some(list) = value.as_array().filter(|list| !list.is_empty()) else {
+                    return wrong(key, "no list of at least one schema");
+                };
+                for (i, schema) in list.iter().enumerate() {
+                    let problem = form_problem(schema, &format!("{at}/{key}[{i}]"), depth + 1);
+                    if problem.is_some() {
+                        return problem;
+                    }
+                }
+            }
+            other => {
+                return Some(format!(
+                    "{place}: '{}' is no keyword a form may use",
+                    other.escape_debug()
+                ))
+            }
+        }
+    }
+    None
+}
+
 impl ModuleTool {
     fn all(services: &crate::services::ServiceHost) -> Vec<ModuleTool> {
         let mut tools = Vec::new();
@@ -1819,7 +2089,7 @@ impl ModuleTool {
         }
         let role = crate::services::declared_role(&self.decl);
         let read_only = self.decl.method.eq_ignore_ascii_case("GET");
-        json!({
+        let mut described = json!({
             "name": self.decl.tool,
             "title": self.decl.summary,
             "description": format!(
@@ -1839,7 +2109,22 @@ impl ModuleTool {
                 "idempotentHint": read_only || self.decl.method.eq_ignore_ascii_case("PUT"),
                 "openWorldHint": false
             }
-        })
+        });
+        // The form the module says its route answers in: given as it is said, when it is one a
+        // client can take ([`form_problem`]). Any other is left out, and the tool is listed
+        // without it: a client compiles every form of the list before it gives any tool out, so
+        // one form it cannot compile would leave it with no tool at all, the core's included.
+        if let Some(answer) = &self.decl.answer {
+            match form_problem(answer, "", 0) {
+                None => described["outputSchema"] = result_form(answer.clone()),
+                Some(problem) => tracing::warn!(
+                    "module '{}' says the form of what '{}' answers in a way that is not given to a client ({problem}); it is left out",
+                    self.provides,
+                    self.decl.tool
+                ),
+            }
+        }
+        described
     }
 
     fn request(&self, arguments: &Map<String, Value>) -> Result<Request<Body>, String> {
@@ -3506,6 +3791,120 @@ mod tests {
         // request it came in has read it already.
         let plain = step(json!({"body": {"id": "plant"}}));
         assert!(arguments_of(&plain, &[]).is_ok());
+    }
+
+    /// A module's tool gives the form its route declares, as the result of a tool is; a form
+    /// that is no object is left out, and so is none.
+    #[test]
+    fn a_modules_tool_gives_the_form_its_route_declares() {
+        use mythos_module::protocol::{RouteDecl, RouteScope};
+        let tool = |answer: Option<Value>| ModuleTool {
+            provides: "hmi".into(),
+            version: "1.0.0".into(),
+            decl: RouteDecl {
+                method: "GET".into(),
+                path: "/screens".into(),
+                scope: RouteScope::Project,
+                role: Some("viewer".into()),
+                tool: "list_screens".into(),
+                summary: "Screens".into(),
+                body: None,
+                query: vec![],
+                needs: vec![],
+                answer,
+            },
+        };
+        let form = json!({ "type": "array", "items": { "type": "string" } });
+        assert_eq!(
+            tool(Some(form.clone())).describe()["outputSchema"],
+            result_form(form.clone())
+        );
+        assert_eq!(
+            result_form(form.clone())["anyOf"][0]["properties"]["body"],
+            form
+        );
+        for no_form in [
+            None,
+            Some(json!("a list of screens")),
+            Some(json!([])),
+            Some(Value::Null),
+            // What the official client cannot compile, which fails its whole listing: a type
+            // that is none, and a reference, which would point into the result's form.
+            Some(json!({ "type": "text" })),
+            Some(
+                json!({ "type": "array", "items": { "$ref": "#/$defs/screen" },
+                "$defs": { "screen": { "type": "object" } } }),
+            ),
+        ] {
+            let described = tool(no_form.clone()).describe();
+            assert!(described.get("outputSchema").is_none(), "{no_form:?}");
+            assert_eq!(described["name"], "list_screens");
+        }
+    }
+
+    /// A form is given to a client only when it is of the keywords a client compiles, each of
+    /// its kind, wherever in the form it is; the refusal names the place.
+    #[test]
+    fn a_form_a_client_could_not_compile_is_told_by_its_place() {
+        let taken = json!({
+            "title": "Screens", "description": "Every screen",
+            "type": "object",
+            "required": ["list"],
+            "properties": {
+                "list": { "type": "array", "minItems": 0, "maxItems": 9, "items": {
+                    "type": ["object", "null"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "kind": { "enum": ["POPUP", "EMBEDDED"] },
+                        "version": { "const": 1 },
+                        "width": { "type": "integer", "minimum": 0, "maximum": 4096.5 },
+                        "value": {}
+                    },
+                    "additionalProperties": { "type": "string" }
+                } },
+                "more": { "anyOf": [{ "type": "null" }], "oneOf": [{}], "allOf": [{}] }
+            },
+            "additionalProperties": false
+        });
+        assert_eq!(form_problem(&taken, "", 0), None);
+
+        for (form, problem) in [
+            (json!("text"), "the form is no object"),
+            (json!({ "type": "text" }), "the form: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "type": [] }), "the form: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "type": ["string", "string"] }), "the form: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "type": 1 }), "the form: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "$ref": "#/$defs/a" }), "the form: '$ref' is no keyword a form may use"),
+            (json!({ "$defs": {} }), "the form: '$defs' is no keyword a form may use"),
+            (json!({ "$id": "urn:x" }), "the form: '$id' is no keyword a form may use"),
+            (json!({ "pattern": "(" }), "the form: 'pattern' is no keyword a form may use"),
+            (json!({ "enum": [] }), "the form: 'enum' is no list of at least one value"),
+            (json!({ "enum": "a" }), "the form: 'enum' is no list of at least one value"),
+            (json!({ "minimum": "0" }), "the form: 'minimum' is no number"),
+            (json!({ "maxItems": -1 }), "the form: 'maxItems' is no whole number of 0 or more"),
+            (json!({ "minLength": 1.5 }), "the form: 'minLength' is no whole number of 0 or more"),
+            (json!({ "required": "id" }), "the form: 'required' is no list of names, each once"),
+            (json!({ "required": ["id", "id"] }), "the form: 'required' is no list of names, each once"),
+            (json!({ "required": [1] }), "the form: 'required' is no list of names, each once"),
+            (json!({ "description": 1 }), "the form: 'description' is no text"),
+            (json!({ "properties": [] }), "the form: 'properties' is no object"),
+            (json!({ "anyOf": [] }), "the form: 'anyOf' is no list of at least one schema"),
+            (json!({ "items": true }), "/[] is no object"),
+            (json!({ "items": [{ "type": "string" }] }), "/[] is no object"),
+            (json!({ "properties": { "a": { "items": { "type": "text" } } } }), "/a/[]: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "additionalProperties": { "$ref": "#" } }), "/*: '$ref' is no keyword a form may use"),
+            (json!({ "anyOf": [{}, { "properties": { "b": 1 } }] }), "/anyOf[1]/b is no object"),
+            (json!({ "allOf": [{ "oneOf": [{ "enum": [] }] }] }), "/allOf[0]/oneOf[0]: 'enum' is no list of at least one value"),
+        ] {
+            assert_eq!(form_problem(&form, "", 0).as_deref(), Some(problem), "{form}");
+        }
+
+        // Nested as deep as is taken, and one deeper.
+        let nested =
+            |depth: usize| (0..depth).fold(json!({}), |inner, _| json!({ "items": inner }));
+        assert_eq!(form_problem(&nested(FORM_DEPTH), "", 0), None);
+        assert!(form_problem(&nested(FORM_DEPTH + 1), "", 0)
+            .is_some_and(|p| p.ends_with("is nested deeper than 32")));
     }
 
     /// A form said for a name that is no tool is never listed, and of a name given twice only

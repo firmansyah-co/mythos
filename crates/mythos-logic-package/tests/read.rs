@@ -1735,6 +1735,47 @@ fn a_version_semver_refuses_is_refused() {
     }
 }
 
+/// The rule the crate gives out ([`mythos_logic_package::is_version`], which a store asks of a
+/// version it kept) is the one the reader refuses by: no version is one to the first and not to
+/// the second.
+#[test]
+fn the_version_rule_given_out_is_the_one_the_reader_refuses_by() {
+    let longest = format!("1.2.3-{}", "a".repeat(26));
+    let too_long = format!("1.2.3-{}", "a".repeat(27));
+    for version in [
+        "1.0.0",
+        "0.0.0",
+        "18446744073709551615.0.0",
+        "1.0.0-0",
+        "1.0.0-rc.10",
+        "1.0.0-a-b",
+        longest.as_str(),
+        too_long.as_str(),
+        "",
+        "1",
+        "1.0",
+        "1.0.0.0",
+        "01.0.0",
+        "1.0.0-",
+        "1.0.0-01",
+        "1.0.0-a..b",
+        "1.0.0+build",
+        "1.0.0-rc+build",
+        "18446744073709551616.0.0",
+        "../../x",
+        "1.0.0-\u{e9}",
+        " 1.0.0",
+    ] {
+        assert_eq!(
+            mythos_logic_package::is_version(version),
+            read(&with_version(version)).is_ok(),
+            "'{version}'"
+        );
+    }
+    assert!(mythos_logic_package::is_version(&longest));
+    assert!(!mythos_logic_package::is_version(&too_long));
+}
+
 #[test]
 fn a_version_of_exactly_32_characters_is_taken() {
     let version = format!("1.2.3-{}", "a".repeat(26));
