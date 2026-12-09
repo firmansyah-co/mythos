@@ -460,17 +460,22 @@ async fn a_module_process_that_dies_is_started_again() {
     assert_eq!(modules["services"][0]["starts"], 2, "{modules}");
 }
 
-/// A module that has stopped reading (it hangs; here it is stopped without being ended) and a
-/// request longer than its pipe holds. The request is answered within its deadline, as an
-/// error that says the module is not reading, and so is one sent behind it, which waits for
-/// the stream the first holds; the process is given up, so that the next request starts
-/// another. Before, the write had no deadline: the first request waited for good, holding the
-/// stream, and every request to the module after it waited for the stream.
+/// What a request finds of a process given up because a request was cut off part written.
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_request_a_hung_module_does_not_read_is_answered_within_its_deadline() {
+const CUT_OFF: &str = "a request to the module was cut off part written (the module was not \
+    reading, or the request's caller went away): the process is given up and the next request \
+    starts another";
+
+/// The notes module of `rig` in a process of its own, and a request to it that writes a note
+/// of `text`.
+#[cfg(unix)]
+async fn notes_session(
+    rig: &Rig,
+) -> (
+    Arc<mythos_module::ServiceSession>,
+    impl Fn(String) -> mythos_module::protocol::Call,
+) {
     use mythos_module::protocol::{Call, HttpCall};
-    let rig = rig().await;
     let module = rig
         .io
         .service_modules()
@@ -483,7 +488,8 @@ async fn a_request_a_hung_module_does_not_read_is_answered_within_its_deadline()
             .await
             .unwrap(),
     );
-    let call = |text: String| {
+    let data_dir = rig.root.join("plant").join("notes").display().to_string();
+    let call = move |text: String| {
         Call::Http(HttpCall {
             method: "PUT".into(),
             route: "/notes/:note".into(),
@@ -492,7 +498,7 @@ async fn a_request_a_hung_module_does_not_read_is_answered_within_its_deadline()
             body: Some(json!({ "text": text })),
             identity: None,
             project: Some("plant".into()),
-            data_dir: Some(rig.root.join("plant").join("notes").display().to_string()),
+            data_dir: Some(data_dir.clone()),
             tags: None,
         })
     };
@@ -502,23 +508,62 @@ async fn a_request_a_hung_module_does_not_read_is_answered_within_its_deadline()
         .await;
     assert!(whole.is_ok(), "{whole:?}");
     assert!(session.alive());
+    (session, call)
+}
 
+/// More than a pipe holds (64 KiB on Linux, less on macOS), and no longer than that needs: a
+/// request sent after it must find it already writing, and a request is put into words before
+/// it has its turn at the stream.
+#[cfg(unix)]
+const MORE_THAN_A_PIPE_HOLDS: usize = 256 * 1024;
+
+/// A module that has stopped reading (it hangs; here it is stopped without being ended) and a
+/// request longer than its pipe holds. Before, the write had no deadline: the request waited
+/// for good, holding the stream, and every request to the module after it waited for the
+/// stream. Now:
+///
+/// - the request is answered at its deadline, as an error that says the module is not reading,
+///   and the process is given up, so that the next request starts another;
+/// - a request with a shorter deadline that never had its turn at the stream is answered at
+///   its own, and gives nothing up: nothing of it was written, and whether the module reads is
+///   for the request holding the stream to find;
+/// - a request waiting for the stream when the process is given up is told so then: it writes
+///   nothing after the part of a request left in the pipe, and does not wait out its own
+///   deadline.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_a_hung_module_does_not_read_is_answered_within_its_deadline() {
+    let rig = rig().await;
+    let (session, call) = notes_session(&rig).await;
     mythos_module_tests::stop_without_ending(session.pid().unwrap());
-    // More than a pipe holds (64 KiB on Linux, less on macOS): the module takes none of it.
-    // No longer than that needs: the second request must find the first already writing, and
-    // a request is put into words before it has its turn at the stream.
-    let deadline = Duration::from_millis(1500);
+
+    let deadline = Duration::from_millis(2500);
     let asked = Instant::now();
-    let first = {
-        let (session, call) = (Arc::clone(&session), call("x".repeat(256 * 1024)));
+    let send = |text: String, deadline: Duration| {
+        let (session, call) = (Arc::clone(&session), call(text));
         tokio::spawn(async move { (session.call(call, deadline).await, Instant::now()) })
     };
-    let behind = Duration::from_millis(1000);
-    tokio::time::sleep(behind).await;
-    let second = {
-        let (session, call) = (Arc::clone(&session), call("behind".into()));
-        tokio::spawn(async move { (session.call(call, deadline).await, Instant::now()) })
-    };
+    let first = send("x".repeat(MORE_THAN_A_PIPE_HOLDS), deadline);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+
+    // Behind the first, with less time than the first has left.
+    let (short, _) = send("short".into(), Duration::from_millis(300))
+        .await
+        .unwrap();
+    assert_eq!(
+        short.unwrap_err(),
+        "the request was not given to the module within 300ms: the requests before it were \
+         still being written"
+    );
+    assert!(
+        asked.elapsed() < deadline && session.alive(),
+        "a request that wrote nothing gave the process up ({:?} after the first was sent)",
+        asked.elapsed()
+    );
+
+    // Behind the first, with a deadline that ends well after the first's.
+    let behind = asked.elapsed();
+    let second = send("behind".into(), deadline);
     let both = tokio::time::timeout(Duration::from_secs(20), async {
         (first.await.unwrap(), second.await.unwrap())
     })
@@ -529,32 +574,58 @@ async fn a_request_a_hung_module_does_not_read_is_answered_within_its_deadline()
         "answered after {:?}, with a deadline of {deadline:?}",
         asked.elapsed()
     );
-    // The second had its turn at the stream when the first gave it up, and is told so then:
-    // it writes nothing after the part of a request the first left there, and does not wait
-    // out a deadline of its own (which ends `behind` later) on a process that was given up.
     let ((first, first_at), (second, second_at)) = both;
+    assert_eq!(
+        first.unwrap_err(),
+        "the module did not take a request within 2.5s: it is not reading"
+    );
     let later = second_at.saturating_duration_since(first_at);
     assert!(
         later < behind / 2,
-        "the second was answered {later:?} after the first: it waited on the stream given up"
+        "the second was answered {later:?} after the first, of the {behind:?} its own deadline \
+         ends after it: it waited on a stream given up"
     );
-    for answer in [first, second] {
-        let why = answer.expect_err("nothing was taken, so nothing is answered");
-        assert_eq!(
-            why,
-            "the module did not take a request within 1.5s: it is not reading"
-        );
-    }
+    assert_eq!(second.unwrap_err(), CUT_OFF);
     assert!(
         !session.alive(),
         "the process is given up: the next request starts another"
     );
     let after = session.call(call("after".into()), deadline).await;
-    assert_eq!(
-        after.unwrap_err(),
-        "the module did not take a request within 1.5s: it is not reading",
-        "and it says why"
+    assert_eq!(after.unwrap_err(), CUT_OFF, "and it says why");
+    rig.io.shutdown().await;
+}
+
+/// A request whose caller goes away while it is being written (the module not reading just
+/// then) leaves a part of itself in the pipe, with no deadline passed. The process is given
+/// up all the same: the next request written would be read as the rest of that part.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_whose_caller_goes_away_part_written_gives_the_process_up() {
+    let rig = rig().await;
+    let (session, call) = notes_session(&rig).await;
+    let pid = session.pid().unwrap();
+    mythos_module_tests::stop_without_ending(pid);
+
+    let writing = {
+        let (session, call) = (
+            Arc::clone(&session),
+            call("x".repeat(MORE_THAN_A_PIPE_HOLDS)),
+        );
+        tokio::spawn(async move { session.call(call, Duration::from_secs(60)).await })
+    };
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert!(
+        session.alive(),
+        "its deadline is far off, and it is writing"
     );
+    writing.abort();
+    assert!(writing.await.unwrap_err().is_cancelled());
+
+    assert!(!session.alive(), "the process is given up");
+    let next = session
+        .call(call("next".into()), Duration::from_secs(5))
+        .await;
+    assert_eq!(next.unwrap_err(), CUT_OFF);
     rig.io.shutdown().await;
 }
 
