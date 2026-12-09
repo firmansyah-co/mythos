@@ -184,7 +184,9 @@ pub struct ControllerStorage {
     /// One lock per project, by its directory name folded to lower case: held by whatever reads
     /// a project's file, checks it and writes it back ([`Self::editing_project`]), so of two
     /// such changes at once neither is lost and neither is checked against what the other
-    /// replaces. Locks are made on first use and kept: one per project ever edited.
+    /// replaces. A lock is made on first use and let go of when no change holds or waits for it
+    /// ([`EditLockKept`]), so a name asked for (any name: it is locked before it is known to be a
+    /// project) keeps nothing once it is answered.
     editing:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
 }
@@ -422,14 +424,28 @@ impl ControllerStorage {
     /// await. Inside it a project may be made ([`Self::creating_projects`] is taken after this
     /// lock, never before it).
     pub fn editing_project<T>(&self, dir: &str, change: impl FnOnce() -> T) -> T {
+        let name = dir.to_ascii_lowercase();
         let lock = {
             // A panic while holding either lock leaves nothing half-checked behind: each change
             // reads the file again under the lock.
             let mut locks = self.editing.lock().unwrap_or_else(|e| e.into_inner());
-            std::sync::Arc::clone(locks.entry(dir.to_ascii_lowercase()).or_default())
+            std::sync::Arc::clone(locks.entry(name.clone()).or_default())
+        };
+        // Let go of when this change ends, however it ends (a panic too).
+        let _kept = EditLockKept {
+            locks: &self.editing,
+            name,
+            lock: &lock,
         };
         let _editing = lock.lock().unwrap_or_else(|e| e.into_inner());
         change()
+    }
+
+    /// How many edit locks are kept now: one for each project a change of which is running
+    /// or waiting.
+    #[cfg(test)]
+    fn edit_locks_kept(&self) -> usize {
+        self.editing.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     /// Write `file` (a name in the project's directory) of the stored project `id` with
@@ -645,6 +661,27 @@ impl ControllerStorage {
     }
 }
 
+/// One change's hold on a project's edit lock in the table of them. Dropped after the lock
+/// itself is released (it is declared before the guard), it takes the lock out of the table
+/// when no other change holds or waits for it: the table and this change are then its only
+/// two holders. Others take theirs under the table's lock, so none can appear in between.
+struct EditLockKept<'a> {
+    locks: &'a std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>,
+    >,
+    name: String,
+    lock: &'a std::sync::Arc<std::sync::Mutex<()>>,
+}
+
+impl Drop for EditLockKept<'_> {
+    fn drop(&mut self) {
+        let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        if std::sync::Arc::strong_count(self.lock) == 2 {
+            locks.remove(&self.name);
+        }
+    }
+}
+
 /// Write `content` to `target_path` through a sibling temporary file and a rename, as
 /// [`ControllerStorage::atomic_write_file`] describes; the directory it is in must be there
 /// (this makes none). The one writer of stored files, so every one of them has a temporary
@@ -690,6 +727,75 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n != keep)
             .collect()
+    }
+
+    /// A name is locked before it is known to be a project, so any name asked for takes a
+    /// lock: none is kept once its change has ended, whatever the name and however many.
+    #[test]
+    fn an_edit_lock_is_kept_only_while_a_change_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = ControllerStorage::new(dir.path()).unwrap();
+        for n in 0..1000 {
+            let kept = storage.editing_project(&format!("no_such_project_{n}"), || {
+                storage.edit_locks_kept()
+            });
+            assert_eq!(kept, 1, "while change {n} runs");
+        }
+        assert_eq!(storage.edit_locks_kept(), 0);
+        // A change that panics lets go of its lock too, and the project can be changed after.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            storage.editing_project("plant_a", || panic!("a change that fails"))
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(storage.edit_locks_kept(), 0);
+        assert_eq!(storage.editing_project("PLANT_A", || 7), 7);
+    }
+
+    /// Letting go of a lock never lets two changes of one project run at once: a change that
+    /// ends while others wait leaves them the same lock. Many changes of one project, in two
+    /// letter cases, each staying inside long enough for the others to arrive.
+    #[test]
+    fn changes_of_one_project_still_run_one_at_a_time_when_locks_are_let_go() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const CHANGERS: usize = 8;
+        const CHANGES: usize = 200;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(ControllerStorage::new(dir.path()).unwrap());
+        let inside = std::sync::Arc::new(AtomicUsize::new(0));
+        let together = std::sync::Arc::new(AtomicUsize::new(0));
+        let start = std::sync::Arc::new(std::sync::Barrier::new(CHANGERS));
+        let changers: Vec<_> = (0..CHANGERS)
+            .map(|c| {
+                let (storage, inside, together, start) = (
+                    storage.clone(),
+                    inside.clone(),
+                    together.clone(),
+                    start.clone(),
+                );
+                std::thread::spawn(move || {
+                    let name = if c % 2 == 0 { "plant_a" } else { "Plant_A" };
+                    start.wait();
+                    for _ in 0..CHANGES {
+                        storage.editing_project(name, || {
+                            if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                                together.fetch_add(1, Ordering::SeqCst);
+                            }
+                            std::thread::yield_now();
+                            inside.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                })
+            })
+            .collect();
+        for changer in changers {
+            changer.join().unwrap();
+        }
+        assert_eq!(
+            together.load(Ordering::SeqCst),
+            0,
+            "two changes ran at once"
+        );
+        assert_eq!(storage.edit_locks_kept(), 0);
     }
 
     #[test]
