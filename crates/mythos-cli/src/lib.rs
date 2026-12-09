@@ -65,6 +65,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: ServiceCommands,
     },
+    /// The accounts of the server kept in a storage root: list them, or give one a new
+    /// password when its own is lost
+    Account {
+        #[command(subcommand)]
+        action: AccountCommands,
+    },
 }
 
 /// Where the service is and what it runs; shared by its subcommands.
@@ -79,6 +85,25 @@ pub struct ServiceTarget {
     /// The storage root of the server (default: the platform's, as mythos-server uses)
     #[arg(long)]
     pub storage: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum AccountCommands {
+    /// The accounts kept there: username, role, and whether it is switched off
+    List {
+        /// The storage root of the server (default: the platform's, as mythos-server uses)
+        #[arg(long)]
+        storage: Option<PathBuf>,
+    },
+    /// Give an account a new password, printed once. For whoever holds the storage: no
+    /// password is asked for. Restart the server afterwards
+    ResetPassword {
+        /// The account's username
+        username: String,
+        /// The storage root of the server (default: the platform's, as mythos-server uses)
+        #[arg(long)]
+        storage: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -166,6 +191,65 @@ fn service_spec(target: &ServiceTarget, server: PathBuf, port: u16) -> service::
         user: target.user,
         home: home_dir(),
         uid: if target.user { this_uid() } else { None },
+    }
+}
+
+/// The accounts kept in the storage root `storage` (the platform's when `None`). A root that
+/// keeps none is said so, and nothing is made there: not the root, not an empty account file.
+fn accounts_in(storage: Option<PathBuf>) -> Result<mythos_core::auth::Auth, String> {
+    let root = storage.unwrap_or_else(mythos_core::storage::default_projects_dir);
+    let system = root.join(".mythos-system");
+    if !system.join("users.json").is_file() {
+        return Err(format!(
+            "no accounts are kept in {}: the server run with this storage root has no account yet (name another root with --storage)",
+            root.display()
+        ));
+    }
+    mythos_core::auth::Auth::open(&system).map_err(|e| e.to_string())
+}
+
+/// `mythos account …`. What it says is returned, for `execute_command` to print.
+pub fn execute_account(action: AccountCommands) -> Result<String, String> {
+    match action {
+        AccountCommands::List { storage } => {
+            let users = accounts_in(storage)?.users();
+            Ok(users
+                .iter()
+                .map(|u| {
+                    format!(
+                        "{} ({}){}\n",
+                        u.username,
+                        u.role,
+                        if u.disabled { ", switched off" } else { "" }
+                    )
+                })
+                .collect())
+        }
+        AccountCommands::ResetPassword { username, storage } => {
+            let accounts = accounts_in(storage)?;
+            let known = accounts.users();
+            let Some(user) = known.iter().find(|u| u.username == username) else {
+                let names: Vec<&str> = known.iter().map(|u| u.username.as_str()).collect();
+                return Err(format!(
+                    "there is no account '{username}'; the accounts are: {}",
+                    names.join(", ")
+                ));
+            };
+            let password = accounts
+                .reset_password(&username)
+                .map_err(|e| e.to_string())?;
+            let off = if user.disabled {
+                "\nThe account is switched off: it cannot sign in until an administrator switches it on."
+            } else {
+                ""
+            };
+            Ok(format!(
+                "New password of '{username}': {password}\n\
+                 It is shown this once and kept only as its hash; change it after signing in.\n\
+                 Restart the server: it reads the accounts when it starts, and a change of accounts \
+                 made in the workbench before then replaces this one.{off}\n"
+            ))
+        }
     }
 }
 
@@ -271,6 +355,7 @@ pub async fn execute_command(
 ) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Commands::Service { action } => execute_service(action, mythos_dir)?,
+        Commands::Account { action } => print!("{}", execute_account(action)?),
         Commands::Channel { action } => match action {
             None => {
                 let ch = channel::ChannelManager::get_channel(mythos_dir)?;

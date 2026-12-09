@@ -494,6 +494,20 @@ impl Auth {
         Ok(())
     }
 
+    /// Give the account `username` a new password nobody chose: made here, returned once,
+    /// kept only as its hash. For whoever holds the storage and has lost the password (the
+    /// `mythos account reset-password` command, run beside a stopped server or before a
+    /// restart): no password is asked for, since the files are theirs already. Every session
+    /// of the account ends. The account's role, its access tokens and whether it is switched
+    /// off stay as they are.
+    pub fn reset_password(&self, username: &str) -> Result<String, AuthError> {
+        // 96 bits from the system's generator, as 24 hexadecimal digits.
+        let password = random_hex(12);
+        self.set_password(username, &password)?;
+        self.end_sessions_except(username, None);
+        Ok(password)
+    }
+
     fn set_password(&self, username: &str, new: &str) -> Result<(), AuthError> {
         check_password(new)?;
         let hash = hash_password(new)?;
@@ -697,6 +711,41 @@ fn view(u: &StoredUser) -> UserView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A password lost: the account gets a new one, the old one no longer signs in, and
+    /// everything else of the account is as it was. Read again from the file, as the server
+    /// does when it starts.
+    #[test]
+    fn a_reset_gives_a_new_password_and_keeps_the_rest_of_the_account() {
+        let (dir, auth) = auth();
+        let code = auth.setup_code().unwrap().to_string();
+        let (_, cookie) = auth
+            .set_up(&code, "root", "Root", "a long password")
+            .unwrap();
+        auth.create_user("op", "Operator", Role::Operator, "another long one")
+            .unwrap();
+        let (_, token) = auth.create_token("root", "ci").unwrap();
+
+        let new = auth.reset_password("root").unwrap();
+        assert!(new.len() >= 24 && new != "a long password", "{new}");
+        assert!(auth.from_session(&cookie).is_none(), "its sessions end");
+        assert_eq!(
+            auth.reset_password("nobody"),
+            Err(AuthError::NoSuchUser("nobody".into()))
+        );
+
+        let reopened = Auth::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened.sign_in("root", "a long password").unwrap_err(),
+            AuthError::BadCredentials
+        );
+        let (who, _) = reopened.sign_in("root", &new).unwrap();
+        assert_eq!((who.username.as_str(), who.role), ("root", Role::Admin));
+        assert!(reopened.from_token(&token).is_some(), "its tokens are kept");
+        assert!(reopened.sign_in("op", "another long one").is_ok());
+        let stored = std::fs::read_to_string(dir.path().join("users.json")).unwrap();
+        assert!(!stored.contains(&new), "kept as a hash only");
+    }
 
     /// The file is its owner's alone.
     #[cfg(unix)]
