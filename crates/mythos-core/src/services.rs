@@ -37,7 +37,13 @@ pub struct RunningService {
     node: SharedNode,
     /// Set when it is replaced or removed: an always-on service is not started again then.
     stopped: std::sync::atomic::AtomicBool,
+    /// The host's: set by [`ServiceHost::shutdown`] and never cleared. No process is started
+    /// after it, whoever asks.
+    shut_down: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// What a request for a service is told once the host was shut down.
+const SHUT_DOWN: &str = "the server is shutting down, so the module is not started again";
 
 #[derive(Default)]
 struct Slot {
@@ -66,6 +72,7 @@ impl RunningService {
         module: Arc<ModuleBinary>,
         hmi: broadcast::Sender<HmiEvent>,
         node: SharedNode,
+        shut_down: Arc<std::sync::atomic::AtomicBool>,
     ) -> Arc<Self> {
         let (events, mut rx) = mpsc::unbounded_channel::<WireEvent>();
         tokio::spawn(async move {
@@ -79,6 +86,7 @@ impl RunningService {
             events,
             node,
             stopped: std::sync::atomic::AtomicBool::new(false),
+            shut_down,
         })
     }
 
@@ -131,6 +139,13 @@ impl RunningService {
             if session.alive() {
                 return Ok(Arc::clone(session));
             }
+        }
+        // Checked under the slot's lock, which the shutdown's stop of this service takes after
+        // the flag is set: a process started before the flag is the one that stop takes; none
+        // is started after it (a request still in flight, one brought by call-home, the
+        // always-on loop).
+        if self.shut_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(SHUT_DOWN.to_string());
         }
         if let Some(last) = slot.last_start {
             let since = last.elapsed();
@@ -208,6 +223,7 @@ pub struct ServiceHost {
     services: RwLock<BTreeMap<String, Arc<RunningService>>>,
     hmi: broadcast::Sender<HmiEvent>,
     node: SharedNode,
+    shut_down: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ServiceHost {
@@ -216,6 +232,7 @@ impl ServiceHost {
             services: RwLock::new(BTreeMap::new()),
             hmi,
             node: Arc::new(RwLock::new(None)),
+            shut_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -259,7 +276,13 @@ impl ServiceHost {
     /// Make the running services the ones in `modules`. A service whose build changed is
     /// replaced: the new process is started and greeted before it takes requests, and only then
     /// is the old one stopped. One that is gone is stopped.
+    ///
+    /// After [`Self::shutdown`] it does nothing: a module change found then (the watcher still
+    /// runs while the process exits) starts no service.
     pub async fn sync(&self, modules: Vec<Arc<ModuleBinary>>) {
+        if self.shut_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let wanted: BTreeMap<String, Arc<ModuleBinary>> = modules
             .into_iter()
             .map(|m| (m.manifest.provides.clone(), m))
@@ -279,8 +302,12 @@ impl ServiceHost {
             if same {
                 continue;
             }
-            let next =
-                RunningService::new(Arc::clone(module), self.hmi.clone(), Arc::clone(&self.node));
+            let next = RunningService::new(
+                Arc::clone(module),
+                self.hmi.clone(),
+                Arc::clone(&self.node),
+                Arc::clone(&self.shut_down),
+            );
             if let Some(old) = current.get(name) {
                 // Start the new build first. If it cannot start, the old one keeps serving.
                 if let Err(e) = next.session().await {
@@ -325,8 +352,10 @@ impl ServiceHost {
         }
     }
 
-    /// Stop every service, for process shutdown.
+    /// Stop every service, for process shutdown. None is started again in this process.
     pub async fn shutdown(&self) {
+        self.shut_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         for service in self.all() {
             service.stop().await;
         }
