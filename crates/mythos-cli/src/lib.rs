@@ -261,8 +261,10 @@ pub fn execute_account(action: AccountCommands) -> Result<String, String> {
                 "New password of '{username}': {password}\n\
                  It is shown this once and kept only as its hash; change it after signing in.\n\
                  It becomes the account's password when the server on {} next starts: restart \
-                 the server now. Until then the server takes the old password, and nothing it \
-                 does meanwhile undoes this.{off}\n",
+                 the server now. Until then the server takes the old password. Two things \
+                 take its place before that start: this command run again for the account \
+                 (the newer password holds), and a password set for the account, or the \
+                 account removed, in the workbench.{off}\n",
                 root.display()
             ))
         }
