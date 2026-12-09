@@ -57,20 +57,34 @@ export type Difference =
 export type Comparison =
   | { kind: 'gone' }
   | { kind: 'not-known' }
-  | { kind: 'compared'; differences: Difference[] };
+  | { kind: 'compared'; differences: Difference[] }
+  /** The saved block is an instance of a function block: the module has no layout of it to compare. */
+  | { kind: 'instance'; differences: Difference[] };
 
 export function compareBlock(saved: BlockAnswer | null, savedOk: boolean, configured: RuntimeBlock): Comparison {
   if (saved === null) return { kind: 'gone' };
-  if (!savedOk || saved.layout === undefined) return { kind: 'not-known' };
   const differences: Difference[] = [];
-  if (configured.layout !== saved.layout) differences.push({ what: 'layout', there: configured.layout, here: saved.layout });
-  // Type names are one name in any case, as the module compares them.
-  if (configured.type.toUpperCase() !== saved.type.toUpperCase()) {
-    differences.push({ what: 'type', there: configured.type, here: saved.type });
+  const typeAndRetain = () => {
+    // Type names are one name in any case, as the module compares them.
+    if (configured.type.toUpperCase() !== saved.type.toUpperCase()) {
+      differences.push({ what: 'type', there: configured.type, here: saved.type });
+    }
+    if (retainOf(configured) !== saved.retain) differences.push({ what: 'retain', there: retainOf(configured), here: saved.retain });
+  };
+  // Its type and retain are in blocks.json whether or not the state checks.
+  if (saved.instance !== undefined) {
+    typeAndRetain();
+    return { kind: 'instance', differences };
   }
-  if (retainOf(configured) !== saved.retain) differences.push({ what: 'retain', there: retainOf(configured), here: saved.retain });
+  if (!savedOk || saved.layout === undefined) return { kind: 'not-known' };
+  if (configured.layout !== saved.layout) differences.push({ what: 'layout', there: configured.layout, here: saved.layout });
+  typeAndRetain();
   return { kind: 'compared', differences };
 }
+
+/** Why the data module answers no layout of a block that is an instance of a function block. */
+export const INSTANCE_NOT_LAID_OUT =
+  'the data module does not lay out an instance of a function block; a program\'s build does';
 
 /** Two names are one name in any case, as the module and IEC 61131-3 compare them. */
 export const sameName = (a: string, b: string): boolean => a.toUpperCase() === b.toUpperCase();
@@ -99,6 +113,10 @@ export function differenceText(d: Difference): string {
 export function comparisonText(c: Comparison): string {
   if (c.kind === 'gone') return 'the project no longer has this data block';
   if (c.kind === 'not-known') return `the saved layout is ${NOT_KNOWN}: ${NOT_CHECKING}, so nothing is compared`;
+  if (c.kind === 'instance') {
+    const rest = c.differences.length === 0 ? 'type and retain as saved' : c.differences.map(differenceText).join('; ');
+    return `the layout is not compared: ${INSTANCE_NOT_LAID_OUT}; ${rest}`;
+  }
   if (c.differences.length === 0) return 'laid out as saved';
   return c.differences.map(differenceText).join('; ');
 }

@@ -31,6 +31,7 @@ import {
   carried,
   compareBlock,
   comparisonText,
+  INSTANCE_NOT_LAID_OUT,
   layoutText,
   NOT_CHECKING,
   NOT_KNOWN,
@@ -61,22 +62,35 @@ export const RUNTIMES_HEADING = "Configured in the project's runtimes";
 /** Why the saved block's layout is not known, when it is not. */
 function whyNotKnown(saved: BlockAnswer | null, blocksOk: boolean | null): string {
   if (saved === null) return 'the block is not saved';
+  if (saved.instance !== undefined) return INSTANCE_NOT_LAID_OUT;
   return blocksOk === false ? NOT_CHECKING : 'the module answered none';
 }
+
+/** What a block of a function block is, said where one is chosen or saved (ADR-014 §2.6). */
+export const INSTANCE_HINT =
+  'A block of a function block is that instance: the one program that calls it writes all of it, and another program reads it declared VAR_EXTERNAL CONSTANT.';
 
 /** The type and retain fields. Nothing is chosen for a new block: the module asks both. */
 function Choice({ doc, saved, may }: { doc: BlockDoc; saved: BlockAnswer | null; may: boolean }) {
   const types = useData((state) => state.types);
   const typesError = useData((state) => state.typesError);
+  const functionBlocks = useData((state) => state.functionBlocks);
+  const libraryProblem = useData((state) => state.libraryProblem);
   const editBlock = useData((state) => state.editBlock);
   const { type, retain } = chosen(doc, saved);
   const disabled = !may || doc.busy !== null;
   const retainLabel = useId();
-  // The types the module listed, and the chosen or saved one when the list lacks it.
+  // The function blocks of the library the module listed. A type of the project comes first, as
+  // the module has it: a function block of a type's name is not offered beside the type.
+  const blocks = (functionBlocks ?? []).filter((f) => !(types ?? []).some((t) => sameName(t, f.name)));
+  // The types the module listed, and the chosen or saved one when neither list has it.
   const options = [...(types ?? [])];
   for (const extra of [type, saved?.type ?? null]) {
-    if (extra !== null && !options.some((t) => sameName(t, extra))) options.push(extra);
+    if (extra !== null && !options.some((t) => sameName(t, extra)) && !blocks.some((f) => sameName(f.name, extra))) {
+      options.push(extra);
+    }
   }
+  const ofFunctionBlock = type !== null && blocks.some((f) => sameName(f.name, type));
   return (
     <div className="data-block-form">
       <label className="field">
@@ -98,10 +112,29 @@ function Choice({ doc, saved, may }: { doc: BlockDoc; saved: BlockAnswer | null;
               {t}
             </option>
           ))}
+          {blocks.length > 0 && (
+            <optgroup label="Function blocks of the library">
+              {blocks.map((f) => (
+                <option key={`function-block-${f.name}`} value={f.name}>
+                  {f.name} (function block, library source {f.source})
+                </option>
+              ))}
+            </optgroup>
+          )}
         </select>
         {typesError !== null && (
           <span className="field__error" data-testid="block-types-error">
             The user types could not be read: {typesError}
+          </span>
+        )}
+        {libraryProblem !== null && (
+          <span className="field__error" data-testid="block-library-problem">
+            Which function blocks the library declares is {NOT_KNOWN}: {libraryProblem}
+          </span>
+        )}
+        {ofFunctionBlock && (
+          <span className="field__hint" data-testid="block-instance-hint">
+            {INSTANCE_HINT}
           </span>
         )}
       </label>
@@ -166,6 +199,12 @@ function Layout({ saved, dirty }: { saved: BlockAnswer | null; dirty: boolean })
           {saved?.size === undefined ? NOT_KNOWN : `${saved.size} bytes`}
         </dd>
       </dl>
+      {saved?.instance !== undefined && (
+        <p className="muted editor__footnote" data-testid="block-instance">
+          An instance of function block {saved.type}, declared in library source {saved.instance.source}. The layout a
+          runtime was built with is in the runtimes below.
+        </p>
+      )}
       {!known && (
         <p className="muted editor__footnote" data-testid="block-not-known">
           Layout, size and members are {NOT_KNOWN}: {why}.

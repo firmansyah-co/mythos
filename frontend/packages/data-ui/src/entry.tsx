@@ -4,7 +4,7 @@
 
 import type { Dispose, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
 import { BlockEditor } from './BlockEditor';
-import { bind, DATA_CHANGED_EVENT, type DataChanged } from './bridge';
+import { bind, DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, type DataChanged } from './bridge';
 import { DataTree } from './DataTree';
 import { draw } from './draw';
 import { anyBlockDirty, anyDirty, useData } from './store';
@@ -74,6 +74,16 @@ export function activate(host: WorkbenchHost): Dispose {
       if (!event) return;
       const close = useData.getState().changed(event);
       if (close !== null) host.closeEditor(close.what === 'type' ? TYPE_EDITOR : BLOCK_EDITOR, close.name);
+    })
+  );
+
+  // The library is the logic module's. A source saved or deleted there changes which function
+  // blocks a block may be an instance of, and whether a stored one still checks: the blocks are
+  // read again.
+  stops.push(
+    host.events.subscribe(LIBRARY_CHANGED_EVENT, (data) => {
+      const project = data !== null && typeof data === 'object' ? (data as Record<string, unknown>).project : undefined;
+      if (typeof project === 'string' && project === useData.getState().projectId) void useData.getState().readBlocks();
     })
   );
 

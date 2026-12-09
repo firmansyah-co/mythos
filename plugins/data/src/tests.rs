@@ -834,7 +834,10 @@ async fn blocks_that_do_not_check_on_disk_are_listed_without_a_layout() {
     .unwrap();
     let a = get_blocks(&data, &p).await;
     let body = ok(&a);
-    assert_eq!(keys(body), BTreeSet::from(["ok", "diagnostics", "blocks"]));
+    assert_eq!(
+        keys(body),
+        BTreeSet::from(["ok", "diagnostics", "blocks", "function_blocks"])
+    );
     assert_eq!(body["ok"], false);
     let said = messages(body);
     assert!(
@@ -933,12 +936,12 @@ async fn a_read_writes_nothing() {
     let a = get_blocks(&data, &p).await;
     assert_eq!(
         *ok(&a),
-        json!({ "ok": true, "diagnostics": [], "blocks": [] })
+        json!({ "ok": true, "diagnostics": [], "blocks": [], "function_blocks": [] })
     );
     let a = call(&data, &p, "POST", "/check", &[], None).await;
     assert_eq!(
         *ok(&a),
-        json!({ "ok": true, "diagnostics": [], "blocks": [] })
+        json!({ "ok": true, "diagnostics": [], "blocks": [], "function_blocks": [] })
     );
     let a = call(
         &data,
@@ -1487,4 +1490,316 @@ async fn a_blocks_file_holding_serde_json_s_own_key_is_refused_naming_it() {
     let a = get_blocks(&data, &p).await;
     assert_eq!(a.status, 200, "{}", a.body);
     assert_eq!(a.body["blocks"][0]["name"], "Recipe", "{}", a.body);
+}
+
+// -----------------------------------------------------------------------------
+// A block typed by a function block of the library (ADR-014 §2.6)
+// -----------------------------------------------------------------------------
+
+/// A library source the data module could not compile if it tried: `Scale` is declared
+/// nowhere it reads (in the logic module it would come from a package).
+const MOTORS: &str = "FUNCTION_BLOCK Motor
+VAR_INPUT start : BOOL; stop : BOOL; END_VAR
+VAR_OUTPUT running : BOOL; speed : REAL; END_VAR
+IF start THEN running := TRUE; END_IF;
+IF stop THEN running := FALSE; END_IF;
+speed := Scale(running);
+END_FUNCTION_BLOCK
+
+FUNCTION Twice : INT
+VAR_INPUT x : INT; END_VAR
+Twice := x * 2;
+END_FUNCTION
+";
+
+/// The project's library directory, the logic module's: `<project>/logic/library`.
+fn library_dir(p: &Project) -> PathBuf {
+    p.data.parent().unwrap().join("logic").join("library")
+}
+
+fn write_library(p: &Project, file: &str, text: &str) {
+    std::fs::create_dir_all(library_dir(p)).unwrap();
+    std::fs::write(library_dir(p).join(file), text).unwrap();
+}
+
+#[tokio::test]
+async fn a_block_typed_by_a_function_block_of_the_library_is_an_instance_without_a_layout() {
+    let (data, p) = (Data::default(), project());
+    ok(&put_type(&data, &p, "RecipeData", RECIPE).await);
+    ok(&put_block(&data, &p, "Recipe", "RecipeData", false).await);
+    write_library(&p, "Motors.st", MOTORS);
+    let logic_before = listing(&p.data.parent().unwrap().join("logic"));
+
+    let a = put_block(&data, &p, "Motor1", "Motor", true).await;
+    let body = ok(&a);
+    assert_eq!(body["created"], true);
+    // Not listed as changed: its layout is not this module's to know.
+    assert_eq!(body["changed"], json!([]));
+    assert_eq!(
+        body["blocks"][1],
+        json!({ "name": "Motor1", "type": "Motor", "retain": true, "instance": { "source": "Motors" } })
+    );
+    // The structure block beside it keeps its layout, and is not said to be an instance.
+    assert_eq!(
+        keys(&body["blocks"][0]),
+        BTreeSet::from(["layout", "members", "name", "retain", "size", "type"])
+    );
+    assert_eq!(
+        a.event,
+        Some(json!({ "project": "plant", "what": "block", "name": "Motor1", "change": "saved" }))
+    );
+    assert_eq!(
+        std::fs::read_to_string(p.data.join("blocks.json")).unwrap(),
+        r#"{
+  "blocks": [
+    { "name": "Recipe", "type": "RecipeData", "retain": false },
+    { "name": "Motor1", "type": "Motor", "retain": true }
+  ]
+}
+"#
+    );
+
+    let listed = get_blocks(&data, &p).await;
+    let listed = ok(&listed);
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert_eq!(listed["blocks"], body["blocks"]);
+    // What a block's type may be besides a type of the project: the function blocks alone,
+    // never the function beside them.
+    assert_eq!(
+        listed["function_blocks"],
+        json!([{ "name": "Motor", "source": "Motors" }])
+    );
+    assert!(listed.get("library_problem").is_none(), "{listed}");
+
+    // Names are compared without regard to case, as everywhere.
+    let other = put_block(&data, &p, "Motor2", "MOTOR", false).await;
+    assert_eq!(
+        ok(&other)["blocks"][2],
+        json!({ "name": "Motor2", "type": "MOTOR", "retain": false, "instance": { "source": "Motors" } })
+    );
+
+    // The library was read and nothing else: no file of the logic module was made or changed.
+    assert_eq!(
+        listing(&p.data.parent().unwrap().join("logic")),
+        logic_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(library_dir(&p).join("Motors.st")).unwrap(),
+        MOTORS
+    );
+}
+
+#[tokio::test]
+async fn what_is_not_a_function_block_of_the_library_is_refused_as_a_blocks_type() {
+    let (data, p) = (Data::default(), project());
+    write_library(&p, "Motors.st", MOTORS);
+    // Outside the library's file rule: none of these is a library source.
+    write_library(
+        &p,
+        "notes.txt",
+        "FUNCTION_BLOCK Noted\nEND_FUNCTION_BLOCK\n",
+    );
+    write_library(&p, "1x.st", "FUNCTION_BLOCK Digit\nEND_FUNCTION_BLOCK\n");
+    write_library(&p, "Upper.ST", "FUNCTION_BLOCK Upper\nEND_FUNCTION_BLOCK\n");
+    write_library(&p, "CON.st", "FUNCTION_BLOCK Device\nEND_FUNCTION_BLOCK\n");
+    std::fs::create_dir_all(library_dir(&p).join("Folder.st")).unwrap();
+    // A library source that is not text declares nothing here.
+    std::fs::create_dir_all(library_dir(&p)).unwrap();
+    std::fs::write(
+        library_dir(&p).join("Latin.st"),
+        b"FUNCTION_BLOCK Caf\xe9\nEND_FUNCTION_BLOCK\n",
+    )
+    .unwrap();
+
+    let table = [
+        // A function of the library is no function block.
+        ("B", "Twice", "data block 'B': there is no type Twice"),
+        ("B", "Noted", "data block 'B': there is no type Noted"),
+        ("B", "Digit", "data block 'B': there is no type Digit"),
+        ("B", "Upper", "data block 'B': there is no type Upper"),
+        ("B", "Device", "data block 'B': there is no type Device"),
+        // A block needs a name of its own, also against the function block it is an instance of.
+        ("Motor", "Motor", "data block 'Motor': Motor is also the name of a type or POU of the project; a data block needs its own"),
+        ("IF", "Motor", "data block 'IF': IF is a keyword of IEC 61131-3 and cannot be used as a name"),
+        // The standard library's are not taken yet, and that is said.
+        ("B", "TON", "data block 'B' is a TON; a data block is an instance of a structure type or of a function block type (a function block of the standard library is not taken as a data block's type yet)"),
+    ];
+    for (name, ty, message) in table {
+        let a = put_block(&data, &p, name, ty, false).await;
+        assert_eq!(a.status, 400, "{name} {ty}: {}", a.body);
+        assert!(
+            messages(&a.body).contains(&message.to_string()),
+            "{name} {ty}: {}",
+            a.body
+        );
+        assert!(!p.data.join("blocks.json").exists(), "{name} {ty}");
+    }
+    // The same name twice is one block too many, whatever its type is.
+    ok(&put_block(&data, &p, "Motor1", "Motor", false).await);
+    let twice = put_block(&data, &p, "motor1", "Motor", false).await;
+    assert_eq!(twice.status, 409, "{}", twice.body);
+}
+
+#[tokio::test]
+async fn a_type_of_the_project_comes_before_a_function_block_of_the_same_name() {
+    let (data, p) = (Data::default(), project());
+    write_library(&p, "Motors.st", MOTORS);
+    ok(&put_block(&data, &p, "Motor1", "Motor", false).await);
+    let as_type = "TYPE Motor : STRUCT rpm : INT; END_STRUCT; END_TYPE\n";
+
+    // A type of that name would make Motor1 an instance of the type: refused, nothing written.
+    let said = "'Motor' is a function block of the library and the type of data block 'Motor1': a type of that name would change what those blocks are; delete them or give them another type first";
+    let a = put_type(&data, &p, "Motor", as_type).await;
+    assert_eq!(
+        (a.status, a.body["error"].as_str()),
+        (409, Some(said)),
+        "{}",
+        a.body
+    );
+    assert_eq!(a.event, None);
+    assert!(!p.data.join("types").join("Motor.st").exists());
+    let draft = call(
+        &data,
+        &p,
+        "POST",
+        "/check",
+        &[],
+        Some(json!({ "type": "Motor", "source": as_type })),
+    )
+    .await;
+    assert_eq!(
+        (draft.status, draft.body["error"].as_str()),
+        (409, Some(said)),
+        "{}",
+        draft.body
+    );
+
+    // With no instance of the function block the type is saved, and a block of that type is
+    // then an instance of the type, laid out here.
+    ok(&call(
+        &data,
+        &p,
+        "DELETE",
+        "/blocks/:block",
+        &[("block", "Motor1")],
+        None,
+    )
+    .await);
+    ok(&put_type(&data, &p, "Motor", as_type).await);
+    let b = put_block(&data, &p, "Motor1", "Motor", false).await;
+    let block = &ok(&b)["blocks"][0];
+    assert_eq!(
+        keys(block),
+        BTreeSet::from(["layout", "members", "name", "retain", "size", "type"])
+    );
+    assert_eq!(block["members"][0]["name"], "rpm");
+    assert_eq!(ok(&b)["changed"], json!(["Motor1"]));
+}
+
+#[tokio::test]
+async fn an_instance_whose_function_block_is_gone_does_not_check_and_can_be_deleted() {
+    let (data, p) = (Data::default(), project());
+    ok(&put_type(&data, &p, "RecipeData", RECIPE).await);
+    ok(&put_block(&data, &p, "Recipe", "RecipeData", false).await);
+    write_library(&p, "Motors.st", MOTORS);
+    ok(&put_block(&data, &p, "Motor1", "Motor", false).await);
+
+    // The logic module's library no longer declares Motor.
+    write_library(&p, "Motors.st", "FUNCTION_BLOCK Pump\nEND_FUNCTION_BLOCK\n");
+    let listed = get_blocks(&data, &p).await;
+    let listed = ok(&listed);
+    assert_eq!(listed["ok"], false);
+    assert_eq!(
+        messages(listed),
+        ["data block 'Motor1': there is no type Motor"]
+    );
+    // No block has a layout then, and Motor1 is no longer said to be an instance.
+    assert_eq!(
+        listed["blocks"],
+        json!([
+            { "name": "Recipe", "type": "RecipeData", "retain": false },
+            { "name": "Motor1", "type": "Motor", "retain": false },
+        ])
+    );
+    // It is mended by deleting the block, or by giving it a type that is there.
+    let mended = put_block(&data, &p, "Motor1", "Pump", false).await;
+    assert_eq!(
+        ok(&mended)["blocks"][1],
+        json!({ "name": "Motor1", "type": "Pump", "retain": false, "instance": { "source": "Motors" } })
+    );
+    write_library(&p, "Motors.st", "");
+    let deleted = call(
+        &data,
+        &p,
+        "DELETE",
+        "/blocks/:block",
+        &[("block", "Motor1")],
+        None,
+    )
+    .await;
+    assert_eq!(ok(&deleted)["deleted"], "Motor1");
+    assert_eq!(ok(&get_blocks(&data, &p).await)["ok"], true);
+}
+
+/// A file where the library's directory is: listing it fails, and that is the reason given.
+/// Unix only: what Windows answers for listing a file as a directory is NOT MEASURED here.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_library_that_cannot_be_listed_is_why_a_block_of_no_project_type_does_not_check() {
+    let (data, p) = (Data::default(), project());
+    ok(&put_type(&data, &p, "RecipeData", RECIPE).await);
+    std::fs::create_dir_all(library_dir(&p).parent().unwrap()).unwrap();
+    std::fs::write(library_dir(&p), "not a directory").unwrap();
+
+    let a = put_block(&data, &p, "Motor1", "Motor", false).await;
+    assert_eq!(a.status, 400, "{}", a.body);
+    let said = messages(&a.body);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("data block 'Motor1' is a Motor, which is no type of the project; whether it is a function block of the library is not known: logic/library cannot be read ("),
+        "{said:?}"
+    );
+    assert!(!p.data.join("blocks.json").exists());
+    // Which function blocks there are is not known, and the list says so with why.
+    let listed = get_blocks(&data, &p).await;
+    let listed = ok(&listed);
+    assert_eq!(listed["function_blocks"], Value::Null, "{listed}");
+    assert!(
+        listed["library_problem"]
+            .as_str()
+            .unwrap()
+            .starts_with("logic/library cannot be read ("),
+        "{listed}"
+    );
+    // A block of a type of the project needs nothing of the library.
+    let b = put_block(&data, &p, "Recipe", "RecipeData", false).await;
+    assert_eq!(
+        keys(&ok(&b)["blocks"][0]),
+        BTreeSet::from(["layout", "members", "name", "retain", "size", "type"])
+    );
+}
+
+#[test]
+fn a_library_source_is_a_file_named_by_the_logic_modules_rule() {
+    for (file, stem) in [
+        ("Motors.st", Some("Motors")),
+        ("a_b9.st", Some("a_b9")),
+        ("a__b.st", Some("a__b")),
+        ("_a.st", None),
+        ("1x.st", None),
+        ("Motors.ST", None),
+        ("Motors.txt", None),
+        ("Motors", None),
+        (".st", None),
+        ("CON.st", None),
+        ("lpt1.st", None),
+        ("é.st", None),
+    ] {
+        assert_eq!(library_source_stem(file), stem, "{file}");
+    }
+    assert_eq!(
+        library_source_stem(&format!("{}.st", "a".repeat(64))),
+        Some("a".repeat(64).as_str())
+    );
+    assert_eq!(library_source_stem(&format!("{}.st", "a".repeat(65))), None);
 }

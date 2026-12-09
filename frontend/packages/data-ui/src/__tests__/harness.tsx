@@ -106,6 +106,11 @@ export interface Backend {
   /** The stored types by stem: their text, or `{ unreadable }`, a file that is not UTF-8. */
   types: Record<string, string | { unreadable: string }>;
   blocks: Array<{ name: string; type: string; retain: boolean }>;
+  /**
+   * The function blocks the project's library declares, as the module reads them from the logic
+   * module's library; none by default. `'fails'`: the library could not be listed.
+   */
+  functionBlocks?: Array<{ name: string; source: string }> | 'fails';
   /** The compiler: by default every state checks, each block laid out by its type's text. */
   compile?: (types: Record<string, string>, blocks: Backend['blocks']) => Compiled;
   /** The module's one-declaration rule: by default every source declares its one type. */
@@ -280,13 +285,26 @@ export function server(backend: Backend): Call[] {
       );
     if (unreadable.length > 0) return { ok: false, diagnostics: unreadable };
     const untyped = blocks
-      .filter((b) => !Object.keys(types).some((stem) => stem.toUpperCase() === b.type.toUpperCase()))
+      .filter((b) => !isType(types, b.type) && instanceOf(types, b) === undefined)
       .map((b) => diagnostic(`data block '${b.name}': there is no type ${b.type}`, 0, 0));
     if (untyped.length > 0) return { ok: false, diagnostics: untyped };
-    return (backend.compile ?? compilesAll)(readable(types), blocks);
+    // An instance of a function block is not the compiler's to lay out here
+    // (plugins/data/src/tests.rs, a_block_typed_by_a_function_block_of_the_library_is_an_instance_without_a_layout).
+    return (backend.compile ?? compilesAll)(
+      readable(types),
+      blocks.filter((b) => instanceOf(types, b) === undefined)
+    );
   };
+  const isType = (types: Backend['types'], name: string) => Object.keys(types).some((stem) => stem.toUpperCase() === name.toUpperCase());
+  // A type of the project comes first, as in the module.
+  const instanceOf = (types: Backend['types'], b: Backend['blocks'][number]) =>
+    isType(types, b.type) || backend.functionBlocks === 'fails'
+      ? undefined
+      : (backend.functionBlocks ?? []).find((f) => f.name.toUpperCase() === b.type.toUpperCase());
   const blocksJson = (blocks: Backend['blocks'], compiled: Compiled): BlockAnswer[] =>
     blocks.map((b) => {
+      const of = instanceOf(backend.types, b);
+      if (of !== undefined) return { name: b.name, type: b.type, retain: b.retain, instance: { source: of.source } };
       const laid = compiled.ok ? compiled.layouts[b.name] : undefined;
       return laid ? { name: b.name, type: b.type, retain: b.retain, ...laid } : { name: b.name, type: b.type, retain: b.retain };
     });
@@ -415,6 +433,9 @@ export function server(backend: Backend): Call[] {
           ok: compiled.ok,
           diagnostics: compiled.ok ? [] : compiled.diagnostics,
           blocks: blocksJson(backend.blocks, compiled),
+          ...(backend.functionBlocks === 'fails'
+            ? { function_blocks: null, library_problem: 'Not a directory (os error 20)' }
+            : { function_blocks: backend.functionBlocks ?? [] }),
         });
       }
       if (kind === 'blocks' && param !== undefined) {

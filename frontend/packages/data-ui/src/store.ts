@@ -9,6 +9,7 @@ import {
   refusalOf,
   type BlockAnswer,
   type CheckAnswer,
+  type FunctionBlockAnswer,
   type DataChanged,
   type Diagnostic,
   type LiveAnswer,
@@ -105,6 +106,13 @@ export interface DataState {
   blocksOk: boolean | null;
   blocksDiagnostics: Diagnostic[];
   blocksError: string | null;
+  /**
+   * The function blocks of the project's library, each a type a block may have, as `GET /blocks`
+   * last answered them; `null` while not read, when the read failed, or when the module could not
+   * list the library (`libraryProblem` then says why).
+   */
+  functionBlocks: FunctionBlockAnswer[] | null;
+  libraryProblem: string | null;
   docs: Record<string, TypeDoc>;
   /**
    * The instances of the open project's runtimes configuration as saved (none when the project
@@ -401,6 +409,8 @@ export const useData = create<DataState>((set, get) => {
     blocks: null,
     blocksOk: null,
     blocksDiagnostics: [],
+    functionBlocks: null,
+    libraryProblem: null,
     blocksError: null,
     docs: {},
     runtimes: null,
@@ -423,6 +433,8 @@ export const useData = create<DataState>((set, get) => {
         blocksOk: null,
         blocksDiagnostics: [],
         blocksError: null,
+        functionBlocks: null,
+        libraryProblem: null,
         docs: {},
         runtimes: null,
         runtimesError: null,
@@ -450,6 +462,8 @@ export const useData = create<DataState>((set, get) => {
         blocksOk: null,
         blocksDiagnostics: [],
         blocksError: null,
+        functionBlocks: null,
+        libraryProblem: null,
         docs: {},
         runtimes: null,
         runtimesError: null,
@@ -485,10 +499,24 @@ export const useData = create<DataState>((set, get) => {
       try {
         const answer = await api.blocks(projectId);
         if (seq !== blocksRead || get().projectId !== projectId) return;
-        set({ blocks: answer.blocks, blocksOk: answer.ok, blocksDiagnostics: answer.diagnostics, blocksError: null });
+        set({
+          blocks: answer.blocks,
+          blocksOk: answer.ok,
+          blocksDiagnostics: answer.diagnostics,
+          blocksError: null,
+          functionBlocks: answer.function_blocks ?? null,
+          libraryProblem: answer.library_problem ?? null,
+        });
       } catch (cause) {
         if (seq !== blocksRead || get().projectId !== projectId) return;
-        set({ blocks: null, blocksOk: null, blocksDiagnostics: [], blocksError: refusalOf(cause).error });
+        set({
+          blocks: null,
+          blocksOk: null,
+          blocksDiagnostics: [],
+          blocksError: refusalOf(cause).error,
+          functionBlocks: null,
+          libraryProblem: null,
+        });
       }
     },
 

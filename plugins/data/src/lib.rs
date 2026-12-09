@@ -25,6 +25,16 @@
 //! file systems of Windows and macOS do: an existing type or block is looked up by its listed
 //! spelling before any file is opened, and another spelling of an existing name is refused.
 //!
+//! **A block typed by a function block** (ADR-014 §2.6). A block's type is a type of the
+//! project, or else a function block that a source of the project's library declares. The
+//! library is the logic module's (`<project>/logic/library/`); this module reads it by the
+//! logic module's file rule ([`library_source_stem`]), only to learn which function blocks
+//! it declares, and never writes there. Such a block is that instance's memory. It is answered
+//! with `instance` (the library source that declares its function block) and with no layout,
+//! size or members: an instance is laid out when a program is built, with the whole library
+//! and its packages, which this module does not compile. A function block of a package or of
+//! the standard library is not taken as a block's type yet.
+//!
 //! It builds nothing, loads nothing and never talks to a runtime. Its answers give each
 //! block's layout hash, so a caller sees when a change of a type makes the programs built with
 //! it out of date; the logic module builds programs from these files (ADR-014 §2.8).
@@ -54,6 +64,11 @@ pub const PROVIDES: &str = "data";
 pub const DATA_CHANGED_EVENT: &str = "DATA_CHANGED";
 
 const TYPES_DIR: &str = "types";
+/// The project's library, the logic module's, from the project's directory: read, never
+/// written.
+const LIBRARY_DIR: &[&str] = &["logic", "library"];
+/// The name the library has in a diagnostic, relative to the project.
+const LIBRARY_NAME: &str = "logic/library";
 const BLOCKS_FILE: &str = "blocks.json";
 /// The extension of a type file, exactly.
 const TYPE_EXTENSION: &str = ".st";
@@ -92,7 +107,8 @@ pub struct BlocksFile {
 #[serde(deny_unknown_fields)]
 pub struct BlockEntry {
     pub name: String,
-    /// The name of its type: a structure type of the project.
+    /// The name of its type: a structure type of the project, or a function block of the
+    /// project's library.
     #[serde(rename = "type")]
     pub ty: String,
     /// Whether the runtime keeps its value across a restart.
@@ -109,9 +125,29 @@ struct State {
     /// still be replaced or deleted by its route.
     unreadable: Vec<(String, String)>,
     blocks: Vec<BlockEntry>,
+    /// Each function block a source of the project's library declares, as `(its name as
+    /// declared, the stem of its source)`, by source in byte order and then as declared.
+    function_blocks: Vec<(String, String)>,
+    /// Why the library could not be listed, when it could not: which function blocks it
+    /// declares is then not known, and a block whose type is no type of the project does not
+    /// check, with this.
+    library_unreadable: Option<String>,
 }
 
 impl State {
+    /// The function block of the library that `block` is an instance of, as `(name, stem)`:
+    /// when its type is no type of the project and the library declares a function block of
+    /// that name. A type of the project comes first, so a block never changes what it is
+    /// because the library gained a function block.
+    fn instance_of(&self, block: &BlockEntry) -> Option<&(String, String)> {
+        if self.find_stem(&block.ty).is_some() {
+            return None;
+        }
+        self.function_blocks
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&block.ty))
+    }
+
     /// The stem of every type file, readable or not, by file name in byte order.
     fn stems(&self) -> Vec<&str> {
         let mut all: Vec<&str> = self
@@ -254,13 +290,89 @@ fn read_blocks(data: &Path) -> Result<Vec<BlockEntry>, Refusal> {
     }
 }
 
+/// Whether `name` is a library source's name as the logic module takes one: a letter, then
+/// letters, digits or `_`, at most 64, and never a device name of Windows. The two modules may
+/// not depend on each other, so the rule is written twice; a test of the logic module pins
+/// them together.
+fn library_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && name.len() <= MAX_NAME
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !DEVICE_NAMES.iter().any(|d| d.eq_ignore_ascii_case(name))
+}
+
+/// The library source a file in `logic/library/` holds, by the logic module's file rule: its
+/// stem when the file is named `<library source name>.st`, `None` for any other name.
+pub fn library_source_stem(file_name: &str) -> Option<&str> {
+    let stem = file_name.strip_suffix(TYPE_EXTENSION)?;
+    library_name(stem).then_some(stem)
+}
+
+/// The function blocks the project's library declares ([`State::function_blocks`]), or why
+/// the library could not be listed. A source is read as far as the parser reads it: one with
+/// a mistake still declares the function blocks the parser found. A source that is not text,
+/// or that cannot be read, declares none here; the logic module says what is wrong with it.
+fn read_function_blocks(data: &Path) -> Result<Vec<(String, String)>, String> {
+    let Some(project) = data.parent() else {
+        return Err(format!(
+            "{}: the module's data directory has no parent, so the project's library cannot be found",
+            data.display()
+        ));
+    };
+    let dir = LIBRARY_DIR
+        .iter()
+        .fold(project.to_path_buf(), |d, part| d.join(part));
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut sources = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        // Not followed: a link is not a regular file directly in the library.
+        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(stem) = file_name.to_str().and_then(library_source_stem) else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        sources.push((stem.to_string(), text));
+    }
+    sort_types(&mut sources);
+    let mut found = Vec::new();
+    for (stem, text) in sources {
+        let (read, _) =
+            mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(&text)).source();
+        for pou in read
+            .pous
+            .iter()
+            .filter(|p| p.kind == PouKind::FunctionBlock)
+        {
+            found.push((pou.name.clone(), stem.clone()));
+        }
+    }
+    Ok(found)
+}
+
 fn read_state(data: &Path) -> Result<State, Refusal> {
     let blocks = read_blocks(data)?;
     let (types, unreadable) = read_types(data)?;
+    let (function_blocks, library_unreadable) = match read_function_blocks(data) {
+        Ok(found) => (found, None),
+        Err(why) => (Vec::new(), Some(why)),
+    };
     Ok(State {
         types,
         unreadable,
         blocks,
+        function_blocks,
+        library_unreadable,
     })
 }
 
@@ -272,7 +384,14 @@ fn sort_types(types: &mut [(String, String)]) {
 }
 
 /// Check `state` with the compiler, as the logic module compiles programs in it: its types as
-/// the library, its blocks as the data. Each block laid out, in declaration order.
+/// the library, its blocks as the data. Each block that is an instance of a structure type
+/// laid out, in declaration order.
+///
+/// A block that is an instance of a function block of the library ([`State::instance_of`]) is
+/// checked by its name and by the function block being declared: the compiler is given, in
+/// place of the library source, a function block of that name with no variable, so the
+/// library is not compiled here. What the compiler lays out for it is that empty stand-in's
+/// and is left out of the answer: its layout is not known here.
 fn check(state: &State) -> Result<Vec<DataLayout>, Vec<Diagnostic>> {
     if !state.unreadable.is_empty() {
         return Err(state
@@ -287,12 +406,47 @@ fn check(state: &State) -> Result<Vec<DataLayout>, Vec<Diagnostic>> {
             })
             .collect());
     }
+    // A type that is no type of the project while the library could not be listed: whether it
+    // is a function block there is not known, and that is the reason given.
+    if let Some(why) = &state.library_unreadable {
+        let unknown: Vec<Diagnostic> = state
+            .blocks
+            .iter()
+            .filter(|b| state.find_stem(&b.ty).is_none())
+            .map(|b| {
+                Diagnostic::whole(format!(
+                    "data block '{}' is a {}, which is no type of the project; whether it is a function block of the library is not known: {LIBRARY_NAME} cannot be read ({why})",
+                    b.name, b.ty
+                ))
+            })
+            .collect();
+        if !unknown.is_empty() {
+            return Err(unknown);
+        }
+    }
+    // One stand-in source for each library source that declares a function block some block
+    // is an instance of, each function block once.
+    let mut stands: Vec<(String, String)> = Vec::new();
+    let mut stood: Vec<&str> = Vec::new();
+    for (name, stem) in state.blocks.iter().filter_map(|b| state.instance_of(b)) {
+        if stood.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        stood.push(name);
+        let text = format!("FUNCTION_BLOCK {name}\nEND_FUNCTION_BLOCK\n");
+        let source = format!("{LIBRARY_NAME}/{stem}{TYPE_EXTENSION}");
+        match stands.iter_mut().find(|(s, _)| *s == source) {
+            Some((_, all)) => all.push_str(&text),
+            None => stands.push((source, text)),
+        }
+    }
     let names: Vec<String> = state.types.iter().map(|(s, _)| source_name(s)).collect();
-    let library: Vec<(&str, &str)> = names
+    let mut library: Vec<(&str, &str)> = names
         .iter()
         .zip(&state.types)
         .map(|(n, (_, text))| (n.as_str(), text.as_str()))
         .collect();
+    library.extend(stands.iter().map(|(n, t)| (n.as_str(), t.as_str())));
     let data: Vec<DataBlock> = state
         .blocks
         .iter()
@@ -301,20 +455,33 @@ fn check(state: &State) -> Result<Vec<DataLayout>, Vec<Diagnostic>> {
             ty: &b.ty,
         })
         .collect();
-    check_project(&Sources {
+    let mut layouts = check_project(&Sources {
         library: &library,
         data: &data,
         ..Default::default()
-    })
+    })?;
+    layouts.retain(|l| {
+        !state
+            .blocks
+            .iter()
+            .any(|b| b.name.eq_ignore_ascii_case(&l.name) && state.instance_of(b).is_some())
+    });
+    Ok(layouts)
 }
 
-/// Each block of `blocks` as an answer gives it: with its layout, size and members when the
-/// state checked (`layouts`), with only its name, type and retain when it did not.
-fn blocks_json(blocks: &[BlockEntry], layouts: Option<&[DataLayout]>) -> Vec<Value> {
-    blocks
+/// Each block of `state` as an answer gives it: with its layout, size and members when the
+/// state checked (`layouts`), with only its name, type and retain when it did not. A block
+/// that is an instance of a function block of the library has `instance`, the library source
+/// that declares the function block, and never a layout, size or members.
+fn blocks_json(state: &State, layouts: Option<&[DataLayout]>) -> Vec<Value> {
+    state
+        .blocks
         .iter()
         .map(|b| {
             let mut out = json!({ "name": b.name, "type": b.ty, "retain": b.retain });
+            if let (Some((_, stem)), Some(fields)) = (state.instance_of(b), out.as_object_mut()) {
+                fields.insert("instance".into(), json!({ "source": stem }));
+            }
             let laid = layouts.and_then(|l| l.iter().find(|d| d.name.eq_ignore_ascii_case(&b.name)));
             if let (Some(d), Some(fields)) = (laid, out.as_object_mut()) {
                 fields.insert("layout".into(), json!(d.layout));
@@ -334,6 +501,26 @@ fn blocks_json(blocks: &[BlockEntry], layouts: Option<&[DataLayout]>) -> Vec<Val
             out
         })
         .collect()
+}
+
+/// `answer`, the answer of `GET /blocks` or `POST /check`, with what a block's type may be
+/// besides a type of the project: `function_blocks`, the function blocks the library declares,
+/// or `null` with `library_problem` saying why when the library could not be listed.
+fn listing(state: &State, mut answer: Value) -> Value {
+    match &state.library_unreadable {
+        None => {
+            answer["function_blocks"] = state
+                .function_blocks
+                .iter()
+                .map(|(name, stem)| json!({ "name": name, "source": stem }))
+                .collect();
+        }
+        Some(why) => {
+            answer["function_blocks"] = Value::Null;
+            answer["library_problem"] = json!(format!("{LIBRARY_NAME} cannot be read ({why})"));
+        }
+    }
+    answer
 }
 
 /// The blocks of `after` whose layout is not what it was `before` the write, new ones among
@@ -537,7 +724,7 @@ pub fn manifest() -> ModuleManifest {
             route("GET", "/types/:type", "viewer", "get_data_type",
                 "A user type's Structured Text source: one TYPE … END_TYPE declaring that type. Reads only; nothing is written, built or loaded.", None),
             route("PUT", "/types/:type", "engineer", "save_data_type",
-                "Make or replace a user type: writes its source, one TYPE … END_TYPE declaring the type of the path's name exactly and nothing else (a structure, or a name for an array type), to its own file. The project's types and data blocks are checked with the compiler first, with this source in; if they do not check, nothing is written and the answer gives the diagnostics. Answers each data block with its layout, and 'changed': the blocks whose layout this changed (null when the stored state did not check). Nothing is built or loaded: programs built with an old layout must be built again in the logic module.",
+                "Make or replace a user type: writes its source, one TYPE … END_TYPE declaring the type of the path's name exactly and nothing else (a structure, or a name for an array type), to its own file. The project's types and data blocks are checked with the compiler first, with this source in; if they do not check, nothing is written and the answer gives the diagnostics. Answers each data block with its layout, and 'changed': the blocks whose layout this changed (null when the stored state did not check). A new type named as a function block of the project's library that a data block is an instance of is refused, with nothing written. Nothing is built or loaded: programs built with an old layout must be built again in the logic module.",
                 Some(json!({
                     "type": "object",
                     "required": ["source"],
@@ -546,7 +733,7 @@ pub fn manifest() -> ModuleManifest {
             route("DELETE", "/types/:type", "engineer", "delete_data_type",
                 "Remove a user type's file. Refused while a data block has the type, or when the project's types and data blocks would not check without it; then nothing is removed. The data module cannot see programs: one that declares a variable of the type no longer compiles. Nothing is built or loaded.", None),
             route("GET", "/blocks", "viewer", "list_data_blocks",
-                "The project's data blocks in declaration order, and whether the project's types and data blocks check ('ok', with the compiler's diagnostics). When they check, each block has its layout hash, size and top-level members (name, type, offset, size); when they do not, a block has only its name, type and retain. Reads only; nothing is written, built or loaded.", None)
+                "The project's data blocks in declaration order, and whether the project's types and data blocks check ('ok', with the compiler's diagnostics). When they check, each block has its layout hash, size and top-level members (name, type, offset, size); when they do not, a block has only its name, type and retain. A block whose type is a function block of the project's library has 'instance' (the library source declaring it) and never a layout, size or members: it is laid out when a program is built. 'function_blocks' lists the function blocks the project's library declares, each a type a block may have besides a type of the project; it is null, with 'library_problem' saying why, when the library could not be listed. Reads only; nothing is written, built or loaded.", None)
                 .answering(json!({
                     "type": "object",
                     "properties": {
@@ -560,7 +747,13 @@ pub fn manifest() -> ModuleManifest {
                                     "name": { "type": "string" },
                                     "type": { "type": "string" },
                                     "retain": { "type": "boolean" },
-                                    "layout": { "type": "string", "description": "Its layout hash; with size and members, only when ok" },
+                                    "instance": {
+                                        "type": "object",
+                                        "description": "Only when the type is a function block of the project's library; the block then has no layout, size or members here",
+                                        "properties": { "source": { "type": "string", "description": "The library source that declares the function block" } },
+                                        "required": ["source"]
+                                    },
+                                    "layout": { "type": "string", "description": "Its layout hash; with size and members, only when ok and the type is a structure type" },
                                     "size": { "type": "integer" },
                                     "members": {
                                         "type": "array",
@@ -578,25 +771,38 @@ pub fn manifest() -> ModuleManifest {
                                 },
                                 "required": ["name", "type", "retain"]
                             }
-                        }
+                        },
+                        "function_blocks": {
+                            "type": ["array", "null"],
+                            "description": "The function blocks the project's library declares; null when the library could not be listed",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "source": { "type": "string", "description": "The library source that declares it" }
+                                },
+                                "required": ["name", "source"]
+                            }
+                        },
+                        "library_problem": { "type": "string", "description": "Why the library could not be listed; only then" }
                     },
-                    "required": ["ok", "diagnostics", "blocks"]
+                    "required": ["ok", "diagnostics", "blocks", "function_blocks"]
                 })),
             route("PUT", "/blocks/:block", "engineer", "save_data_block",
-                "Make or replace a data block: a named instance of a structure type of the project, shared by the programs that declare it in VAR_EXTERNAL, and whether the runtime retains it. Writes blocks.json, a new block appended, a replaced one in its place. The project's types and data blocks are checked with the compiler first; if they do not check, nothing is written and the answer gives the diagnostics. Answers each data block with its layout, and 'changed': the blocks whose layout this changed or that are new (null when the stored state did not check). Nothing is built or loaded.",
+                "Make or replace a data block: a named instance of a structure type of the project, shared by the programs that declare it in VAR_EXTERNAL, and whether the runtime retains it. The type may instead be a function block that a source of the project's library (the logic module's) declares: the block is then that instance's memory, the one program that calls it writes all of it, and another program reads its outputs by declaring it VAR_EXTERNAL CONSTANT; such a block is answered with 'instance' and without a layout, which it gets when a program is built. A function block of a package or of the standard library is not taken. Writes blocks.json, a new block appended, a replaced one in its place. The project's types and data blocks are checked with the compiler first; if they do not check, nothing is written and the answer gives the diagnostics. Answers each data block with its layout, and 'changed': the blocks whose layout this changed or that are new, never an instance of a function block (null when the stored state did not check). Nothing is built or loaded.",
                 Some(json!({
                     "type": "object",
                     "required": ["type", "retain"],
                     "additionalProperties": false,
                     "properties": {
-                        "type": { "type": "string", "description": "A structure type of the project" },
+                        "type": { "type": "string", "description": "A structure type of the project, or a function block declared in a source of the project's library" },
                         "retain": { "type": "boolean", "description": "Whether the runtime keeps its value across a restart" }
                     }
                 }))),
             route("DELETE", "/blocks/:block", "engineer", "delete_data_block",
                 "Remove a data block from blocks.json. Refused, with nothing written, when the project's types and data blocks would not check without it. A program that declares it in VAR_EXTERNAL no longer compiles. Nothing is built or loaded.", None),
             route("POST", "/check", "viewer", "check_data",
-                "Check the project's types and data blocks with the compiler, without saving anything: the stored state, or with 'type' and 'source' (both or neither) that one type's source put in, new or replacing. Answers 'ok', the diagnostics, and the blocks (with their layouts when it checks). Nothing is written, built or loaded.",
+                "Check the project's types and data blocks with the compiler, without saving anything: the stored state, or with 'type' and 'source' (both or neither) that one type's source put in, new or replacing. Answers 'ok', the diagnostics, the blocks (with their layouts when it checks) and 'function_blocks' as list_data_blocks does. Nothing is written, built or loaded.",
                 Some(json!({
                     "type": "object",
                     "properties": {
@@ -732,8 +938,11 @@ impl Data {
                         Ok(l) => (true, Vec::new(), Some(l)),
                         Err(d) => (false, d, None),
                     };
-                    json!({ "ok": ok, "diagnostics": diagnostics,
-                            "blocks": blocks_json(&state.blocks, layouts.as_deref()) })
+                    listing(
+                        &state,
+                        json!({ "ok": ok, "diagnostics": diagnostics,
+                            "blocks": blocks_json(&state, layouts.as_deref()) }),
+                    )
                 }),
                 None,
             ),
@@ -776,11 +985,28 @@ fn same_spelling_or_refuse(existing: &str, name: &str, what: &str) -> Result<(),
 
 /// `state` with type `name`'s source `text` put in, new or replacing the one of the same
 /// spelling (another spelling is refused); and whether it is new.
-/// A file that is not text is replaced like any other.
+/// A file that is not text is replaced like any other. A new type named as a function block
+/// of the library that a block is an instance of is refused: a type of the project comes
+/// first, so the block would become an instance of the type without anyone saying so.
 fn with_type(mut state: State, name: &str, text: String) -> Result<(State, bool), Refusal> {
     let stored = state.find_stem(name);
     if let Some(existing) = &stored {
         same_spelling_or_refuse(existing, name, "type")?;
+    }
+    let instances: Vec<String> = state
+        .blocks
+        .iter()
+        .filter(|b| b.ty.eq_ignore_ascii_case(name) && state.instance_of(b).is_some())
+        .map(|b| format!("'{}'", b.name))
+        .collect();
+    if !instances.is_empty() {
+        return Err(error(
+            409,
+            format!(
+                "'{name}' is a function block of the library and the type of data block {}: a type of that name would change what those blocks are; delete them or give them another type first",
+                instances.join(", ")
+            ),
+        ));
     }
     state.unreadable.retain(|(s, _)| s != name);
     match state.types.iter_mut().find(|(s, _)| s == name) {
@@ -815,7 +1041,7 @@ fn save_type(call: &HttpCall, data: &Path, name: &str) -> Result<Value, Refusal>
     Ok(json!({
         "name": name,
         "created": created,
-        "blocks": blocks_json(&new.blocks, Some(&after)),
+        "blocks": blocks_json(&new, Some(&after)),
         "changed": changed(before.as_deref(), &after),
     }))
 }
@@ -851,7 +1077,7 @@ fn delete_type(data: &Path, name: &str) -> Result<(String, Value), Refusal> {
     // another file.
     let path = data.join(TYPES_DIR).join(format!("{stem}{TYPE_EXTENSION}"));
     std::fs::remove_file(&path).map_err(|e| error(500, format!("{}: {e}", path.display())))?;
-    let answer = json!({ "deleted": stem, "blocks": blocks_json(&state.blocks, Some(&after)) });
+    let answer = json!({ "deleted": stem, "blocks": blocks_json(&state, Some(&after)) });
     Ok((stem, answer))
 }
 
@@ -889,7 +1115,7 @@ fn save_block(call: &HttpCall, data: &Path, name: &str) -> Result<Value, Refusal
     save_blocks(data, &state.blocks)?;
     Ok(json!({
         "created": created,
-        "blocks": blocks_json(&state.blocks, Some(&after)),
+        "blocks": blocks_json(&state, Some(&after)),
         "changed": changed(before.as_deref(), &after),
     }))
 }
@@ -915,7 +1141,7 @@ fn delete_block(data: &Path, name: &str) -> Result<(String, Value), Refusal> {
         )
     })?;
     save_blocks(data, &state.blocks)?;
-    let answer = json!({ "deleted": stored, "blocks": blocks_json(&state.blocks, Some(&after)) });
+    let answer = json!({ "deleted": stored, "blocks": blocks_json(&state, Some(&after)) });
     Ok((stored, answer))
 }
 
@@ -946,11 +1172,14 @@ fn check_route(call: &HttpCall, data: &Path) -> Result<Value, Refusal> {
         },
         Err(d) => (d, None),
     };
-    Ok(json!({
-        "ok": layouts.is_some(),
-        "diagnostics": diagnostics,
-        "blocks": blocks_json(&state.blocks, layouts.as_deref()),
-    }))
+    Ok(listing(
+        &state,
+        json!({
+            "ok": layouts.is_some(),
+            "diagnostics": diagnostics,
+            "blocks": blocks_json(&state, layouts.as_deref()),
+        }),
+    ))
 }
 
 #[async_trait]

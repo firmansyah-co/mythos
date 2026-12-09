@@ -1720,3 +1720,170 @@ async fn a_running_instance_that_names_no_project_program_is_replaced_online_by_
     );
     rig.close().await;
 }
+
+// -----------------------------------------------------------------------------
+// A data block typed by a function block of the library (ADR-014 §2.6, slice D5b)
+// -----------------------------------------------------------------------------
+
+const LIBRARY: &str = "/api/v1/projects/plant/logic/library";
+
+/// A function block of the project's library. `gain` has an initial value no program writes
+/// by itself: the speed is right only when the runtime started the block from the instance's
+/// initial values.
+const MOTORS: &str = "FUNCTION_BLOCK Motor
+VAR_INPUT level : INT; END_VAR
+VAR_OUTPUT speed : INT; calls : DINT; END_VAR
+VAR gain : INT := 10; END_VAR
+  speed := level * gain;
+  calls := calls + 1;
+END_FUNCTION_BLOCK
+";
+
+/// Calls the block `Motor1` with the level tag: it is the block's writer.
+const DRIVE: &str = "PROGRAM Drive
+VAR_INPUT level : INT; level_ok : BOOL; END_VAR
+VAR_EXTERNAL Motor1 : Motor; END_VAR
+  IF level_ok THEN Motor1(level := level); END_IF;
+END_PROGRAM";
+
+/// Reads the block's output and never calls it.
+const PANEL: &str = "PROGRAM Panel
+VAR_OUTPUT speed : INT; END_VAR
+VAR_EXTERNAL CONSTANT Motor1 : Motor; END_VAR
+  speed := Motor1.speed + 5;
+END_PROGRAM";
+
+fn drive_line(programs: &[&str]) -> Value {
+    json!({ "module": "vm", "target": "pc", "run": true, "tasks": [
+        { "name": "fast", "kind": { "type": "cyclic", "interval_ms": 20 }, "priority": 1, "programs": programs }
+    ]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_typed_by_a_function_block_of_the_library_runs_in_its_caller_and_is_read_by_another_program(
+) {
+    let rig = rig().await;
+    rig.eng(
+        "PUT",
+        &format!("{LIBRARY}/Motors"),
+        Some(json!({ "source": MOTORS })),
+        200,
+    )
+    .await;
+    // The data module stores it as an instance, and gives it no layout of its own.
+    let saved = rig
+        .eng(
+            "PUT",
+            &format!("{BLOCKS}/Motor1"),
+            Some(json!({ "type": "Motor", "retain": false })),
+            200,
+        )
+        .await;
+    assert_eq!(
+        saved["blocks"],
+        json!([{ "name": "Motor1", "type": "Motor", "retain": false, "instance": { "source": "Motors" } }]),
+        "{saved}"
+    );
+    rig.program(
+        "Drive",
+        DRIVE,
+        json!({"interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+               "inputs": [{"variable": "level", "tag": LEVEL},
+                          {"variable": "level_ok", "tag": LEVEL, "of": "good"}]}),
+    )
+    .await;
+    rig.program(
+        "Panel",
+        PANEL,
+        json!({"interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+               "outputs": [{"variable": "speed", "tag": SPEED, "safe": 7}]}),
+    )
+    .await;
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(rig.io_config()),
+        200,
+    )
+    .await;
+
+    let built = rig
+        .build_runtime("Line", drive_line(&["Drive", "Panel"]))
+        .await;
+    let applied = rig
+        .eng(
+            "PUT",
+            CORE_RUNTIMES,
+            Some(json!({ "instances": [built["instance"]] })),
+            200,
+        )
+        .await;
+    assert_eq!(
+        applied["changes"]["started"],
+        json!(["runtime:Line"]),
+        "{applied}"
+    );
+    // Level 20 reaches Panel only through the block: 20 * the instance's initial gain 10, + 5.
+    rig.speed_is("Panel drives 205 from what Drive's call handed over", 205)
+        .await;
+    rig.sim.set_input(0, 31).await;
+    rig.speed_is("the speed follows the level, through the block", 315)
+        .await;
+    let runtime = rig
+        .runtime_when("it runs the built programs with the block", |t| {
+            runs(&built)(t) && t["data"].is_array()
+        })
+        .await;
+    // The caller is the writer of every member: inputs, outputs and the block's own variable.
+    assert_eq!(
+        (&runtime["data"][0]["name"], &runtime["data"][0]["type"]),
+        (&json!("Motor1"), &json!("Motor")),
+        "{runtime}"
+    );
+    assert_eq!(
+        runtime["data"][0]["members"],
+        json!([
+            {"name": "level", "type": "INT", "writer": "Drive"},
+            {"name": "speed", "type": "INT", "writer": "Drive"},
+            {"name": "calls", "type": "DINT", "writer": "Drive"},
+            {"name": "gain", "type": "INT", "writer": "Drive"}
+        ]),
+        "{runtime}"
+    );
+
+    // A second caller in the same runtime is refused: a member has one writer.
+    rig.program(
+        "Second",
+        &DRIVE.replace("PROGRAM Drive", "PROGRAM Second"),
+        json!({"interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+               "inputs": [{"variable": "level", "tag": LEVEL},
+                          {"variable": "level_ok", "tag": LEVEL, "of": "good"}]}),
+    )
+    .await;
+    rig.eng(
+        "PUT",
+        &format!("{RUNTIMES}/Line"),
+        Some(drive_line(&["Drive", "Panel", "Second"])),
+        200,
+    )
+    .await;
+    let refused = rig
+        .eng("POST", &format!("{RUNTIMES}/Line/build"), None, 400)
+        .await;
+    assert_eq!(
+        refused["error"],
+        "runtime 'Line': data block 'Motor1': member 'level' is written by programs 'Drive' and 'Second'; a member has one writer",
+        "{refused}"
+    );
+
+    // The library source that declares the block's function block is not deleted under it.
+    let kept = rig
+        .eng("DELETE", &format!("{LIBRARY}/Motors"), None, 409)
+        .await;
+    assert_eq!(
+        kept["error"],
+        "library source 'Motors' declares the function block of data block 'Motor1' (a Motor): delete those blocks in the data module or give them another type first",
+        "{kept}"
+    );
+    rig.close().await;
+}
