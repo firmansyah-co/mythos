@@ -478,7 +478,9 @@ Part of [ADR-013](../ADR-013-logic-compiler-and-vm.md), section 5.
   - Dependency versions are not compared (H16); answers say `versions_checked: false`.
   - NOT VERIFIED: Windows path length (H11); case-insensitive file systems; two processes adding at
     once during a hot swap (read only).
-  - Not fixed: the version rule restated in `packages.rs` can drift from the crate's (LATENT); a
+  - Not fixed: ~~the version rule restated in `packages.rs` can drift from the crate's (LATENT)~~
+    (closed later: the store asks `mythos_logic_package::is_version`, the reader's own rule, and
+    restates nothing; `the_version_rule_given_out_is_the_one_the_reader_refuses_by`); a
     symbolic link planted at `logic/packages/<id>` is followed by the module's synced write, as
     by every write helper of the module (read, not run); `read_project` drops unreadable
     `data/types` files silently from the clash set (LATENT, partly covered above).

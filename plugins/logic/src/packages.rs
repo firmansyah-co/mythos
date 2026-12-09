@@ -153,31 +153,11 @@ fn save(data: &Path, file: &mut PackagesFile) -> Result<(), Refusal> {
 }
 
 /// What is wrong with `version` as the version of a stored package, as words; `None` when it is
-/// one. The rule of the package reader (`version_problem` of `mythos-logic-package`, which is
-/// not public): `MAJOR.MINOR.PATCH` in decimal with no leading zero, optionally `-<pre>` of
-/// letters, digits, `.` and `-` with no empty part and no number with a leading zero, no `+`,
-/// at most [`MAX_VERSION_LEN`] characters. Applied to what `packages.json` says, so a hand edit
-/// cannot make a path of a version the reader would have refused.
+/// one. The rule is the package reader's own ([`mythos_logic_package::is_version`]), asked and
+/// not restated. Applied to what `packages.json` says, so a hand edit cannot make a path of a
+/// version the reader would have refused.
 fn version_problem(version: &str) -> Option<String> {
-    let numeric = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-    let no_leading_zero = |n: &str| n.len() == 1 || !n.starts_with('0');
-    let (core, pre) = match version.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (version, None),
-    };
-    let numbers: Vec<&str> = core.split('.').collect();
-    let core_ok = numbers.len() == 3
-        && numbers
-            .iter()
-            .all(|n| numeric(n) && no_leading_zero(n) && n.parse::<u64>().is_ok());
-    let pre_ok = pre.is_none_or(|pre| {
-        pre.split('.').all(|part| {
-            !part.is_empty()
-                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && (!numeric(part) || no_leading_zero(part))
-        })
-    });
-    if version.chars().count() <= MAX_VERSION_LEN && core_ok && pre_ok {
+    if mythos_logic_package::is_version(version) {
         return None;
     }
     Some(format!(
