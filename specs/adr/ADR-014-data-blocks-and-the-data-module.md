@@ -336,7 +336,7 @@ Each is one slice, built through the workflow topology, with its own evidence fi
 | D5a (done) | Compiler: a data block typed by a function block of the project's library (§2.6): the block is the instance, its caller writes the whole of it, a `VAR_EXTERNAL CONSTANT` declaration reads it and may not call it | D1 |
 | D5b (done) | Data module and logic module: such a block stored, checked and built into a runtime | D5a, D2, D3 |
 | D5c (done) | Workbench: a function block type in the data block editor | D5b |
-| D5d | Workbench: the instance data block made when a function block call is placed in a program (the call options of TIA Portal: an instance data block, or an instance in the program) | D5c |
+| D5d (done) | Workbench: the instance data block made when a function block call is placed in a program (the call options of TIA Portal: an instance data block, or an instance in the program) | D5c |
 | D5e part 1 (done) | Every variable exposable as a tag: an element of an array and a TIME bound to a tag | D5b |
 | D5e part 2 (done) | A tag written into a member of a data block, an input of an instance block among them: an input or a setpoint bound in the one program that is then the member's writer | D5e part 1 |
 | D5e part 3 | A STRING as a tag: needs text on the tag bus | D5e part 2 |
@@ -533,7 +533,26 @@ MythOS follows TIA Portal and CODESYS: a function block call has an instance dat
 an object of the project, and every variable can be given to the HMI as a tag. The block of
 D5a to D5c is that object. An instance declared in a program's own variables, as CODESYS has
 it, stays. Two things follow: D5d, the workbench making the instance data block when a call
-is placed (**not built**), and D5e, the variables that could not be a tag (part 1 built).
+is placed (built), and D5e, the variables that could not be a tag (parts 1 and 2 built).
+
+**D5d is built in the workbench** (`frontend/packages/logic-ui/src/instanceblocks.ts`, the
+Ladder Diagram and Function Block Diagram editors). Where the instance of a call is declared,
+a call of a function block of the project's library in a program is offered two places for its
+state, the call options of TIA Portal: an instance data block, the first choice, or a variable
+of the program. For the data block the editor asks the data module: a block of that name that
+is an instance of the function block already is used as it is, a project with no block of
+that name gets one saved (not RETAIN), and then the program declares it in `externalVars`
+(VAR_EXTERNAL). A block of that name with another type, a save the data module refuses, or
+blocks that could not be read leave the document as it was, with the reason; a block that
+exists is never changed. The block is the project's from the moment it is saved, while its
+declaration is an edit of a document that is not saved yet, and the editor says both. The
+choice is not offered for a function block of the standard library or one the document itself
+declares (the data module takes neither as a block's type), nor in a function block or a
+function (only a program declares a data block). Enter in the instance field still declares
+the instance in the program. What the editors write is compiled and run by the compiler's
+tests against the same program in ST (`tests/ladder_library/editor_instance_block.xml`,
+`tests/fbd_library/editor_instance_block.xml`). **Not built:** the same choice in Structured
+Text and in an SFC action, and RETAIN chosen at the call (it is set in the block's editor).
 
 **What can be a tag, measured** (`plugins/logic/src/lib.rs`,
 `every_number_and_bool_a_program_names_is_published_as_a_tag_whatever_holds_it`). Every BOOL,
@@ -572,7 +591,7 @@ names no member; what a function block writes (an output or a variable of an ins
 **Refused today**: a STRING (a tag holds no text; D5e part 3) and a tag written into what a
 function block writes.
 
-**Not built.** D5d, D5e part 3, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
+**Not built.** D5e part 3, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
 and since C8d-1 also in the workbench, which edits and loads runtimes and tasks. A retained block that moves into a configured
 runtime loses its kept values, since the core keeps them per runtime id, and no warning of the
 build says so (only RETAIN variables are

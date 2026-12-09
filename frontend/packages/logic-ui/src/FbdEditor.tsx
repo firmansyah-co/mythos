@@ -61,6 +61,8 @@ import type { Ids, Section, VarInfo } from './ldmodel';
 import { callable, dragged, Favourites, useLibraryBoxes } from './LdInstructions';
 import { declaredType, type LibraryBoxes } from './libraryblocks';
 import { DeclareOffer, instanceName, OperandField } from './LadderEditor';
+import { declareWith, INSTANCE_BLOCK_SECTION, mayBeInstanceBlock } from './instanceblocks';
+import { useLibrary } from './librarystore';
 
 interface Session {
   source: Source;
@@ -163,6 +165,8 @@ export function FbdEditor({
   const [pouIndex, setPouIndex] = useState(0);
   const [sel, setSel] = useState<Sel | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  /** What an edit did beside the document, said until the next edit: an instance data block saved to the project. */
+  const [note, setNote] = useState<string | null>(null);
   const [focusReq, setFocusReq] = useState<{ key: FieldKey; token: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<Session | null>(null);
@@ -198,6 +202,7 @@ export function FbdEditor({
   // The library's blocks follow its stored check: a change is taken without opening the text
   // again, so the undo history stays, and the document is not rewritten.
   const library = useLibraryBoxes();
+  const projectId = useLibrary((state) => state.projectId);
   const libraryRef = useRef<LibraryBoxes>(library);
   libraryRef.current = library;
   const own = useMemo(() => callable(documentOwn, library), [documentOwn, library]);
@@ -208,13 +213,14 @@ export function FbdEditor({
   const drawnPou = read?.ok ? (read.pous.find((p) => p.name === pouSource?.name) ?? null) : null;
 
   const commit = useCallback(
-    (make: (m: DocModel, ids: Ids) => Edited, focus = false) => {
+    (make: (m: DocModel, ids: Ids) => Edited, focus = false): string | null => {
       const now = sessionRef.current;
-      if (!now) return;
+      if (!now) return 'The document is not open.';
+      setNote(null);
       const edited = make(now.history[now.at] as DocModel, now.ids);
       if (!edited.ok) {
         setMessage(edited.error);
-        return;
+        return edited.error;
       }
       setMessage(null);
       const history = [...now.history.slice(0, now.at + 1), edited.model];
@@ -234,9 +240,16 @@ export function FbdEditor({
         if (key) setFocusReq({ key, token: Date.now() });
       }
       onText(written.text);
+      return null;
     },
     [onText]
   );
+
+  /** An edit that was not made, and why: no note of an earlier one stays beside it. */
+  const refuse = useCallback((why: string) => {
+    setNote(null);
+    setMessage(why);
+  }, []);
 
   const travel = useCallback(
     (by: -1 | 1) => {
@@ -251,6 +264,7 @@ export function FbdEditor({
       setSession(next);
       setSel(null);
       setMessage(null);
+      setNote(null);
       onText(written.text);
     },
     [onText]
@@ -409,6 +423,11 @@ export function FbdEditor({
           <Plus size={13} aria-hidden /> Network
         </button>
       </div>
+      {note && (
+        <p className="muted" role="status" data-testid="fbd-edit-note">
+          {note}
+        </p>
+      )}
       {message && (
         <p className="form__error" role="alert" data-testid="fbd-edit-error">
           {message}
@@ -493,7 +512,16 @@ export function FbdEditor({
                     outputTypes={isProgram ? outputTypes : new Map()}
                     onEdit={(f, focus) => commit(f, focus)}
                     onSelect={(s) => setSel(s)}
-                    onDeclare={(name, type, section) => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars))}
+                    onDeclare={(name, type, section) =>
+                      declareWith(
+                        projectId,
+                        { name, type, section },
+                        () => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars)),
+                        refuse,
+                        setNote
+                      )
+                    }
+                    isProgram={pou.pouType === 'program'}
                     onLeave={backToDiagram}
                   />
                 )}
@@ -763,6 +791,7 @@ function Fields({
   onEdit,
   onSelect,
   onDeclare,
+  isProgram,
   onLeave,
 }: {
   root: Root;
@@ -778,16 +807,28 @@ function Fields({
   onEdit: (f: (m: DocModel, ids: Ids) => Edited, focus?: boolean) => void;
   onSelect: (s: Sel) => void;
   onDeclare: (name: string, type: string, section: Section) => void;
+  /** Whether the POU is a program: only a program declares a data block. */
+  isProgram: boolean;
   onLeave: () => void;
 }) {
   const { pou, net } = sel;
   const token = (key: FieldKey) => (focus?.key === key ? focus.token : 0);
   const undeclared = (text: string) =>
     /^[A-Za-z_]\w*$/.test(text.trim()) && !vars.some((v) => v.name.toLowerCase() === text.trim().toLowerCase()) ? text.trim() : null;
-  const offer = (text: string, where: Parameters<typeof declarationFor>[0]) => {
+  const offer = (text: string, where: Parameters<typeof declarationFor>[0], instanceBlock = false) => {
     const name = undeclared(text);
     if (!name) return null;
-    return <DeclareOffer name={name} proposed={declarationFor(where)} fixedType={where.instance !== undefined} onDeclare={(type, section) => onDeclare(name, type, section)} />;
+    const proposed = declarationFor(where);
+    return (
+      <DeclareOffer
+        name={name}
+        // As TIA Portal's call options have it: the instance data block is the first choice.
+        proposed={instanceBlock ? { ...proposed, section: INSTANCE_BLOCK_SECTION } : proposed}
+        fixedType={where.instance !== undefined}
+        instanceBlock={instanceBlock}
+        onDeclare={(type, section) => onDeclare(name, type, section)}
+      />
+    );
   };
   const declareNow = (text: string, where: Parameters<typeof declarationFor>[0]) => {
     const name = undeclared(text);
@@ -924,7 +965,7 @@ function Fields({
           onLeave={onLeave}
         />
       )}
-      {def?.kind === 'functionBlock' && box.instance !== '' && offer(box.instance, { instance: def.name })}
+      {def?.kind === 'functionBlock' && box.instance !== '' && offer(box.instance, { instance: def.name }, mayBeInstanceBlock(def, isProgram))}
       {box.inputs.map((p) => {
         const chosen = sel.kind === 'pin' && sel.formal === p.formal;
         return (

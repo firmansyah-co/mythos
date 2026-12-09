@@ -112,7 +112,8 @@ export interface Network {
   headerDirty: boolean;
 }
 
-export type Section = 'inputVars' | 'outputVars' | 'localVars';
+/** `externalVars`: a data block of the project the POU declares (VAR_EXTERNAL), written for an instance data block. */
+export type Section = 'inputVars' | 'outputVars' | 'localVars' | 'externalVars';
 
 export interface Declared {
   name: string;
@@ -872,7 +873,7 @@ export function declare(sp: PouParts, declared: Declared[]): Splice[] {
       upper === 'STRING' ? `<${prefix}string/>` : elementary.includes(upper) ? `<${prefix}${upper}/>` : `<${prefix}derived name="${escapeAttr(d.type)}"/>`;
     return `<${prefix}variable name="${escapeAttr(d.name)}"><${prefix}type>${type}</${prefix}type></${prefix}variable>`;
   };
-  const order: Section[] = ['inputVars', 'outputVars', 'localVars'];
+  const order: Section[] = ['inputVars', 'outputVars', 'localVars', 'externalVars'];
   const iface = sp.iface;
   if (!iface || iface.selfClosing) {
     const sections = order
