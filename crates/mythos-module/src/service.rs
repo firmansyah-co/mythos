@@ -448,29 +448,65 @@ impl ServiceSession {
         let mut line = serde_json::to_string(&Request { id, call })
             .map_err(|e| format!("request cannot be encoded: {e}"))?;
         line.push('\n');
-        {
-            let mut stdin = self.stdin.lock().await;
-            if let Err(e) = stdin.write_all(line.as_bytes()).await {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
-                return Err(format!("the module process cannot be written to: {e}"));
+        let forget = || {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+        };
+        // The request is written within the deadline too, its turn at the stream included. A
+        // module that has stopped reading takes what its pipe holds and no more: a longer
+        // request would wait on it for good, holding the stream, and every request after it
+        // would wait for the stream with no deadline begun.
+        let written = AtomicBool::new(false);
+        let exchange = async {
+            {
+                let mut stdin = self.stdin.lock().await;
+                // Given up while this request waited for its turn (the one before it was not
+                // taken whole): what is in the pipe ends in a part of a request, and this one
+                // written after it would be read as the rest of that.
+                let given_up = self.ended.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(reason) = given_up {
+                    return Err(reason);
+                }
+                stdin
+                    .write_all(line.as_bytes())
+                    .await
+                    .map_err(|e| format!("the module process cannot be written to: {e}"))?;
+                let _ = stdin.flush().await;
             }
-            let _ = stdin.flush().await;
-        }
-        let response = match tokio::time::timeout(deadline, rx).await {
+            written.store(true, Ordering::SeqCst);
+            rx.await.map_err(|_| self.end_reason())
+        };
+        // Kept until this call returns: a request not taken whole holds the stream until the
+        // process is given up below, so the one waiting behind it finds it given up.
+        tokio::pin!(exchange);
+        let response = match tokio::time::timeout(deadline, &mut exchange).await {
             Ok(Ok(response)) => response,
-            Ok(Err(_)) => return Err(self.end_reason()),
-            Err(_) => {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
+            Ok(Err(e)) => {
+                forget();
+                return Err(e);
+            }
+            Err(_) if written.load(Ordering::SeqCst) => {
+                forget();
                 return Err(format!(
                     "the module did not answer within {} s",
                     deadline.as_secs()
                 ));
+            }
+            Err(_) => {
+                forget();
+                // A part of the request may be in the pipe: nothing written after it would be
+                // read as a request. The process is given up, and the next request starts
+                // another ([`ServiceSession::alive`]).
+                let reason = format!(
+                    "the module did not take a request within {deadline:?}: it is not reading"
+                );
+                self.ended
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert_with(|| reason.clone());
+                return Err(reason);
             }
         };
         match (response.result, response.error) {

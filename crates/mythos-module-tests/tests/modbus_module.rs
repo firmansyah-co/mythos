@@ -815,6 +815,62 @@ async fn a_new_build_that_cannot_start_leaves_the_running_one_in_place() {
     rig.io.shutdown().await;
 }
 
+/// A driver's module that has stopped reading, and a call longer than its pipe holds: the call
+/// fails at its deadline saying the module is not reading, and the next one is told the module
+/// will be started again. Before, the write had no deadline and the call waited for good.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_call_a_hung_module_does_not_read_fails_at_its_deadline() {
+    use mythos_module::protocol::Call;
+    let dir = module_dir();
+    let module = discover(&[dir.path().to_path_buf()])
+        .await
+        .modules
+        .into_iter()
+        .next()
+        .expect("the Modbus module is found");
+    let sim = ModbusSimServer::start("127.0.0.1:0").await.unwrap();
+    let ctx = PluginContext::new(
+        "io.plc1",
+        std::iter::once("network:client".to_string()).collect(),
+        String::new(),
+    );
+    let mut driver = ProcessDriver::new(Arc::new(module));
+    driver.init(&ctx).await.unwrap();
+    driver
+        .start(&ctx, &connection(sim.port())["config"])
+        .await
+        .unwrap();
+    driver.poll_cycle(&ctx).await.expect("the first poll reads");
+
+    mythos_module_tests::stop_without_ending(driver.pid().expect("a module process runs"));
+    let asked = Instant::now();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(20),
+        driver.call(
+            Call::Write {
+                uri: TAG.into(),
+                value: json!("x".repeat(4 * 1024 * 1024)),
+            },
+            Duration::from_millis(700),
+        ),
+    )
+    .await
+    .expect("a call to a module that does not read ends, not left waiting");
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(answer.unwrap_err().to_string(), "Driver communication timeout: the module did not take the request within 700 ms: it is not reading");
+    let next = driver
+        .call(Call::Health, Duration::from_millis(700))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(next.contains("it will be started again"), "{next}");
+}
+
 /// The host found its module process dead at the start of a poll, past the respawn backoff. It
 /// used to start the replacement inside that poll and answer it, so the tags went from the dead
 /// process's last reading to the new one's, GOOD throughout, however long the restart took. A

@@ -460,6 +460,104 @@ async fn a_module_process_that_dies_is_started_again() {
     assert_eq!(modules["services"][0]["starts"], 2, "{modules}");
 }
 
+/// A module that has stopped reading (it hangs; here it is stopped without being ended) and a
+/// request longer than its pipe holds. The request is answered within its deadline, as an
+/// error that says the module is not reading, and so is one sent behind it, which waits for
+/// the stream the first holds; the process is given up, so that the next request starts
+/// another. Before, the write had no deadline: the first request waited for good, holding the
+/// stream, and every request to the module after it waited for the stream.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_a_hung_module_does_not_read_is_answered_within_its_deadline() {
+    use mythos_module::protocol::{Call, HttpCall};
+    let rig = rig().await;
+    let module = rig
+        .io
+        .service_modules()
+        .into_iter()
+        .next()
+        .expect("the notes module is found");
+    let (events, _kept) = tokio::sync::mpsc::unbounded_channel();
+    let session = Arc::new(
+        mythos_module::ServiceSession::start(&module, events)
+            .await
+            .unwrap(),
+    );
+    let call = |text: String| {
+        Call::Http(HttpCall {
+            method: "PUT".into(),
+            route: "/notes/:note".into(),
+            params: [("note".to_string(), "big".to_string())].into(),
+            query: Default::default(),
+            body: Some(json!({ "text": text })),
+            identity: None,
+            project: Some("plant".into()),
+            data_dir: Some(rig.root.join("plant").join("notes").display().to_string()),
+            tags: None,
+        })
+    };
+    // It answers while it runs.
+    let whole = session
+        .call(call("small".into()), Duration::from_secs(15))
+        .await;
+    assert!(whole.is_ok(), "{whole:?}");
+    assert!(session.alive());
+
+    mythos_module_tests::stop_without_ending(session.pid().unwrap());
+    // More than a pipe holds (64 KiB on Linux, less on macOS): the module takes none of it.
+    // No longer than that needs: the second request must find the first already writing, and
+    // a request is put into words before it has its turn at the stream.
+    let deadline = Duration::from_millis(1500);
+    let asked = Instant::now();
+    let first = {
+        let (session, call) = (Arc::clone(&session), call("x".repeat(256 * 1024)));
+        tokio::spawn(async move { (session.call(call, deadline).await, Instant::now()) })
+    };
+    let behind = Duration::from_millis(1000);
+    tokio::time::sleep(behind).await;
+    let second = {
+        let (session, call) = (Arc::clone(&session), call("behind".into()));
+        tokio::spawn(async move { (session.call(call, deadline).await, Instant::now()) })
+    };
+    let both = tokio::time::timeout(Duration::from_secs(20), async {
+        (first.await.unwrap(), second.await.unwrap())
+    })
+    .await
+    .expect("a request to a module that does not read is answered, not left waiting");
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "answered after {:?}, with a deadline of {deadline:?}",
+        asked.elapsed()
+    );
+    // The second had its turn at the stream when the first gave it up, and is told so then:
+    // it writes nothing after the part of a request the first left there, and does not wait
+    // out a deadline of its own (which ends `behind` later) on a process that was given up.
+    let ((first, first_at), (second, second_at)) = both;
+    let later = second_at.saturating_duration_since(first_at);
+    assert!(
+        later < behind / 2,
+        "the second was answered {later:?} after the first: it waited on the stream given up"
+    );
+    for answer in [first, second] {
+        let why = answer.expect_err("nothing was taken, so nothing is answered");
+        assert_eq!(
+            why,
+            "the module did not take a request within 1.5s: it is not reading"
+        );
+    }
+    assert!(
+        !session.alive(),
+        "the process is given up: the next request starts another"
+    );
+    let after = session.call(call("after".into()), deadline).await;
+    assert_eq!(
+        after.unwrap_err(),
+        "the module did not take a request within 1.5s: it is not reading",
+        "and it says why"
+    );
+    rig.io.shutdown().await;
+}
+
 /// Once the services were shut down, nothing starts one again in this process: not a request
 /// that reaches the router afterwards (one still in flight, one brought by call-home), not a
 /// module change found by the watcher.

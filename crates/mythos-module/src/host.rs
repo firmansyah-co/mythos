@@ -506,24 +506,38 @@ impl Session {
         line.push('\n');
 
         self.in_flight = true;
-        if let Err(e) = self.stdin.write_all(line.as_bytes()).await {
-            return Err(PluginError::CommunicationError(format!(
-                "the module process cannot be written to: {e}"
-            )));
-        }
-        let _ = self.stdin.flush().await;
-
+        // The request is written within the deadline too. A module that has stopped reading
+        // takes what its pipe holds and no more: a longer request would wait on it for good,
+        // and the deadline would never begin.
+        let stdin = &mut self.stdin;
+        let mut written = false;
+        let exchange = async {
+            stdin.write_all(line.as_bytes()).await.map_err(|e| {
+                PluginError::CommunicationError(format!(
+                    "the module process cannot be written to: {e}"
+                ))
+            })?;
+            let _ = stdin.flush().await;
+            written = true;
+            Ok::<_, PluginError>(rx.await)
+        };
         let answer = match deadline {
-            Some(limit) => match tokio::time::timeout(limit, rx).await {
-                Ok(answer) => answer,
+            Some(limit) => match tokio::time::timeout(limit, exchange).await {
+                Ok(answer) => answer?,
+                // `in_flight` stays set: a part of the request may be in the pipe, and an
+                // answer may still come, so the stream is not used again.
                 Err(_) => {
-                    return Err(PluginError::Timeout(format!(
-                        "the module did not answer within {} ms",
-                        limit.as_millis()
-                    )))
+                    return Err(PluginError::Timeout(if written {
+                        format!("the module did not answer within {} ms", limit.as_millis())
+                    } else {
+                        format!(
+                            "the module did not take the request within {} ms: it is not reading",
+                            limit.as_millis()
+                        )
+                    }))
                 }
             },
-            None => rx.await,
+            None => exchange.await?,
         };
         self.in_flight = false;
 
