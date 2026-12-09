@@ -123,5 +123,14 @@ ACCEPT WITH FIXES. The fixes are in this change.
 - Item (a) of evidence 39 as the API has it: a save that names no runtime keeps one nobody
   changed in the mode it is in, whatever its `run` says. That is the contract now, said in the
   route's and the tool's words (`changes.kept`). An agent that wants it loaded names it.
-- The second LATENT item of evidence 39 (a new driver that fails after it reported takes the
-  running runtime's asks with it) is not touched.
+- ~~The second LATENT item of evidence 39 (a new driver that fails after it reported takes the
+  running runtime's asks with it) is not touched.~~ Closed after this slice, on branch
+  `fix/a-failed-replacement-takes-no-asks`: a driver that stops while the one it was to replace
+  is still held leaves the run, the stop and the cold start asked
+  (`RuntimeStates::take_asks`, `forget`; unit test
+  `a_replacement_that_fails_after_it_reported_takes_none_of_what_was_asked`). LATENT still, and
+  held at the level of the states only: the one place a new driver stops after it reported
+  while the old one runs is the declared-tags check of `prepare` (`io/runtime.rs`), which
+  `RuntimesConfig::validate` keeps a runtime from reaching. Watches and forces still waiting
+  are let go as before: a watch is asked again by whoever reads it, a force is answered as
+  unloaded and not lost in silence.
