@@ -38,6 +38,19 @@ describe('how a configured block compares with the saved one', () => {
     });
   }
 
+  // An instance of a function block has no layout of the module's: the type and retain are
+  // compared, whether or not the state checks, and the layout is said not to be.
+  const instance: BlockAnswer = { name: 'Line1', type: 'Motor', retain: false, instance: { source: 'Motors' } };
+  const why = "the layout is not compared: the data module does not lay out an instance of a function block; a program's build does";
+  it('an instance of a function block: type and retain as saved, the layout not compared', () => {
+    expect(comparisonText(compareBlock(instance, true, configured({ type: 'MOTOR', layout: B })))).toBe(`${why}; type and retain as saved`);
+  });
+  it('an instance of a function block: each difference of type and retain is named, in a state that does not check too', () => {
+    expect(comparisonText(compareBlock(instance, false, configured({ type: 'Pump', retain: true })))).toBe(
+      `${why}; of type Pump there, Motor here; retained there, not here`
+    );
+  });
+
   it('names each difference with both values', () => {
     expect(compareBlock(saved({ retain: true }), true, configured({ layout: B, type: 'Alarm' }))).toEqual({
       kind: 'compared',

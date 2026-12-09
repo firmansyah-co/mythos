@@ -574,8 +574,71 @@ fn data_blocks(blocks: &[BlockEntry]) -> Vec<DataBlock<'_>> {
         .collect()
 }
 
+/// The function blocks a library source's text declares, as declared, as far as the parser
+/// reads it.
+fn function_blocks_in(text: &str) -> Vec<String> {
+    let (read, _) =
+        mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(text)).source();
+    read.pous
+        .into_iter()
+        .filter(|p| p.kind == PouKind::FunctionBlock)
+        .map(|p| p.name)
+        .collect()
+}
+
+/// Whether `name` is a type of the project, as the data module decides it: a type file of
+/// that stem, compared without regard to case.
+fn is_project_type(project: &Project, name: &str) -> bool {
+    project.types.iter().any(|(source, _)| {
+        source
+            .strip_prefix("data/types/")
+            .and_then(|f| f.strip_suffix(SOURCE_EXTENSION))
+            .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+    })
+}
+
+/// The data blocks that are an instance of a function block of the project's own library
+/// (ADR-014 §2.6), as the data module decides it: the block's type is no type of the project
+/// and a library source declares a function block of that name. Each as `(the block, the
+/// function block's name as declared, the source that declares it)`; a function block
+/// declared by two sources is told by the compiler, and the first is taken here.
+fn instance_blocks(project: &Project) -> Vec<(&BlockEntry, String, &str)> {
+    let wanted: Vec<&BlockEntry> = project
+        .blocks
+        .iter()
+        .filter(|b| !is_project_type(project, &b.ty))
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let declared: Vec<(String, &str)> = project
+        .library
+        .iter()
+        .flat_map(|(source, text)| {
+            function_blocks_in(text)
+                .into_iter()
+                .map(move |name| (name, source.as_str()))
+        })
+        .collect();
+    wanted
+        .into_iter()
+        .filter_map(|b| {
+            declared
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&b.ty))
+                .map(|(name, source)| (b, name.clone(), *source))
+        })
+        .collect()
+}
+
 /// The project's types and data blocks checked by themselves: `Err` with why when they do
 /// not check, and then a program is compiled without them.
+///
+/// A block that is an instance of a function block of the library ([`instance_blocks`]) is
+/// checked here by its name and by the function block being declared, exactly as the data
+/// module checked it when it was saved: the compiler is given a function block of that name
+/// with no variable in place of the library source. The library itself is not compiled here,
+/// so that a mistake in it is told once, as the library's, and not as the data's.
 fn check_stored_data(project: &Project) -> Result<(), Vec<Diagnostic>> {
     if !project.problems.is_empty() {
         return Err(project.problems.clone());
@@ -583,10 +646,24 @@ fn check_stored_data(project: &Project) -> Result<(), Vec<Diagnostic>> {
     if project.types.is_empty() && project.blocks.is_empty() {
         return Ok(());
     }
-    let types = pairs(&project.types);
+    let mut stands: Vec<(String, String)> = Vec::new();
+    let mut stood: Vec<String> = Vec::new();
+    for (_, name, source) in instance_blocks(project) {
+        if stood.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        let text = format!("FUNCTION_BLOCK {name}\nEND_FUNCTION_BLOCK\n");
+        match stands.iter_mut().find(|(s, _)| s == source) {
+            Some((_, all)) => all.push_str(&text),
+            None => stands.push((source.to_string(), text)),
+        }
+        stood.push(name);
+    }
+    let mut library = pairs(&project.types);
+    library.extend(pairs(&stands));
     let blocks = data_blocks(&project.blocks);
     check_project(&Sources {
-        library: &types,
+        library: &library,
         data: &blocks,
         ..Default::default()
     })
@@ -1867,7 +1944,7 @@ pub fn manifest() -> ModuleManifest {
                     "properties": { "source": { "type": "string", "description": "Structured Text: FUNCTION … END_FUNCTION and FUNCTION_BLOCK … END_FUNCTION_BLOCK" } }
                 })), &[]),
             route("DELETE", "/library/:name", "engineer", "delete_logic_library_source",
-                "Remove a source from the project's library. Every program is then compiled without it: one that uses what it held no longer compiles. Nothing is built or loaded.", None, &[]),
+                "Remove a source from the project's library. Every program is then compiled without it: one that uses what it held no longer compiles. Refused, with nothing removed, while a data block of the project is an instance of a function block that only this source declares. Nothing is built or loaded.", None, &[]),
             route("POST", "/library/check", "viewer", "check_logic_library",
                 "Check the project's library with the compiler, with the project's library packages, user types and data blocks, without saving or building anything: the stored sources, or with 'name' and 'source' (both or neither) that one source's text put in, new or replacing. Answers 'ok' and the diagnostics, each with 'source' naming its file when it is about one: a library source (logic/library/<name>.st), a type of the data module (data/types/<Name>.st), a source of a library package (logic/packages/<id>/<version>/src/<name>.st), a package's stored file (logic/packages/<id>/<version>.zip: missing, changed since it was added, no longer read as a package, or depending on a package logic/packages.json no longer lists) or logic/packages.json; when the project's types and data blocks do not check, the library is checked without them and 'project_problems' says why. Only when 'ok' is true it also answers 'blocks': each FUNCTION and FUNCTION_BLOCK the library declares, in the order the library is compiled: first the packages' blocks, package by package in the order of their ids without regard to case and in each by the path of its source, then the project's own library sources by file name; in each source in the order of its declarations; as {name, kind: 'function' or 'function_block', inputs: [{name, type}], outputs: [{name, type}], result}: inputs are the VAR_INPUT variables and outputs the VAR_OUTPUT ones in declaration order, names as declared and types as a program writes them, outputs empty for a function, and result the function's type or null for a function block, and 'package', the package's id, for a block a library package of the project declares (the library is checked with the packages); no block of the standard library and no PROGRAM is in it. A library that does not check answers no 'blocks'.",
                 Some(json!({
@@ -2258,6 +2335,33 @@ fn library(call: &HttpCall, data: &Path) -> (HttpReply, Option<Value>) {
         }),
         ("DELETE", "/library/:name") => (|| {
             let stem = stored_library_name(data, name)?.ok_or_else(|| no_library_source(name))?;
+            // A data block that is an instance of a function block only this source declares
+            // would be left with no type: as the data module refuses to delete a type a block
+            // has, this is refused.
+            let held = read_project(data)?;
+            let source = format!("logic/library/{stem}{SOURCE_EXTENSION}");
+            let users: Vec<String> = instance_blocks(&held)
+                .into_iter()
+                .filter(|(_, _, declared_in)| *declared_in == source)
+                .filter(|(_, fb, _)| {
+                    !held.library.iter().any(|(other, text)| {
+                        *other != source
+                            && function_blocks_in(text)
+                                .iter()
+                                .any(|n| n.eq_ignore_ascii_case(fb))
+                    })
+                })
+                .map(|(block, fb, _)| format!("'{}' (a {fb})", block.name))
+                .collect();
+            if !users.is_empty() {
+                return Err(error(
+                    409,
+                    format!(
+                        "library source '{stem}' declares the function block of data block {}: delete those blocks in the data module or give them another type first",
+                        users.join(", ")
+                    ),
+                ));
+            }
             // The listed spelling's file, never the request's: on Linux another spelling is
             // another file.
             let path = library_path(data, &stem);
@@ -3522,6 +3626,297 @@ END_PROGRAM";
         assert_eq!(checked["binding_problems"], json!([said]), "{checked}");
     }
 
+    /// A function block of the project's library, and two programs of a block that is an
+    /// instance of it (ADR-014 §2.6): `Drive` calls it, `Panel` reads it.
+    const DRIVES: &str = "FUNCTION_BLOCK Motor
+VAR_INPUT start : BOOL; stop : BOOL; END_VAR
+VAR_OUTPUT running : BOOL; starts : INT; END_VAR
+VAR was : BOOL; END_VAR
+  IF start AND NOT was THEN starts := starts + 1; END_IF;
+  was := start;
+  IF start THEN running := TRUE; END_IF;
+  IF stop THEN running := FALSE; END_IF;
+END_FUNCTION_BLOCK
+";
+
+    const DRIVE: &str = "PROGRAM Drive
+VAR go : BOOL := TRUE; END_VAR
+VAR_EXTERNAL Motor1 : Motor; END_VAR
+  Motor1(start := go);
+END_PROGRAM";
+
+    const PANEL: &str = "PROGRAM Panel
+VAR_EXTERNAL CONSTANT Motor1 : Motor; END_VAR
+VAR lamp : BOOL; END_VAR
+  lamp := Motor1.running;
+END_PROGRAM";
+
+    fn plain_entry(name: &str) -> ProgramEntry {
+        serde_json::from_value(json!({
+            "name": name, "language": "st", "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true
+        }))
+        .unwrap()
+    }
+
+    fn written(checked: &Value, block: usize) -> Vec<(String, bool)> {
+        checked["data"][block]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["name"].as_str().unwrap().to_string(),
+                    m["written"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_block_typed_by_a_function_block_of_the_library_is_built_into_its_caller_and_its_reader() {
+        let dir = project_dir();
+        dir.types(SHARED);
+        dir.library("Motors", DRIVES);
+        dir.blocks(&[("S", "Shared", false), ("Motor1", "motor", true)]);
+        let project = dir.project();
+        assert_eq!(check_stored_data(&project), Ok(()));
+
+        let built = super::build(&plain_entry("Drive"), DRIVE, None, &project).unwrap();
+        assert!(built.get("project_problems").is_none(), "{built}");
+        let data = built["instance"]["data"].as_array().unwrap();
+        assert_eq!(data.len(), 1, "{built}");
+        // The block and its type as blocks.json spells them, and its retain.
+        assert_eq!(
+            (&data[0]["name"], &data[0]["type"], &data[0]["retain"]),
+            (&json!("Motor1"), &json!("motor"), &json!(true)),
+            "{built}"
+        );
+        let members: Vec<(&str, &str)> = data[0]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["name"].as_str().unwrap(), m["type"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            members,
+            [
+                ("start", "BOOL"),
+                ("stop", "BOOL"),
+                ("running", "BOOL"),
+                ("starts", "INT"),
+                ("was", "BOOL")
+            ]
+        );
+        // The caller writes the whole of it.
+        let checked = super::check(&plain_entry("Drive"), DRIVE, &project);
+        assert_eq!(checked["ok"], true, "{checked}");
+        assert!(written(&checked, 0).iter().all(|(_, w)| *w), "{checked}");
+
+        // The reader is built with the same layout and writes none of it.
+        let read = super::build(&plain_entry("Panel"), PANEL, None, &project).unwrap();
+        assert_eq!(read["instance"]["data"][0]["layout"], data[0]["layout"]);
+        let checked = super::check(&plain_entry("Panel"), PANEL, &project);
+        assert_eq!(checked["ok"], true, "{checked}");
+        assert!(written(&checked, 0).iter().all(|(_, w)| !*w), "{checked}");
+
+        // A reader that calls it is refused with why.
+        let calls = PANEL.replace("lamp := Motor1.running;", "Motor1();");
+        let checked = super::check(&plain_entry("Panel"), &calls, &project);
+        assert_eq!(checked["ok"], false, "{checked}");
+        assert!(
+            checked["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("the program that calls a data block is its writer"),
+            "{checked}"
+        );
+    }
+
+    #[test]
+    fn a_mistake_in_the_library_is_told_as_the_librarys_not_as_the_datas() {
+        let dir = project_dir();
+        dir.library(
+            "Motors",
+            &DRIVES.replace("was := start;", "was := Nowhere;"),
+        );
+        dir.blocks(&[("Motor1", "Motor", false)]);
+        let project = dir.project();
+        // The stored data checks: the function block is declared, and that is all it asks.
+        assert_eq!(check_stored_data(&project), Ok(()));
+        let checked = super::check(&plain_entry("Drive"), DRIVE, &project);
+        assert_eq!(checked["ok"], false, "{checked}");
+        assert!(checked.get("project_problems").is_none(), "{checked}");
+        let said = checked["diagnostics"].as_array().unwrap();
+        assert!(
+            said.iter()
+                .all(|d| d["source"] == "logic/library/Motors.st"),
+            "{checked}"
+        );
+        assert!(
+            said[0]["message"].as_str().unwrap().contains("Nowhere"),
+            "{checked}"
+        );
+    }
+
+    #[test]
+    fn an_instance_of_a_function_block_no_library_source_declares_is_a_problem_of_the_project() {
+        let dir = project_dir();
+        dir.types(SHARED);
+        // `Twice` is a function of the library, `Shared` a type: neither makes Motor1 an instance.
+        dir.library("Motors", MOTORS);
+        dir.blocks(&[("S", "Shared", false), ("Motor1", "Motor", false)]);
+        let project = dir.project();
+        assert!(instance_blocks(&project).is_empty());
+        let problems = check_stored_data(&project).unwrap_err();
+        let said: Vec<&str> = problems.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(said, ["data block 'Motor1': there is no type Motor"]);
+        // A program that uses no block still builds, and says so.
+        let built = super::build(&entry(), TANK, None, &project).unwrap();
+        assert_eq!(built["project_problems"], json!(problems), "{built}");
+    }
+
+    #[test]
+    fn a_library_source_is_not_deleted_while_a_block_is_an_instance_of_its_function_block() {
+        let dir = project_dir();
+        let logic = dir.logic.as_path();
+        dir.library("Motors", DRIVES);
+        dir.blocks(&[("Motor1", "Motor", false), ("Motor2", "MOTOR", true)]);
+        let delete = || {
+            library(
+                &call("DELETE", "/library/:name", Some("Motors"), None, logic),
+                logic,
+            )
+        };
+
+        let (reply, event) = delete();
+        assert_eq!(
+            (reply.status, reply.body),
+            (
+                409,
+                json!({ "error": "library source 'Motors' declares the function block of data block 'Motor1' (a Motor), 'Motor2' (a Motor): delete those blocks in the data module or give them another type first" })
+            )
+        );
+        assert_eq!(event, None);
+        assert_eq!(
+            std::fs::read_to_string(logic.join("library").join("Motors.st")).unwrap(),
+            DRIVES
+        );
+
+        // Another source declaring it too: the compiler tells that, and the blocks keep a type.
+        dir.library("Spare", "FUNCTION_BLOCK Motor\nEND_FUNCTION_BLOCK\n");
+        assert_eq!(delete().0.status, 200);
+        dir.library("Motors", DRIVES);
+        std::fs::remove_file(logic.join("library").join("Spare.st")).unwrap();
+        assert_eq!(delete().0.status, 409);
+
+        // With no instance of it, it is deleted. A type of the project of that name comes
+        // first: a block of it is no instance of the function block.
+        dir.put(
+            &["data", "types", "Motor.st"],
+            "TYPE Motor : STRUCT rpm : INT; END_STRUCT; END_TYPE\n",
+        );
+        assert_eq!(delete().0.status, 200);
+        dir.library("Motors", DRIVES);
+        std::fs::remove_file(dir.root.path().join("data").join("types").join("Motor.st")).unwrap();
+        dir.blocks(&[]);
+        let (reply, event) = delete();
+        assert_eq!(
+            (reply.status, reply.body),
+            (200, json!({ "deleted": "Motors" }))
+        );
+        assert!(event.is_some());
+    }
+
+    /// Every BOOL, integer and real variable a program can name is read out as a tag, at any
+    /// depth: a member of a structure, an input, an output or a variable of a function block
+    /// instance, a member of a data block, and every variable of a data block that is an
+    /// instance of a function block.
+    #[test]
+    fn every_number_and_bool_a_program_names_is_published_as_a_tag_whatever_holds_it() {
+        let dir = project_dir();
+        dir.types(SHARED);
+        dir.library("Motors", DRIVES);
+        dir.blocks(&[("S", "Shared", false), ("Motor1", "Motor", true)]);
+        let project = dir.project();
+        let source = "PROGRAM Expo
+VAR m : Motor; r : Shared; t : TON; d : TIME; lr : LREAL; si : SINT; li : LINT; x : BOOL; END_VAR
+VAR_EXTERNAL S : Shared; Motor1 : Motor; END_VAR
+  m(start := x); Motor1(start := x); S.level := 1; t(IN := x, PT := d);
+END_PROGRAM";
+        let entry = |variables: &[&str], writable: bool| -> ProgramEntry {
+            let published: Vec<Value> = variables
+                .iter()
+                .enumerate()
+                .map(|(k, v)| json!({ "variable": v, "tag": format!("internal.P.Expo.v{k}"), "writable": writable }))
+                .collect();
+            serde_json::from_value(json!({
+                "name": "Expo", "language": "st", "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+                "published": published
+            }))
+            .unwrap()
+        };
+        let read = [
+            "x",
+            "lr",
+            "si",
+            "li",
+            "r.level",
+            "m.start",
+            "m.running",
+            "m.starts",
+            "m.was",
+            "t.IN",
+            "t.Q",
+            "S.level",
+            "S.spare",
+            "Motor1.start",
+            "Motor1.running",
+            "Motor1.starts",
+            "Motor1.was",
+        ];
+        let checked = super::check(&entry(&read, false), source, &project);
+        assert_eq!(checked["ok"], true, "{checked}");
+        assert_eq!(checked["binding_problems"], json!([]), "{checked}");
+        let built = super::build(&entry(&read, false), source, None, &project).unwrap();
+        assert_eq!(
+            built["instance"]["program"]["published"]
+                .as_array()
+                .unwrap()
+                .len(),
+            read.len(),
+            "{built}"
+        );
+
+        // Written from a tag: what the program owns and an input of its own instance. Never
+        // what a function block writes, and no member of a data block, an input of an instance
+        // block among them: a member is written by a program (ADR-014 §2.4).
+        let set = ["x", "lr", "r.level", "m.start", "t.IN"];
+        let checked = super::check(&entry(&set, true), source, &project);
+        assert_eq!(checked["binding_problems"], json!([]), "{checked}");
+        let instance = |v: &str| {
+            format!("setpoint internal.P.Expo.v0: {v} is inside a function block instance and is not one of its inputs, so only the block writes it")
+        };
+        let member = |v: &str, block: &str| {
+            format!("program 'Expo': {v} is a member of data block '{block}', which only a program writes: it cannot be a setpoint")
+        };
+        for (variable, said) in [
+            ("m.running", vec![instance("m.running")]),
+            ("S.level", vec![member("S.level", "S")]),
+            ("Motor1.start", vec![member("Motor1.start", "Motor1")]),
+            (
+                "Motor1.was",
+                vec![instance("Motor1.was"), member("Motor1.was", "Motor1")],
+            ),
+        ] {
+            let checked = super::check(&entry(&[variable], true), source, &project);
+            assert_eq!(
+                checked["binding_problems"],
+                json!(said),
+                "{variable}: {checked}"
+            );
+        }
+    }
+
     #[test]
     fn when_the_data_does_not_check_a_program_without_blocks_builds_and_one_with_blocks_says_why() {
         let dir = project_dir();
@@ -3711,6 +4106,14 @@ END_PROGRAM";
             assert_eq!(
                 type_name(name),
                 mythos_data::type_name_problem(name).is_none(),
+                "{name}"
+            );
+        }
+        // The library's file rule, which the data module reads the library by (ADR-014 §2.6).
+        for name in names {
+            assert_eq!(
+                library_file(name),
+                mythos_data::library_source_stem(&format!("{name}.st")).is_some(),
                 "{name}"
             );
         }

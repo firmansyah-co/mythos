@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BlockEditor, deleteBlockQuestion, RUNTIMES_HEADING } from '../BlockEditor';
-import { DATA_CHANGED_EVENT, host, WITHHELD } from '../bridge';
+import { DATA_CHANGED_EVENT, host, LIBRARY_CHANGED_EVENT, WITHHELD } from '../bridge';
 import { DataTree } from '../DataTree';
 import { BLOCK_EDITOR, TYPE_EDITOR, UNSAVED_BLOCKS_OWNER } from '../entry';
 import { useData } from '../store';
@@ -346,6 +346,104 @@ describe('the comparison with the runtimes configuration', () => {
     expect(byTestId(container, 'runtimes-none')?.textContent).toBe('No runtime of this project carries this block.');
     expect(byTestId(container, 'runtimes-error')).toBeNull();
     expect(container.querySelector('[data-testid^="runtime-row-"]')).toBeNull();
+  });
+});
+
+describe('a block of a function block of the library', () => {
+  const MOTORS = [{ name: 'Motor', source: 'Motors' }];
+  const optionsOf = (container: HTMLElement) =>
+    [...(byTestId(container, 'block-type') as HTMLSelectElement).options].map((o) => [o.value, o.textContent, o.parentElement?.getAttribute('label') ?? null]);
+
+  it('offers the function blocks the module listed, after the types, and saves one as the type', async () => {
+    const backend = plant({ functionBlocks: MOTORS });
+    const { container, calls } = await opened(backend, 'Motor1', true);
+    expect(optionsOf(container)).toEqual([
+      ['', 'Choose a type', null],
+      ['Alarm', 'Alarm', null],
+      ['Recipe', 'Recipe', null],
+      ['Motor', 'Motor (function block, library source Motors)', 'Function blocks of the library'],
+    ]);
+    expect(byTestId(container, 'block-instance-hint')).toBeNull();
+    choose(container, 'Motor');
+    expect(byTestId(container, 'block-instance-hint')?.textContent).toBe(
+      'A block of a function block is that instance: the one program that calls it writes all of it, and another program reads it declared VAR_EXTERNAL CONSTANT.'
+    );
+    click(radio(container, 'no'));
+    click(saveButton(container));
+    await settle();
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ type: 'Motor', retain: false });
+    expect(backend.blocks).toContainEqual({ name: 'Motor1', type: 'Motor', retain: false });
+    // Saved: an instance, with no layout of the module's, and why in the module's sense.
+    expect(byTestId(container, 'block-instance')?.textContent).toBe(
+      'An instance of function block Motor, declared in library source Motors. The layout a runtime was built with is in the runtimes below.'
+    );
+    expect(byTestId(container, 'block-layout')?.textContent).toBe('NOT KNOWN');
+    expect(byTestId(container, 'block-size')?.textContent).toBe('NOT KNOWN');
+    expect(byTestId(container, 'block-not-known')?.textContent).toBe(
+      "Layout, size and members are NOT KNOWN: the data module does not lay out an instance of a function block; a program's build does."
+    );
+    // The state checks: nothing is said of a state that does not.
+    expect(allByTestId(container, 'state-reason')).toEqual([]);
+    expect(byTestId(container, 'state-reasons-none')).toBeNull();
+  });
+
+  it('a type of the project of the same name comes first: the function block is not offered beside it', async () => {
+    const { container } = await opened(plant({ functionBlocks: [{ name: 'RECIPE', source: 'Motors' }, ...MOTORS] }));
+    expect(optionsOf(container).map(([value]) => value)).toEqual(['Alarm', 'Recipe', 'Motor']);
+    expect(byTestId(container, 'block-instance')).toBeNull();
+    expect(byTestId(container, 'block-instance-hint')).toBeNull();
+  });
+
+  it('a library that could not be listed is said, and no function block is offered', async () => {
+    const { container } = await opened(plant({ functionBlocks: 'fails' }));
+    expect(byTestId(container, 'block-library-problem')?.textContent).toBe(
+      'Which function blocks the library declares is NOT KNOWN: Not a directory (os error 20)'
+    );
+    expect(optionsOf(container).map(([value]) => value)).toEqual(['Alarm', 'Recipe']);
+  });
+
+  it('a runtime that carries it is compared by type and retain, and its layout is said not to be compared', async () => {
+    const { container } = await opened(
+      plant({
+        functionBlocks: MOTORS,
+        blocks: [{ name: 'Motor1', type: 'Motor', retain: false }],
+        config: {
+          instances: [
+            { id: 'press', data: [{ name: 'Motor1', type: 'MOTOR', layout: 'ffffffffffffffff', size: 6, members: [] }] },
+            { id: 'oven', data: [{ name: 'Motor1', type: 'Pump', layout: 'eeeeeeeeeeeeeeee', size: 6, members: [], retain: true }] },
+          ],
+        },
+      }),
+      'Motor1'
+    );
+    const why = "the layout is not compared: the data module does not lay out an instance of a function block; a program's build does";
+    expect(cells(byTestId(container, 'runtime-row-press'))).toEqual([
+      'press',
+      'MOTOR',
+      'ffffffffffffffff',
+      'not retained',
+      `${why}; type and retain as saved`,
+    ]);
+    expect(cells(byTestId(container, 'runtime-row-oven'))).toEqual([
+      'oven',
+      'Pump',
+      'eeeeeeeeeeeeeeee',
+      'retained',
+      `${why}; of type Pump there, Motor here; retained there, not here`,
+    ]);
+  });
+
+  it('a library source saved or deleted in the logic module reads the blocks again', async () => {
+    const backend = plant({ functionBlocks: [] });
+    const { container } = await opened(backend);
+    expect(optionsOf(container).map(([value]) => value)).toEqual(['Alarm', 'Recipe']);
+    backend.functionBlocks = MOTORS;
+    emit(LIBRARY_CHANGED_EVENT, { project: 'other', name: 'Motors', what: 'saved' });
+    await settle();
+    expect(optionsOf(container).map(([value]) => value)).toEqual(['Alarm', 'Recipe']);
+    emit(LIBRARY_CHANGED_EVENT, { project: 'plant', name: 'Motors', what: 'saved' });
+    await settle();
+    expect(optionsOf(container).map(([value]) => value)).toEqual(['Alarm', 'Recipe', 'Motor']);
   });
 });
 

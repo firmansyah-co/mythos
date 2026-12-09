@@ -60,23 +60,42 @@ export interface MemberAnswer {
 
 /**
  * A data block as the module answers it: its name, type and retain always; its layout (16 hex
- * digits), size and members only when the whole state checks, absent otherwise.
+ * digits), size and members only when the whole state checks, absent otherwise. `instance`:
+ * its type is a function block of the project's library, declared in that library source
+ * (ADR-014 §2.6); such a block never has a layout, size or members here, since an instance is
+ * laid out when a program is built.
  */
 export interface BlockAnswer {
   name: string;
   type: string;
   retain: boolean;
+  instance?: { source: string };
   layout?: string;
   size?: number;
   members?: MemberAnswer[];
 }
 
-/** `GET /blocks` and `POST /check`: whether the state checks, why not, and the blocks. */
+/** A function block the project's library declares, and the library source that declares it. */
+export interface FunctionBlockAnswer {
+  name: string;
+  source: string;
+}
+
+/**
+ * `GET /blocks` and `POST /check`: whether the state checks, why not, and the blocks.
+ * `GET /blocks` also answers the function blocks of the project's library, each a type a block
+ * may have: `null` when the library could not be listed, with why in `library_problem`.
+ */
 export interface CheckAnswer {
   ok: boolean;
   diagnostics: Diagnostic[];
   blocks: BlockAnswer[];
+  function_blocks?: FunctionBlockAnswer[] | null;
+  library_problem?: string;
 }
+
+/** The logic module's event after a library source was saved or deleted: `{ project, name, what }`. */
+export const LIBRARY_CHANGED_EVENT = 'LOGIC_LIBRARY_CHANGED';
 
 /**
  * `PUT /types/:type`. No source: what was stored is read again. `changed`: the blocks whose

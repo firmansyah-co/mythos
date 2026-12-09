@@ -324,8 +324,10 @@ Each is one slice, built through the workflow topology, with its own evidence fi
 | C8d-1 (done) | Workbench: edit and load runtimes and tasks (ADR-013 §2.19), in the logic module's UI | C8c, D2 |
 | C8d-2 | Workbench: the state of a task, and watch and force of a program in a configured runtime | C8d-1, and the core's watch lists |
 | D5a (done) | Compiler: a data block typed by a function block of the project's library (§2.6): the block is the instance, its caller writes the whole of it, a `VAR_EXTERNAL CONSTANT` declaration reads it and may not call it | D1 |
-| D5b | Data module and logic module: such a block stored, checked and built into a runtime | D5a, D2, D3 |
-| D5c | Workbench: a function block type in the data block editor | D5b |
+| D5b (done) | Data module and logic module: such a block stored, checked and built into a runtime | D5a, D2, D3 |
+| D5c (done) | Workbench: a function block type in the data block editor | D5b |
+| D5d | Workbench: the instance data block made when a function block call is placed in a program (the call options of TIA Portal: an instance data block, or an instance in the program) | D5c |
+| D5e | Every variable exposable as a tag: an element of an array, a TIME, a setpoint into a member of a data block (an input of an instance block among them); a STRING needs text on the tag bus | D5b |
 | T2 | Tier 2: data segments between runtimes of one device | D2; after alarms and historian |
 | T3 | Tier 3: data blocks between devices | T2 and the IEC 62443 foundation |
 
@@ -459,11 +461,59 @@ of every member; a program that only sets an input writes that member alone; a p
 declares it `VAR_EXTERNAL CONSTANT` reads its outputs and is refused a call. What a program may
 name of the instance is what it may name of any instance: its inputs to set, its outputs to
 read. A function block of the standard library (`TON`) is not taken as a data block's type yet,
-and is refused in those words. **Through the modules nothing changes yet:** the data module
-checks a block against the project's types alone, so a block typed by a function block is still
-refused there ("there is no type …") until D5b.
+and is refused in those words.
 
-**Not built.** D5b, D5c, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
+**D5b is built in the two modules** (`plugins/data/src/tests.rs`, `plugins/logic/src/lib.rs`,
+and with the server and the VM in `crates/mythos-module-tests/tests/data_and_logic.rs`). A
+block's type is a type of the project, or else a function block that a source of the project's
+library (`logic/library/`) declares; a type of the project comes first. The data module reads
+the library by the logic module's file rule, only to learn which function blocks it declares,
+and writes nothing there. It does not compile the library, which may use a package it cannot
+read: it checks the block's name and that the function block is declared, and answers the
+block with `instance` (the library source that declares it) and **with no layout, size or
+members**. An instance is laid out when a program is built; the layout a runtime runs is in
+the runtime's own answer. The logic module checks the stored data the same way, so a mistake
+in the library is told once, as the library's. What keeps the two apart:
+
+- A new type named as a function block that a block is an instance of is refused by the data
+  module (409): the block would become an instance of the type without anyone saying so.
+- A library source is not deleted (409) while a block is an instance of a function block that
+  only it declares. **A save of a library source is not checked**, as no save of one is: a
+  source saved without the function block leaves a block that does not check ("there is no
+  type …"), told by both modules, and mended by giving the block another type or deleting it.
+- In a runtime the caller writes every member, so a second caller, or another program that
+  sets an input, is refused by the rule of one writer per member, in that rule's words.
+
+A function block of a package is not taken as a block's type: the data module does not read
+packages. Nor is one of the standard library.
+
+**D5c is built in the workbench** (`frontend/packages/data-ui`). `GET /blocks` and
+`POST /check` answer `function_blocks`, the function blocks the project's library declares
+(`null`, with `library_problem`, when the library could not be listed). The block editor
+offers them after the project's types, says what a block of one is, and shows a saved one as
+an instance with its library source; its layout, size and members are NOT KNOWN there, with
+the reason that the data module does not lay out an instance. A runtime that carries the
+block is compared by type and retain, and the row says the layout is not compared. A library
+source saved or deleted in the logic module makes the editor read the blocks again.
+
+**The reading of D5 (decided by the owner, 2026-12-10).** D5 is read as TIA Portal has it, and
+MythOS follows TIA Portal and CODESYS: a function block call has an instance data block that is
+an object of the project, and every variable can be given to the HMI as a tag. The block of
+D5a to D5c is that object. An instance declared in a program's own variables, as CODESYS has
+it, stays. Two things follow and are **not built**: D5d, the workbench making the instance
+data block when a call is placed, and D5e, the variables that cannot be a tag yet.
+
+**What can be a tag, measured** (`plugins/logic/src/lib.rs`,
+`every_number_and_bool_a_program_names_is_published_as_a_tag_whatever_holds_it`). Every BOOL,
+integer and real variable a program can name is published as a tag to be read, at any depth: a
+member of a structure, an input, an output or a variable of a function block instance, a
+member of a data block, and every variable of an instance block. A tag is written into a
+variable the program owns and into an input of its own instance. Refused today: an element of
+an array (the array is one variable, and no element is named), a TIME, a STRING, a tag written
+into what a function block writes, and a tag written into any member of a data block, an input
+of an instance block among them.
+
+**Not built.** D5d, D5e, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
 and since C8d-1 also in the workbench, which edits and loads runtimes and tasks. A retained block that moves into a configured
 runtime loses its kept values, since the core keeps them per runtime id, and no warning of the
 build says so (only RETAIN variables are

@@ -240,7 +240,7 @@ async fn types_and_blocks_are_made_listed_and_deleted_through_the_server() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         blocks,
-        json!({ "ok": true, "diagnostics": [], "blocks": made["blocks"] })
+        json!({ "ok": true, "diagnostics": [], "blocks": made["blocks"], "function_blocks": [] })
     );
     let (status, checked) = rig
         .send(
@@ -307,7 +307,7 @@ async fn types_and_blocks_are_made_listed_and_deleted_through_the_server() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         other,
-        json!({ "ok": true, "diagnostics": [], "blocks": [] })
+        json!({ "ok": true, "diagnostics": [], "blocks": [], "function_blocks": [] })
     );
 
     let deleted = rig
@@ -481,16 +481,25 @@ async fn an_agent_makes_a_type_and_a_block_over_mcp() {
     assert!(!error);
     assert_eq!(
         blocks,
-        json!({ "ok": true, "diagnostics": [], "blocks": [] })
+        json!({ "ok": true, "diagnostics": [], "blocks": [], "function_blocks": [] })
     );
     forms::fits(&form, &blocks, true, "", &mut seen).unwrap_or_else(|why| panic!("{why}"));
-    // Not held: a block of a project that does not check, which has no layout.
+    // Not held: a block of a project that does not check, which has no layout; a block that is
+    // an instance of a function block, and a library with a function block or one that cannot
+    // be listed (`plugins/data/src/tests.rs` holds each).
     assert_eq!(
         forms::unseen(&form, "", &seen),
         [
+            "/blocks/[]/instance/source:string",
+            "/blocks/[]/instance:object",
             "/blocks/[]/layout:absent",
             "/blocks/[]/members:absent",
-            "/blocks/[]/size:absent"
+            "/blocks/[]/size:absent",
+            "/function_blocks/[]/name:string",
+            "/function_blocks/[]/source:string",
+            "/function_blocks/[]:object",
+            "/function_blocks:null",
+            "/library_problem:string",
         ]
     );
     assert!(project
