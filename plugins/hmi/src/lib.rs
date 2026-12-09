@@ -283,8 +283,11 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(&partial, to)
 }
 
+/// Copy the directory `from` as the new directory `to`. `to` is made alone, never the
+/// directories above it: a project's directory is away for a moment while a slice is installed
+/// over it, and made again from here it would refuse the slice its place.
 fn copy_into(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
+    std::fs::create_dir(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
@@ -714,6 +717,28 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(!data.join("screens.adopting").exists());
+    }
+
+    /// The project's directory gone between the look at its earlier files and the copy (a
+    /// slice being installed over it): the copy fails and makes nothing, the project's
+    /// directory least of all.
+    #[test]
+    fn a_copy_into_a_project_that_is_away_makes_no_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = root.path().join("aside").join("screens");
+        std::fs::create_dir_all(elsewhere.join("draft")).unwrap();
+        std::fs::write(elsewhere.join("draft").join("screens.json"), "[]").unwrap();
+        let project = root.path().join("plant");
+
+        let err = copy_tree(&elsewhere, &project.join("hmi").join("screens")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+        assert!(!project.exists(), "the project's directory was made");
+
+        // With the module's directory there, the same copy is made, directories within it
+        // included.
+        std::fs::create_dir_all(project.join("hmi")).unwrap();
+        copy_tree(&elsewhere, &project.join("hmi").join("screens")).unwrap();
+        assert!(project.join("hmi/screens/draft/screens.json").is_file());
     }
 
     #[test]
