@@ -5,7 +5,7 @@ import { EDITOR } from '../entry';
 import { ACTIVE_NOT_KNOWN, PANES, ProgramEditor } from '../ProgramEditor';
 import { useModuleUi } from '../../../ui-shell/src/modules/registry';
 import { ProgramsTree } from '../ProgramsTree';
-import { isDirty, runState, usePrograms } from '../programs';
+import { isDirty, KEPT_SAID, runState, usePrograms } from '../programs';
 import {
   answerNext,
   CURRENCY_CASES,
@@ -465,7 +465,7 @@ describe('loading into a runtime', () => {
       'POST /projects/plant/logic/programs/Tank/check',
       'POST /projects/plant/logic/programs/Tank/build',
       // With the revision of what it read, so that a save made since is not overwritten.
-      `PUT /projects/plant/runtimes?revision=${read}&load=Tank`,
+      `PUT /projects/plant/runtimes?revision=${read}`,
     ]);
     expect(backend.config?.instances).toEqual([
       other,
@@ -635,7 +635,7 @@ describe('loading into a runtime', () => {
     click(byTestId(container, 'program-load'));
     await settle();
     expect(calls.filter((c) => c.method === 'PUT' && c.path.includes('/projects/plant/runtimes')).map((c) => c.path)).toEqual([
-      `/api/v1/projects/plant/runtimes?revision=${read}&load=Tank`,
+      `/api/v1/projects/plant/runtimes?revision=${read}`,
     ]);
     expect(byTestId(container, 'program-error')?.querySelector('p')?.textContent).toBe(`Program Tank was not loaded: 409 Conflict: ${words()}`);
     expect(backend.config?.instances).toEqual([{ id: 'Tank' }, pump, agent]);
@@ -812,6 +812,9 @@ describe('how a loaded program started', () => {
     click(byTestId(container, 'program-load-cold'));
     await settle();
     expect(asked).toContain('RETAIN variables included');
+    // It asks first, so it says all it does: what is forced goes, and the mode is said again.
+    expect(asked).toContain('Every variable forced in it is released.');
+    expect(asked).toContain('It is then in RUN or in STOP as "Run when loaded" says, whatever it is in now.');
     expect(writes(calls)).toEqual([
       'POST /projects/plant/logic/programs/Tank/check',
       'POST /projects/plant/logic/programs/Tank/build',
@@ -819,17 +822,41 @@ describe('how a loaded program started', () => {
     ]);
     expect(line(container)).toBe('Loaded cold: every variable starts from its initial value, RETAIN ones included.');
 
-    // Load without asking for cold sends no start: a running program is then changed online.
-    vi.stubGlobal('confirm', () => true);
+    // Load asks nothing first, so it names no runtime and sends no start: a program that changed
+    // is changed online, and one the controller already runs is kept as it is.
+    let askedAgain = false;
+    vi.stubGlobal('confirm', () => {
+      askedAgain = true;
+      return true;
+    });
     calls.length = 0;
     click(byTestId(container, 'program-load'));
     await settle();
-    expect(writes(calls).at(-1)).toBe(`PUT /projects/plant/runtimes?revision=${revisionOf(backend.config)}&load=Tank`);
-    // This second load is of the very build the controller was given by the first. The core
-    // keeps a runtime nobody changed and says nothing of a start, cold asked or not, unless the
-    // save names the runtime it loads: named, it is loaded all the same, and how it started is
-    // said here as the controller said it.
-    expect(line(container)).toBe('Loaded cold: every variable starts from its initial value, RETAIN ones included.');
+    expect(askedAgain).toBe(false);
+    expect(writes(calls).at(-1)).toBe(`PUT /projects/plant/runtimes?revision=${revisionOf(backend.config)}`);
+  });
+
+  it('says a version the controller already runs was left as it is, and not that it was loaded', async () => {
+    // The core's answer to a save that names no runtime, of the build that runs: kept, and no
+    // word of a start. Nothing of it was started, stopped or released, and that is what is said.
+    const { container } = await opened(
+      tank({
+        intercept: (call) =>
+          call.method === 'PUT' && /\/runtimes(\?|$)/.test(call.path)
+            ? Response.json({ applied: true, changes: { started: [], kept: ['runtime:Tank'], swapped: [], failed: [], runtimes: [] } })
+            : undefined,
+      })
+    );
+    click(byTestId(container, 'program-load'));
+    await settle();
+
+    const built = byTestId(container, 'program-built')?.textContent ?? '';
+    expect(built).toContain('was built and is the version the controller already runs.');
+    expect(built).not.toContain('loaded.');
+    expect(line(container)).toBe(KEPT_SAID);
+    expect(KEPT_SAID).toBe(
+      'The controller already runs this version and left it as it is: nothing was loaded, started or stopped, and it is in the mode it was in.'
+    );
   });
 });
 

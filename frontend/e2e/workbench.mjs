@@ -1311,8 +1311,9 @@ END_FUNCTION_BLOCK
   check('at the version that was built', (await evaluate(`__t.text('[data-testid="runtime-version"]')[0]`)) === `Doubler · version ${loadedRuntime?.version}` && builtNote.includes(loadedRuntime?.version));
   // Loaded again as it is, and cold. The controller already runs this very build and keeps a
   // runtime nobody changed, so before logic 0.15.5 nothing started while the question had said
-  // every variable starts from its initial value. A Load names its runtime now (`load=`), and the
-  // controller loads it all the same: the editor says cold because the controller said cold.
+  // every variable starts from its initial value. A load that asks first names its runtime now
+  // (`load=`), and the controller loads it all the same: the editor says cold because the
+  // controller said cold.
   await evaluate(`window.__asked = []; window.confirm = (message) => { window.__asked.push(message); return true; }; __t.clickTestId('program-load-cold')`); await sleep(3000);
   const askedCold = await evaluate(`window.__asked`);
   check('Load cold asks first, and says every variable starts from its initial value', askedCold.length === 1 && askedCold[0].includes('Every variable starts from its initial value, RETAIN variables included'), JSON.stringify(askedCold));
@@ -1321,6 +1322,17 @@ END_FUNCTION_BLOCK
   const coldRuntime = (await (await api(base + '/api/v1/runtimes')).json()).runtimes[0];
   check('and it runs again at the same version', coldRuntime?.id === 'Doubler' && coldRuntime.mode === 'run' && coldRuntime.version === loadedRuntime?.version, JSON.stringify(coldRuntime));
   check('no error is left on screen after the cold load', !(await evaluate(`__t.has('[data-testid="program-error"]')`)), (await evaluate(`__t.text('[data-testid="program-error"]')`)).join(' '));
+  // Load asks nothing first, so it names no runtime: of the build that already runs it starts,
+  // stops and releases nothing, and says so instead of saying it loaded.
+  await evaluate(`window.__asked = []; __t.clickTestId('program-load')`); await sleep(3000);
+  const keptBuilt = await evaluate(`__t.text('[data-testid="program-built"]')[0]`);
+  const keptNote = await evaluate(`__t.text('[data-testid="program-start"]')[0]`);
+  check('Load of the build that already runs asks nothing and says the controller left it as it is',
+    (await evaluate(`window.__asked`)).length === 0 && /^Version [0-9a-f]{12} was built and is the version the controller already runs\./.test(keptBuilt ?? '') &&
+      keptNote === 'The controller already runs this version and left it as it is: nothing was loaded, started or stopped, and it is in the mode it was in.',
+    `${keptBuilt} | ${keptNote}`);
+  const keptRuntime = (await (await api(base + '/api/v1/runtimes')).json()).runtimes[0];
+  check('and it still runs at the same version', keptRuntime?.id === 'Doubler' && keptRuntime.mode === 'run' && keptRuntime.version === loadedRuntime?.version, JSON.stringify(keptRuntime));
   // What the program publishes can be put on a screen: the HMI's tag picker offers it (C5).
   const editorTab = (text) => evaluate(`(() => { const t = [...document.querySelectorAll('.editorbar__tab-label')].find((el) => el.textContent.includes(${JSON.stringify(text)})); if (!t) throw new Error('no tab: ' + ${JSON.stringify(text)}); t.click(); return true; })()`);
   await editorTab('Boiler overview'); await sleep(600);

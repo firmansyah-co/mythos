@@ -237,6 +237,20 @@ export function loadOf(answer: ApplyAnswer | null, name: string): RuntimeLoad | 
 }
 
 /**
+ * Whether the controller says it left the runtime of program `name` as it was at this load
+ * (`changes.kept`): what was saved for it is the configuration it already runs, so it loaded,
+ * started and stopped nothing of it.
+ */
+export function keptOf(answer: ApplyAnswer | null, name: string): boolean {
+  const kept = answer?.changes?.kept;
+  return Array.isArray(kept) && kept.includes(`runtime:${name}`);
+}
+
+/** What is said of a runtime the controller kept as it was ([`keptOf`]). */
+export const KEPT_SAID =
+  'The controller already runs this version and left it as it is: nothing was loaded, started or stopped, and it is in the mode it was in.';
+
+/**
  * Why the values kept for a load's runtime were not read, in the core's words (`retain_unread`);
  * `null` when it gave none.
  */
@@ -246,10 +260,11 @@ export const retainUnreadOf = (load: RuntimeLoad | null): string | null =>
 /**
  * How a loaded program started, in one sentence that claims what the controller said and
  * nothing more: changed online only when it says so, and given the values kept for its RETAIN
- * variables only when they were read (`retain_unread` absent).
+ * variables only when they were read (`retain_unread` absent). `kept`: the controller said it
+ * left the runtime as it was ([`keptOf`]), so there was no start to say anything of.
  */
-export function describeStart(load: RuntimeLoad | null): string {
-  if (load === null) return 'The controller did not say how it started.';
+export function describeStart(load: RuntimeLoad | null, kept = false): string {
+  if (load === null) return kept ? KEPT_SAID : 'The controller did not say how it started.';
   const notCarried = load.dropped.length + load.initialized.length;
   const unread = retainUnreadOf(load) !== null;
   const notGiven = (load.not_given ?? []).length > 0;
@@ -1005,9 +1020,11 @@ export const usePrograms = create<ProgramsState>((set, get) => {
         }
         set({ busy: null });
         log.info(
-          applied.applied
-            ? `Program ${name} version ${built.version} was loaded. ${describeStart(loadOf(applied, name))}`
-            : `Program ${name} version ${built.version} was saved into the project's runtimes. ${notAppliedSaid(applied)}`
+          !applied.applied
+            ? `Program ${name} version ${built.version} was saved into the project's runtimes. ${notAppliedSaid(applied)}`
+            : keptOf(applied, name) && loadOf(applied, name) === null
+              ? `Program ${name} version ${built.version} was not loaded again. ${KEPT_SAID}`
+              : `Program ${name} version ${built.version} was loaded. ${describeStart(loadOf(applied, name))}`
         );
         void get().readRuntimes();
         return true;

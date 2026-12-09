@@ -472,9 +472,10 @@ const runtimesOf = (projectId: string) =>
  * with `cold`, and the `revision` the read answered, so that the core refuses the save (409)
  * when the configuration has changed since that read instead of overwriting the change. `load`
  * is the runtime this save loads: the core then loads it even when what is saved for it is the
- * configuration it already runs (online, or cold with `cold`, and in RUN or STOP as its `run`
- * says). Without it the core keeps such a runtime as it is, `start=cold` or not, and a load of a
- * build that already runs would do nothing while this UI had said what it does.
+ * configuration it already runs, as it loads a new build of it (changed online while it is in
+ * RUN, a warm restart otherwise, cold with `cold`), every force released, and in RUN or STOP as
+ * its `run` says. Without it the core keeps such a runtime as it is, `start=cold` or not. So it
+ * is sent only where the engineer was asked first and told all of that.
  */
 export function saveQuery(cold: boolean, revision: string | undefined, load?: string): string {
   const keys = [
@@ -560,8 +561,9 @@ export const api = {
    * the core refuses the save (409, its words in the error) and nothing is changed. A core that
    * gives no revision is sent the save without one, as before there was a revision. With `cold`, what this starts
    * starts from its initial values, RETAIN ones included; otherwise a new version of a running
-   * program is changed online. An instance put in is named to the core as the one loaded
-   * (`load`), so it is loaded even when the core already runs this very build.
+   * program is changed online, and a build the core already runs is kept as it is. With `cold`
+   * the instance is named to the core as the one loaded (`load`), so it starts cold even when
+   * the core already runs this very build.
    */
   setInstance: async (
     projectId: string,
@@ -572,8 +574,11 @@ export const api = {
     const saved = await host().api<StoredRuntimes>(runtimesOf(projectId));
     const others = (saved.config?.instances ?? []).filter((other) => other.id !== id);
     return host().api<ApplyAnswer>(
-      // An instance put in is named as the one loaded; one taken out loads nothing.
-      `${runtimesOf(projectId)}${saveQuery(cold, typeof saved.revision === 'string' ? saved.revision : undefined, instance ? id : undefined)}`,
+      // Named as the one loaded only at a cold load, which asks first: the core then starts it
+      // cold even when it already runs this very build. A Load that asks nothing names none, so
+      // a build the controller already runs is kept as it is (`changes.kept`), its mode and its
+      // forces with it; one taken out loads nothing.
+      `${runtimesOf(projectId)}${saveQuery(cold, typeof saved.revision === 'string' ? saved.revision : undefined, instance && cold ? id : undefined)}`,
       json('PUT', { instances: instance ? [...others, instance] : others })
     );
   },

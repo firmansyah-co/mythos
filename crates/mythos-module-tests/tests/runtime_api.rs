@@ -1677,8 +1677,9 @@ async fn a_retain_file_holding_serde_json_s_own_key_is_not_read_and_the_load_say
 
 /// The configuration a runtime already runs, saved again, does nothing to it: it is kept, cold
 /// asked or not, in the mode it is in. A save that names the runtime it loads (`?load=`) is
-/// carried out on it all the same: replaced by the same build, online or cold as asked, and put
-/// in RUN or left in STOP as its `run` says, like a runtime the save changed.
+/// carried out on it all the same: replaced by the same build, started as a new build of it is
+/// (online while it is in RUN, warm when it is not, cold when asked), its forces released, and
+/// put in RUN or left in STOP as its `run` says, like a runtime the save changed.
 #[tokio::test]
 async fn a_save_of_the_configuration_that_runs_loads_only_the_runtime_it_names() {
     const SAVE: &str = "/api/v1/projects/plant/runtimes";
@@ -1704,7 +1705,9 @@ async fn a_save_of_the_configuration_that_runs_loads_only_the_runtime_it_names()
     };
     const COUNTER: &str = "runtime:counter";
 
-    let (status, body) = save("").await;
+    // A runtime not yet stored can be named: the name is held against the save's own instances,
+    // not against what was stored before it.
+    let (status, body) = save("?load=counter").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["started"], json!([COUNTER]), "{body}");
     let (total, n) = rig
@@ -1783,16 +1786,56 @@ async fn a_save_of_the_configuration_that_runs_loads_only_the_runtime_it_names()
         "{body}"
     );
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert_eq!(rig.counted().await.2, "stop", "kept as it was");
+    let (total_stopped, n_stopped, mode) = rig.counted().await;
+    assert_eq!(mode, "stop", "kept as it was");
 
     // Named, it is loaded as a save that changed it would load it: its `run` is said again.
+    // A build that was not in RUN gives its variables to none: this is a warm restart, not a
+    // change online. The RETAIN counter goes on from what was kept, the other starts again.
     let (status, body) = save("?load=counter").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["changes"]["swapped"], json!([COUNTER]), "{body}");
-    rig.counted_when("it runs, as its configuration says", |_, _, mode| {
-        mode == "run"
+    let load = &body["changes"]["runtimes"][0];
+    assert_eq!(load["start"], "warm", "{body}");
+    assert_eq!(load["why"], "the running build was not in RUN", "{body}");
+    // Both counters started together at the cold load, so they were level when it stopped.
+    // From here the RETAIN one is ahead by what it had then, however long this takes to read.
+    assert!(
+        total_stopped - n_stopped <= 2 && n_stopped > 20,
+        "level when stopped: total {total_stopped}, n {n_stopped}"
+    );
+    rig.counted_when(
+        "it runs, as its configuration says, the plain counter from zero",
+        |total, n, mode| mode == "run" && n > 0 && total - n >= n_stopped - 2,
+    )
+    .await;
+
+    // What is forced in it goes with the process a named load replaces.
+    let (status, body) = rig
+        .send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/runtimes/counter/force",
+            Some(json!({"variable": "n", "value": 5})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"]["forced"][0]["variable"], "n", "{body}");
+    let (status, body) = save("?load=counter").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changes"]["runtimes"][0]["start"], "online", "{body}");
+    rig.counted_when("the force is gone and it counts again", |_, n, mode| {
+        mode == "run" && n > 5
     })
     .await;
+    let (_, listed) = rig.send(&rig.viewer, "GET", "/api/v1/runtimes", None).await;
+    let listed_counter = listed["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "counter")
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(listed_counter["forced"], json!([]), "{listed}");
 
     // A name that is no runtime of the save is refused, and nothing is written.
     let (_, before) = rig.send(&rig.engineer, "GET", SAVE, None).await;

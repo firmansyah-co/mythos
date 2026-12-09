@@ -1365,7 +1365,7 @@ pub const TOOLS: &[Tool] = &[
             ),
             (
                 "load",
-                "the id of the instance you are loading: it is loaded again even when what is saved for it is the configuration it runs, replaced in place by the same build (online, or from its initial values with start=cold) and put in RUN or left in STOP as its run says. Without it a save of an unchanged runtime does nothing to it, start=cold included. An id that is no instance of the body is refused with 400 and nothing is saved",
+                "the id of the instance you are loading: it is loaded again even when what is saved for it is the configuration it runs, replaced in place by the same build and started as a new build of it is: changed online while it is in RUN (every value carried), a warm restart when it is not (RETAIN variables keep their values, the others take their initial values), cold with start=cold. Every variable forced in it is released, and it is put in RUN or left in STOP as its run says, whatever was asked of it by hand, so a program stopped by hand runs again when run is true. Without it a save of an unchanged runtime does nothing to it, start=cold included. An id that is no instance of the body is refused with 400 and nothing is saved",
             ),
         ],
         body: Some(runtimes_config_body),

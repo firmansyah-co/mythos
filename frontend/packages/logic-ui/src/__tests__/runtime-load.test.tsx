@@ -929,7 +929,7 @@ describe('what a load says runs now, by the project each listed runtime is of', 
     const question = asked[0]?.question ?? '';
     expect(lineOf(question, '- Tank:')).toBe('- Tank: version v-Tank to load; runs now: none: the controller runs no build of it');
     expect(lineOf(question, '- Pump:')).toBe('- Pump: version v-Pump to load; runs now: none: the controller runs no build of it');
-    expect(lineOf(question, 'Runtime Line:')).toBe('Runtime Line: It is put in RUN, and its programs write their outputs.');
+    expect(lineOf(question, 'Runtime Line:')).toBe('Runtime Line: It is put in RUN, and its programs write their outputs. Every variable forced in it is released.');
   });
 
   it('says what runs now is not known for a runtime listed with no project, while the controller is said to run this project', async () => {
@@ -941,7 +941,7 @@ describe('what a load says runs now, by the project each listed runtime is of', 
     expect(lineOf(question, '- Tank:')).toBe(
       "- Tank: version v-Tank to load; runs now: not known (the controller does not say which project runtime Line is of, so it is not taken as this project's)"
     );
-    expect(lineOf(question, 'Runtime Line:')).toBe('Runtime Line: It is put in RUN, and its programs write their outputs.');
+    expect(lineOf(question, 'Runtime Line:')).toBe('Runtime Line: It is put in RUN, and its programs write their outputs. Every variable forced in it is released.');
   });
 
   it("says what runs now in a runtime listed as this project's, while the controller is said to run another", async () => {
@@ -953,7 +953,7 @@ describe('what a load says runs now, by the project each listed runtime is of', 
     expect(lineOf(question, '- Tank:')).toBe('- Tank: version v-Tank to load; runs now: version x in runtime Line');
     // Whether the save is put in force is still the project the controller runs: the core applies a save only for it.
     expect(lineOf(question, 'Runtime Line:')).toBe(
-      'Runtime Line: This save starts nothing now. Once the controller runs this project: it is put in RUN (it is in RUN now), and its programs write their outputs.'
+      'Runtime Line: This save starts nothing now. Once the controller runs this project: it is put in RUN (it is in RUN now), and its programs write their outputs. Every variable forced in it is released.'
     );
   });
 });

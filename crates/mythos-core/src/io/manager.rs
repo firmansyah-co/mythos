@@ -373,8 +373,10 @@ impl<S: PlatformShm + 'static> IoManager<S> {
     }
 
     /// [`Self::reload_or_why`], with runtime instance `again` loaded again even when what is
-    /// configured for it is what it runs: replaced by the same build (changed online, or from
-    /// its initial values with `cold`) and put in RUN or left in STOP as its `run` says. Without
+    /// configured for it is what it runs: replaced by the same build, started as a new build of
+    /// it is (changed online while it is in RUN, a warm restart when it is not, from its initial
+    /// values with `cold`), its forces gone with the process replaced, and put in RUN or left in
+    /// STOP as its `run` says. Without
     /// it such a runtime is kept as it is, whatever `cold` says: a load of everything a
     /// project configures does not restart the runtimes nobody changed.
     pub async fn reload_loading(

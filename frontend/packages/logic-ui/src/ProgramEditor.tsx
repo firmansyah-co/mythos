@@ -78,6 +78,7 @@ import {
   retainUnreadOf,
   inOtherRuntime,
   isDirty,
+  keptOf,
   loadOf,
   monotonicNow,
   pathIn,
@@ -1723,10 +1724,10 @@ function elementVariables(diagram: Ladder | Fbd | null): string[] {
  * How the loaded program started, as the controller said: changed online, warm or cold, and
  * each variable that did not carry over with why.
  */
-function StartFacts({ load }: { load: ReturnType<typeof loadOf> }) {
+function StartFacts({ load, kept }: { load: ReturnType<typeof loadOf>; kept: boolean }) {
   return (
     <>
-      <p data-testid="program-start">{describeStart(load)}</p>
+      <p data-testid="program-start">{describeStart(load, kept)}</p>
       {retainUnreadOf(load) !== null && (
         <p className="form__error" data-testid="program-retain-unread">
           {retainUnreadOf(load)}
@@ -2139,7 +2140,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
           onClick={() => void download(name).then(showIfRefused)}
           title={
             held ??
-            "Save, check and build the program, and put it into the project's runtimes. A new version of the program while it runs is changed online: it takes over the running variables and scans on."
+            "Save, check and build the program, and put it into the project's runtimes. A new version of the program while it runs is changed online: it takes over the running variables and scans on. A version the controller already runs is left as it is."
           }
           data-testid="program-load"
         >
@@ -2153,7 +2154,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
             // A cold load throws away what the running program holds: it is asked first.
             if (
               window.confirm(
-                `Load ${name} cold? Every variable starts from its initial value, RETAIN variables included, and nothing the running version holds is carried over.`
+                `Load ${name} cold? Every variable starts from its initial value, RETAIN variables included, and nothing the running version holds is carried over. Every variable forced in it is released. It is then in RUN or in STOP as "Run when loaded" says, whatever it is in now.`
               )
             ) {
               void download(name, true).then(showIfRefused);
@@ -2197,7 +2198,9 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
                 : doc.startFailure !== null
                   ? " and saved into the project's runtimes, but it did not start."
                   : doc.loaded.applied
-                    ? ' and loaded.'
+                    ? keptOf(doc.loaded, name) && loadOf(doc.loaded, name) === null
+                      ? ' and is the version the controller already runs.'
+                      : ' and loaded.'
                     : (
                       <>
                         {" and saved into the project's runtimes. "}
@@ -2212,7 +2215,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
               )}
             </p>
             {doc.loaded?.applied && doc.startFailure === null && (
-              <StartFacts load={loadOf(doc.loaded, name)} />
+              <StartFacts load={loadOf(doc.loaded, name)} kept={keptOf(doc.loaded, name)} />
             )}
             {doc.built.warnings.map((warning) => (
               <p key={warning} data-testid="build-warning">

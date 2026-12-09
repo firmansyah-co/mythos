@@ -559,9 +559,11 @@ fn changed_since(expected: Option<&str>, revision: &str) -> ApiError {
 /// runtime started is in `changes.runtimes`.
 ///
 /// `?load=<instance id>` names the runtime the caller loads: it is loaded again even when what
-/// is saved for it is the configuration it runs, replaced in place by the same build (changed
-/// online, or from its initial values with `?start=cold`) and put in RUN or left in STOP as its
-/// `run` says, like a runtime the save changed. Without it a runtime nobody changed is kept as
+/// is saved for it is the configuration it runs, replaced in place by the same build and
+/// started as a new build of it is: changed online while it is in RUN (every value carried), a
+/// warm restart when it is not (RETAIN variables keep their values, the others take their
+/// initial values), cold with `?start=cold`. Every variable forced in it is released, and it
+/// is put in RUN or left in STOP as its `run` says, whatever was asked of it by hand. Without it a runtime nobody changed is kept as
 /// it is, `?start=cold` or not (`changes.kept`): a save of everything a project runs does not
 /// restart the runtimes it did not change. An id that is no instance of the body is refused
 /// with 400 and nothing is written.

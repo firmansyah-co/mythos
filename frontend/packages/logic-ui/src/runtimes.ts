@@ -474,7 +474,8 @@ export function runningOf(status: StatusView, saved: readonly Instance[], built:
 /**
  * Whether runtime `instance` runs once this load starts or restarts it, from its own `run` (the
  * core puts an instance in RUN when it starts only when `run` is set, and loads it in STOP
- * otherwise), with the mode the controller lists it in now when that is known.
+ * otherwise), with the mode the controller lists it in now when that is known. The load names the
+ * runtime to the core (`load`), so this holds for a build the controller already runs too.
  */
 export function modeAfter(instance: Instance, status: StatusView): string {
   const elsewhere = elsewhereOf(status.active, status.projectId);
@@ -502,9 +503,11 @@ export function modeAfter(instance: Instance, status: StatusView): string {
       ? 'If the controller runs this project: '
       : '';
   const lower = (text: string) => (when === '' ? text : text.charAt(0).toLowerCase() + text.slice(1));
-  if (instance.run === true) return when + lower(`It is put in RUN${now}, and its programs write their outputs.`);
-  if (instance.run === false) return when + lower(`It is loaded in STOP${now}, and writes no output until it is put in RUN.`);
-  return when + lower(`Whether it is put in RUN is not known: its build does not say${now}.`);
+  // A load replaces the runtime's process, whatever build it runs: what is forced in it goes.
+  const forces = ' Every variable forced in it is released.';
+  if (instance.run === true) return when + lower(`It is put in RUN${now}, and its programs write their outputs.${forces}`);
+  if (instance.run === false) return when + lower(`It is loaded in STOP${now}, and writes no output until it is put in RUN.${forces}`);
+  return when + lower(`Whether it is put in RUN is not known: its build does not say${now}.${forces}`);
 }
 
 /** What a load of a configured runtime will send to the core, and what it changes. */

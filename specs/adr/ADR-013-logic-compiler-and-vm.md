@@ -453,9 +453,10 @@ runtime whatever it executes:
     `cold`) starts every runtime the load starts or replaces cold, RETAIN variables included;
     one the load leaves unchanged is not touched (`cold-start` restarts it), unless the save
     names it: `load=<instance id>` (MCP query `load`) loads that runtime even when what is saved
-    for it is the configuration it runs, replaced in place by the same build (online, or cold
-    with `start=cold`) and put in RUN or left in STOP as its `run` says, like a runtime the save
-    changed; an id that is no instance of the body is refused with 400 and nothing is saved
+    for it is the configuration it runs, replaced in place by the same build and started as a
+    new build of it is (changed online while it is in RUN, a warm restart when it is not, cold
+    with `start=cold`), every force released, and put in RUN or left in STOP as its `run` says,
+    like a runtime the save changed; an id that is no instance of the body is refused with 400 and nothing is saved
     (evidence 42). Another value of `start` is refused and nothing is saved. A query key other
     than `start`, `revision` and `load` is refused with 400 and words naming it, and nothing is
     saved.
@@ -603,9 +604,13 @@ Its workbench UI (C4), `frontend/packages/logic-ui`, served beside the module (A
   carried over, and each one that did not, with why; not changed online, with why; loaded cold;
   or that how its variables started is not known. When the controller says nothing of it, the
   editor says that, and claims nothing. **Load cold**, asked first, loads with `?start=cold`.
-  Every Load names its runtime (`load=<id>`): the core keeps a runtime whose saved
-  configuration is the one it runs, so a Load of a build that already runs, cold or not, did
-  nothing before 0.15.5 while the editor had said what it does (evidence 42).
+  The core keeps a runtime whose saved configuration is the one it runs, so before 0.15.5 a
+  Load cold of a build that already runs did nothing while the editor had said every variable
+  starts from its initial value. The loads that ask first name their runtime (`load=<id>`):
+  Load cold in the program editor, Load and Load cold in the runtime editor, whose questions
+  say what a load does to the mode and the forces. The program editor's Load asks nothing and
+  names none: a version the controller already runs is left as it is, and the editor says so
+  (`changes.kept`) instead of "loaded" (evidence 42).
 - It reads `GET /api/v1/runtimes` once a second while an editor is open. Before the first
   answer the runtime is UNKNOWN; after a read fails, or while one has gone unanswered for 3 s
   since the last answer (Settings → Runtimes' rule, `RUNTIMES_STALE_AFTER_MS`; found in review
