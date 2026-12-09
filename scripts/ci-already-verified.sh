@@ -32,6 +32,13 @@
 # established 1 to 5 for it there.
 # Anything else, including any answer it cannot get, is `verified=false`: the suite runs.
 # A direct push, a merge of a branch that was behind, or a rerun that went red all land there.
+#
+# A SECOND ANSWER, `pull_request_verified`, FOR THE macOS JOB. The merge queue does not run the
+# macOS job (the owner's decision, 2026-12-10: see `macos-tests` in ci.yml), so a passed run of
+# the queue says nothing of macOS. `pull_request_verified=true` only when 1 to 5 are established:
+# the pull request's own run, which does run macOS, tested this very tree. A commit on dev that is
+# verified by the queue's run alone answers `verified=true` and `pull_request_verified=false`,
+# and the macOS job runs on it there.
 set -u
 
 REPO="${1:?owner/repo}"
@@ -40,15 +47,30 @@ WORKFLOW="${3:?ci workflow file}"
 QUEUE_REF="${4:-}"
 QUEUE_PREFIX="refs/heads/gh-readonly-queue/dev/pr-"
 
-finish() { # verified, reason
-    echo "verified=$1"
-    echo "$2"
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "verified=$1" >>"$GITHUB_OUTPUT"; fi
+# Set on dev when the merge queue's run of this very commit passed: 1 to 5 are then still asked,
+# for the macOS job alone, and whatever they answer the suite the queue ran is not run again.
+QUEUE_PASSED=""
+
+finish() { # whether 1 to 5 are established, reason
+    local verified="$1" by_pull_request="$1" reason="$2"
+    if [ "$1" != "true" ] && [ -n "$QUEUE_PASSED" ]; then
+        verified=true
+        reason="$QUEUE_PASSED The queue does not run macOS, and its pull request's run is not known to have tested this tree, so the macOS job runs: $2"
+    fi
+    echo "verified=$verified"
+    echo "pull_request_verified=$by_pull_request"
+    echo "$reason"
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then
+        echo "verified=$verified" >>"$GITHUB_OUTPUT"
+        echo "pull_request_verified=$by_pull_request" >>"$GITHUB_OUTPUT"
+    fi
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-        if [ "$1" = "true" ]; then
-            echo "**The suite was not run again.** $2" >>"$GITHUB_STEP_SUMMARY"
+        if [ "$by_pull_request" = "true" ]; then
+            echo "**The suite was not run again.** $reason" >>"$GITHUB_STEP_SUMMARY"
+        elif [ "$verified" = "true" ]; then
+            echo "**Only the macOS job runs.** $reason" >>"$GITHUB_STEP_SUMMARY"
         else
-            echo "**The suite runs.** $2" >>"$GITHUB_STEP_SUMMARY"
+            echo "**The suite runs.** $reason" >>"$GITHUB_STEP_SUMMARY"
         fi
     fi
     exit 0
@@ -71,15 +93,17 @@ if [ -n "$QUEUE_REF" ]; then
         finish false "Could not ask for pull request #$PR."
     [ -n "$PR_LINE" ] || finish false "Pull request #$PR is not an open pull request into dev."
 else
-    # On dev: the commit the merge queue tested needs nothing more than that run. A run that is
-    # still finishing its jobs that hold no branch is waited for, a little.
+    # On dev: the commit the merge queue tested needs nothing more than that run, except for
+    # macOS, which the queue does not run (QUEUE_PASSED). A run that is still finishing its jobs
+    # that hold no branch is waited for, a little.
     TRIES="${CI_VERIFIED_QUEUE_TRIES:-6}"
     while [ "$TRIES" -gt 0 ]; do
         QUEUE_RUN=$(ask "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$SHA&event=merge_group&per_page=100" --jq \
             "[.workflow_runs[] | select(.head_sha == \"$SHA\" and .head_repository.full_name == \"$REPO\" and (.head_branch | startswith(\"gh-readonly-queue/dev/\")))] | sort_by(.run_number) | last | select(. != null) | \"\(.status) \(.conclusion) \(.html_url)\"") || QUEUE_RUN=""
         case "$QUEUE_RUN" in
         "completed success "*)
-            finish true "$SHA is the commit the merge queue tested, and that run passed: ${QUEUE_RUN##* }"
+            QUEUE_PASSED="$SHA is the commit the merge queue tested, and that run passed: ${QUEUE_RUN##* }."
+            break
             ;;
         "" | "completed "*) break ;;
         esac
