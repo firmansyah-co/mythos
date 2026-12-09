@@ -381,6 +381,71 @@ fn write(path: &Path, identity: &NodeIdentity) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// Two writers of one `node.json` (the server and `mythos service install` are two
+    /// processes, so two `Node`s with no lock between them): every change of either is
+    /// written, and a reader at any moment finds a whole identity, never half of one.
+    #[test]
+    fn two_writers_of_one_node_file_never_leave_half_of_one() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let first = Arc::new(Node::open(dir.path(), NodeRole::Edge).unwrap());
+        let second = Arc::new(Node::open(dir.path(), NodeRole::Edge).unwrap());
+        let done = Arc::new(AtomicBool::new(false));
+        let file = dir.path().join("node.json");
+        let reader = {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let mut torn = 0usize;
+                while !done.load(Ordering::Relaxed) {
+                    let bytes = std::fs::read(&file).unwrap();
+                    if serde_json::from_slice::<NodeIdentity>(&bytes).is_err() {
+                        torn += 1;
+                    }
+                }
+                torn
+            })
+        };
+        let writers: Vec<_> = [first, second]
+            .into_iter()
+            .enumerate()
+            .map(|(w, node)| {
+                std::thread::spawn(move || {
+                    let mut failed = Vec::new();
+                    for i in 0..300 {
+                        let change = NodeChange {
+                            name: Some(format!("writer {w} change {i}")),
+                            ..Default::default()
+                        };
+                        if let Err(e) = node.update(change) {
+                            failed.push(e.to_string());
+                        }
+                    }
+                    failed
+                })
+            })
+            .collect();
+        let failed: Vec<String> = writers
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        let torn = reader.join().unwrap();
+        assert!(
+            failed.is_empty(),
+            "{} changes failed, first: {:?}",
+            failed.len(),
+            failed.first()
+        );
+        assert_eq!(torn, 0, "a reader found half an identity {torn} times");
+        let left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "node.json")
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
     /// The name the file was written through before (`node.json.tmp`) is no longer one a
     /// write depends on: something of that name, as another process in the middle of its
     /// own write would leave, is in no change's way and is left as it is.

@@ -175,7 +175,38 @@ fn a_marker_matching_two_case_twins_only_by_folding_is_an_error_not_a_guess() {
 }
 
 /// A temporary file of the name a write would take, left by an earlier process of the same
-/// id, is neither written into nor removed: the write fails, and the file is as it was.
+/// id, is neither written into nor removed, and refuses no write: the write takes the next
+/// name. Here every second name is taken, so whatever count this write is at, it meets one
+/// taken or passes beside one.
+#[test]
+fn a_temporary_file_left_by_an_earlier_run_refuses_no_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = ControllerStorage::new(dir.path()).unwrap();
+    let held = dir.path().join("held");
+    std::fs::create_dir(&held).unwrap();
+    let names: Vec<_> = (0..4096)
+        .step_by(2)
+        .map(|count| held.join(format!(".value.json_{}_{count}.tmp", std::process::id())))
+        .collect();
+    for name in &names {
+        std::fs::write(name, b"left by another").unwrap();
+    }
+    let target = held.join("value.json");
+    for round in 0..8 {
+        let content = format!("new {round}");
+        storage
+            .atomic_write_file(&target, content.as_bytes())
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), content.as_bytes());
+    }
+    for name in &names {
+        assert_eq!(std::fs::read(name).unwrap(), b"left by another");
+    }
+    assert_eq!(std::fs::read_dir(&held).unwrap().count(), names.len() + 1);
+}
+
+/// When every name it tries is taken, the write fails, says which file is in its way, and
+/// the files are as they were.
 #[test]
 fn a_write_removes_no_temporary_file_it_did_not_make() {
     let dir = tempfile::tempdir().unwrap();
@@ -192,7 +223,11 @@ fn a_write_removes_no_temporary_file_it_did_not_make() {
 
     let target = held.join("value.json");
     let err = storage.atomic_write_file(&target, b"new").unwrap_err();
-    assert!(err.to_string().to_lowercase().contains("exist"), "{err}");
+    let said = err.to_string();
+    assert!(
+        said.contains(".value.json_") && said.contains("exists already"),
+        "{said}"
+    );
     assert!(!target.exists());
     for name in &names {
         assert_eq!(
