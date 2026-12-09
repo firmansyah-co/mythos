@@ -404,6 +404,54 @@ async fn an_activation_answered_as_made_is_not_undone_by_a_download_that_did_not
     rig.io.shutdown().await;
 }
 
+/// Two downloads to this node at once: the second waits for the first. The first does not run
+/// and returns to the project it found; the second is then put in force and stays. Were they
+/// made together, the first's return would take the second, answered as in force, away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_downloads_at_once_the_one_that_runs_is_what_the_node_runs() {
+    let _one = ONE_TEST.lock().await;
+    let rig = rig(2).await;
+    project(&rig.storage, "bad", &io_config(2, true, 200));
+    project(&rig.storage, "good", &io_config(2, false, 400));
+    let download = |id: &str| {
+        sent(
+            &rig.app,
+            "POST",
+            &format!("/api/v1/projects/{id}/plant/devices/this/download"),
+            Some(json!({"confirm": true})),
+        )
+    };
+
+    let first = download("bad");
+    until_entered(2).await;
+    let second = download("good");
+    let storage = Arc::clone(&rig.storage);
+    then_let_go(2, move || {
+        storage.get_active_project().ok().flatten().as_deref() == Some("good")
+    })
+    .await;
+
+    let (status, body) = first.await.unwrap();
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["state"], "refused", "{body}");
+    let (status, body) = second.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "the second runs: {body}");
+    assert_eq!(body["state"], "done", "{body}");
+    assert_eq!(body["in_force"], true, "{body}");
+    assert_eq!(
+        rig.storage.get_active_project().unwrap().as_deref(),
+        Some("good"),
+        "the project answered as in force is the active one"
+    );
+    let (_, status) = send(&rig.app, "GET", "/api/v1/io/status", None).await;
+    assert_eq!(
+        status["connections"][0]["poll_interval_ms"], 400,
+        "and it is what runs: {status}"
+    );
+
+    rig.io.shutdown().await;
+}
+
 /// Hold the change lock: a save of `plant`'s I/O configuration whose start waits at `gate`.
 /// Whatever is sent next waits for it, in the order sent.
 async fn a_save_holding_the_lock(
