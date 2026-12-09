@@ -371,14 +371,109 @@ fn write(path: &Path, identity: &NodeIdentity) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(identity)?)?;
-    std::fs::rename(&tmp, path)
+    // Through a temporary file of this write's own: `mythos service install` writes the
+    // file from a second process, and a name the two shared would let one move the other's
+    // half-written file into place.
+    crate::storage::atomic_write(path, &serde_json::to_vec_pretty(identity)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two writers of one `node.json` (the server and `mythos service install` are two
+    /// processes, so two `Node`s with no lock between them): every change of either is
+    /// written, and a reader at any moment finds a whole identity, never half of one.
+    #[test]
+    fn two_writers_of_one_node_file_never_leave_half_of_one() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let first = Arc::new(Node::open(dir.path(), NodeRole::Edge).unwrap());
+        let second = Arc::new(Node::open(dir.path(), NodeRole::Edge).unwrap());
+        let done = Arc::new(AtomicBool::new(false));
+        let file = dir.path().join("node.json");
+        let reader = {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let mut torn = 0usize;
+                while !done.load(Ordering::Relaxed) {
+                    let bytes = std::fs::read(&file).unwrap();
+                    if serde_json::from_slice::<NodeIdentity>(&bytes).is_err() {
+                        torn += 1;
+                    }
+                }
+                torn
+            })
+        };
+        let writers: Vec<_> = [first, second]
+            .into_iter()
+            .enumerate()
+            .map(|(w, node)| {
+                std::thread::spawn(move || {
+                    let mut failed = Vec::new();
+                    for i in 0..300 {
+                        let change = NodeChange {
+                            name: Some(format!("writer {w} change {i}")),
+                            ..Default::default()
+                        };
+                        if let Err(e) = node.update(change) {
+                            failed.push(e.to_string());
+                        }
+                    }
+                    failed
+                })
+            })
+            .collect();
+        let failed: Vec<String> = writers
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        let torn = reader.join().unwrap();
+        assert!(
+            failed.is_empty(),
+            "{} changes failed, first: {:?}",
+            failed.len(),
+            failed.first()
+        );
+        assert_eq!(torn, 0, "a reader found half an identity {torn} times");
+        let left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "node.json")
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
+    /// The name the file was written through before (`node.json.tmp`) is no longer one a
+    /// write depends on: something of that name, as another process in the middle of its
+    /// own write would leave, is in no change's way and is left as it is.
+    #[test]
+    fn a_change_is_written_whatever_holds_the_name_the_writer_used_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(dir.path(), NodeRole::Edge).unwrap();
+        std::fs::create_dir(dir.path().join("node.json.tmp")).unwrap();
+        let named = node
+            .update(NodeChange {
+                name: Some("press line 2".into()),
+                site: None,
+                role: None,
+                field_io: None,
+                announce: None,
+                http_on_network: None,
+            })
+            .unwrap();
+        assert_eq!(named.name, "press line 2");
+        let reopened = Node::open(dir.path(), NodeRole::Edge).unwrap();
+        assert_eq!(reopened.identity().name, "press line 2");
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["node.json", "node.json.tmp"]);
+    }
 
     /// Two changes of different fields made at once: neither undoes the other.
     #[test]

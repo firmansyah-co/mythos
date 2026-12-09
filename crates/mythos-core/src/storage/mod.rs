@@ -567,7 +567,8 @@ impl ControllerStorage {
     /// the count one per write in this process, so two writes of one file at once (two threads,
     /// two requests) never share it and one never renames the other's half-written bytes into
     /// place. Of such writes the last rename wins, whole. The temporary file is removed when the
-    /// write fails, and is gone once the rename succeeds. Its name starts with `.` and ends in
+    /// write fails, and is gone once the rename succeeds. A file already of that name (left by
+    /// an earlier run) is left as it is, and the write takes the next count. Its name starts with `.` and ends in
     /// `.tmp`, so no listing takes it for something else: not a project under the root (not a
     /// valid id), not configuration in a slice (`crate::plant`'s `.tmp` rule).
     pub fn atomic_write_file(
@@ -650,6 +651,17 @@ impl ControllerStorage {
 /// (this makes none). The one writer of stored files, so every one of them has a temporary
 /// name of its own.
 pub(crate) fn atomic_write(target_path: &Path, content: &[u8]) -> std::io::Result<()> {
+    write_through(target_path, content, false)
+}
+
+/// [`atomic_write`] for a file that holds secrets (tokens, password hashes): where the
+/// system has owners, the file is its owner's alone from the moment it is made, so it is at
+/// no time readable by another, not even as the temporary file.
+pub(crate) fn atomic_write_private(target_path: &Path, content: &[u8]) -> std::io::Result<()> {
+    write_through(target_path, content, true)
+}
+
+fn write_through(target_path: &Path, content: &[u8], private: bool) -> std::io::Result<()> {
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
@@ -657,15 +669,41 @@ pub(crate) fn atomic_write(target_path: &Path, content: &[u8]) -> std::io::Resul
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("tmp");
-    let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{}_{}_{count}.tmp", filename, std::process::id()));
-
-    // `create_new`: a file of that name (left by a process of the same id before a
-    // restart) is never written into and never removed; the write fails and says so.
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)?;
+    // `create_new`: a file of the name (left by a process of the same id before a restart,
+    // cut off between making it and the rename) is never written into and never removed.
+    // The write takes the next name instead, so what an earlier run left refuses no write
+    // and no start; after `TRIES` names all taken, it fails and names the last.
+    const TRIES: usize = 16;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut tried = 0;
+    let (tmp_path, mut file) = loop {
+        let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{}_{}_{count}.tmp", filename, std::process::id()));
+        tried += 1;
+        match options.open(&tmp_path) {
+            Ok(file) => break (tmp_path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tried >= TRIES => {
+                return Err(std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "{}: a temporary file of that name exists already, as do the {} tried before it; they are left by an earlier run and can be removed",
+                        tmp_path.display(),
+                        TRIES - 1
+                    ),
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    };
     // From here the temporary file is this call's own, so a failure removes it.
     let written = (|| -> std::io::Result<()> {
         file.write_all(content)?;
