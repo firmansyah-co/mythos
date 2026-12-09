@@ -44,7 +44,8 @@ tools' descriptions), and nothing makes it. Use `/mcp` where that is not enough.
 ### The form of an answer
 
 The result of a tool that has a route is `{status, body}`: the HTTP status the route answered,
-and its answer. Ten tools also give an `outputSchema`, so that a step's `select`, or a pointer a later step takes
+and its answer. It is `{status, error}` when the answer could not be read whole, and words only
+(no structured result) when the call was refused before anything was sent. Ten tools also give an `outputSchema`, so that a step's `select`, or a pointer a later step takes
 its argument by, can be written before the tool was ever called, and a client that makes typed
 calls from the list has the type: `get_health`, `list_tags`, `get_tag`, `read_tag_values`,
 `list_projects`, `get_active_project`, `get_project`, `get_io_status`, `read_steps` and

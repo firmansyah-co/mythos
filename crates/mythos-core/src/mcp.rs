@@ -2067,7 +2067,8 @@ const INSTRUCTIONS: &str =
     trips, run several tools in one call with read_steps (reading tools only) or run_steps, \
     and give a step a select so that only the values needed come back. The result of a \
     tool that has a route is {status, body}: the HTTP status the route answered, and its \
-    answer. Where such a tool gives an outputSchema, that says the form of body when the \
+    answer ({status, error} when the answer could not be read whole; words only when the \
+    call was refused before it was sent). Where such a tool gives an outputSchema, that says the form of body when the \
     status is 2xx (otherwise body is the route's reason), so a select can be written before \
     the tool was ever called.";
 

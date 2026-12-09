@@ -10,7 +10,7 @@ use axum::{
 };
 use driver_modbus::sim::ModbusSimServer;
 use mythos_core::{
-    api::{create_router, ApiState},
+    api::{create_router, telemetry::TagValueUpdate, ApiState},
     io::{ConnectionState, DriverRegistry, IoManager},
     mcp::{
         LOOKUP_TOOLS, MAX_NAMES, MAX_STEPS, MAX_WORDS, NOT_TOOLS, SHORT_PATH, STEP_TOOLS, TOOLS,
@@ -20,7 +20,7 @@ use mythos_core::{
     tag::{AccessMode, RetentionMode, TagCatalog},
 };
 use mythos_pal::DefaultShm;
-use mythos_shm::ShmReaderHandle;
+use mythos_shm::{QualityCode, ShmReaderHandle};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -1387,7 +1387,8 @@ fn is_kind(kind: &str, value: &Value) -> bool {
 /// object whose members the form names may hold no member it does not name: a client is not
 /// asked that much, this test is, so that a member a route gains is noticed here.
 ///
-/// `seen` is given each place of the form a value was held against (`said` lists them all).
+/// `seen` is given each place of the form a value was held against, a named member that is
+/// not there among them (`said` lists them all).
 fn fits(
     schema: &Value,
     value: &Value,
@@ -1456,6 +1457,9 @@ fn fits(
                             None => {}
                         }
                     }
+                    for name in named.keys().filter(|name| !object.contains_key(*name)) {
+                        seen.insert(format!("{at}/{name}:absent"));
+                    }
                 }
             }
             "items" => {
@@ -1507,8 +1511,17 @@ fn said(schema: &Value, at: &str, places: &mut BTreeSet<String>) {
         }
     }
     if let Some(members) = schema.get("properties").and_then(Value::as_object) {
+        let always: Vec<&str> = schema
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|names| names.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
         for (name, form) in members {
             said(form, &format!("{at}/{name}"), places);
+            // A member not said to be always there: an answer without it is a place too.
+            if !always.contains(&name.as_str()) {
+                places.insert(format!("{at}/{name}:absent"));
+            }
         }
     }
     if let Some(items) = schema.get("items") {
@@ -1688,6 +1701,32 @@ async fn the_form_a_tool_says_its_answer_has_is_the_one_its_route_answers() {
     assert!(gone, "the device was never found gone");
     let _ = answered!("read_tag_values", json!({}));
     let _ = answered!("get_io_status", json!({}));
+
+    // A tag of another device of the plant has no slot here, and its update no slot_id. The
+    // rig has no paired device, so the update is made here, of the type the route writes and
+    // as `remote.rs` fills it for a link that is down.
+    let lost = QualityCode::BAD_COMM_FAILURE;
+    let remote = serde_json::to_value(TagValueUpdate {
+        uri: format!("edge1:{PRESSURE}"),
+        slot_id: None,
+        type_name: "UINT".into(),
+        value: Value::Null,
+        quality: lost.class_str().to_string(),
+        quality_code: lost.0,
+        quality_name: lost.as_str().into(),
+        timestamp_ns: 7,
+    })
+    .unwrap();
+    assert!(remote.get("slot_id").is_none(), "{remote}");
+    fits(
+        &form_of("read_tag_values")["anyOf"][0]["properties"]["body"]["properties"]["updates"]
+            ["items"],
+        &remote,
+        true,
+        "read_tag_values/updates/[]",
+        &mut seen,
+    )
+    .unwrap_or_else(|why| panic!("{why}\n{remote}"));
 
     // What no answer above held: a form is not shown wrong by these, and not shown right.
     // Whether a cycle failed as a whole is the one place left out of the list: a device gone
