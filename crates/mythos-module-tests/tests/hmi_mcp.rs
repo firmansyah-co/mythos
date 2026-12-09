@@ -110,6 +110,14 @@ async fn an_agent_can_publish_a_screen() {
         )
         .await;
     assert!(!error, "{saved}");
+    let (error, sub) = rig
+        .tool(
+            "create_subscreen",
+            json!({"project_id": "plant", "screen_id": screen_id,
+                "body": {"name": "Detail", "type": "POPUP"}}),
+        )
+        .await;
+    assert!(!error, "{sub}");
     let (error, released) = rig
         .tool("release_screens", json!({"project_id": "plant"}))
         .await;
@@ -124,9 +132,10 @@ async fn an_agent_can_publish_a_screen() {
         screens[0]["canvasData"]["components"][0]["tag"], PRESSURE,
         "{screens}"
     );
+    assert_eq!(screens[0]["subscreens"][0]["name"], "Detail", "{screens}");
 
-    // The form the module says the list has is the one it answers, with a screen in it.
-    // What it did not hold is listed: this screen has no subscreen.
+    // The form the module says the list has is the one it answers, with a screen in it that
+    // has a subscreen: no place of the form is left unseen.
     let listed = rig.rpc("tools/list", json!({})).await;
     let form = forms::answer_form(
         listed["result"]["tools"].as_array().unwrap(),
@@ -135,15 +144,7 @@ async fn an_agent_can_publish_a_screen() {
     let mut seen = std::collections::BTreeSet::new();
     forms::fits(&form, &screens, true, "", &mut seen).unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(screens.as_array().unwrap().len(), 1, "{screens}");
-    assert_eq!(
-        forms::unseen(&form, "", &seen),
-        [
-            "/[]/subscreens/[]/id:string",
-            "/[]/subscreens/[]/name:string",
-            "/[]/subscreens/[]/type:string",
-            "/[]/subscreens/[]:object"
-        ]
-    );
+    assert_eq!(forms::unseen(&form, "", &seen), Vec::<String>::new());
 }
 
 /// A service module's tools are steps as the core's are: a step takes the id an earlier step's

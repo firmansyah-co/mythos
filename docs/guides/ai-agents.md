@@ -61,7 +61,15 @@ reason) and an answer that could not be read whole (`error`) are of the form as 
 a client is left with the route's reason. The other tools say their answer in their
 description, in words. A service module says the form of what a route answers in the route's
 declaration (`answer`, a JSON Schema of the 2xx body), and the server gives it as the tool's
-`outputSchema` in the same result form; one that is no object is left out.
+`outputSchema` in the same result form. It is given only when a client can compile it: a
+client compiles every tool's form when it lists the tools, and one it cannot compile fails the
+listing whole. So a module's form is of these keywords only, each of its kind, and every schema
+in it an object: `type`, `enum`, `const`, `minimum`, `maximum`, `minItems`, `maxItems`,
+`minLength`, `maxLength`, `required`, `properties`, `items`, `additionalProperties`, `anyOf`,
+`oneOf`, `allOf`, `title`, `description`. Nothing that refers elsewhere (`$ref`, `$defs`, `$id`):
+the form sits inside the result's form, where a reference to its own root would not resolve.
+Any other form is left out with a warning in the server's log, and the tool is listed without
+one.
 
 ## What is a tool
 

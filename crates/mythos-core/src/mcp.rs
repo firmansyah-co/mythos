@@ -1855,6 +1855,128 @@ struct ModuleTool {
     decl: mythos_module::protocol::RouteDecl,
 }
 
+/// How deep a form a module says may nest ([`form_problem`]).
+const FORM_DEPTH: usize = 32;
+
+/// What stops `form`, the form a module says a route answers in, from being given to a client,
+/// in words naming the place `at`; `None` when it is given.
+///
+/// A client compiles the `outputSchema` of every tool when it lists them, and one that does
+/// not compile fails the listing whole. So a form is of these keywords only, each of the kind
+/// JSON Schema gives it, and every schema in it an object: `type` (one of the seven types, or
+/// a list of them), `enum`, `const`, `minimum`, `maximum`, `minItems`, `maxItems`, `minLength`,
+/// `maxLength`, `required`, `properties`, `items`, `additionalProperties`, `anyOf`, `oneOf`,
+/// `allOf`, `title`, `description`. Nothing that refers elsewhere (`$ref`, `$defs`, `$id`): the
+/// form is given inside the form of the tool's result, where a reference to its own root
+/// would point at another schema.
+fn form_problem(form: &Value, at: &str, depth: usize) -> Option<String> {
+    const TYPES: [&str; 7] = [
+        "null", "boolean", "object", "array", "number", "integer", "string",
+    ];
+    let place = if at.is_empty() { "the form" } else { at };
+    let Some(members) = form.as_object() else {
+        return Some(format!("{place} is no object"));
+    };
+    if depth > FORM_DEPTH {
+        return Some(format!("{place} is nested deeper than {FORM_DEPTH}"));
+    }
+    let wrong = |key: &str, what: &str| Some(format!("{place}: '{key}' is {what}"));
+    let distinct = |list: &[Value]| {
+        list.iter()
+            .enumerate()
+            .all(|(i, one)| !list[..i].contains(one))
+    };
+    for (key, value) in members {
+        match key.as_str() {
+            "title" | "description" => {
+                if !value.is_string() {
+                    return wrong(key, "no text");
+                }
+            }
+            "type" => {
+                let named = |v: &Value| v.as_str().is_some_and(|t| TYPES.contains(&t));
+                let ok = named(value)
+                    || value.as_array().is_some_and(|list| {
+                        !list.is_empty() && list.iter().all(named) && distinct(list)
+                    });
+                if !ok {
+                    return wrong(
+                        key,
+                        "neither one of the seven types of JSON Schema nor a list of them",
+                    );
+                }
+            }
+            "enum" => {
+                if !value.as_array().is_some_and(|list| !list.is_empty()) {
+                    return wrong(key, "no list of at least one value");
+                }
+            }
+            "const" => {}
+            "minimum" | "maximum" => {
+                if !value.is_number() {
+                    return wrong(key, "no number");
+                }
+            }
+            "minItems" | "maxItems" | "minLength" | "maxLength" => {
+                if !value.is_u64() {
+                    return wrong(key, "no whole number of 0 or more");
+                }
+            }
+            "required" => {
+                let ok = value
+                    .as_array()
+                    .is_some_and(|list| list.iter().all(Value::is_string) && distinct(list));
+                if !ok {
+                    return wrong(key, "no list of names, each once");
+                }
+            }
+            "properties" => {
+                let Some(properties) = value.as_object() else {
+                    return wrong(key, "no object");
+                };
+                for (name, schema) in properties {
+                    let problem = form_problem(schema, &format!("{at}/{name}"), depth + 1);
+                    if problem.is_some() {
+                        return problem;
+                    }
+                }
+            }
+            "items" => {
+                let problem = form_problem(value, &format!("{at}/[]"), depth + 1);
+                if problem.is_some() {
+                    return problem;
+                }
+            }
+            "additionalProperties" => {
+                if !value.is_boolean() {
+                    let problem = form_problem(value, &format!("{at}/*"), depth + 1);
+                    if problem.is_some() {
+                        return problem;
+                    }
+                }
+            }
+            "anyOf" | "oneOf" | "allOf" => {
+                let Some(list) = value.as_array().filter(|list| !list.is_empty()) else {
+                    return wrong(key, "no list of at least one schema");
+                };
+                for (i, schema) in list.iter().enumerate() {
+                    let problem = form_problem(schema, &format!("{at}/{key}[{i}]"), depth + 1);
+                    if problem.is_some() {
+                        return problem;
+                    }
+                }
+            }
+            other => {
+                return Some(format!(
+                    "{place}: '{}' is no keyword a form may use",
+                    other.escape_debug()
+                ))
+            }
+        }
+    }
+    None
+}
+
 impl ModuleTool {
     fn all(services: &crate::services::ServiceHost) -> Vec<ModuleTool> {
         let mut tools = Vec::new();
@@ -1930,18 +2052,19 @@ impl ModuleTool {
                 "openWorldHint": false
             }
         });
-        // The form the module says its route answers in: given as it is said. One that is no
-        // object is no JSON Schema a client could hold an answer against, and is left out.
-        match &self.decl.answer {
-            Some(answer) if answer.is_object() => {
-                described["outputSchema"] = result_form(answer.clone());
+        // The form the module says its route answers in: given as it is said, when it is one a
+        // client can take ([`form_problem`]). Any other is left out, and the tool is listed
+        // without it: a client compiles every form of the list before it gives any tool out, so
+        // one form it cannot compile would leave it with no tool at all, the core's included.
+        if let Some(answer) = &self.decl.answer {
+            match form_problem(answer, "", 0) {
+                None => described["outputSchema"] = result_form(answer.clone()),
+                Some(problem) => tracing::warn!(
+                    "module '{}' says the form of what '{}' answers in a way that is not given to a client ({problem}); it is left out",
+                    self.provides,
+                    self.decl.tool
+                ),
             }
-            Some(_) => tracing::warn!(
-                "module '{}' says the form of what '{}' answers as something that is no object; it is left out",
-                self.provides,
-                self.decl.tool
-            ),
-            None => {}
         }
         described
     }
@@ -3556,11 +3679,83 @@ mod tests {
             Some(json!("a list of screens")),
             Some(json!([])),
             Some(Value::Null),
+            // What the official client cannot compile, which fails its whole listing: a type
+            // that is none, and a reference, which would point into the result's form.
+            Some(json!({ "type": "text" })),
+            Some(
+                json!({ "type": "array", "items": { "$ref": "#/$defs/screen" },
+                "$defs": { "screen": { "type": "object" } } }),
+            ),
         ] {
             let described = tool(no_form.clone()).describe();
             assert!(described.get("outputSchema").is_none(), "{no_form:?}");
             assert_eq!(described["name"], "list_screens");
         }
+    }
+
+    /// A form is given to a client only when it is of the keywords a client compiles, each of
+    /// its kind, wherever in the form it is; the refusal names the place.
+    #[test]
+    fn a_form_a_client_could_not_compile_is_told_by_its_place() {
+        let taken = json!({
+            "title": "Screens", "description": "Every screen",
+            "type": "object",
+            "required": ["list"],
+            "properties": {
+                "list": { "type": "array", "minItems": 0, "maxItems": 9, "items": {
+                    "type": ["object", "null"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "kind": { "enum": ["POPUP", "EMBEDDED"] },
+                        "version": { "const": 1 },
+                        "width": { "type": "integer", "minimum": 0, "maximum": 4096.5 },
+                        "value": {}
+                    },
+                    "additionalProperties": { "type": "string" }
+                } },
+                "more": { "anyOf": [{ "type": "null" }], "oneOf": [{}], "allOf": [{}] }
+            },
+            "additionalProperties": false
+        });
+        assert_eq!(form_problem(&taken, "", 0), None);
+
+        for (form, problem) in [
+            (json!("text"), "the form is no object"),
+            (json!({ "type": "text" }), "the form: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "type": [] }), "the form: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "type": ["string", "string"] }), "the form: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "type": 1 }), "the form: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "$ref": "#/$defs/a" }), "the form: '$ref' is no keyword a form may use"),
+            (json!({ "$defs": {} }), "the form: '$defs' is no keyword a form may use"),
+            (json!({ "$id": "urn:x" }), "the form: '$id' is no keyword a form may use"),
+            (json!({ "pattern": "(" }), "the form: 'pattern' is no keyword a form may use"),
+            (json!({ "enum": [] }), "the form: 'enum' is no list of at least one value"),
+            (json!({ "enum": "a" }), "the form: 'enum' is no list of at least one value"),
+            (json!({ "minimum": "0" }), "the form: 'minimum' is no number"),
+            (json!({ "maxItems": -1 }), "the form: 'maxItems' is no whole number of 0 or more"),
+            (json!({ "minLength": 1.5 }), "the form: 'minLength' is no whole number of 0 or more"),
+            (json!({ "required": "id" }), "the form: 'required' is no list of names, each once"),
+            (json!({ "required": ["id", "id"] }), "the form: 'required' is no list of names, each once"),
+            (json!({ "required": [1] }), "the form: 'required' is no list of names, each once"),
+            (json!({ "description": 1 }), "the form: 'description' is no text"),
+            (json!({ "properties": [] }), "the form: 'properties' is no object"),
+            (json!({ "anyOf": [] }), "the form: 'anyOf' is no list of at least one schema"),
+            (json!({ "items": true }), "/[] is no object"),
+            (json!({ "items": [{ "type": "string" }] }), "/[] is no object"),
+            (json!({ "properties": { "a": { "items": { "type": "text" } } } }), "/a/[]: 'type' is neither one of the seven types of JSON Schema nor a list of them"),
+            (json!({ "additionalProperties": { "$ref": "#" } }), "/*: '$ref' is no keyword a form may use"),
+            (json!({ "anyOf": [{}, { "properties": { "b": 1 } }] }), "/anyOf[1]/b is no object"),
+            (json!({ "allOf": [{ "oneOf": [{ "enum": [] }] }] }), "/allOf[0]/oneOf[0]: 'enum' is no list of at least one value"),
+        ] {
+            assert_eq!(form_problem(&form, "", 0).as_deref(), Some(problem), "{form}");
+        }
+
+        // Nested as deep as is taken, and one deeper.
+        let nested =
+            |depth: usize| (0..depth).fold(json!({}), |inner, _| json!({ "items": inner }));
+        assert_eq!(form_problem(&nested(FORM_DEPTH), "", 0), None);
+        assert!(form_problem(&nested(FORM_DEPTH + 1), "", 0)
+            .is_some_and(|p| p.ends_with("is nested deeper than 32")));
     }
 
     /// A form said for a name that is no tool is never listed, and of a name given twice only
