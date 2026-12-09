@@ -642,6 +642,7 @@ mod tests {
             body: None,
             query: vec![],
             needs: vec![],
+            answer: None,
         };
         assert_eq!(declared_role(&decl(None)), Role::Admin);
         assert_eq!(declared_role(&decl(Some("superuser"))), Role::Admin);

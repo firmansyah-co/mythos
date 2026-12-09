@@ -1909,7 +1909,7 @@ impl ModuleTool {
         }
         let role = crate::services::declared_role(&self.decl);
         let read_only = self.decl.method.eq_ignore_ascii_case("GET");
-        json!({
+        let mut described = json!({
             "name": self.decl.tool,
             "title": self.decl.summary,
             "description": format!(
@@ -1929,7 +1929,21 @@ impl ModuleTool {
                 "idempotentHint": read_only || self.decl.method.eq_ignore_ascii_case("PUT"),
                 "openWorldHint": false
             }
-        })
+        });
+        // The form the module says its route answers in: given as it is said. One that is no
+        // object is no JSON Schema a client could hold an answer against, and is left out.
+        match &self.decl.answer {
+            Some(answer) if answer.is_object() => {
+                described["outputSchema"] = result_form(answer.clone());
+            }
+            Some(_) => tracing::warn!(
+                "module '{}' says the form of what '{}' answers as something that is no object; it is left out",
+                self.provides,
+                self.decl.tool
+            ),
+            None => {}
+        }
+        described
     }
 
     fn request(&self, arguments: &Map<String, Value>) -> Result<Request<Body>, String> {
@@ -3505,6 +3519,48 @@ mod tests {
         // request it came in has read it already.
         let plain = step(json!({"body": {"id": "plant"}}));
         assert!(arguments_of(&plain, &[]).is_ok());
+    }
+
+    /// A module's tool gives the form its route declares, as the result of a tool is; a form
+    /// that is no object is left out, and so is none.
+    #[test]
+    fn a_modules_tool_gives_the_form_its_route_declares() {
+        use mythos_module::protocol::{RouteDecl, RouteScope};
+        let tool = |answer: Option<Value>| ModuleTool {
+            provides: "hmi".into(),
+            version: "1.0.0".into(),
+            decl: RouteDecl {
+                method: "GET".into(),
+                path: "/screens".into(),
+                scope: RouteScope::Project,
+                role: Some("viewer".into()),
+                tool: "list_screens".into(),
+                summary: "Screens".into(),
+                body: None,
+                query: vec![],
+                needs: vec![],
+                answer,
+            },
+        };
+        let form = json!({ "type": "array", "items": { "type": "string" } });
+        assert_eq!(
+            tool(Some(form.clone())).describe()["outputSchema"],
+            result_form(form.clone())
+        );
+        assert_eq!(
+            result_form(form.clone())["anyOf"][0]["properties"]["body"],
+            form
+        );
+        for no_form in [
+            None,
+            Some(json!("a list of screens")),
+            Some(json!([])),
+            Some(Value::Null),
+        ] {
+            let described = tool(no_form.clone()).describe();
+            assert!(described.get("outputSchema").is_none(), "{no_form:?}");
+            assert_eq!(described["name"], "list_screens");
+        }
     }
 
     /// A form said for a name that is no tool is never listed, and of a name given twice only

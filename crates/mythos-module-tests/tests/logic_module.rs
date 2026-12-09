@@ -3,6 +3,8 @@
 //! program, checks it, binds it to tags, builds it, loads what was built into the project's
 //! runtimes, and it runs the plant (a Modbus simulator).
 
+#[path = "../../mythos-core/tests/support/forms.rs"]
+mod forms;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
@@ -1550,6 +1552,32 @@ async fn an_agent_writes_checks_and_builds_a_program_over_mcp() {
     .await;
     assert!(!error, "{created}");
     assert_eq!(created["program"]["language"], "st", "{created}");
+
+    // The form the module says the list of programs has is the one it answers.
+    let form = forms::answer_form(
+        listed["result"]["tools"].as_array().unwrap(),
+        "list_logic_programs",
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    let (error, programs) = tool("list_logic_programs", json!({"project_id": "plant"})).await;
+    assert!(!error, "{programs}");
+    assert_eq!(
+        programs["programs"].as_array().unwrap().len(),
+        2,
+        "{programs}"
+    );
+    forms::fits(&form, &programs, true, "", &mut seen).unwrap_or_else(|why| panic!("{why}"));
+    // Not held: a program made before programs had a mark, and a binding of any kind.
+    assert_eq!(
+        forms::unseen(&form, "", &seen),
+        [
+            "/programs/[]/created:absent",
+            "/programs/[]/inputs/[]:object",
+            "/programs/[]/outputs/[]:object",
+            "/programs/[]/published/[]:object"
+        ]
+    );
+
     let (error, created) = tool(
         "create_logic_program",
         json!({"project_id": "plant", "body": {"name": "Mixer", "language": "ld"}}),

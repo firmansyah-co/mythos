@@ -164,3 +164,25 @@ pub fn said(schema: &Value, at: &str, places: &mut BTreeSet<String>) {
         said(items, &format!("{at}/[]"), places);
     }
 }
+
+/// The form a tool of `tools` (the `tools` of a `tools/list`) says the body of its answer
+/// has: what its route answers with a 2xx.
+#[allow(dead_code)]
+pub fn answer_form(tools: &[Value], name: &str) -> Value {
+    let form = tools
+        .iter()
+        .find(|tool| tool["name"] == name)
+        .unwrap_or_else(|| panic!("{name} is not listed"))["outputSchema"]["anyOf"][0]
+        ["properties"]["body"]
+        .clone();
+    assert!(form.is_object(), "{name} says no form of its answer");
+    form
+}
+
+/// The places of `form` that `seen` does not hold: what no answer was held against.
+#[allow(dead_code)]
+pub fn unseen(form: &Value, at: &str, seen: &BTreeSet<String>) -> Vec<String> {
+    let mut places = BTreeSet::new();
+    said(form, at, &mut places);
+    places.difference(seen).cloned().collect()
+}

@@ -4,6 +4,8 @@
 //!
 //! Nothing here builds or loads a program, and no runtime runs: the module has neither.
 
+#[path = "../../mythos-core/tests/support/forms.rs"]
+mod forms;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
@@ -430,6 +432,15 @@ async fn an_agent_makes_a_type_and_a_block_over_mcp() {
     assert!(!error, "{made}");
     assert_eq!(made["changed"], json!(["Recipe"]), "{made}");
 
+    // The form the module says the list of blocks has is the one it answers, with a block
+    // (here) and with none (below).
+    let form = forms::answer_form(tools, "list_data_blocks");
+    let mut seen = BTreeSet::new();
+    let (error, blocks) = tool("list_data_blocks", json!({"project_id": "plant"})).await;
+    assert!(!error, "{blocks}");
+    assert_eq!(blocks["blocks"].as_array().unwrap().len(), 1, "{blocks}");
+    forms::fits(&form, &blocks, true, "", &mut seen).unwrap_or_else(|why| panic!("{why}"));
+
     // A draft checked, with the body MCP requires even when it says nothing.
     let grown = RECIPE.replace("temp : REAL;", "temp : REAL; batch : DINT;");
     let (error, checked) = tool(
@@ -471,6 +482,16 @@ async fn an_agent_makes_a_type_and_a_block_over_mcp() {
     assert_eq!(
         blocks,
         json!({ "ok": true, "diagnostics": [], "blocks": [] })
+    );
+    forms::fits(&form, &blocks, true, "", &mut seen).unwrap_or_else(|why| panic!("{why}"));
+    // Not held: a block of a project that does not check, which has no layout.
+    assert_eq!(
+        forms::unseen(&form, "", &seen),
+        [
+            "/blocks/[]/layout:absent",
+            "/blocks/[]/members:absent",
+            "/blocks/[]/size:absent"
+        ]
     );
     assert!(project
         .join("data")

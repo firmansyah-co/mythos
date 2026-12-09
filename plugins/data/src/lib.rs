@@ -513,6 +513,7 @@ fn route(
         body,
         query: Default::default(),
         needs: Vec::new(),
+        answer: None,
     }
 }
 
@@ -545,7 +546,42 @@ pub fn manifest() -> ModuleManifest {
             route("DELETE", "/types/:type", "engineer", "delete_data_type",
                 "Remove a user type's file. Refused while a data block has the type, or when the project's types and data blocks would not check without it; then nothing is removed. The data module cannot see programs: one that declares a variable of the type no longer compiles. Nothing is built or loaded.", None),
             route("GET", "/blocks", "viewer", "list_data_blocks",
-                "The project's data blocks in declaration order, and whether the project's types and data blocks check ('ok', with the compiler's diagnostics). When they check, each block has its layout hash, size and top-level members (name, type, offset, size); when they do not, a block has only its name, type and retain. Reads only; nothing is written, built or loaded.", None),
+                "The project's data blocks in declaration order, and whether the project's types and data blocks check ('ok', with the compiler's diagnostics). When they check, each block has its layout hash, size and top-level members (name, type, offset, size); when they do not, a block has only its name, type and retain. Reads only; nothing is written, built or loaded.", None)
+                .answering(json!({
+                    "type": "object",
+                    "properties": {
+                        "ok": { "type": "boolean", "description": "Whether the project's types and data blocks check" },
+                        "diagnostics": { "type": "array", "description": "The compiler's, when they do not check" },
+                        "blocks": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "type": { "type": "string" },
+                                    "retain": { "type": "boolean" },
+                                    "layout": { "type": "string", "description": "Its layout hash; with size and members, only when ok" },
+                                    "size": { "type": "integer" },
+                                    "members": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "name": { "type": "string" },
+                                                "type": { "type": "string" },
+                                                "offset": { "type": "integer" },
+                                                "size": { "type": "integer" }
+                                            },
+                                            "required": ["name", "type", "offset", "size"]
+                                        }
+                                    }
+                                },
+                                "required": ["name", "type", "retain"]
+                            }
+                        }
+                    },
+                    "required": ["ok", "diagnostics", "blocks"]
+                })),
             route("PUT", "/blocks/:block", "engineer", "save_data_block",
                 "Make or replace a data block: a named instance of a structure type of the project, shared by the programs that declare it in VAR_EXTERNAL, and whether the runtime retains it. Writes blocks.json, a new block appended, a replaced one in its place. The project's types and data blocks are checked with the compiler first; if they do not check, nothing is written and the answer gives the diagnostics. Answers each data block with its layout, and 'changed': the blocks whose layout this changed or that are new (null when the stored state did not check). Nothing is built or loaded.",
                 Some(json!({

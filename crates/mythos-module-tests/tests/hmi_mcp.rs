@@ -2,6 +2,8 @@
 //! names they had when they were core routes, with the bodies their schemas document.
 
 mod common;
+#[path = "../../mythos-core/tests/support/forms.rs"]
+mod forms;
 
 use axum::{
     body::Body,
@@ -121,6 +123,26 @@ async fn an_agent_can_publish_a_screen() {
     assert_eq!(
         screens[0]["canvasData"]["components"][0]["tag"], PRESSURE,
         "{screens}"
+    );
+
+    // The form the module says the list has is the one it answers, with a screen in it.
+    // What it did not hold is listed: this screen has no subscreen.
+    let listed = rig.rpc("tools/list", json!({})).await;
+    let form = forms::answer_form(
+        listed["result"]["tools"].as_array().unwrap(),
+        "list_screens",
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    forms::fits(&form, &screens, true, "", &mut seen).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(screens.as_array().unwrap().len(), 1, "{screens}");
+    assert_eq!(
+        forms::unseen(&form, "", &seen),
+        [
+            "/[]/subscreens/[]/id:string",
+            "/[]/subscreens/[]/name:string",
+            "/[]/subscreens/[]/type:string",
+            "/[]/subscreens/[]:object"
+        ]
     );
 }
 
