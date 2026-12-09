@@ -927,6 +927,17 @@ impl Watching {
     }
 }
 
+impl StatesInner {
+    /// Whether driver `generation` of instance `id` came to replace a driver that is still
+    /// held: one of the instance started before it and not yet dropped
+    /// ([`RuntimeStates::started`], [`RuntimeStates::dropped`]).
+    fn replaces_one_held(&self, id: &str, generation: u64) -> bool {
+        self.configs
+            .get(id)
+            .is_some_and(|configs| configs.range(..generation).next().is_some())
+    }
+}
+
 #[derive(Default)]
 struct StatesInner {
     /// By instance id, with the generation of the driver that reports it.
@@ -1113,12 +1124,17 @@ impl RuntimeStates {
     /// `generation` as it stops, if it is the one that reports for it: a start of it again in
     /// place puts them back ([`Self::put_back_asks`]), and they go with it otherwise. Nothing
     /// is taken by a driver a newer one has replaced: what is asked is the newer one's.
+    ///
+    /// Nothing is taken either by a driver that stops while the one it was to replace is still
+    /// held ([`StatesInner::replaces_one_held`]): a replacement that failed after it reported.
+    /// What was asked was asked of the runtime that runs, and stays with it.
     fn take_asks(&self, id: &str, generation: u64) -> Asked {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
         if !inner
             .statuses
             .get(id)
             .is_some_and(|(g, _)| *g == generation)
+            || inner.replaces_one_held(id, generation)
         {
             return Asked::default();
         }
@@ -1505,8 +1521,14 @@ impl RuntimeStates {
             .is_some_and(|(g, _)| *g == generation)
         {
             inner.statuses.remove(id);
-            inner.wanted.remove(id);
-            inner.cold.remove(id);
+            // A replacement that stops while the driver before it is still held never took the
+            // instance over: a run, a stop or a cold start asked is that driver's, which reports
+            // again at its next exchange, and stays. A hand Stop dropped here would let the
+            // program run again from its configuration.
+            if !inner.replaces_one_held(id, generation) {
+                inner.wanted.remove(id);
+                inner.cold.remove(id);
+            }
             inner.watches.remove(id);
             for pending in inner.forcing.remove(id).unwrap_or_default() {
                 let _ = pending.reply.send(Err(ForceRefusal::Unloaded));
@@ -5737,6 +5759,55 @@ mod tests {
         assert!(states.started("t", 1, &config).is_some());
         states.dropped("t", 1);
         assert!(states.started("t", 2, &config).is_some(), "nothing held");
+    }
+
+    /// Evidence 39, its second item left: a Stop and a cold start asked of the runtime that
+    /// runs; a save starts driver 2 in its place, which reports, then fails and is stopped and
+    /// dropped while driver 1 was never stopped. What was asked was asked of driver 1's runtime
+    /// and stays: taken with driver 2, the program stopped by hand would run again from its
+    /// configuration. A driver that replaces none still held takes what was asked with it.
+    #[test]
+    fn a_replacement_that_fails_after_it_reported_takes_none_of_what_was_asked() {
+        let states = RuntimeStates::default();
+        let running = json!({"run": true});
+        assert!(states.started("t", 1, &running).is_some(), "a first load");
+        loaded_for(&states, "t", 1, Some("plant_a"));
+        // A cold start asks a run with it; the Stop is asked after, and is the newer.
+        states.cold_start("t", None).unwrap();
+        states.command("t", false, None).unwrap();
+        let cold_asked = |states: &RuntimeStates| {
+            let inner = states.0.read().unwrap_or_else(|e| e.into_inner());
+            inner.cold.contains_key("t")
+        };
+        assert!(cold_asked(&states), "a cold start is asked");
+
+        // A save: driver 2 starts beside driver 1 and reports.
+        let statement = states.started("t", 2, &json!({"run": true, "v": 2}));
+        assert!(statement.is_some(), "another configuration is a save");
+        loaded_for(&states, "t", 2, Some("plant_a"));
+        // It fails before its first exchange: stopped, then dropped. Driver 1 was never stopped.
+        assert_eq!(states.take_asks("t", 2), Asked::default());
+        states.forget("t", 2);
+        states.dropped("t", 2);
+        assert_eq!(
+            states.snapshot().len(),
+            0,
+            "none reports until driver 1 exchanges"
+        );
+        assert_eq!(states.wanted("t"), Some(false), "the Stop stands");
+        assert!(cold_asked(&states), "the cold start stands");
+        // Driver 1 reports again at its next exchange and is the one asked.
+        loaded_for(&states, "t", 1, Some("plant_a"));
+        assert_eq!(states.wanted("t"), Some(false));
+
+        // Unloaded for good, it replaces none: what was asked goes with it.
+        let asked = states.take_asks("t", 1);
+        assert_eq!(asked.wanted.map(|(run, _)| run), Some(false));
+        assert!(asked.cold.is_some());
+        states.forget("t", 1);
+        states.dropped("t", 1);
+        assert_eq!(states.wanted("t"), None);
+        assert!(!cold_asked(&states));
     }
 
     /// The race of evidence 41, F1, at the level of the states: driver 1 of plant_a reports and
