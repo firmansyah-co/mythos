@@ -369,6 +369,21 @@ impl<S: PlatformShm + 'static> IoManager<S> {
     ///   is active, the active project cannot be used, its I/O configuration is refused, or the
     ///   tag bus is unavailable. The words are the ones the status says.
     pub async fn reload_or_why(&self, cold: bool) -> Result<Option<ApplyReport>, String> {
+        self.reload_loading(cold, None).await
+    }
+
+    /// [`Self::reload_or_why`], with runtime instance `again` loaded again even when what is
+    /// configured for it is what it runs: replaced by the same build, started as a new build of
+    /// it is (changed online while it is in RUN, a warm restart when it is not, from its initial
+    /// values with `cold`), its forces gone with the process replaced, and put in RUN or left in
+    /// STOP as its `run` says. Without
+    /// it such a runtime is kept as it is, whatever `cold` says: a load of everything a
+    /// project configures does not restart the runtimes nobody changed.
+    pub async fn reload_loading(
+        &self,
+        cold: bool,
+        again: Option<&str>,
+    ) -> Result<Option<ApplyReport>, String> {
         let mut running = self.running.lock().await;
         // A reload asked before the shutdown and reaching this lock after it (a request still in
         // flight when the server stops serving) starts nothing: the tags stay "not connected".
@@ -457,7 +472,13 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         };
 
         let report = self
-            .apply_locked(&mut running, config, Some(path.display().to_string()), cold)
+            .apply_locked(
+                &mut running,
+                config,
+                Some(path.display().to_string()),
+                cold,
+                again,
+            )
             .await?;
         info!(
             "Field I/O for project '{}': kept {:?}, swapped {:?}, restarted {:?}, started {:?}, stopped {:?}, failed {:?}",
@@ -528,7 +549,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         let mut running = self.running.lock().await;
         let applied = match running.config.clone() {
             Some((config, source)) if running.runtime.is_some() => self
-                .apply_locked(&mut running, config, source, false)
+                .apply_locked(&mut running, config, source, false, None)
                 .await
                 .ok(),
             _ => None,
@@ -592,6 +613,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         config: IoConfig,
         source: Option<String>,
         cold: bool,
+        again: Option<&str>,
     ) -> Result<ApplyReport, String> {
         // The one point every start goes through: whatever asked, nothing starts after the
         // shutdown (a module change found by the watcher, a reload still in flight).
@@ -601,8 +623,11 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         let registry = self.registry();
         // How each runtime it starts begins is recorded as it starts, under this lock: no other
         // load runs beside it.
-        self.runtime_env.states.begin_loads(cold);
-        let report = self.apply_runtime(running, config, source, &registry).await;
+        self.runtime_env.states.begin_loads(cold, again);
+        let again = again.map(crate::runtimes::connection_id);
+        let report = self
+            .apply_runtime(running, config, source, &registry, again.as_deref())
+            .await;
         let loads = self.runtime_env.states.end_loads();
         report.map(|mut report| {
             report.runtimes = loads;
@@ -616,11 +641,12 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         config: IoConfig,
         source: Option<String>,
         registry: &DriverRegistry,
+        again: Option<&str>,
     ) -> Result<ApplyReport, String> {
         let report = match running.runtime.as_mut() {
             Some(runtime) => {
                 runtime
-                    .apply(config.clone(), source.clone(), registry)
+                    .apply_loading(config.clone(), source.clone(), registry, again)
                     .await
             }
             None => {

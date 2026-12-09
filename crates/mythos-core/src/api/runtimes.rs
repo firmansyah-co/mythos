@@ -452,7 +452,7 @@ pub async fn get_config<S: PlatformShm + 'static>(
 }
 
 /// The query keys `PUT /api/v1/projects/:id/runtimes` takes.
-const LOAD_KEYS: [&str; 2] = ["start", "revision"];
+const LOAD_KEYS: [&str; 3] = ["start", "revision", "load"];
 
 /// How `PUT /api/v1/projects/:id/runtimes` starts what it loads, and what it must find stored.
 struct LoadQuery {
@@ -462,6 +462,9 @@ struct LoadQuery {
     /// The revision the caller read (`GET`): the save is refused if what is stored has another.
     /// Left out, the save is made whatever is stored.
     revision: Option<String>,
+    /// The instance this save loads again even when what it saves for it is the configuration
+    /// it runs. Left out, a runtime nobody changed is kept as it is, whatever `start` says.
+    load: Option<String>,
 }
 
 impl LoadQuery {
@@ -474,7 +477,7 @@ impl LoadQuery {
                 return Err(failure(
                     StatusCode::BAD_REQUEST,
                     format!(
-                        "'{key}' is not something this save takes, so nothing was saved: it takes start and revision"
+                        "'{key}' is not something this save takes, so nothing was saved: it takes start, revision and load"
                     ),
                 ));
             }
@@ -502,6 +505,7 @@ impl LoadQuery {
         Ok(Self {
             cold,
             revision: value("revision"),
+            load: value("load"),
         })
     }
 }
@@ -554,10 +558,21 @@ fn changed_since(expected: Option<&str>, revision: &str) -> ApiError {
 /// a program in RUN takes over its variables (changed online) unless `?start=cold`; how each
 /// runtime started is in `changes.runtimes`.
 ///
+/// `?load=<instance id>` names the runtime the caller loads: it is loaded again even when what
+/// is saved for it is the configuration it runs, replaced in place by the same build and
+/// started as a new build of it is: changed online while it is in RUN (every value carried), a
+/// warm restart when it is not (RETAIN variables keep their values, the others take their
+/// initial values), cold with `?start=cold`. Every variable forced in it is released, and it
+/// is put in RUN or left in STOP as its `run` says, whatever was asked of it by hand. Without it a runtime nobody changed is kept as
+/// it is, `?start=cold` or not (`changes.kept`): a save of everything a project runs does not
+/// restart the runtimes it did not change. An id that is no instance of the body is refused
+/// with 400 and nothing is written.
+///
 /// `?revision=` is the revision a `GET` answered: when what is stored has another, the save is
 /// refused with 409 and nothing is written or applied. It is compared before the modules check
 /// the programs, and again under one lock with the write and the apply. Left out, the save is
-/// made whatever is stored. A query key other than `start` and `revision` is refused with 400.
+/// made whatever is stored. A query key other than `start`, `revision` and `load` is refused
+/// with 400.
 /// The answer's `revision` is that of the bytes written.
 pub async fn put_config<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
@@ -565,7 +580,11 @@ pub async fn put_config<S: PlatformShm + 'static>(
     Query(pairs): Query<Vec<(String, String)>>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let LoadQuery { cold, revision } = LoadQuery::from_pairs(pairs)?;
+    let LoadQuery {
+        cold,
+        revision,
+        load,
+    } = LoadQuery::from_pairs(pairs)?;
     let expected = revision.as_deref();
     let (project, path) = config_path(&state, &project)?;
     let config: RuntimesConfig = serde_json::from_value(body).map_err(|e| {
@@ -577,6 +596,16 @@ pub async fn put_config<S: PlatformShm + 'static>(
     config
         .validate()
         .map_err(|e| failure(StatusCode::BAD_REQUEST, e))?;
+    if let Some(load) = &load {
+        if !config.instances.iter().any(|i| i.id == *load) {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "load={load} names no runtime of this configuration, so nothing was saved: load takes the id of one of its instances"
+                ),
+            ));
+        }
+    }
 
     // A save stale already is refused before the modules load its programs to check them.
     let now = stored_revision(&path)?;
@@ -628,7 +657,7 @@ pub async fn put_config<S: PlatformShm + 'static>(
     // Applied only when a configuration was put in force: a reload that leaves field I/O idle
     // (off on this node, the tag bus unavailable…) is not, and says why in the status's words.
     let (applied, changes, not_active) = match super::not_active_because(&state.storage, &project) {
-        None => match io.reload_or_why(cold).await {
+        None => match io.reload_loading(cold, load.as_deref()).await {
             Ok(report) => (true, report, None),
             Err(why) => (false, None, Some(why)),
         },

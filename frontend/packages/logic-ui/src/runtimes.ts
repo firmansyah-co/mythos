@@ -474,7 +474,8 @@ export function runningOf(status: StatusView, saved: readonly Instance[], built:
 /**
  * Whether runtime `instance` runs once this load starts or restarts it, from its own `run` (the
  * core puts an instance in RUN when it starts only when `run` is set, and loads it in STOP
- * otherwise), with the mode the controller lists it in now when that is known.
+ * otherwise), with the mode the controller lists it in now when that is known. The load names the
+ * runtime to the core (`load`), so this holds for a build the controller already runs too.
  */
 export function modeAfter(instance: Instance, status: StatusView): string {
   const elsewhere = elsewhereOf(status.active, status.projectId);
@@ -502,9 +503,11 @@ export function modeAfter(instance: Instance, status: StatusView): string {
       ? 'If the controller runs this project: '
       : '';
   const lower = (text: string) => (when === '' ? text : text.charAt(0).toLowerCase() + text.slice(1));
-  if (instance.run === true) return when + lower(`It is put in RUN${now}, and its programs write their outputs.`);
-  if (instance.run === false) return when + lower(`It is loaded in STOP${now}, and writes no output until it is put in RUN.`);
-  return when + lower(`Whether it is put in RUN is not known: its build does not say${now}.`);
+  // A load replaces the runtime's process, whatever build it runs: what is forced in it goes.
+  const forces = ' Every variable forced in it is released.';
+  if (instance.run === true) return when + lower(`It is put in RUN${now}, and its programs write their outputs.${forces}`);
+  if (instance.run === false) return when + lower(`It is loaded in STOP${now}, and writes no output until it is put in RUN.${forces}`);
+  return when + lower(`Whether it is put in RUN is not known: its build does not say${now}.${forces}`);
 }
 
 /** What a load of a configured runtime will send to the core, and what it changes. */
@@ -709,11 +712,13 @@ export const api = {
    * Save `instances`, exactly these in this order, as the project's runtimes configuration. With
    * `cold`, every runtime it starts or replaces starts from its initial values. With `revision`,
    * the one a read answered, the core refuses the save (409) if the configuration has changed
-   * since that read, and nothing is saved.
+   * since that read, and nothing is saved. `load` is the runtime this save loads: the core loads
+   * it even when what is saved for it is the configuration it already runs; left out (a save
+   * that only takes a runtime out), every runtime nobody changed is kept as it is.
    */
-  setInstances: (projectId: string, instances: Instance[], cold = false, revision?: string) =>
+  setInstances: (projectId: string, instances: Instance[], cold = false, revision?: string, load?: string) =>
     host().api<ApplyAnswer>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/runtimes${saveQuery(cold, revision)}`,
+      `/api/v1/projects/${encodeURIComponent(projectId)}/runtimes${saveQuery(cold, revision, load)}`,
       json('PUT', { instances })
     ),
 };

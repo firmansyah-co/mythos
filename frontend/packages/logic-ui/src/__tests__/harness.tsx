@@ -1015,8 +1015,8 @@ export function server(backend: Backend): Call[] {
         // word for word: a key it does not take, or one given twice, is refused, never ignored.
         const given = new Map<string, string>();
         for (const [key, value] of new URLSearchParams(coreRuntimes[1] ?? '')) {
-          if (key !== 'start' && key !== 'revision') {
-            return refusal(400, `'${key}' is not something this save takes, so nothing was saved: it takes start and revision`);
+          if (key !== 'start' && key !== 'revision' && key !== 'load') {
+            return refusal(400, `'${key}' is not something this save takes, so nothing was saved: it takes start, revision and load`);
           }
           if (given.has(key)) return refusal(400, `'${key}' is given more than once, so nothing was saved: give it once`);
           given.set(key, value);
@@ -1030,6 +1030,14 @@ export function server(backend: Backend): Call[] {
         }
         const sent = body as NonNullable<Backend['config']>;
         const instances = sent.instances ?? [];
+        // `put_config`: a `load` that names no instance of the body is refused, nothing saved.
+        const load = given.get('load');
+        if (load !== undefined && !instances.some((instance) => String(instance.id) === load)) {
+          return refusal(
+            400,
+            `load=${load} names no runtime of this configuration, so nothing was saved: load takes the id of one of its instances`
+          );
+        }
         // `RuntimesConfig::validate` (crates/mythos-core/src/runtimes.rs), word for word, for the
         // rules modelled here: the id, an id used twice, the module, `program` and `programs`
         // together, one program in one runtime (only between programs that both say which project
@@ -1096,6 +1104,14 @@ export function server(backend: Backend): Call[] {
             { status: 400, statusText: 'Bad Request' }
           );
         }
+        // As the core's field I/O keeps what nobody changed (io/runtime.rs `apply_loading`): an
+        // instance saved as it was stored is kept, and nothing is said of how it started, unless
+        // `load` names it. (The core compares with what runs; here what was stored stands for it.)
+        const stored = backend.config?.instances ?? [];
+        const kept = instances
+          .filter((instance) => String(instance.id) !== load)
+          .filter((instance) => stored.some((before) => JSON.stringify(before) === JSON.stringify(instance)))
+          .map((instance) => String(instance.id));
         backend.config = sent;
         const saving = decodeURIComponent(/\/projects\/([^/]+)\/runtimes/.exec(path)?.[1] ?? '');
         const applied = backend.applied ?? (backend.active === undefined || backend.active === saving);
@@ -1112,7 +1128,12 @@ export function server(backend: Backend): Call[] {
           applied,
           changes:
             applied && !backend.fieldIoOff
-              ? { started: [], failed: backend.failedToStart ?? [], runtimes: backend.starts?.(instances, cold) ?? [] }
+              ? {
+                  started: [],
+                  kept: kept.map((id) => `runtime:${id}`),
+                  failed: backend.failedToStart ?? [],
+                  runtimes: (backend.starts?.(instances, cold) ?? []).filter((started) => !kept.includes(started.runtime)),
+                }
               : null,
           ...(applied || why === null ? {} : { why_not_applied: why }),
         });
