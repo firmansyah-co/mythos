@@ -34,9 +34,13 @@ async fn rig() -> Rig {
 
 impl Rig {
     async fn rpc(&self, method: &str, params: Value) -> Value {
+        self.rpc_at("/mcp", method, params).await
+    }
+
+    async fn rpc_at(&self, path: &str, method: &str, params: Value) -> Value {
         let request = Request::builder()
             .method("POST")
-            .uri("/mcp")
+            .uri(path)
             .header(header::HOST, "127.0.0.1:8080")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json, text/event-stream")
@@ -207,6 +211,77 @@ async fn a_modules_tools_run_as_steps_of_one_call() {
 
 /// The field names every documented body uses, filled in from the tool's own schema, sent to
 /// the module. A schema that drifts from what the module reads fails here.
+/// A module's tools are not in the short list, and are lost to nobody there: they are found,
+/// described as the whole list describes them, and run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_modules_tools_are_found_described_and_run_from_the_short_list() {
+    let rig = rig().await;
+    let tools = |answer: Value| -> Vec<Value> {
+        let result = &answer["result"];
+        assert_eq!(result["isError"], false, "{answer}");
+        result["structuredContent"]["tools"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let short = rig.rpc_at("/mcp/short", "tools/list", json!({})).await;
+    let short = short["result"]["tools"].as_array().unwrap();
+    assert_eq!(short.len(), 4, "{short:?}");
+    assert!(short.iter().all(|t| t["name"] != "create_screen"));
+
+    let found = tools(
+        rig.rpc_at(
+            "/mcp/short",
+            "tools/call",
+            json!({"name": "find_tools", "arguments": {"words": "screen"}}),
+        )
+        .await,
+    );
+    let create = found
+        .iter()
+        .find(|t| t["name"] == "create_screen")
+        .unwrap_or_else(|| panic!("create_screen is not found: {found:?}"));
+    assert_eq!(create["read_only"], false);
+    let list = found.iter().find(|t| t["name"] == "list_screens").unwrap();
+    assert_eq!(list["read_only"], true);
+
+    let whole = rig.rpc("tools/list", json!({})).await;
+    let in_whole = whole["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "create_screen")
+        .unwrap()
+        .clone();
+    let described = tools(
+        rig.rpc_at(
+            "/mcp/short",
+            "tools/call",
+            json!({"name": "describe_tools", "arguments": {"names": ["create_screen"]}}),
+        )
+        .await,
+    );
+    assert_eq!(described, vec![in_whole]);
+
+    let ran = rig
+        .rpc_at(
+            "/mcp/short",
+            "tools/call",
+            json!({"name": "run_steps", "arguments": {"steps": [
+                {"id": "made", "tool": "create_screen", "arguments": {"project_id": "plant",
+                    "body": {"name": "Overview", "is_root": true}}, "select": {"id": "/body/id"}},
+                {"tool": "list_screens", "arguments": {"project_id": "plant"},
+                    "select": {"first": "/body/0/id"}}
+            ]}}),
+        )
+        .await;
+    let report = &ran["result"]["structuredContent"];
+    assert_eq!(report["complete"], true, "{ran}");
+    let made = &report["steps"][0]["selected"]["id"];
+    assert!(made.is_string(), "{ran}");
+    assert_eq!(&report["steps"][1]["selected"]["first"], made, "{ran}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_bodies_the_faceplate_tools_document_are_what_the_module_accepts() {
     let rig = rig().await;

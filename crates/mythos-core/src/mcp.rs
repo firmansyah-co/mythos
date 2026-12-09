@@ -12,6 +12,11 @@
 //! serves, and a test reads the router's source to check it. A new route without a tool, or
 //! without a reason in [`NOT_TOOLS`], fails the build's tests.
 //!
+//! `POST /mcp/short` ([`SHORT_PATH`]) is the same server with a `tools/list` of the four tools
+//! that have no route of their own: two that tell of the others ([`LOOKUP_TOOLS`]) and two that
+//! run them ([`STEP_TOOLS`]). A client keeps all of `tools/list` before it does anything; there
+//! it keeps four tools and asks for the descriptions it needs.
+//!
 //! Authentication is the HTTP API's: an access token or a session, checked per tool by the
 //! route it calls (see `router`). Requests carrying an `Origin` header from
 //! anywhere but this host are refused, which stops a web page in a browser on the same machine
@@ -1489,6 +1494,8 @@ struct McpState {
     api: Router,
     auth: Option<Arc<crate::auth::Auth>>,
     services: Option<Arc<crate::services::ServiceHost>>,
+    /// Whether `tools/list` is the short one ([`SHORT_PATH`]).
+    short: bool,
 }
 
 /// A route a service module declares, as a tool (ADR-011 §2.2): its arguments are the project
@@ -1505,7 +1512,10 @@ impl ModuleTool {
         for service in services.all() {
             let manifest = &service.module.manifest;
             for decl in &manifest.routes {
-                if TOOLS.iter().any(|t| t.name == decl.tool) || step_tool(&decl.tool).is_some() {
+                if TOOLS.iter().any(|t| t.name == decl.tool)
+                    || step_tool(&decl.tool).is_some()
+                    || lookup_tool(&decl.tool).is_some()
+                {
                     tracing::warn!(
                         "module '{}' declares tool '{}', which the core already has; it is left out",
                         manifest.provides,
@@ -1648,21 +1658,35 @@ impl ModuleTool {
     }
 }
 
-/// The `/mcp` route, dispatching tools to `api`. With `auth`, a client must send an access
-/// token (`Authorization: Bearer ...`) or a session cookie, and each tool runs with that
-/// account's role: the credentials are passed on to the route the tool calls.
+/// The endpoint whose `tools/list` holds every tool.
+pub const WHOLE_PATH: &str = "/mcp";
+
+/// The endpoint whose `tools/list` holds only the tools that have no route of their own
+/// ([`LOOKUP_TOOLS`], [`STEP_TOOLS`]): the ones that find, describe and run the others. A client
+/// keeps the whole of `tools/list` before it does anything, so here it keeps four tools and
+/// asks for the description of the ones it is about to use. A call is the same call at both.
+pub const SHORT_PATH: &str = "/mcp/short";
+
+/// The MCP routes ([`WHOLE_PATH`], [`SHORT_PATH`]), dispatching tools to `api`. With `auth`, a
+/// client must send an access token (`Authorization: Bearer ...`) or a session cookie, and each
+/// tool runs with that account's role: the credentials are passed on to the route the tool
+/// calls.
 pub fn router(
     api: Router,
     auth: Option<Arc<crate::auth::Auth>>,
     services: Option<Arc<crate::services::ServiceHost>>,
 ) -> Router {
-    Router::new()
-        .route("/mcp", post(handle).get(no_stream).delete(no_stream))
-        .with_state(McpState {
-            api,
-            auth,
-            services,
-        })
+    let endpoint = |path: &str, short: bool| {
+        Router::new()
+            .route(path, post(handle).get(no_stream).delete(no_stream))
+            .with_state(McpState {
+                api: api.clone(),
+                auth: auth.clone(),
+                services: services.clone(),
+                short,
+            })
+    };
+    endpoint(WHOLE_PATH, false).merge(endpoint(SHORT_PATH, true))
 }
 
 /// The headers of the MCP request that carry who sent it.
@@ -1795,24 +1819,17 @@ async fn answer(
                         "title": "MythOS",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "MythOS is a SCADA controller. Projects hold field I/O \
-                        configurations, data types and the data of service modules such as the HMI's screens; one project is \
-                        active and its connections feed the tags. Only a tag whose quality_name is \
-                        GOOD has a current value: never report a value with any other quality as \
-                        a measurement. Saving an I/O configuration or activating a project changes \
-                        what the controller reads at once. To spend fewer round trips, run several \
-                        tools in one call with read_steps (reading tools only) or run_steps, and \
-                        give a step a select so that only the values needed come back."
+                    "instructions": format!("{INSTRUCTIONS}{}", if state.short { INSTRUCTIONS_SHORT } else { "" })
                 }),
             )
         }
         "ping" => rpc_result(id, json!({})),
         "tools/list" => {
-            let mut tools: Vec<Value> = TOOLS.iter().map(Tool::describe).collect();
-            if let Some(services) = &state.services {
-                tools.extend(ModuleTool::all(services).iter().map(ModuleTool::describe));
-            }
-            tools.extend(STEP_TOOLS.iter().map(StepTool::describe));
+            let tools = if state.short {
+                own_tools()
+            } else {
+                every_tool(state)
+            };
             rpc_result(id, json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -1830,6 +1847,9 @@ async fn answer(
                     run_steps(state, credentials, tool, &arguments).await,
                 ));
             }
+            if let Some(tool) = lookup_tool(name) {
+                return Some(rpc_result(id, tool.answer(state, &arguments)));
+            }
             let Some(tool) = Found::named(state, name) else {
                 return Some(rpc_error(id, -32602, format!("unknown tool '{name}'")));
             };
@@ -1837,6 +1857,228 @@ async fn answer(
         }
         other => rpc_error(id, -32601, format!("method '{other}' is not supported")),
     })
+}
+
+/// What `initialize` says of the server at either endpoint.
+const INSTRUCTIONS: &str =
+    "MythOS is a SCADA controller. Projects hold field I/O configurations, data types and the \
+    data of service modules such as the HMI's screens; one project is active and its \
+    connections feed the tags. Only a tag whose quality_name is GOOD has a current value: never \
+    report a value with any other quality as a measurement. Saving an I/O configuration or \
+    activating a project changes what the controller reads at once. To spend fewer round \
+    trips, run several tools in one call with read_steps (reading tools only) or run_steps, \
+    and give a step a select so that only the values needed come back.";
+
+/// What it adds at [`SHORT_PATH`].
+const INSTRUCTIONS_SHORT: &str =
+    " This endpoint lists only the tools that find, describe and run the others. find_tools \
+    lists the tools there are; describe_tools gives a tool's description and the schema of its \
+    arguments: read it before the tool's first use, for it says what the tool's answer means \
+    and what must not be read into it; read_steps and run_steps run the tools, one or several \
+    in a call.";
+
+/// Every tool as `tools/list` of [`WHOLE_PATH`] describes it: the core's, each one a service
+/// module declares, and the ones with no route of their own ([`own_tools`]).
+fn every_tool(state: &McpState) -> Vec<Value> {
+    let mut tools: Vec<Value> = TOOLS.iter().map(Tool::describe).collect();
+    if let Some(services) = &state.services {
+        tools.extend(ModuleTool::all(services).iter().map(ModuleTool::describe));
+    }
+    tools.extend(own_tools());
+    tools
+}
+
+/// The tools with no route of their own, described: all that `tools/list` of [`SHORT_PATH`]
+/// holds.
+fn own_tools() -> Vec<Value> {
+    LOOKUP_TOOLS
+        .iter()
+        .map(LookupTool::describe)
+        .chain(STEP_TOOLS.iter().map(StepTool::describe))
+        .collect()
+}
+
+/// A tool that tells of the tools there are: no route of its own, it reads what `tools/list`
+/// of [`WHOLE_PATH`] would say and changes nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct LookupTool {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+}
+
+const FIND_TOOLS: &str = "find_tools";
+const DESCRIBE_TOOLS: &str = "describe_tools";
+
+/// The tools that tell of the others.
+pub const LOOKUP_TOOLS: &[LookupTool] = &[
+    LookupTool {
+        name: FIND_TOOLS,
+        title: "List the tools, or the ones having given words",
+        description: "The tools of this server, each with its name, its title and whether it is marked read only (read_steps runs only those). With words, only the tools that have every word in their name, their title or their description, upper and lower case alike; when no tool has them the list is empty. A title is not a description: use describe_tools before a tool's first use.",
+    },
+    LookupTool {
+        name: DESCRIBE_TOOLS,
+        title: "Describe tools by name",
+        description: "Each named tool as tools/list of /mcp describes it: its description, the schema of its arguments and its annotations. A tool's description says what its answer means and what must not be read into it: read it before the tool's first use. A name that is no tool of this server refuses the call whole and says which; nothing is described in its place.",
+    },
+];
+
+fn lookup_tool(name: &str) -> Option<&'static LookupTool> {
+    LOOKUP_TOOLS.iter().find(|t| t.name == name)
+}
+
+/// A call that is refused before anything is done: the reason as the result's text.
+fn refused(message: impl Into<String>) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": message.into() }],
+        "isError": true
+    })
+}
+
+impl LookupTool {
+    pub fn describe(&self) -> Value {
+        let (properties, required) = if self.name == FIND_TOOLS {
+            (
+                json!({
+                    "words": {
+                        "type": "string",
+                        "description": "Words with spaces between them; left out, every tool is listed"
+                    }
+                }),
+                json!([]),
+            )
+        } else {
+            (
+                json!({
+                    "names": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string" },
+                        "description": "The names of the tools to describe, as find_tools lists them"
+                    }
+                }),
+                json!(["names"]),
+            )
+        };
+        json!({
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "inputSchema": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": false
+            },
+            "annotations": {
+                "title": self.title,
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        })
+    }
+
+    /// The tool's result for `arguments`.
+    fn answer(&self, state: &McpState, arguments: &Map<String, Value>) -> Value {
+        let tools = every_tool(state);
+        let answered = if self.name == FIND_TOOLS {
+            found_tools(&tools, arguments)
+        } else {
+            described_tools(tools, arguments)
+        };
+        match answered {
+            Ok(tools) => tool_result(json!({ "tools": tools }), false),
+            Err(message) => refused(message),
+        }
+    }
+}
+
+/// What `find_tools` lists of `tools` (each as `tools/list` describes it) for `arguments`.
+fn found_tools(tools: &[Value], arguments: &Map<String, Value>) -> Result<Vec<Value>, String> {
+    if let Some(unknown) = arguments.keys().find(|name| *name != "words") {
+        return Err(format!("'{unknown}' is not an argument of {FIND_TOOLS}"));
+    }
+    let words: Vec<String> = match arguments.get("words") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(words)) => words
+            .split_whitespace()
+            .map(|word| word.to_lowercase())
+            .collect(),
+        Some(other) => return Err(format!("'words' must be text, not {other}")),
+    };
+    let text_of = |tool: &Value| -> String {
+        ["name", "title", "description"]
+            .iter()
+            .filter_map(|member| tool[*member].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase()
+    };
+    Ok(tools
+        .iter()
+        .filter(|tool| {
+            let text = text_of(tool);
+            words.iter().all(|word| text.contains(word.as_str()))
+        })
+        .map(|tool| {
+            json!({
+                "name": tool["name"],
+                "title": tool["title"],
+                "read_only": tool["annotations"]["readOnlyHint"]
+            })
+        })
+        .collect())
+}
+
+/// What `describe_tools` gives of `tools` for `arguments`: each named tool once, in the order
+/// named.
+fn described_tools(
+    tools: Vec<Value>,
+    arguments: &Map<String, Value>,
+) -> Result<Vec<Value>, String> {
+    if let Some(unknown) = arguments.keys().find(|name| *name != "names") {
+        return Err(format!(
+            "'{unknown}' is not an argument of {DESCRIBE_TOOLS}"
+        ));
+    }
+    let Some(Value::Array(asked)) = arguments.get("names") else {
+        return Err("'names' is required and must be an array".into());
+    };
+    if asked.is_empty() {
+        return Err("'names' holds no name".into());
+    }
+    let mut names: Vec<&str> = Vec::with_capacity(asked.len());
+    for name in asked {
+        let Value::String(name) = name else {
+            return Err(format!("a name must be text, not {name}"));
+        };
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let unknown: Vec<String> = names
+        .iter()
+        .filter(|name| !tools.iter().any(|tool| tool["name"] == **name))
+        .map(|name| format!("'{name}'"))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "{} {} of this server ({FIND_TOOLS} lists them); nothing was described",
+            unknown.join(", "),
+            if unknown.len() == 1 {
+                "is no tool"
+            } else {
+                "are no tools"
+            }
+        ));
+    }
+    Ok(names
+        .iter()
+        .filter_map(|name| tools.iter().find(|tool| tool["name"] == **name).cloned())
+        .collect())
 }
 
 /// A tool found by its name: one of the core's routes, or one a service module declares.
@@ -1976,7 +2218,7 @@ pub struct StepTool {
 
 /// What both step tools say of a call's form and its answer.
 const STEPS_FORM: &str =
-    "Each step names a tool of this list and its arguments, as a call of that tool would give \
+    "Each step names a tool of this server and its arguments, as a call of that tool would give \
     them; the steps run in the order given, each through the tool's own route with the \
     caller's role, so a step answers exactly what its tool answers. An argument (at any \
     depth) may be taken from an earlier step's answer instead of written out: give \
@@ -1994,7 +2236,8 @@ const STEPS_FORM: &str =
     step that does not succeed (its route answered other than 2xx, its answer could not be \
     read whole, or it could not be sent) stops the run, and each later step says not_run \
     with why; with on_error \"continue\" the later steps run all the same. Before anything \
-    runs, every step's tool must be one of this list and every id its own: otherwise the \
+    runs, every step's tool must be one with a route (not a step tool, find_tools or \
+    describe_tools) and every id its own: otherwise the \
     call is refused and nothing is run. The answer lists each step with its id and tool, and \
     its status with its body (left out when the route answered none) or selected and \
     missing, or its error or not_run; complete is true only when every step succeeded.";
@@ -2005,7 +2248,7 @@ pub const STEP_TOOLS: &[StepTool] = &[
         name: "read_steps",
         title: "Run several reading tools in one call",
         read_only: true,
-        description: "Several reading tools run in one call: fewer round trips, and with select only the values asked for come back. Every step's tool must be marked read only in this list (what such a tool does is what its own description says: watch_runtime, for one, registers a watch list); a call naming a tool that is not is refused whole and nothing is run (use run_steps for those).",
+        description: "Several reading tools run in one call: fewer round trips, and with select only the values asked for come back. Every step's tool must be marked read only (readOnlyHint in tools/list, read_only in find_tools; what such a tool does is what its own description says: watch_runtime, for one, registers a watch list); a call naming a tool that is not is refused whole and nothing is run (use run_steps for those).",
     },
     StepTool {
         name: "run_steps",
@@ -2024,10 +2267,16 @@ impl StepTool {
         json!({
             "name": self.name,
             "title": self.title,
-            "description": format!(
-                "{} At most {MAX_STEPS} steps. {STEPS_FORM}",
-                self.description
-            ),
+            // Both step tools are in every `tools/list`: the form is said once, by the first.
+            "description": if self.name == STEP_TOOLS[0].name {
+                format!("{} At most {MAX_STEPS} steps. {STEPS_FORM}", self.description)
+            } else {
+                format!(
+                    "{} At most {MAX_STEPS} steps. The form of a call and of its answer is the \
+                     one {} describes.",
+                    self.description, STEP_TOOLS[0].name
+                )
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2039,7 +2288,7 @@ impl StepTool {
                             "type": "object",
                             "properties": {
                                 "id": { "type": "string", "description": "A name for this step, to refer to its answer by; left out, its position from 0" },
-                                "tool": { "type": "string", "description": "The name of a tool of this list" },
+                                "tool": { "type": "string", "description": "The name of a tool of this server" },
                                 "arguments": { "type": "object", "description": "The tool's arguments; left out, none" },
                                 "select": {
                                     "type": "object",
@@ -2136,6 +2385,11 @@ fn steps_asked(
         let Some(found) = Found::named(state, name) else {
             return Err(if step_tool(name).is_some() {
                 format!("step '{id}' names '{name}': a step is one tool, never a run of steps")
+            } else if lookup_tool(name).is_some() {
+                format!(
+                    "step '{id}' names '{name}', which has no route to run as a step: call it \
+                     by itself"
+                )
             } else {
                 format!("step '{id}' names '{name}', which is no tool of this server")
             });
@@ -2855,6 +3109,7 @@ mod tests {
             .iter()
             .map(|t| t.name)
             .chain(STEP_TOOLS.iter().map(|t| t.name))
+            .chain(LOOKUP_TOOLS.iter().map(|t| t.name))
             .collect();
         names.sort();
         let before = names.len();

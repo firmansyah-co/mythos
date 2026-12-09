@@ -12,7 +12,7 @@ use driver_modbus::sim::ModbusSimServer;
 use mythos_core::{
     api::{create_router, ApiState},
     io::{DriverRegistry, IoManager},
-    mcp::{MAX_STEPS, NOT_TOOLS, STEP_TOOLS, TOOLS},
+    mcp::{LOOKUP_TOOLS, MAX_STEPS, NOT_TOOLS, SHORT_PATH, STEP_TOOLS, TOOLS, WHOLE_PATH},
     storage::ControllerStorage,
     tag::TagCatalog,
 };
@@ -90,7 +90,7 @@ fn every_route_of_the_api_is_a_tool_or_says_why_not() {
         .into_iter()
         .chain(routes_in(include_str!("../src/api/web.rs")))
         .chain(routes_in(include_str!("../src/mcp.rs")))
-        .filter(|(_, path)| path != "/mcp")
+        .filter(|(_, path)| path != WHOLE_PATH && path != SHORT_PATH)
         .collect();
     assert!(
         declared.len() > 30,
@@ -193,9 +193,18 @@ async fn rig() -> Rig {
 
 impl Rig {
     async fn post(&self, message: Value, origin: Option<&str>) -> (StatusCode, Value) {
+        self.post_to(WHOLE_PATH, message, origin).await
+    }
+
+    async fn post_to(
+        &self,
+        path: &str,
+        message: Value,
+        origin: Option<&str>,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method("POST")
-            .uri("/mcp")
+            .uri(path)
             .header(header::HOST, "127.0.0.1:8080")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json, text/event-stream");
@@ -219,14 +228,46 @@ impl Rig {
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Value {
+        self.rpc_at(WHOLE_PATH, method, params).await
+    }
+
+    async fn rpc_at(&self, path: &str, method: &str, params: Value) -> Value {
         let (status, body) = self
-            .post(
+            .post_to(
+                path,
                 json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
                 None,
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body
+    }
+
+    /// Call a tool that tells of the others at `path`; returns (isError, the tools it gives,
+    /// its text).
+    async fn lookup(&self, path: &str, name: &str, arguments: Value) -> (bool, Value, String) {
+        let answer = self
+            .rpc_at(
+                path,
+                "tools/call",
+                json!({"name": name, "arguments": arguments}),
+            )
+            .await;
+        let result = &answer["result"];
+        assert!(result.is_object(), "no result: {answer}");
+        (
+            result["isError"].as_bool().unwrap(),
+            result["structuredContent"]["tools"].clone(),
+            result["content"][0]["text"].as_str().unwrap().to_string(),
+        )
+    }
+
+    /// `tools/list` at `path`.
+    async fn listed_at(&self, path: &str) -> Vec<Value> {
+        self.rpc_at(path, "tools/list", json!({})).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .clone()
     }
 
     /// Call a step tool; returns (isError, what it reports, its text when it reports nothing).
@@ -310,7 +351,10 @@ async fn the_endpoint_speaks_the_protocol() {
 
     let listed = rig.rpc("tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), TOOLS.len() + STEP_TOOLS.len());
+    assert_eq!(
+        tools.len(),
+        TOOLS.len() + STEP_TOOLS.len() + LOOKUP_TOOLS.len()
+    );
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
         assert!(tool["description"].as_str().unwrap().len() > 5, "{tool}");
@@ -665,6 +709,20 @@ async fn a_reading_run_naming_a_tool_that_changes_something_runs_nothing() {
         if STEP_TOOLS.iter().any(|t| t.name == name) {
             continue;
         }
+        if LOOKUP_TOOLS.iter().any(|t| t.name == name) {
+            // It has no route: it is called by itself, and a run naming it says so.
+            let (is_error, report, text) = rig
+                .steps("read_steps", json!({"steps": [{"tool": name}]}))
+                .await;
+            assert!(is_error && report.is_null(), "{name}: {report}");
+            assert!(
+                text.contains(&format!(
+                    "names '{name}', which has no route to run as a step"
+                )),
+                "{text}"
+            );
+            continue;
+        }
         // Arguments that are not the tool's: a step taken is sent and its own route refuses
         // it or the tool says what it lacks; a step not taken refuses the call.
         let (_, report, text) = rig
@@ -970,5 +1028,287 @@ async fn a_run_of_the_most_steps_there_may_be_is_run() {
     assert!(!error, "{report}");
     assert_eq!(report["complete"], true, "{report}");
     assert_eq!(report["steps"].as_array().unwrap().len(), MAX_STEPS);
+    rig.io.shutdown().await;
+}
+
+/// The names of `tools`, in their order.
+fn names_of(tools: &[Value]) -> Vec<String> {
+    tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The short endpoint lists the four tools with no route of their own, each as the whole
+/// list describes it, and is the same server in everything else.
+#[tokio::test]
+async fn the_short_list_holds_the_tools_that_find_describe_and_run_the_others() {
+    let rig = rig().await;
+    let whole = rig.listed_at(WHOLE_PATH).await;
+    let short = rig.listed_at(SHORT_PATH).await;
+
+    assert_eq!(
+        names_of(&short),
+        ["find_tools", "describe_tools", "read_steps", "run_steps"]
+    );
+    for tool in &short {
+        let in_whole = whole.iter().find(|t| t["name"] == tool["name"]);
+        assert_eq!(
+            Some(tool),
+            in_whole,
+            "described otherwise in the whole list"
+        );
+        let description = tool["description"].as_str().unwrap();
+        assert!(
+            !description.contains("  "),
+            "a run of spaces: {description}"
+        );
+    }
+    eprintln!(
+        "tools/list: whole {} tools, {} bytes; short {} tools, {} bytes",
+        whole.len(),
+        serde_json::to_string(&whole).unwrap().len(),
+        short.len(),
+        serde_json::to_string(&short).unwrap().len()
+    );
+
+    // What the server says of itself names the way in, there and only there.
+    let said = |path: &'static str| {
+        let rig = &rig;
+        async move {
+            rig.rpc_at(path, "initialize", json!({"protocolVersion": "2025-06-18"}))
+                .await["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let (at_whole, at_short) = (said(WHOLE_PATH).await, said(SHORT_PATH).await);
+    assert!(at_short.starts_with(&at_whole), "{at_short}");
+    assert!(
+        at_short.contains("find_tools") && at_short.contains("describe_tools"),
+        "{at_short}"
+    );
+    assert!(!at_whole.contains("find_tools"), "{at_whole}");
+    assert!(!at_short.contains("  "), "a run of spaces: {at_short}");
+
+    // A tool that is not in the short list is called there all the same, by itself or as a
+    // step.
+    let made = rig
+        .rpc_at(
+            SHORT_PATH,
+            "tools/call",
+            json!({"name": "create_project", "arguments": {"body":
+                {"id": "plant", "name": "Plant", "description": "", "author": "t"}}}),
+        )
+        .await;
+    assert_eq!(made["result"]["structuredContent"]["status"], 201, "{made}");
+    let run = rig
+        .rpc_at(
+            SHORT_PATH,
+            "tools/call",
+            json!({"name": "read_steps", "arguments": {"steps": [{"tool": "list_projects"}]}}),
+        )
+        .await;
+    assert_eq!(
+        run["result"]["structuredContent"]["steps"][0]["body"],
+        json!(["plant"]),
+        "{run}"
+    );
+
+    // It is the endpoint in what it refuses too.
+    let (status, _) = rig
+        .post_to(
+            SHORT_PATH,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+            Some("https://evil.example"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let get = rig
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(SHORT_PATH)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    rig.io.shutdown().await;
+}
+
+/// Nothing of the whole list is lost at the short endpoint: every tool is found, and is
+/// described there exactly as the whole list describes it.
+#[tokio::test]
+async fn every_tool_is_found_and_described_as_the_whole_list_describes_it() {
+    let rig = rig().await;
+    let whole = rig.listed_at(WHOLE_PATH).await;
+
+    for path in [SHORT_PATH, WHOLE_PATH] {
+        let (is_error, found, _) = rig.lookup(path, "find_tools", json!({})).await;
+        assert!(!is_error);
+        let expected: Vec<Value> = whole
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name": tool["name"],
+                    "title": tool["title"],
+                    "read_only": tool["annotations"]["readOnlyHint"]
+                })
+            })
+            .collect();
+        assert_eq!(found, json!(expected), "{path}");
+        eprintln!(
+            "find_tools with no words at {path}: {} bytes",
+            serde_json::to_string(&found).unwrap().len()
+        );
+        assert!(
+            expected.iter().all(|tool| tool["read_only"].is_boolean()),
+            "a tool whose reading is not said"
+        );
+
+        let (is_error, described, text) = rig
+            .lookup(path, "describe_tools", json!({"names": names_of(&whole)}))
+            .await;
+        assert!(!is_error, "{text}");
+        assert_eq!(described, json!(whole), "{path}");
+    }
+
+    // One tool, and a name given twice is described once, in the order named.
+    let (_, described, _) = rig
+        .lookup(
+            SHORT_PATH,
+            "describe_tools",
+            json!({"names": ["save_io_config", "list_tags", "save_io_config"]}),
+        )
+        .await;
+    let described = described.as_array().unwrap();
+    assert_eq!(names_of(described), ["save_io_config", "list_tags"]);
+    assert_eq!(
+        described[0]["inputSchema"]["required"],
+        json!(["project_id", "body"])
+    );
+
+    rig.io.shutdown().await;
+}
+
+/// `find_tools` with words lists the tools having every one of them and no other; the test
+/// works the same question out of the whole list by itself.
+#[tokio::test]
+async fn find_tools_lists_the_tools_having_every_word_and_no_other() {
+    let rig = rig().await;
+    let whole = rig.listed_at(WHOLE_PATH).await;
+    let having = |words: &[&str]| -> Vec<String> {
+        whole
+            .iter()
+            .filter(|tool| {
+                words.iter().all(|word| {
+                    ["name", "title", "description"].iter().any(|member| {
+                        tool[*member]
+                            .as_str()
+                            .unwrap()
+                            .to_lowercase()
+                            .contains(&word.to_lowercase())
+                    })
+                })
+            })
+            .map(|tool| tool["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    for (words, some, fewer_than) in [
+        ("project", "activate_project", whole.len()),
+        (
+            "activate project",
+            "activate_project",
+            having(&["project"]).len(),
+        ),
+        ("  QUALITY\ttag ", "read_tag_values", whole.len()),
+        ("steps", "read_steps", whole.len()),
+    ] {
+        let asked: Vec<&str> = words.split_whitespace().collect();
+        let expected = having(&asked);
+        let (is_error, found, _) = rig
+            .lookup(SHORT_PATH, "find_tools", json!({"words": words}))
+            .await;
+        assert!(!is_error);
+        let found = names_of(found.as_array().unwrap());
+        assert_eq!(found, expected, "'{words}'");
+        assert!(
+            found.iter().any(|name| name == some),
+            "'{words}': {found:?}"
+        );
+        assert!(
+            found.len() < fewer_than,
+            "'{words}' left nothing out: {found:?}"
+        );
+    }
+
+    // Words no tool has: an empty list, and not an error.
+    let (is_error, found, _) = rig
+        .lookup(
+            SHORT_PATH,
+            "find_tools",
+            json!({"words": "project zeppelin"}),
+        )
+        .await;
+    assert!(!is_error);
+    assert_eq!(found, json!([]));
+    // No words is every tool.
+    let (_, found, _) = rig
+        .lookup(SHORT_PATH, "find_tools", json!({"words": "   "}))
+        .await;
+    assert_eq!(found.as_array().unwrap().len(), whole.len());
+
+    for (arguments, says) in [
+        (json!({"words": 3}), "'words' must be text, not 3"),
+        (
+            json!({"word": "tag"}),
+            "'word' is not an argument of find_tools",
+        ),
+    ] {
+        let (is_error, found, text) = rig.lookup(SHORT_PATH, "find_tools", arguments).await;
+        assert!(is_error && found.is_null(), "{found}");
+        assert_eq!(text, says);
+    }
+
+    rig.io.shutdown().await;
+}
+
+/// A name that is no tool refuses the whole call and is named: no tool is described in its
+/// place, and the ones that are tools are not described beside it.
+#[tokio::test]
+async fn describe_tools_refuses_a_name_that_is_no_tool() {
+    let rig = rig().await;
+    for (arguments, says) in [
+        (
+            json!({"names": ["list_tags", "list_tag"]}),
+            "'list_tag' is no tool of this server (find_tools lists them); nothing was described",
+        ),
+        (
+            json!({"names": ["no_such", "list_tags", "nor_this"]}),
+            "'no_such', 'nor_this' are no tools of this server (find_tools lists them); nothing was described",
+        ),
+        (json!({"names": []}), "'names' holds no name"),
+        (json!({}), "'names' is required and must be an array"),
+        (
+            json!({"names": "list_tags"}),
+            "'names' is required and must be an array",
+        ),
+        (json!({"names": [7]}), "a name must be text, not 7"),
+        (
+            json!({"names": ["list_tags"], "full": true}),
+            "'full' is not an argument of describe_tools",
+        ),
+    ] {
+        let (is_error, described, text) = rig.lookup(SHORT_PATH, "describe_tools", arguments).await;
+        assert!(is_error && described.is_null(), "{described}");
+        assert_eq!(text, says);
+    }
     rig.io.shutdown().await;
 }
