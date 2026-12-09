@@ -371,14 +371,44 @@ fn write(path: &Path, identity: &NodeIdentity) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(identity)?)?;
-    std::fs::rename(&tmp, path)
+    // Through a temporary file of this write's own: `mythos service install` writes the
+    // file from a second process, and a name the two shared would let one move the other's
+    // half-written file into place.
+    crate::storage::atomic_write(path, &serde_json::to_vec_pretty(identity)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name the file was written through before (`node.json.tmp`) is no longer one a
+    /// write depends on: something of that name, as another process in the middle of its
+    /// own write would leave, is in no change's way and is left as it is.
+    #[test]
+    fn a_change_is_written_whatever_holds_the_name_the_writer_used_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(dir.path(), NodeRole::Edge).unwrap();
+        std::fs::create_dir(dir.path().join("node.json.tmp")).unwrap();
+        let named = node
+            .update(NodeChange {
+                name: Some("press line 2".into()),
+                site: None,
+                role: None,
+                field_io: None,
+                announce: None,
+                http_on_network: None,
+            })
+            .unwrap();
+        assert_eq!(named.name, "press line 2");
+        let reopened = Node::open(dir.path(), NodeRole::Edge).unwrap();
+        assert_eq!(reopened.identity().name, "press line 2");
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["node.json", "node.json.tmp"]);
+    }
 
     /// Two changes of different fields made at once: neither undoes the other.
     #[test]

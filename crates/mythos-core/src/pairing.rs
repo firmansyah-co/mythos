@@ -189,25 +189,10 @@ impl Pairings {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| PairingError::Store(e.to_string()))?;
         }
-        let tmp = self.path.with_extension("json.tmp");
-        // It holds the tokens this node presents: readable by its owner only.
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&tmp)
-                .map_err(|e| PairingError::Store(e.to_string()))?;
-            file.write_all(&bytes)
-                .map_err(|e| PairingError::Store(e.to_string()))?;
-        }
-        #[cfg(not(unix))]
-        std::fs::write(&tmp, &bytes).map_err(|e| PairingError::Store(e.to_string()))?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| PairingError::Store(e.to_string()))
+        // It holds the tokens this node presents: readable by its owner only, from the
+        // moment the temporary file is made.
+        crate::storage::atomic_write_private(&self.path, &bytes)
+            .map_err(|e| PairingError::Store(e.to_string()))
     }
 
     /// Make a pairing code granting `granted`; it replaces any earlier one.
@@ -336,6 +321,28 @@ impl Pairings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The file is its owner's alone.
+    #[cfg(unix)]
+    fn owner_only(path: &std::path::Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777 == 0o600
+    }
+
+    /// As for `node.json`: the name the file was written through before is in no save's way.
+    /// And the file, which holds tokens, is its owner's alone.
+    #[test]
+    fn a_pairing_is_kept_whatever_holds_the_name_the_writer_used_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let pairings = Pairings::open(dir.path()).unwrap();
+        std::fs::create_dir(dir.path().join("pairings.json.tmp")).unwrap();
+        let (code, _) = pairings.make_code(Role::Engineer);
+        let (token, _) = pairings.accept(&asking(&code), None).unwrap();
+        let reopened = Pairings::open(dir.path()).unwrap();
+        assert!(reopened.identify(&token).is_some());
+        #[cfg(unix)]
+        assert!(owner_only(&dir.path().join("pairings.json")));
+    }
 
     fn asking(code: &str) -> Acceptance {
         Acceptance {

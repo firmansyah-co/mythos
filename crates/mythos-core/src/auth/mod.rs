@@ -296,15 +296,9 @@ impl Auth {
         let err = |e: std::io::Error| AuthError::Store(e.to_string());
         let dir = self.path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(dir).map_err(err)?;
-        let tmp = dir.join(format!(".users.json.{}.tmp", std::process::id()));
         let json = serde_json::to_vec_pretty(store).map_err(|e| AuthError::Store(e.to_string()))?;
-        std::fs::write(&tmp, json).map_err(err)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
-        }
-        std::fs::rename(&tmp, &self.path).map_err(err)
+        // It holds the password hashes: its owner's alone from the moment it is made.
+        crate::storage::atomic_write_private(&self.path, &json).map_err(err)
     }
 
     fn update<T>(
@@ -703,6 +697,33 @@ fn view(u: &StoredUser) -> UserView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The file is its owner's alone.
+    #[cfg(unix)]
+    fn owner_only(path: &std::path::Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777 == 0o600
+    }
+
+    /// The temporary file of a save is that one save's own, not one name for every save of
+    /// the process: something of the name used before (`.users.json.<process id>.tmp`) is in
+    /// no save's way. And the file, which holds the password hashes, is its owner's alone.
+    #[test]
+    fn the_users_are_kept_whatever_holds_the_name_the_writer_used_before() {
+        let (dir, auth) = auth();
+        let before = dir
+            .path()
+            .join(format!(".users.json.{}.tmp", std::process::id()));
+        std::fs::create_dir(&before).unwrap();
+        let code = auth.setup_code().unwrap().to_string();
+        auth.set_up(&code, "root", "Root", "a long password")
+            .unwrap();
+        let reopened = Auth::open(dir.path()).unwrap();
+        assert!(!reopened.setup_required());
+        assert!(before.is_dir());
+        #[cfg(unix)]
+        assert!(owner_only(&dir.path().join("users.json")));
+    }
 
     fn auth() -> (tempfile::TempDir, Auth) {
         let dir = tempfile::tempdir().unwrap();

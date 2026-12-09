@@ -650,6 +650,17 @@ impl ControllerStorage {
 /// (this makes none). The one writer of stored files, so every one of them has a temporary
 /// name of its own.
 pub(crate) fn atomic_write(target_path: &Path, content: &[u8]) -> std::io::Result<()> {
+    write_through(target_path, content, false)
+}
+
+/// [`atomic_write`] for a file that holds secrets (tokens, password hashes): where the
+/// system has owners, the file is its owner's alone from the moment it is made, so it is at
+/// no time readable by another, not even as the temporary file.
+pub(crate) fn atomic_write_private(target_path: &Path, content: &[u8]) -> std::io::Result<()> {
+    write_through(target_path, content, true)
+}
+
+fn write_through(target_path: &Path, content: &[u8], private: bool) -> std::io::Result<()> {
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
@@ -662,10 +673,16 @@ pub(crate) fn atomic_write(target_path: &Path, content: &[u8]) -> std::io::Resul
 
     // `create_new`: a file of that name (left by a process of the same id before a
     // restart) is never written into and never removed; the write fails and says so.
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut file = options.open(&tmp_path)?;
     // From here the temporary file is this call's own, so a failure removes it.
     let written = (|| -> std::io::Result<()> {
         file.write_all(content)?;

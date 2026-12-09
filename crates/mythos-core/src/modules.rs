@@ -141,11 +141,7 @@ impl ModuleSettings {
         })
         .map_err(|e| ModuleError::Io(e.to_string()))?;
         let path = self.system_dir.join("modules.json");
-        let tmp = self
-            .system_dir
-            .join(format!(".modules.json.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
+        crate::storage::atomic_write(&path, &text)?;
         *disabled = next;
         Ok(())
     }
@@ -464,4 +460,25 @@ pub fn pack(dir: &Path) -> Result<Vec<u8>, ModuleError> {
         zip.finish().map_err(|e| ModuleError::Io(e.to_string()))?;
     }
     Ok(out.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The temporary file of a write is that one write's own: something of the name used
+    /// before (`.modules.json.<process id>.tmp`) is in no write's way.
+    #[test]
+    fn a_module_switched_off_is_kept_so_whatever_holds_the_name_the_writer_used_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = ModuleSettings::open(dir.path()).unwrap();
+        let before = dir
+            .path()
+            .join(format!(".modules.json.{}.tmp", std::process::id()));
+        std::fs::create_dir(&before).unwrap();
+        settings.set_enabled("hmi", false).unwrap();
+        let reopened = ModuleSettings::open(dir.path()).unwrap();
+        assert!(reopened.is_disabled("hmi"));
+        assert!(before.is_dir());
+    }
 }
