@@ -2879,8 +2879,8 @@ fn freeze(pid: u64, freeze: bool) {
         return;
     }
     // `kill` returns when the signal is sent, not when the process has stopped: a process
-    // not stopped yet answers one more request (a macOS runner: the write that was to time
-    // out was answered 200). Wait until the system says it is stopped (state `T`).
+    // not stopped yet answers one more request. Wait until the system says it is stopped
+    // (state `T`).
     let state = || {
         let out = std::process::Command::new("ps")
             .args(["-o", "state=", "-p", &pid.to_string()])
@@ -2906,6 +2906,15 @@ fn freeze(pid: u64, freeze: bool) {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_runtime_started_again_in_place_is_still_its_projects_whatever_the_marker_names() {
+    // The write sent at once, which mostly finds the module hung itself; and held back until
+    // an exchange has found it so (see below): the two ways the driver is started again.
+    for held_back in [false, true] {
+        started_again_in_place(held_back).await;
+    }
+}
+
+#[cfg(unix)]
+async fn started_again_in_place(held_back: bool) {
     let rig = rig().await;
     rig.storage
         .create_project(&ProjectConfig::new("other", "Other"))
@@ -2927,9 +2936,23 @@ async fn a_runtime_started_again_in_place_is_still_its_projects_whatever_the_mar
     assert_eq!(before["project"], "plant", "{before}");
     let pid = before["pid"].as_u64().unwrap();
 
-    // A write to its setpoint while its module hangs times out, and the driver is started again
-    // in place, with a new process.
+    // Its module hangs, and the driver is started again in place, with a new process. Which
+    // request finds the module hung is a matter of timing, and both are what the runtime does:
+    //
+    // - the write: it is not confirmed (502), and the I/O runtime stops and starts the driver;
+    // - an exchange (one every 20 ms): it times out after a second and the session is given
+    //   up, the next request is told the module will be started again, and the one after
+    //   that starts it. When that one is the write, a new process takes it and it is written
+    //   (200). A macOS runner answered 200 three times; the third, listed with the runtime, was
+    //   this order (unreachable after an exchange timed out, no process). No Linux run of
+    //   twenty here took it; a write held back 1.5 s after the stop took it three times of three.
+    //
+    // Never answered by the process that was stopped: a write answered as written is one
+    // the runtime, as listed just after, no longer runs in that process.
     freeze(pid, true);
+    if held_back {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    }
     let (status, answer) = rig
         .send(
             &rig.operator,
@@ -2938,14 +2961,11 @@ async fn a_runtime_started_again_in_place_is_still_its_projects_whatever_the_mar
             Some(json!({"value": 30})),
         )
         .await;
-    // Said with the runtime as it is now: a write answered while process `pid` is stopped
-    // was answered by something else, and its pid and scans say what (a macOS runner
-    // answered 200 here twice, with the process reported stopped the second time).
-    assert_eq!(
-        status,
-        StatusCode::BAD_GATEWAY,
-        "{answer}; frozen pid {pid}, runtime before {before}, now {}",
-        rig.tank().await
+    let now = rig.tank().await;
+    let by_the_stopped_process = now["pid"].as_u64() == Some(pid);
+    assert!(
+        status == StatusCode::BAD_GATEWAY || (status == StatusCode::OK && !by_the_stopped_process),
+        "held back {held_back}: {status}: {answer}; frozen pid {pid}, runtime before {before}, now {now}"
     );
     let after = rig
         .tank_when("a new process has exchanged", |t| {
@@ -2971,7 +2991,7 @@ async fn a_runtime_started_again_in_place_is_still_its_projects_whatever_the_mar
     assert_eq!(
         (after["project"].clone(), stop, watch),
         (json!("plant"), StatusCode::CONFLICT, StatusCode::OK),
-        "started again in place, it is plant's: listed {after}; stop naming other {refused}; watch naming plant {watched}"
+        "held back {held_back}: started again in place, it is plant's: listed {after}; stop naming other {refused}; watch naming plant {watched}"
     );
     assert_eq!(rig.tank().await["mode"], "run");
     rig.io.shutdown().await;
