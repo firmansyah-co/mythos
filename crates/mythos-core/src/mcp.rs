@@ -464,7 +464,7 @@ fn release_body() -> Value {
         "properties": {
             "variable": {
                 "type": "string",
-                "description": "The forced variable to release, named as it was forced; leave it out to release every one"
+                "description": "The forced variable to release, named as it was forced; leave it out to release every one, in every program of the runtime"
             }
         }
     })
@@ -1329,7 +1329,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "release_runtime_forces",
         title: "Release forced variables of a program",
-        description: "Release one forced variable (body.variable), or every forced variable of the program (no variable). The program decides the value again from its next scan, so an output bound to it may change at once. A variable that is not forced is refused. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
+        description: "Release one forced variable (body.variable), or every forced variable of the runtime, in every program it runs (no variable). The program decides the value again from its next scan, so an output bound to it may change at once. A variable that is not forced is refused. Pass project_id, the project you mean: a runtime started for another project (list_runtimes: project), or for none known, refuses with 409 and words saying which, and nothing changes; without it the runtime is asked whatever project it runs.",
         method: "POST",
         path: "/api/v1/runtimes/:runtime/release",
         query: RUNTIME_PROJECT,

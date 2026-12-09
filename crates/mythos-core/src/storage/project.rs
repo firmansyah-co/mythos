@@ -25,7 +25,7 @@ impl ProjectConfig {
             name: name.into(),
             version: "1.0.0".to_string(),
             description: String::new(),
-            author: "MythOS Engineer".to_string(),
+            author: String::new(),
             created_at_utc: String::new(),
             updated_at_utc: String::new(),
         }
@@ -39,4 +39,20 @@ pub struct TaskConfig {
     pub interval_ms: u32,
     pub priority: u32,
     pub core_affinity: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project made from an id and a name says nothing nobody gave it: no author, no
+    /// description, no time. A name put there in their place would be read as a person's.
+    #[test]
+    fn a_new_project_names_no_author_nobody_gave() {
+        let config = ProjectConfig::new("plant_a", "Plant A");
+        assert_eq!(config.author, "");
+        assert_eq!(config.description, "");
+        assert_eq!(config.created_at_utc, "");
+        assert_eq!(config.updated_at_utc, "");
+    }
 }

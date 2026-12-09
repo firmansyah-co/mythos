@@ -366,18 +366,17 @@ fn device_name(name: &str) -> bool {
         .any(|d| d.eq_ignore_ascii_case(name))
 }
 
-/// What is wrong with `version`, as the words of the refusal; `None` when it is a version of
-/// SemVer 2.0.0 without build metadata: `MAJOR.MINOR.PATCH` (decimal, no leading zero, each a
-/// number of at most `u64::MAX`), optionally `-<pre>` of `[0-9A-Za-z.-]` with no empty part and
-/// no numeric part with a leading zero, no `+`, at most [`MAX_VERSION_LEN`] characters. What
-/// SemVer refuses is refused here, so versions can be compared by it later (ADR-015 §5
-/// question 1).
-fn version_problem(field: &str, version: &str) -> Option<String> {
-    let length = version.chars().count();
-    if length > MAX_VERSION_LEN {
-        return Some(format!(
-            "{field} is at most {MAX_VERSION_LEN} characters; this one is {length}"
-        ));
+/// Whether `version` is one a package may carry: a version of SemVer 2.0.0 without build
+/// metadata, `MAJOR.MINOR.PATCH` (decimal, no leading zero, each a number of at most
+/// `u64::MAX`), optionally `-<pre>` of `[0-9A-Za-z.-]` with no empty part and no numeric part
+/// with a leading zero, no `+`, at most [`MAX_VERSION_LEN`] characters. What SemVer refuses is
+/// refused here, so versions can be compared by it later (ADR-015 §5 question 1).
+///
+/// The one rule: the reader's refusal ([`read`]) and whoever keeps a version it read (a store
+/// that makes a path of it) both ask this, so the two cannot come to differ.
+pub fn is_version(version: &str) -> bool {
+    if version.chars().count() > MAX_VERSION_LEN {
+        return false;
     }
     let numeric = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     let no_leading_zero = |n: &str| n.len() == 1 || !n.starts_with('0');
@@ -397,7 +396,19 @@ fn version_problem(field: &str, version: &str) -> Option<String> {
                 && (!numeric(part) || no_leading_zero(part))
         })
     });
-    if core_ok && pre_ok {
+    core_ok && pre_ok
+}
+
+/// What is wrong with `version`, as the words of the refusal; `None` when it is one by
+/// [`is_version`].
+fn version_problem(field: &str, version: &str) -> Option<String> {
+    let length = version.chars().count();
+    if length > MAX_VERSION_LEN {
+        return Some(format!(
+            "{field} is at most {MAX_VERSION_LEN} characters; this one is {length}"
+        ));
+    }
+    if is_version(version) {
         return None;
     }
     Some(format!(
