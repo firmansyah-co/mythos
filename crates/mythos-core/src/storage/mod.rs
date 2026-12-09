@@ -432,12 +432,15 @@ impl ControllerStorage {
             std::sync::Arc::clone(locks.entry(name.clone()).or_default())
         };
         // Let go of when this change ends, however it ends (a panic too).
-        let _kept = EditLockKept {
+        let kept = EditLockKept {
             locks: &self.editing,
             name,
-            lock: &lock,
+            lock: Some(lock),
         };
-        let _editing = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _editing = kept
+            .lock
+            .as_ref()
+            .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
         change()
     }
 
@@ -662,21 +665,28 @@ impl ControllerStorage {
 }
 
 /// One change's hold on a project's edit lock in the table of them. Dropped after the lock
-/// itself is released (it is declared before the guard), it takes the lock out of the table
-/// when no other change holds or waits for it: the table and this change are then its only
-/// two holders. Others take theirs under the table's lock, so none can appear in between.
+/// itself is released (it is declared before the guard), it gives up its own hold and takes
+/// the lock out of the table when the table is then its only holder: no other change holds
+/// or waits for it. Both under the table's lock, where every hold is taken and given up, so
+/// none appears in between, and of two changes ending together the second finds itself the
+/// last (a hold given up after the table's lock was released would be counted by the other,
+/// and neither would take the lock out).
 struct EditLockKept<'a> {
     locks: &'a std::sync::Mutex<
         std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>,
     >,
     name: String,
-    lock: &'a std::sync::Arc<std::sync::Mutex<()>>,
+    lock: Option<std::sync::Arc<std::sync::Mutex<()>>>,
 }
 
 impl Drop for EditLockKept<'_> {
     fn drop(&mut self) {
         let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        if std::sync::Arc::strong_count(self.lock) == 2 {
+        drop(self.lock.take());
+        if locks
+            .get(&self.name)
+            .is_some_and(|lock| std::sync::Arc::strong_count(lock) == 1)
+        {
             locks.remove(&self.name);
         }
     }
@@ -749,6 +759,36 @@ mod tests {
         assert!(panicked.is_err());
         assert_eq!(storage.edit_locks_kept(), 0);
         assert_eq!(storage.editing_project("PLANT_A", || 7), 7);
+    }
+
+    /// Two changes of one name that end together leave nothing in the table: each of many
+    /// names is changed by two threads at once, with nothing to do inside.
+    #[test]
+    fn two_changes_of_one_name_ending_together_leave_no_edit_lock() {
+        const NAMES: usize = 2000;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(ControllerStorage::new(dir.path()).unwrap());
+        for n in 0..NAMES {
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let name = format!("p{n}");
+            let changers: Vec<_> = (0..2)
+                .map(|_| {
+                    let (storage, start, name) = (storage.clone(), start.clone(), name.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        storage.editing_project(&name, || ());
+                    })
+                })
+                .collect();
+            for changer in changers {
+                changer.join().unwrap();
+            }
+        }
+        assert_eq!(
+            storage.edit_locks_kept(),
+            0,
+            "locks left behind of {NAMES} names"
+        );
     }
 
     /// Letting go of a lock never lets two changes of one project run at once: a change that
