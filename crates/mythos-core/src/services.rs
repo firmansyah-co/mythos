@@ -37,7 +37,13 @@ pub struct RunningService {
     node: SharedNode,
     /// Set when it is replaced or removed: an always-on service is not started again then.
     stopped: std::sync::atomic::AtomicBool,
+    /// The host's: set by [`ServiceHost::shutdown`] and never cleared. No process is started
+    /// after it, whoever asks.
+    shut_down: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// What a request for a service is told once the host was shut down.
+const SHUT_DOWN: &str = "the server is shutting down, so the module is not started again";
 
 #[derive(Default)]
 struct Slot {
@@ -66,6 +72,7 @@ impl RunningService {
         module: Arc<ModuleBinary>,
         hmi: broadcast::Sender<HmiEvent>,
         node: SharedNode,
+        shut_down: Arc<std::sync::atomic::AtomicBool>,
     ) -> Arc<Self> {
         let (events, mut rx) = mpsc::unbounded_channel::<WireEvent>();
         tokio::spawn(async move {
@@ -79,6 +86,7 @@ impl RunningService {
             events,
             node,
             stopped: std::sync::atomic::AtomicBool::new(false),
+            shut_down,
         })
     }
 
@@ -131,6 +139,15 @@ impl RunningService {
             if session.alive() {
                 return Ok(Arc::clone(session));
             }
+        }
+        // Checked under the slot's lock, which the shutdown's stop of this service takes after
+        // the flag is set: a process this service started before the flag is the one that stop
+        // takes, and none is started after it (a request still in flight, one brought by
+        // call-home, the always-on loop). A service the shutdown did not see (put in the map
+        // by a `sync` running beside it) is stopped by that `sync`, which looks at the flag
+        // again once it has put it there.
+        if self.shut_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(SHUT_DOWN.to_string());
         }
         if let Some(last) = slot.last_start {
             let since = last.elapsed();
@@ -208,6 +225,7 @@ pub struct ServiceHost {
     services: RwLock<BTreeMap<String, Arc<RunningService>>>,
     hmi: broadcast::Sender<HmiEvent>,
     node: SharedNode,
+    shut_down: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ServiceHost {
@@ -216,6 +234,7 @@ impl ServiceHost {
             services: RwLock::new(BTreeMap::new()),
             hmi,
             node: Arc::new(RwLock::new(None)),
+            shut_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -259,7 +278,13 @@ impl ServiceHost {
     /// Make the running services the ones in `modules`. A service whose build changed is
     /// replaced: the new process is started and greeted before it takes requests, and only then
     /// is the old one stopped. One that is gone is stopped.
+    ///
+    /// After [`Self::shutdown`] it does nothing: a module change found then (the watcher still
+    /// runs while the process exits) starts no service.
     pub async fn sync(&self, modules: Vec<Arc<ModuleBinary>>) {
+        if self.shut_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let wanted: BTreeMap<String, Arc<ModuleBinary>> = modules
             .into_iter()
             .map(|m| (m.manifest.provides.clone(), m))
@@ -279,8 +304,12 @@ impl ServiceHost {
             if same {
                 continue;
             }
-            let next =
-                RunningService::new(Arc::clone(module), self.hmi.clone(), Arc::clone(&self.node));
+            let next = RunningService::new(
+                Arc::clone(module),
+                self.hmi.clone(),
+                Arc::clone(&self.node),
+                Arc::clone(&self.shut_down),
+            );
             if let Some(old) = current.get(name) {
                 // Start the new build first. If it cannot start, the old one keeps serving.
                 if let Err(e) = next.session().await {
@@ -298,6 +327,9 @@ impl ServiceHost {
                     module.manifest.version
                 );
                 old.stop().await;
+                if self.stopped_by_a_shutdown_beside(&next).await {
+                    continue;
+                }
                 if module.manifest.always_on {
                     next.keep_running();
                 }
@@ -307,6 +339,9 @@ impl ServiceHost {
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(name.clone(), Arc::clone(&next));
                 info!("service module '{name}' {} found", module.manifest.version);
+                if self.stopped_by_a_shutdown_beside(&next).await {
+                    continue;
+                }
                 if module.manifest.always_on {
                     next.keep_running();
                 }
@@ -325,8 +360,21 @@ impl ServiceHost {
         }
     }
 
-    /// Stop every service, for process shutdown.
+    /// Whether the host was shut down while `sync` was putting `service` in the map; if so it
+    /// is stopped here. The shutdown sets its flag before it reads the map, so either it saw
+    /// `service` there and stopped it, or this sees the flag: none is left running.
+    async fn stopped_by_a_shutdown_beside(&self, service: &RunningService) -> bool {
+        if !self.shut_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        service.stop().await;
+        true
+    }
+
+    /// Stop every service, for process shutdown. None is started again in this process.
     pub async fn shutdown(&self) {
+        self.shut_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         for service in self.all() {
             service.stop().await;
         }
