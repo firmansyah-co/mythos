@@ -335,7 +335,8 @@ async fn get_tag_handler<S: PlatformShm + 'static>(
 /// The body of `PUT /api/v1/tags/:uri/value`.
 #[derive(Debug, Deserialize)]
 struct WriteTagRequest {
-    /// The value in engineering units, as the tag is read: a number or a boolean.
+    /// The value in engineering units, as the tag is read: a number or a boolean; for a text
+    /// tag (a STRING a program publishes as a setpoint), a text.
     value: serde_json::Value,
 }
 
@@ -371,11 +372,13 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
             "this is another device's tag, read here over the pairing; write it on the device that owns it".to_string(),
         );
     }
-    if !(request.value.is_number() || request.value.is_boolean()) {
+    // Which of them a tag takes is told where the tag is found: a text tag takes a text, a tag
+    // of the bus a number or a boolean.
+    if !(request.value.is_number() || request.value.is_boolean() || request.value.is_string()) {
         return refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
             json!(false),
-            "nothing was written: the value must be a number or a boolean".to_string(),
+            "nothing was written: the value must be a number, a boolean or a text".to_string(),
         );
     }
     match state.io_status.write_tag(&uri, request.value.clone()).await {

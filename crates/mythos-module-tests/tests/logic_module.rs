@@ -756,9 +756,10 @@ async fn a_string_a_program_publishes_is_read_as_a_text_beside_the_tag_bus() {
         .await;
     let source = "PROGRAM Tank
 VAR_INPUT level : INT; END_VAR
-VAR mode : INT; state : STRING[16]; END_VAR
+VAR mode : INT; state : STRING[16]; title : STRING[8]; echo : STRING[8]; END_VAR
 VAR_OUTPUT speed : INT; END_VAR
   IF mode = 1 THEN state := 'filling'; ELSE state := 'idle'; END_IF;
+  echo := title;
   speed := level;
 END_PROGRAM
 ";
@@ -769,31 +770,53 @@ END_PROGRAM
         200,
     )
     .await;
-    let bound = |text_writable: bool| {
-        json!({
+    const TITLE: &str = "internal.Plant.Tank.title";
+    const ECHO: &str = "internal.Plant.Tank.echo";
+    let bound = |state_as: &str| {
+        let mut settings = json!({
             "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
             "inputs": [{"variable": "level", "tag": LEVEL}],
             "outputs": [{"variable": "speed", "tag": SPEED, "safe": 7}],
             "published": [
                 {"variable": "mode", "tag": MODE, "writable": true},
-                {"variable": "state", "tag": STATE, "writable": text_writable}
+                {"variable": "state", "tag": STATE},
+                {"variable": "title", "tag": TITLE, "writable": true},
+                {"variable": "echo", "tag": ECHO}
             ]
-        })
+        });
+        if state_as == "input" {
+            settings["inputs"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"variable": "state", "tag": "external.Plant.Tank.x"}));
+        }
+        settings
     };
 
-    // A text is read, never written: a setpoint into a STRING is told and not built.
-    rig.eng("PUT", &format!("{tank}/settings"), Some(bound(true)), 200)
-        .await;
+    // A text is published, to be read or as a setpoint; it is no input, which is told and not
+    // built.
+    rig.eng(
+        "PUT",
+        &format!("{tank}/settings"),
+        Some(bound("input")),
+        200,
+    )
+    .await;
     let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
     assert_eq!(
         checked["binding_problems"],
-        json!(["setpoint internal.Plant.Tank.state: state is a STRING: it is published to be read, and a text is not written to it through its tag"]),
+        json!(["input external.Plant.Tank.x: state is of type STRING[16]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published as a text, and is neither an input nor an output)"]),
         "{checked}"
     );
     rig.eng("POST", &format!("{tank}/build"), None, 400).await;
 
-    rig.eng("PUT", &format!("{tank}/settings"), Some(bound(false)), 200)
-        .await;
+    rig.eng(
+        "PUT",
+        &format!("{tank}/settings"),
+        Some(bound("published")),
+        200,
+    )
+    .await;
     let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
     assert_eq!(checked["binding_problems"], json!([]), "{checked}");
     let state = checked["variables"]
@@ -892,6 +915,94 @@ END_PROGRAM
     )
     .await;
     state_when("the text is filling", |u| u["value"] == "filling").await;
+
+    // A text published as a setpoint is written through its tag, as the number beside it is,
+    // and the program has it at its next run: what it copies from it says so.
+    let text_of = |all: &[Value], uri: &str| {
+        all.iter()
+            .find(|u| u["uri"] == uri)
+            .map(|u| u["value"].clone())
+    };
+    // The last of them stands while the refused writes below are made.
+    for text in ["T-101", "", "kept"] {
+        let wrote = rig
+            .eng(
+                "PUT",
+                &format!("/api/v1/tags/{TITLE}/value"),
+                Some(json!({"value": text})),
+                200,
+            )
+            .await;
+        assert_eq!(wrote["written"], json!(true), "{wrote}");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let all = values().await;
+            if text_of(&all, TITLE) == Some(json!(text)) && text_of(&all, ECHO) == Some(json!(text))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "never {text:?}: {all:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    // Refused, with nothing written, each for what it is: a text for a tag of the bus and a
+    // number for a text, told before the module is asked; a text published to be read; one
+    // longer than the STRING, which is not cut to fit.
+    for (uri, value, status, said) in [
+        (
+            MODE,
+            json!("1"),
+            422,
+            "the value must be a number or a boolean: this tag holds no text",
+        ),
+        (
+            TITLE,
+            json!(7),
+            422,
+            "the value must be a text: this tag is a text",
+        ),
+        (
+            TITLE,
+            json!(true),
+            422,
+            "the value must be a text: this tag is a text",
+        ),
+        (STATE, json!("x"), 409, "the tag is read-only"),
+        (ECHO, json!("x"), 409, "the tag is read-only"),
+        (TITLE, json!("123456789"), 422, "is not cut to fit"),
+        (
+            TITLE,
+            json!(["a"]),
+            422,
+            "the value must be a number, a boolean or a text",
+        ),
+        (
+            "internal.Plant.Tank.none",
+            json!("x"),
+            404,
+            "no running connection provides this tag",
+        ),
+    ] {
+        let refused = rig
+            .eng(
+                "PUT",
+                &format!("/api/v1/tags/{uri}/value"),
+                Some(json!({"value": value})),
+                status,
+            )
+            .await;
+        assert_eq!(refused["written"], json!(false), "{uri} {value}: {refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains(said),
+            "{uri} {value}: {refused}"
+        );
+    }
+    for _ in 0..5 {
+        let all = values().await;
+        assert_eq!(text_of(&all, TITLE), Some(json!("kept")), "{all:?}");
+        assert_eq!(text_of(&all, ECHO), Some(json!("kept")), "{all:?}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
 
     // Stopped, the program says nothing: no text, and a quality that is not GOOD.
     rig.eng("POST", "/api/v1/runtimes/Tank/stop", None, 200)
@@ -2824,4 +2935,145 @@ async fn an_agent_adds_lists_reads_and_removes_a_package_over_mcp() {
         json!({"project": "plant", "package": "org.example.base", "version": "1.0.0", "what": "removed"})
     );
     services.shutdown().await;
+}
+
+/// A published variable is retyped from a number to a STRING under the same tag, and
+/// downloaded: the name is the runtime's own, so nothing is refused, the tag is read as a
+/// text, and the program goes on commanding its output, which stays the runtime's to write.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_published_number_retyped_as_a_string_is_downloaded_and_its_program_runs_on() {
+    const MODE: &str = "internal.Plant.Tank.mode";
+    let rig = rig().await;
+    let tank = format!("{PROGRAMS}/Tank");
+    rig.eng("POST", PROGRAMS, Some(json!({"name": "Tank"})), 201)
+        .await;
+    let number = "PROGRAM Tank
+VAR_INPUT level : INT; END_VAR
+VAR mode : INT; END_VAR
+VAR_OUTPUT speed : INT; END_VAR
+  speed := level * 10;
+END_PROGRAM
+";
+    rig.eng(
+        "PUT",
+        &format!("{tank}/source"),
+        Some(json!({"source": number})),
+        200,
+    )
+    .await;
+    rig.eng(
+        "PUT",
+        &format!("{tank}/settings"),
+        Some(json!({
+            "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+            "inputs": [{"variable": "level", "tag": LEVEL}],
+            "outputs": [{"variable": "speed", "tag": SPEED, "safe": 7}],
+            "published": [{"variable": "mode", "tag": MODE}]
+        })),
+        200,
+    )
+    .await;
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(rig.io_config()),
+        200,
+    )
+    .await;
+    let built = rig.eng("POST", &format!("{tank}/build"), None, 200).await;
+    let applied = rig
+        .eng(
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(json!({"instances": [built["instance"]]})),
+            200,
+        )
+        .await;
+    assert_eq!(
+        applied["changes"]["started"],
+        json!(["runtime:Tank"]),
+        "{applied}"
+    );
+    rig.speed_is("the program commands level * 10", 200).await;
+
+    let text = number.replace("mode : INT;", "mode : STRING[8];");
+    assert_ne!(number, text);
+    rig.eng(
+        "PUT",
+        &format!("{tank}/source"),
+        Some(json!({"source": text})),
+        200,
+    )
+    .await;
+    let rebuilt = rig.eng("POST", &format!("{tank}/build"), None, 200).await;
+    let applied = rig
+        .eng(
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(json!({"instances": [rebuilt["instance"]]})),
+            200,
+        )
+        .await;
+    assert_eq!(applied["changes"]["failed"], json!([]), "{applied}");
+    assert_eq!(
+        applied["changes"]["restarted"],
+        json!(["runtime:Tank"]),
+        "{applied}"
+    );
+
+    // The tag is a text now, and no longer a tag of the bus.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let answer = rig
+            .eng(
+                "GET",
+                "/api/v1/tags/values?prefix=internal.Plant.Tank.",
+                None,
+                200,
+            )
+            .await;
+        let mode = answer["updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["uri"] == MODE)
+            .cloned();
+        if let Some(mode) = &mode {
+            if mode["type"] == "TEXT" && mode["value"] == "" {
+                assert!(mode.get("slot_id").is_none(), "{mode}");
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "never a text: {answer}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // The program that runs commands its output, and follows its input.
+    rig.speed_is("the new program commands level * 10", 200)
+        .await;
+    rig.sim.set_input(0, 30).await;
+    rig.speed_is("and follows the level", 300).await;
+    let running = rig.tank().await;
+    assert_eq!(running["mode"], "run", "{running}");
+    assert_eq!(running["version"], rebuilt["version"], "{running}");
+    assert_eq!(running["outputs_safe"], json!(false), "{running}");
+
+    // The output is the runtime's: an operator does not write it.
+    let (status, refused) = rig
+        .send(
+            &rig.operator,
+            "PUT",
+            &format!("/api/v1/tags/{SPEED}/value"),
+            Some(json!({"value": 55})),
+        )
+        .await;
+    assert_eq!(status.as_u16(), 409, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("the tag is an output of runtime 'Tank'"),
+        "{refused}"
+    );
+    rig.close().await;
 }

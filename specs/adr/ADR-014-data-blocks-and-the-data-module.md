@@ -253,7 +253,7 @@ module is the one owner of the project's types (D3).
   program's own copy, which the watch of that program's variables reads, and the core has no
   route that reads a master copy. A scalar member can be bound to a tag like a published
   variable, and a STRING member is published as a text the core keeps beside the tag bus
-  (D5e part 3a, §6); a structure or an array as a whole cannot, because a tag cannot hold it.
+  (D5e part 3, §6); a structure or an array as a whole cannot, because a tag cannot hold it.
 - The **workbench** gets an editor for types and data blocks in the data module's own UI
   (ADR-011), which is built (D4a, §6), and an editor for the project's library in the logic
   module's own UI, which is built (D4c, §6), and shows live values of a data block per runtime,
@@ -341,7 +341,7 @@ Each is one slice, built through the workflow topology, with its own evidence fi
 | D5e part 1 (done) | Every variable exposable as a tag: an element of an array and a TIME bound to a tag | D5b |
 | D5e part 2 (done) | A tag written into a member of a data block, an input of an instance block among them: an input or a setpoint bound in the one program that is then the member's writer | D5e part 1 |
 | D5e part 3a (done) | A STRING published as a text: kept by the core beside the tag bus, read where tag values are read | D5e part 2 |
-| D5e part 3b | A text written through its tag (a setpoint into a STRING); a text of another device of the plant | D5e part 3a |
+| D5e part 3b (done) | A text written through its tag (a setpoint into a STRING); a text of another device of the plant; one element of an array of STRING in the editor | D5e part 3a |
 | T2 | Tier 2: data segments between runtimes of one device | D2; after alarms and historian |
 | T3 | Tier 3: data blocks between devices | T2 and the IEC 62443 foundation |
 
@@ -535,7 +535,7 @@ MythOS follows TIA Portal and CODESYS: a function block call has an instance dat
 an object of the project, and every variable can be given to the HMI as a tag. The block of
 D5a to D5c is that object. An instance declared in a program's own variables, as CODESYS has
 it, stays. Two things follow: D5d, the workbench making the instance data block when a call
-is placed (built), and D5e, the variables that could not be a tag (parts 1, 2 and 3a built).
+is placed (built), and D5e, the variables that could not be a tag (built: parts 1, 2, 3a and 3b).
 
 **D5d is built in the workbench** (`frontend/packages/logic-ui/src/instanceblocks.ts`, the
 Ladder Diagram and Function Block Diagram editors). Where the instance of a call is declared,
@@ -611,15 +611,51 @@ any driver it replaced, so a replacement unloaded before its first exchange leav
 the build before it. A text is taken only under a tag the instance publishes, and that tag is
 held to the tag namespace when the runtimes are saved, as a tag of the bus is when its driver
 declares it. A text is as old as the last exchange, like any published value. A check's `variables` say of a STRING `text`, and the program editor offers it
-"Published as" and nothing else; one element of an array of STRING is published over the API
-and the MCP, and the editor does not offer it.
+"Published as" and no other kind.
 
-**Refused today**: a STRING bound as an input, an output or a setpoint (a text is published to
-be read; D5e part 3b) and a tag written into what a function block writes.
+**D5e part 3b is built** (`crates/mythos-plugin-sdk`, `TagDeclaration::text`;
+`crates/mythos-core/src/io/runtime.rs`; `plugins/runtime-vm/src/tasks.rs`, `Put`;
+`crates/mythos-core/src/remote.rs`; `plugins/logic`; `frontend/packages/logic-ui`). Three
+things 3a left out.
 
-**Not built.** D5e part 3b, T2 and T3 are not built. A text is not read from another device of
-the plant: `crate::remote` takes the tags of the other device's own bus, and a text has no slot
-there. A runtime with data blocks is configured over the API and the MCP,
+*A text is written through its tag.* A published STRING marked `writable` is a setpoint, as a
+number is. The runtime module declares every published STRING as a **text** (`text: true` in
+its declaration): the host gives it no slot and no place in the catalog, expects no sample for
+it, and registers it as a write target like any tag, so it is written by the one write path,
+`PUT /api/v1/tags/<uri>/value` and the MCP's `write_tag`, with the same answers (`written`
+true, false or unknown). A text takes a text and a tag of the bus a number or a BOOL: the
+other is refused (422) by the host before any module is asked. The text is written **whole or
+not at all**: one longer than the STRING is refused and never cut, a character a STRING does
+not hold (it holds one byte each, the characters U+0000 to U+00FF as a watch shows them) is
+refused and never replaced, and a program that is not in RUN takes no setpoint. Written, it is
+in the program's image at once and in the program at its next task run; into a member of a
+data block it is in the master at once, and the program it is bound in is the member's writer
+(D5e part 2). When a driver is replaced in place, what a write finds is what the new driver
+declares: its texts, and whether each tag is writable. A text's name is one name of the tag
+namespace: a connection whose text is a tag or a text another connection provides is not
+started, in the words a tag of the bus is refused with. A name may change hands in one
+download (a text moved to another connection, a published number retyped as a STRING under
+the same tag): a connection that takes a new text which is held at that moment is restarted
+as one whose tags of the bus change, after every changed connection has given up its names.
+
+*A text of another device of the plant is read.* `crate::remote` takes from the other
+device's stream its own tags, which have a slot there, and its own texts, which have none and
+are told from what that device itself reads from elsewhere by their name: a tag's own name
+holds no device. It is answered here as `<device>:<uri>` with type `TEXT`, and is no text with
+the quality of a lost link when the link is down, as a number of that device is.
+
+*One element of an array of STRING is offered by the program editor*, from the array's row
+(`text_elements` in a check's `variables`), to be published and nothing else.
+
+**Refused today**: a STRING bound as an input or an output (a text is published, read or as a
+setpoint) and a tag written into what a function block writes.
+
+**Not built.** T2 and T3 are not built. A text tag is not in the tag catalog
+(`GET /api/v1/tags`, `list_tags`), which lists the slots of the bus: it is found by its value
+(`read_tag_values`, type `TEXT`) and in the runtime's configuration. The workbench and the HMI
+have no control that writes a tag, a number or a text: a setpoint is written over the API and
+the MCP. A text of another device is read, not written, from here, as every tag of another
+device. A runtime with data blocks is configured over the API and the MCP,
 and since C8d-1 also in the workbench, which edits and loads runtimes and tasks. A retained block that moves into a configured
 runtime loses its kept values, since the core keeps them per runtime id, and no warning of the
 build says so (only RETAIN variables are

@@ -1273,19 +1273,33 @@ END_PROGRAM";
     assert_eq!(reply.texts.len(), 2, "{:?}", reply.texts);
     let sampled: Vec<&str> = reply.samples.iter().map(|s| s.uri.as_str()).collect();
     assert_eq!(sampled, ["internal.T.n"]);
-    let declared: Vec<String> = engine.declared_tags().into_iter().map(|t| t.uri).collect();
-    assert_eq!(declared, ["internal.T.n"]);
-
-    // A text is not written through its tag.
-    let refused = finish(engine.write_tag(&ctx(), "internal.T.state", &json!("x")))
-        .unwrap_err()
-        .to_string();
-    assert!(
-        refused.contains(
-            "internal.T.state is a STRING published to be read: a text is not written to it"
-        ),
-        "{refused}"
+    // Each is declared as what it is: a text has no slot on the bus, and the host is told so.
+    let declared: Vec<(String, bool, bool)> = engine
+        .declared_tags()
+        .into_iter()
+        .map(|t| (t.uri, t.text, t.writable))
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            ("internal.T.state".to_string(), true, false),
+            ("internal.T.second".to_string(), true, false),
+            ("internal.T.n".to_string(), false, false),
+        ]
     );
+
+    // Published to be read, it is not written: as a number published read-only is not.
+    for tag in ["internal.T.state", "internal.T.n"] {
+        let refused = finish(engine.write_tag(&ctx(), tag, &json!("x")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains(&format!(
+                "{tag} is not a setpoint: its variable is published read-only"
+            )),
+            "{refused}"
+        );
+    }
 
     // Stopped, it says nothing: a fault with the reason, as a published number.
     finish(engine.set_mode(&ctx(), false, false)).unwrap();
@@ -1302,19 +1316,15 @@ END_PROGRAM";
         "{state:?} {number:?}"
     );
 
-    // A STRING is published to be read and bound to nothing else; one tag names one variable.
+    // A STRING is published, and is neither an input nor an output; one tag names one variable.
     for (bindings, said) in [
         (
-            json!({"published": [{"variable": "state", "tag": "internal.T.x", "writable": true}]}),
-            "state is a STRING: it is published to be read, and a text is not written to it through its tag",
-        ),
-        (
             json!({"inputs": [{"variable": "state", "tag": "external.T.x"}]}),
-            "state is a STRING[12]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published to be read, and is bound to nothing else)",
+            "state is a STRING[12]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published as a text, and is neither an input nor an output)",
         ),
         (
             json!({"outputs": [{"variable": "state", "tag": "external.T.x", "safe": 0}]}),
-            "(a STRING is published to be read, and is bound to nothing else)",
+            "(a STRING is published as a text, and is neither an input nor an output)",
         ),
         (
             json!({"published": [{"variable": "state", "tag": "internal.T.x"}, {"variable": "n", "tag": "internal.T.x"}]}),
@@ -1334,4 +1344,148 @@ END_PROGRAM";
         .to_string();
         assert!(refused.contains(said), "{bindings}: {refused}");
     }
+}
+
+/// A STRING published as a setpoint is written through its tag with a text (ADR-014, D5e part
+/// 3b): whole, into the program at its next run, and never cut, converted or half taken.
+#[test]
+fn a_text_setpoint_is_written_whole_or_not_at_all() {
+    let _one = one_at_a_time();
+    let source = "PROGRAM T
+VAR
+  title : STRING[8] := 'none';
+  seen : STRING[8];
+  names : ARRAY [1..2] OF STRING[4] := ['ab', 'cd'];
+  limit : INT := 5;
+  count : INT;
+END_VAR
+count := count + 1;
+seen := title;
+END_PROGRAM";
+    const TITLE: &str = "internal.T.title";
+    const SEEN: &str = "internal.T.seen";
+    const SECOND: &str = "internal.T.second";
+    let bindings = json!({"published": [
+        {"variable": "title", "tag": TITLE, "writable": true},
+        {"variable": "seen", "tag": SEEN},
+        {"variable": "names[2]", "tag": SECOND, "writable": true},
+        {"variable": "limit", "tag": "internal.T.limit", "writable": true},
+    ]});
+    let mut engine = start(json!({"run": true, "program": program(source, 5, bindings)}));
+    let texts = |r: &ExchangeReply| -> Vec<(String, Option<String>)> {
+        r.texts
+            .iter()
+            .map(|t| (t.uri.clone(), t.text.clone()))
+            .collect()
+    };
+    let all = |title: &str, second: &str| {
+        vec![
+            (TITLE.to_string(), Some(title.to_string())),
+            (SEEN.to_string(), Some(title.to_string())),
+            (SECOND.to_string(), Some(second.to_string())),
+        ]
+    };
+    let declared: Vec<(String, bool, bool)> = engine
+        .declared_tags()
+        .into_iter()
+        .map(|t| (t.uri, t.text, t.writable))
+        .collect();
+    assert_eq!(
+        declared[..3],
+        [
+            (TITLE.to_string(), true, true),
+            (SEEN.to_string(), true, false),
+            (SECOND.to_string(), true, true),
+        ]
+    );
+    until(&mut engine, "the program says none", |r| {
+        texts(r) == all("none", "cd")
+    });
+
+    // Written, the program has it at its next run: what it copies from it says so. A shorter
+    // text after a longer one is the shorter one, and an empty text is a text. A character of
+    // one byte is kept as it is.
+    for text in ["pump 1", "abcdefgh", "xy", "", "caf\u{e9}"] {
+        finish(engine.write_tag(&ctx(), TITLE, &json!(text)))
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        until(&mut engine, "the program took the text", |r| {
+            texts(r) == all(text, "cd")
+        });
+    }
+    finish(engine.write_tag(&ctx(), TITLE, &json!("kept"))).unwrap();
+    until(&mut engine, "the program took the text", |r| {
+        texts(r) == all("kept", "cd")
+    });
+
+    // Refused, each in its own words, and nothing is written: not cut to fit, not a number
+    // made into a text, not a character a STRING cannot hold replaced by another.
+    for (tag, value, said) in [
+        (
+            TITLE,
+            json!("abcdefghi"),
+            "the text has 9 characters and the STRING[8] behind internal.T.title holds 8: it was not written, and is not cut to fit",
+        ),
+        (
+            TITLE,
+            json!(5),
+            "5 is not a text, and the variable behind internal.T.title is a STRING[8]",
+        ),
+        (
+            TITLE,
+            json!(true),
+            "true is not a text",
+        ),
+        (
+            TITLE,
+            json!("\u{3c0}"),
+            "is not a character a STRING holds (one byte each), so the text was not written to internal.T.title",
+        ),
+        (
+            SEEN,
+            json!("x"),
+            "internal.T.seen is not a setpoint: its variable is published read-only",
+        ),
+        (
+            SECOND,
+            json!("abcde"),
+            "the text has 5 characters and the STRING[4] behind internal.T.second holds 4",
+        ),
+        (
+            "internal.T.limit",
+            json!("7"),
+            "does not fit the variable behind internal.T.limit",
+        ),
+        (
+            "internal.T.nothing",
+            json!("x"),
+            "the program publishes no tag internal.T.nothing",
+        ),
+    ] {
+        let refused = finish(engine.write_tag(&ctx(), tag, &value))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(said), "{tag} {value}: {refused}");
+    }
+    for _ in 0..5 {
+        assert_eq!(texts(&exchange(&mut engine, Vec::new())), all("kept", "cd"));
+        std::thread::sleep(Duration::from_millis(6));
+    }
+    assert_eq!(watch_one(&mut engine, "limit"), json!(5));
+
+    // One element of an array of STRING is written, and the one beside it is not touched.
+    finish(engine.write_tag(&ctx(), SECOND, &json!("zz"))).unwrap();
+    until(&mut engine, "the element took the text", |r| {
+        texts(r) == all("kept", "zz")
+    });
+    assert_eq!(watch_one(&mut engine, "names[1]"), json!("ab"));
+
+    // A program that is not running takes no setpoint, a text no more than a number.
+    finish(engine.set_mode(&ctx(), false, false)).unwrap();
+    let refused = finish(engine.write_tag(&ctx(), TITLE, &json!("late")))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("the program is not running, so the setpoint was not taken"),
+        "{refused}"
+    );
 }

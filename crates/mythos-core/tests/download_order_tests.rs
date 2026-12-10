@@ -112,6 +112,7 @@ impl ProtocolDriver for Gated {
             uri: TAG.into(),
             description: "test".into(),
             writable: false,
+            text: false,
         }]
     }
     async fn poll_cycle(&mut self, _ctx: &PluginContext) -> Result<Vec<TagSample>, PluginError> {

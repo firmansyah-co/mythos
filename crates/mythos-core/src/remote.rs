@@ -258,6 +258,10 @@ fn with_link(links: &Links, node: &str, f: impl FnOnce(&mut Link)) -> bool {
 /// tag bus). Those are left out: each device answers for its own tags only. Two devices of one
 /// plant follow each other, so taking them would hand each one back what it had just been given,
 /// under a longer name each time, without end.
+///
+/// A text of the node's own (a STRING one of its programs publishes) has no slot either, and is
+/// taken: it is told from a text the node reads from another device by its name, which holds
+/// no device ([`DEVICE_SEPARATOR`] is in no tag's own name).
 fn samples(data: &str) -> Option<Vec<TagValueUpdate>> {
     #[derive(serde::Deserialize)]
     struct Batch {
@@ -268,7 +272,11 @@ fn samples(data: &str) -> Option<Vec<TagValueUpdate>> {
         batch
             .updates
             .into_iter()
-            .filter(|u| u.slot_id.is_some())
+            .filter(|u| {
+                u.slot_id.is_some()
+                    || (u.type_name == crate::api::telemetry::TEXT_TYPE
+                        && !u.uri.contains(DEVICE_SEPARATOR))
+            })
             .map(|mut u| {
                 // The name and class are this build's for the code, as for a local tag: what
                 // the other node called it is not trusted to agree with the word.
@@ -413,6 +421,45 @@ mod tests {
         let got = samples(data).unwrap();
         let uris: Vec<&str> = got.iter().map(|u| u.uri.as_str()).collect();
         assert_eq!(uris, ["external.p"]);
+    }
+
+    /// A text of the node's own is taken, with no slot as it has none there; one it reads from
+    /// another device is not, as a number it reads from one is not.
+    #[test]
+    fn a_batch_gives_the_nodes_own_texts_never_those_it_reads_from_another_device() {
+        let data = r#"{"timestamp_ms":1,"batch_window_ms":100,"updates":[
+            {"uri":"internal.p.t.state","type":"TEXT","value":"idle","quality":"GOOD",
+             "quality_code":192,"quality_name":"GOOD","timestamp_ns":7},
+            {"uri":"internal.p.t.gone","type":"TEXT","value":null,"quality":"BAD",
+             "quality_code":12,"quality_name":"BAD_DEVICE_FAILURE","timestamp_ns":7},
+            {"uri":"this:internal.q.t.state","type":"TEXT","value":"elsewhere","quality":"GOOD",
+             "quality_code":192,"quality_name":"GOOD","timestamp_ns":7},
+            {"uri":"internal.p.t.count","type":"INT","value":3,"quality":"GOOD",
+             "quality_code":192,"quality_name":"GOOD","timestamp_ns":7}]}"#;
+        let got = samples(data).unwrap();
+        let read: Vec<(&str, &serde_json::Value, &str, Option<u32>)> = got
+            .iter()
+            .map(|u| (u.uri.as_str(), &u.value, &*u.quality_name, u.slot_id))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (
+                    "internal.p.t.state",
+                    &serde_json::json!("idle"),
+                    "GOOD",
+                    None
+                ),
+                (
+                    "internal.p.t.gone",
+                    &serde_json::Value::Null,
+                    "BAD_DEVICE_FAILURE",
+                    None
+                ),
+            ],
+            "and a number with no slot is, as before, one the node reads from elsewhere"
+        );
+        assert!(got.iter().all(|u| u.type_name == "TEXT"));
     }
 
     fn link(state: LinkState, heard: Option<Instant>) -> Link {

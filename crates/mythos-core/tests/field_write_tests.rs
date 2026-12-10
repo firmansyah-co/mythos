@@ -13,7 +13,7 @@ use axum::{
 use driver_modbus::sim::ModbusSimServer;
 use mythos_core::{
     api::{create_router, ApiState},
-    io::{DriverRegistry, IoConfig, IoRuntime, IoStatusHandle, WriteError},
+    io::{ConnectionState, DriverRegistry, IoConfig, IoRuntime, IoStatusHandle, WriteError},
     storage::ControllerStorage,
     tag::TagCatalog,
 };
@@ -455,6 +455,7 @@ impl ProtocolDriver for NeverAnswersWrites {
             uri: STUCK_URI.into(),
             description: "test".into(),
             writable: true,
+            text: false,
         }]
     }
     async fn poll_cycle(&mut self, _ctx: &PluginContext) -> Result<Vec<TagSample>, PluginError> {
@@ -519,6 +520,490 @@ async fn a_write_the_driver_never_answers_ends_at_the_deadline_as_unknown_and_re
     );
     assert!(RESTARTED_AFTER_WRITE.load(Ordering::SeqCst));
     reads(&rig.router, STUCK_URI, json!(7)).await;
+
+    rig.runtime.shutdown().await;
+}
+
+// -----------------------------------------------------------------------------
+// A driver that declares texts: tags with no slot on the bus (ADR-014, D5e part 3b)
+// -----------------------------------------------------------------------------
+
+const TEXTS_BUS_URI: &str = "external.Test.Texts.n";
+static TEXTS_WRITTEN: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
+/// The writes of the connections that say who they are (`who`): who was asked, for what.
+static NAMED_WRITTEN: std::sync::Mutex<Vec<(String, String, Value)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// One number on the bus, and the texts its configuration names (`texts`), writable or not
+/// (`writable`). It records every write it is asked for.
+#[derive(Default)]
+struct DeclaresTexts {
+    config: Value,
+}
+
+impl DeclaresTexts {
+    fn declared(config: &Value) -> Vec<TagDeclaration> {
+        let bus = config["bus"].as_str().unwrap_or(TEXTS_BUS_URI);
+        let mut all = vec![TagDeclaration {
+            uri: bus.into(),
+            description: "a number".into(),
+            writable: true,
+            text: false,
+        }];
+        for text in config["texts"].as_array().into_iter().flatten() {
+            all.push(TagDeclaration {
+                uri: text.as_str().unwrap().into(),
+                description: "a text".into(),
+                writable: config["writable"] == json!(true),
+                text: true,
+            });
+        }
+        all
+    }
+}
+
+#[async_trait]
+impl MythosPlugin for DeclaresTexts {
+    fn metadata(&self) -> PluginMetadata {
+        PluginMetadata {
+            id: "test.declares-texts".into(),
+            name: "declares texts".into(),
+            version: "0".into(),
+            author: "test".into(),
+            description: String::new(),
+            plugin_type: PluginType::ProtocolDriver,
+            capabilities: vec![],
+        }
+    }
+    async fn init(&mut self, _ctx: &PluginContext) -> Result<(), PluginError> {
+        Ok(())
+    }
+    async fn start(&mut self, _ctx: &PluginContext, config: &Value) -> Result<(), PluginError> {
+        self.config = config.clone();
+        Ok(())
+    }
+    async fn stop(&mut self, _ctx: &PluginContext) -> Result<(), PluginError> {
+        Ok(())
+    }
+    async fn health_check(&self) -> Result<PluginHealthReport, PluginError> {
+        Ok(PluginHealthReport::healthy("test"))
+    }
+}
+
+#[async_trait]
+impl ProtocolDriver for DeclaresTexts {
+    async fn describe_config(&self, config: &Value) -> Result<Vec<TagDeclaration>, PluginError> {
+        Ok(Self::declared(config))
+    }
+    fn declared_tags(&self) -> Vec<TagDeclaration> {
+        Self::declared(&self.config)
+    }
+    async fn poll_cycle(&mut self, _ctx: &PluginContext) -> Result<Vec<TagSample>, PluginError> {
+        let bus = self.config["bus"].as_str().unwrap_or(TEXTS_BUS_URI);
+        Ok(vec![TagSample::value(bus, SampleValue::I32(7))])
+    }
+    async fn write_tag(
+        &mut self,
+        _ctx: &PluginContext,
+        tag_uri: &str,
+        value: &Value,
+    ) -> Result<(), PluginError> {
+        match self.config["who"].as_str() {
+            Some(who) => NAMED_WRITTEN.lock().unwrap().push((
+                who.to_string(),
+                tag_uri.to_string(),
+                value.clone(),
+            )),
+            None => TEXTS_WRITTEN
+                .lock()
+                .unwrap()
+                .push((tag_uri.to_string(), value.clone())),
+        }
+        Ok(())
+    }
+}
+
+/// A text a driver declares has no slot and is not in the catalog, and is written through the
+/// one write path a tag is: a text for it, a number or a boolean for a tag of the bus, each
+/// refused the other before the driver is asked. What a write finds is what the running
+/// driver declares: after a driver is replaced in place, its texts and their writability.
+#[tokio::test]
+async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write_path() {
+    const LABEL: &str = "internal.Test.Texts.label";
+    const RENAMED: &str = "internal.Test.Texts.renamed";
+    let registry = || {
+        let mut registry = DriverRegistry::empty();
+        registry.register("texts", || Box::new(DeclaresTexts::default()));
+        registry
+    };
+    let config = |connections: Value| -> IoConfig {
+        serde_json::from_value(json!({ "connections": connections })).unwrap()
+    };
+    let one = |texts: Value, writable: bool| {
+        json!({"id": "t", "driver": "texts", "poll_interval_ms": 50,
+               "config": {"texts": texts, "writable": writable}})
+    };
+    let mut rig = rig_with(
+        json!({"connections": [one(json!([LABEL]), true)]}),
+        registry(),
+    )
+    .await;
+    reads(&rig.router, TEXTS_BUS_URI, json!(7)).await;
+    let written = || std::mem::take(&mut *TEXTS_WRITTEN.lock().unwrap());
+
+    // No slot, no place in the catalog, and not among the connection's tags of the bus.
+    let listed = get_json(&rig.router, "/api/v1/tags").await;
+    let listed: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["uri"].as_str())
+        .collect();
+    assert_eq!(listed, [TEXTS_BUS_URI]);
+    assert_eq!(rig.status.snapshot().connections[0].tags, [TEXTS_BUS_URI]);
+
+    // A text for a text, a number for a number: the driver is asked.
+    assert_eq!(rig.status.write_tag(LABEL, json!("pump 1")).await, Ok(()));
+    assert_eq!(rig.status.write_tag(TEXTS_BUS_URI, json!(3)).await, Ok(()));
+    assert_eq!(
+        written(),
+        [
+            (LABEL.to_string(), json!("pump 1")),
+            (TEXTS_BUS_URI.to_string(), json!(3))
+        ]
+    );
+    // The other way round each is refused here, and the driver is not asked.
+    for (uri, value, said) in [
+        (
+            LABEL,
+            json!(3),
+            "the value must be a text: this tag is a text",
+        ),
+        (
+            LABEL,
+            json!(true),
+            "the value must be a text: this tag is a text",
+        ),
+        (
+            TEXTS_BUS_URI,
+            json!("3"),
+            "the value must be a number or a boolean: this tag holds no text",
+        ),
+    ] {
+        let (status, body) = put_value(&rig.router, uri, json!({ "value": value })).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+        assert_eq!(body["written"], json!(false), "{uri}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains(said),
+            "{uri}: {body}"
+        );
+    }
+    assert_eq!(written(), []);
+
+    // Replaced in place by a driver that declares another text: the one before is no target,
+    // the new one is.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([one(json!([RENAMED]), true)])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.swapped, ["t"], "{report:?}");
+    assert_eq!(
+        rig.status.write_tag(LABEL, json!("x")).await,
+        Err(WriteError::UnknownTag)
+    );
+    assert_eq!(rig.status.write_tag(RENAMED, json!("x")).await, Ok(()));
+    assert_eq!(written(), [(RENAMED.to_string(), json!("x"))]);
+
+    // Replaced in place by one that declares it read-only: refused without asking it.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([one(json!([RENAMED]), false)])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.swapped, ["t"], "{report:?}");
+    assert_eq!(
+        rig.status.write_tag(RENAMED, json!("x")).await,
+        Err(WriteError::ReadOnly)
+    );
+    assert_eq!(written(), []);
+
+    // A text's name is one name: a connection whose text is a tag another source provides is
+    // not started, and that tag stays the other's.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                one(json!([RENAMED]), true),
+                {"id": "u", "driver": "texts", "poll_interval_ms": 50,
+                 "config": {"bus": "external.Test.Other.n", "texts": [TEXTS_BUS_URI], "writable": true}}
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert!(
+        report.failed.iter().any(|(id, why)| id == "u"
+            && why.contains(&format!(
+                "tag '{TEXTS_BUS_URI}' is already provided by another source"
+            ))),
+        "{report:?}"
+    );
+    assert_eq!(rig.status.write_tag(TEXTS_BUS_URI, json!(4)).await, Ok(()));
+    assert_eq!(written(), [(TEXTS_BUS_URI.to_string(), json!(4))]);
+
+    // Nor does a running connection take, with a new driver, a text that is another source's
+    // tag or another connection's text. It is settled as a changed tag of the bus is: the
+    // connection gives up its names and is not started, and the name stays the other's.
+    let other = json!({"id": "v", "driver": "texts", "poll_interval_ms": 50,
+        "config": {"bus": "external.Test.Other.n", "texts": ["internal.Test.Other.label"], "writable": true}});
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([one(json!([RENAMED]), true), other])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.started, ["v"], "{report:?}");
+    for taken in ["external.Test.Other.n", "internal.Test.Other.label"] {
+        let report = rig
+            .runtime
+            .apply(
+                config(json!([one(json!([taken]), true), other])),
+                None,
+                &registry(),
+            )
+            .await;
+        assert!(
+            report.failed.iter().any(|(id, why)| id == "t"
+                && why.contains(&format!(
+                    "tag '{taken}' is already provided by another source"
+                ))),
+            "{taken}: {report:?}"
+        );
+        assert_eq!(
+            rig.status.write_tag(RENAMED, json!("gone")).await,
+            Err(WriteError::UnknownTag)
+        );
+        assert_eq!(
+            rig.status
+                .write_tag("internal.Test.Other.label", json!("still"))
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            rig.status.write_tag(taken, json!(1)).await,
+            if taken == "external.Test.Other.n" {
+                Ok(())
+            } else {
+                Err(WriteError::Refused(
+                    "the value must be a text: this tag is a text".to_string(),
+                ))
+            },
+            "{taken} is still what the other connection declared"
+        );
+        let states: Vec<(String, ConnectionState)> = rig
+            .status
+            .snapshot()
+            .connections
+            .iter()
+            .map(|c| (c.id.clone(), c.state))
+            .collect();
+        assert_eq!(states[0], ("t".to_string(), ConnectionState::ConfigError));
+        assert_ne!(states[1].1, ConnectionState::ConfigError, "{states:?}");
+        written();
+    }
+    // A connection whose tag of the bus is another connection's text is not started either.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                one(json!([RENAMED]), true),
+                other,
+                {"id": "w", "driver": "texts", "poll_interval_ms": 50,
+                 "config": {"bus": RENAMED, "texts": [], "writable": true}}
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.started, ["t"], "{report:?}");
+    assert!(
+        report.failed.iter().any(|(id, why)| id == "w"
+            && why.contains(&format!(
+                "tag '{RENAMED}' is already provided by another source"
+            ))),
+        "{report:?}"
+    );
+
+    // Its connection gone, a text is no longer written.
+    rig.runtime
+        .apply(config(json!([])), None, &registry())
+        .await;
+    assert_eq!(
+        rig.status.write_tag(RENAMED, json!("x")).await,
+        Err(WriteError::UnknownTag)
+    );
+    assert_eq!(written(), []);
+
+    rig.runtime.shutdown().await;
+}
+
+/// A name changes hands in one download, and the order of the connections in the configuration
+/// does not decide it: a text moves from one connection to the one before it, a connection's
+/// own tag of the bus becomes its text, and its own text its tag of the bus. Each is what the
+/// connection that now declares it says, and nothing is refused.
+#[tokio::test]
+async fn a_name_that_changes_hands_in_one_download_is_the_new_holders() {
+    const LABEL: &str = "internal.Test.Moves.label";
+    const A: &str = "external.Test.MovesA.n";
+    const B: &str = "external.Test.MovesB.n";
+    const C: &str = "external.Test.MovesC.n";
+    let registry = || {
+        let mut registry = DriverRegistry::empty();
+        registry.register("texts", || Box::new(DeclaresTexts::default()));
+        registry
+    };
+    let config = |connections: Value| -> IoConfig {
+        serde_json::from_value(json!({ "connections": connections })).unwrap()
+    };
+    let conn = |id: &str, bus: &str, texts: Value| {
+        json!({"id": id, "driver": "texts", "poll_interval_ms": 50,
+               "config": {"who": id, "bus": bus, "texts": texts, "writable": true}})
+    };
+    let asked = || std::mem::take(&mut *NAMED_WRITTEN.lock().unwrap());
+    let mut rig = rig_with(
+        json!({"connections": [conn("a", A, json!([])), conn("b", B, json!([LABEL]))]}),
+        registry(),
+    )
+    .await;
+    assert_eq!(rig.status.write_tag(LABEL, json!("one")).await, Ok(()));
+    assert_eq!(
+        asked(),
+        [("b".to_string(), LABEL.to_string(), json!("one"))]
+    );
+
+    // The text moves to the connection listed first, which is looked at while the other still
+    // holds it.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", A, json!([LABEL])),
+                conn("b", B, json!([]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.failed, [], "{report:?}");
+    assert_eq!(report.restarted, ["a"], "{report:?}");
+    assert_eq!(report.swapped, ["b"], "{report:?}");
+    assert_eq!(rig.status.write_tag(LABEL, json!("two")).await, Ok(()));
+    assert_eq!(
+        asked(),
+        [("a".to_string(), LABEL.to_string(), json!("two"))]
+    );
+
+    // And back, to the connection listed last: each is replaced in place.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", A, json!([])),
+                conn("b", B, json!([LABEL]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.failed, [], "{report:?}");
+    assert_eq!(report.swapped, ["a", "b"], "{report:?}");
+    assert_eq!(rig.status.write_tag(LABEL, json!("three")).await, Ok(()));
+    assert_eq!(
+        asked(),
+        [("b".to_string(), LABEL.to_string(), json!("three"))]
+    );
+
+    // A connection's own tag of the bus becomes its text: its own name, not another source's.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", C, json!([A])),
+                conn("b", B, json!([LABEL]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.failed, [], "{report:?}");
+    assert_eq!(report.restarted, ["a"], "{report:?}");
+    assert_eq!(rig.status.write_tag(A, json!("a text now")).await, Ok(()));
+    assert_eq!(
+        rig.status.write_tag(A, json!(1)).await,
+        Err(WriteError::Refused(
+            "the value must be a text: this tag is a text".to_string()
+        ))
+    );
+    assert_eq!(
+        asked(),
+        [("a".to_string(), A.to_string(), json!("a text now"))]
+    );
+
+    // And its own text its tag of the bus.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", A, json!([])),
+                conn("b", B, json!([LABEL]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.failed, [], "{report:?}");
+    assert_eq!(report.restarted, ["a"], "{report:?}");
+    assert_eq!(rig.status.write_tag(A, json!(1)).await, Ok(()));
+    assert_eq!(
+        rig.status.write_tag(A, json!("no text now")).await,
+        Err(WriteError::Refused(
+            "the value must be a number or a boolean: this tag holds no text".to_string()
+        ))
+    );
+    assert_eq!(asked(), [("a".to_string(), A.to_string(), json!(1))]);
+
+    // A text that is not a name of the tag namespace is not started under it.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", A, json!(["internal.Test.Moves.not a name"])),
+                conn("b", B, json!([LABEL]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert!(
+        report.failed.iter().any(|(id, why)| id == "a"
+            && why.starts_with("tag 'internal.Test.Moves.not a name' is not valid: ")),
+        "{report:?}"
+    );
+    assert_eq!(
+        rig.status
+            .write_tag("internal.Test.Moves.not a name", json!("x"))
+            .await,
+        Err(WriteError::UnknownTag)
+    );
 
     rig.runtime.shutdown().await;
 }

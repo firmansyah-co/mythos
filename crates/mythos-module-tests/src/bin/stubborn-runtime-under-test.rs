@@ -54,6 +54,7 @@ fn declarations(program: &RuntimeProgram) -> Vec<TagDeclaration> {
             uri: p.tag.clone(),
             description: "a constant".to_string(),
             writable: false,
+            text: false,
         })
         .collect()
 }

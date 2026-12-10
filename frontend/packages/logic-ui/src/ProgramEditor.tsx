@@ -712,6 +712,8 @@ function ElementBinder({
   const [subscripts, setSubscripts] = useState('');
   const written = subscripts.trim() !== '';
   const elementType = elementTypeOf(variable.type);
+  // An element of an array of STRING is a text: published, and nothing else.
+  const kinds: Kind[] = variable.text_elements === true ? ['published'] : KINDS.filter((kind) => kind !== 'good' || elementType === 'BOOL');
   return (
     <span className="logic-binding__element" data-testid="element-binder">
       <span className="mono">[</span>
@@ -739,7 +741,7 @@ function ElementBinder({
         }}
       >
         <option value="">Bind…</option>
-        {KINDS.filter((kind) => kind !== 'good' || elementType === 'BOOL').map((kind) => (
+        {kinds.map((kind) => (
           <option key={kind} value={kind}>
             {KIND_LABEL[kind]}
           </option>
@@ -811,12 +813,7 @@ function BindingEditor({
             onChange={(event) => setSettings(entry.name, setSafe(entry, row, parseSafeNumber(event.target.value)))}
           />
         ))}
-      {row.kind === 'published' && variable?.text === true && (
-        <span className="muted" data-testid="binding-text" title="A STRING is published as a text, to be read: a text is not written to it through its tag.">
-          text, read only
-        </span>
-      )}
-      {row.kind === 'published' && variable?.text !== true && (
+      {row.kind === 'published' && (
         <label className="settings__check" title="Whether an operator may write it: a setpoint.">
           <input
             type="checkbox"
@@ -1172,14 +1169,14 @@ function VariablesPanel({
                             />
                           </div>
                         ))}
-                        {variable.bindable_elements === true && (
+                        {(variable.bindable_elements === true || variable.text_elements === true) && (
                           <ElementBinder
                             variable={variable}
                             readOnly={readOnly}
                             bind={(kind, element) => setSettings(entry.name, addBinding(entry, kind, element))}
                           />
                         )}
-                        {variable.bindable_elements === true ? null : variable.bindable ? (
+                        {variable.bindable_elements === true || variable.text_elements === true ? null : variable.bindable ? (
                           <select
                             className="logic-binding__add"
                             aria-label={`Bind ${variable.path}`}
@@ -1198,12 +1195,12 @@ function VariablesPanel({
                             ))}
                           </select>
                         ) : variable.text === true ? (
-                          // A STRING is published as a text, to be read: one tag, and nothing else.
+                          // A STRING is published as a text, read or as a setpoint: one tag, and no other kind.
                           own.length === 0 && (
                             <select
                               className="logic-binding__add"
                               aria-label={`Bind ${variable.path}`}
-                              title="A STRING is published as a text, to be read. It is not read from a tag, written to one, or a setpoint."
+                              title="A STRING is published as a text, to be read or, as a setpoint, written. It is neither an input nor an output."
                               value=""
                               disabled={readOnly}
                               onChange={(event) => {

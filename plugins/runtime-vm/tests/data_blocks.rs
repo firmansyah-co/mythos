@@ -420,6 +420,75 @@ END_PROGRAM";
     assert!(feed(&mut engine).samples.is_empty());
 }
 
+/// A text written through its tag into a STRING member of a data block (ADR-014, D5e part 3b):
+/// the program the setpoint is bound in is the member's writer, and every other program that
+/// declares the block reads the text, whole, as it reads a number written so.
+#[test]
+fn a_text_setpoint_into_a_member_of_a_data_block_reaches_its_readers() {
+    let _one = one_at_a_time();
+    let writer = "PROGRAM A
+  VAR_EXTERNAL S : T; END_VAR
+  VAR n : INT; END_VAR
+  n := n + 1;
+END_PROGRAM";
+    let reader = "PROGRAM B
+  VAR_EXTERNAL S : T; END_VAR
+  VAR n : INT; END_VAR
+  n := S.cnt;
+END_PROGRAM";
+    let mut a = program(NOTED, writer);
+    a["published"] = json!([{"variable": "S.note", "tag": "internal.P.A.note", "writable": true}]);
+    let mut b = program(NOTED, reader);
+    b["published"] = json!([{"variable": "S.note", "tag": "internal.P.B.note"}]);
+    let mut engine = start(json!({"run": true, "data": data(NOTED, false),
+        "programs": [a, b],
+        "tasks": [cyclic("fast", 2, 5, &["A"]), cyclic("slow", 3, 9, &["B"])]}));
+    let said = |engine: &mut VmEngine| -> Vec<(String, Option<String>)> {
+        feed(engine)
+            .texts
+            .into_iter()
+            .map(|t| (t.uri, t.text))
+            .collect()
+    };
+    let both = |text: &str| {
+        vec![
+            ("internal.P.A.note".to_string(), Some(text.to_string())),
+            ("internal.P.B.note".to_string(), Some(text.to_string())),
+        ]
+    };
+    for text in ["", "ready", "go"] {
+        if !text.is_empty() {
+            finish(engine.write_tag(&ctx(), "internal.P.A.note", &json!(text))).unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = said(&mut engine);
+            // The reader has the text before, or this one: never a part of each.
+            for (uri, t) in &now {
+                assert!(
+                    matches!(t.as_deref(), None | Some("" | "ready" | "go")),
+                    "{uri}: {t:?}"
+                );
+            }
+            if now == both(text) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{text}: {now:?}");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+    // It stays: the writer's later runs hand over what was written, not what it started with.
+    for _ in 0..10 {
+        assert_eq!(said(&mut engine), both("go"));
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    // The reader's own tag is published to be read: the text is not written through it.
+    let refused = finish(engine.write_tag(&ctx(), "internal.P.B.note", &json!("x")))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("is not a setpoint"), "{refused}");
+}
+
 #[test]
 fn a_member_reaches_a_program_of_another_task_by_the_writers_completed_run() {
     let _one = one_at_a_time();

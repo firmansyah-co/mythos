@@ -1362,6 +1362,10 @@ pub struct WireDeclaration {
     /// not say, and is taken at its word: read-only.
     #[serde(default)]
     pub writable: bool,
+    /// Whether it is a text, which has no slot on the tag bus ([`TagDeclaration::text`]). Not
+    /// written when it is not, so a declaration of a number reads as it always did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text: bool,
 }
 
 impl From<&TagDeclaration> for WireDeclaration {
@@ -1370,6 +1374,7 @@ impl From<&TagDeclaration> for WireDeclaration {
             uri: d.uri.clone(),
             description: d.description.clone(),
             writable: d.writable,
+            text: d.text,
         }
     }
 }
@@ -1380,6 +1385,7 @@ impl From<WireDeclaration> for TagDeclaration {
             uri: d.uri,
             description: d.description,
             writable: d.writable,
+            text: d.text,
         }
     }
 }
@@ -1631,6 +1637,44 @@ mod tests {
         .unwrap();
         assert!(reply.texts.is_empty());
         assert!(serde_json::to_value(&reply).unwrap().get("texts").is_none());
+    }
+
+    #[test]
+    fn a_declaration_says_it_is_a_text_only_when_it_is_one() {
+        // A number's declaration reads as it did before a text could be declared, and one from
+        // a module built before then is a number's.
+        let number = TagDeclaration {
+            uri: "internal.a.b.c".into(),
+            description: "d".into(),
+            writable: true,
+            text: false,
+        };
+        assert_eq!(
+            serde_json::to_value(WireDeclaration::from(&number)).unwrap(),
+            json!({"uri": "internal.a.b.c", "description": "d", "writable": true})
+        );
+        let old: WireDeclaration =
+            serde_json::from_value(json!({"uri": "internal.a.b.c", "description": "d"})).unwrap();
+        assert_eq!(
+            TagDeclaration::from(old),
+            TagDeclaration {
+                writable: false,
+                ..number.clone()
+            }
+        );
+        let text = TagDeclaration {
+            text: true,
+            ..number
+        };
+        let wire = serde_json::to_value(WireDeclaration::from(&text)).unwrap();
+        assert_eq!(
+            wire,
+            json!({"uri": "internal.a.b.c", "description": "d", "writable": true, "text": true})
+        );
+        assert_eq!(
+            TagDeclaration::from(serde_json::from_value::<WireDeclaration>(wire).unwrap()),
+            text
+        );
     }
 
     #[test]
