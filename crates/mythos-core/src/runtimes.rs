@@ -29,13 +29,13 @@ use mythos_module::protocol::{
     CarryReport, DataBlock, DataSupport, ExchangeReply, ForcedValue, NotCarried, OutputBinding,
     ProgramIdentity, ProgramVariables, ProgramVersion, RetainedValue, RuntimeMode, RuntimeProgram,
     RuntimeState, TaskConfig, TaskKind, TaskState, TaskSupport, WatchReply, WatchedValue,
-    WireInput,
+    WireInput, WireText,
 };
 use mythos_module::{ModuleBinary, ProcessDriver};
 use mythos_pal::PlatformShm;
 use mythos_plugin_sdk::{
     async_trait, MythosPlugin, PluginContext, PluginError, PluginHealthReport, PluginMetadata,
-    ProtocolDriver, TagDeclaration, TagSample,
+    ProtocolDriver, SampleFault, TagDeclaration, TagSample,
 };
 use mythos_shm::{QualityCode, ShmReaderHandle};
 use serde::{Deserialize, Serialize};
@@ -971,6 +971,9 @@ struct StatesInner {
     load_again: Option<String>,
     /// What the load under way did to each runtime it started.
     loads: Vec<RuntimeLoad>,
+    /// The texts of each instance's published STRINGs as its last exchange gave them, by
+    /// instance id, with the generation of the driver that reported them ([`TextTag`]).
+    texts: BTreeMap<String, (u64, Vec<TextTag>)>,
     /// Woken whenever a watch is answered.
     answered: Arc<Notify>,
 }
@@ -1009,7 +1012,90 @@ impl StatesInner {
 #[derive(Clone, Default)]
 pub struct RuntimeStates(Arc<StdRwLock<StatesInner>>);
 
+/// The text of a published STRING, kept beside the tag bus (ADR-014, D5e part 3): a tag of the
+/// bus holds a number or a BOOL, and no text. It is read where a tag's value is read, with a
+/// quality and a time as a tag has, and has no slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextTag {
+    pub uri: String,
+    /// The text; `None` when there is none to give, and `quality` says why.
+    pub text: Option<String>,
+    pub quality: QualityCode,
+    /// When the server took it (Unix nanoseconds).
+    pub at_ns: u64,
+}
+
 impl RuntimeStates {
+    /// Every published STRING of the loaded runtimes, by URI.
+    pub fn texts(&self) -> Vec<TextTag> {
+        let inner = self.0.read().unwrap_or_else(|e| e.into_inner());
+        let mut all: Vec<TextTag> = inner
+            .texts
+            .values()
+            .flat_map(|(_, texts)| texts.iter().cloned())
+            .collect();
+        all.sort_by(|a, b| a.uri.cmp(&b.uri));
+        all
+    }
+
+    /// What an exchange of instance `id` gave for its published STRINGs: they replace the ones
+    /// before, so a text the module no longer reports is gone, never left standing. Not taken
+    /// from a driver a later one has replaced.
+    fn report_texts(
+        &self,
+        id: &str,
+        generation: u64,
+        texts: Vec<(String, Result<String, SampleFault>)>,
+        at_ns: u64,
+    ) {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if inner
+            .texts
+            .get(id)
+            .is_some_and(|(known, _)| *known > generation)
+        {
+            return;
+        }
+        if texts.is_empty() {
+            inner.texts.remove(id);
+            return;
+        }
+        let texts = texts
+            .into_iter()
+            .map(|(uri, reading)| match reading {
+                Ok(text) => TextTag {
+                    uri,
+                    text: Some(text),
+                    quality: QualityCode::GOOD,
+                    at_ns,
+                },
+                Err(fault) => TextTag {
+                    uri,
+                    text: None,
+                    quality: crate::io::runtime::quality_for(&fault),
+                    at_ns,
+                },
+            })
+            .collect();
+        inner.texts.insert(id.to_string(), (generation, texts));
+    }
+
+    /// The module of instance `id` did not answer: each of its texts is no text, with the
+    /// quality of a lost link. Its last text never stands as current.
+    fn fail_texts(&self, id: &str, generation: u64, at_ns: u64) {
+        let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if let Some((known, texts)) = inner.texts.get_mut(id) {
+            if *known > generation {
+                return;
+            }
+            for t in texts.iter_mut() {
+                t.text = None;
+                t.quality = QualityCode::BAD_COMM_FAILURE;
+                t.at_ns = at_ns;
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> Vec<RuntimeStatus> {
         let inner = self.0.read().unwrap_or_else(|e| e.into_inner());
         inner.statuses.values().map(|(_, s)| s.clone()).collect()
@@ -1524,6 +1610,10 @@ impl RuntimeStates {
             .is_some_and(|(g, _)| *g == generation)
         {
             inner.statuses.remove(id);
+            // Its texts go with it: nothing reports them any more.
+            if inner.texts.get(id).is_some_and(|(g, _)| *g == generation) {
+                inner.texts.remove(id);
+            }
             // A replacement that stops while the driver before it is still held never took the
             // instance over: a run, a stop or a cold start asked is that driver's, which reports
             // again at its next exchange, and stays. A hand Stop dropped here would let the
@@ -3033,6 +3123,9 @@ impl ProtocolDriver for RuntimeDriver {
                     project,
                     format!("the runtime's module does not answer: {e}"),
                 );
+                self.env
+                    .states
+                    .fail_texts(&id, self.generation, crate::io::runtime::now_unix_ns());
                 return Err(e);
             }
         };
@@ -3046,6 +3139,14 @@ impl ProtocolDriver for RuntimeDriver {
             self.make_safe().await;
         }
         self.take(reply.state.clone());
+        // Its published STRINGs, kept beside the tag bus: after its state, so a text is never
+        // listed for a runtime that reports nothing.
+        self.env.states.report_texts(
+            &id,
+            self.generation,
+            reply.texts.iter().cloned().map(WireText::reading).collect(),
+            crate::io::runtime::now_unix_ns(),
+        );
 
         // What an engineer asked for, if it is not what the program is doing. It takes effect
         // by the next exchange.
@@ -5876,5 +5977,183 @@ mod tests {
         assert_eq!(states.wanted_for("t", a), None);
         assert!(states.take_cold_for("t", b).is_some());
         assert_eq!(states.wanted_for("t", b), Some(true));
+    }
+
+    fn read(states: &RuntimeStates) -> Vec<(String, Option<String>, QualityCode, u64)> {
+        states
+            .texts()
+            .into_iter()
+            .map(|t| (t.uri, t.text, t.quality, t.at_ns))
+            .collect()
+    }
+
+    /// A published STRING is kept as the module last reported it: a text is good, a fault is no
+    /// text with the fault's quality, and a text the module no longer reports is gone.
+    #[test]
+    fn a_text_is_kept_as_it_was_last_reported_and_never_longer() {
+        let states = RuntimeStates::default();
+        assert!(states.texts().is_empty());
+
+        states.report_texts(
+            "t",
+            1,
+            vec![
+                ("internal.P.T.b".to_string(), Ok(String::new())),
+                ("internal.P.T.a".to_string(), Ok("idle".to_string())),
+            ],
+            10,
+        );
+        // By URI, whatever order the module gave them in; an empty text is a text.
+        assert_eq!(
+            read(&states),
+            vec![
+                (
+                    "internal.P.T.a".to_string(),
+                    Some("idle".to_string()),
+                    QualityCode::GOOD,
+                    10
+                ),
+                (
+                    "internal.P.T.b".to_string(),
+                    Some(String::new()),
+                    QualityCode::GOOD,
+                    10
+                ),
+            ]
+        );
+
+        // A fault is no text, and says why by its quality; the text before does not stand.
+        states.report_texts(
+            "t",
+            1,
+            vec![
+                (
+                    "internal.P.T.a".to_string(),
+                    Err(SampleFault::DeviceFailure("stopped".into())),
+                ),
+                (
+                    "internal.P.T.b".to_string(),
+                    Err(SampleFault::CommFailure("malformed".into())),
+                ),
+            ],
+            20,
+        );
+        assert_eq!(
+            read(&states),
+            vec![
+                (
+                    "internal.P.T.a".to_string(),
+                    None,
+                    QualityCode::BAD_DEVICE_FAILURE,
+                    20
+                ),
+                (
+                    "internal.P.T.b".to_string(),
+                    None,
+                    QualityCode::BAD_COMM_FAILURE,
+                    20
+                ),
+            ]
+        );
+
+        // One the module no longer reports is gone, and so are all of them.
+        states.report_texts(
+            "t",
+            1,
+            vec![("internal.P.T.a".to_string(), Ok("run".to_string()))],
+            30,
+        );
+        assert_eq!(
+            read(&states),
+            vec![(
+                "internal.P.T.a".to_string(),
+                Some("run".to_string()),
+                QualityCode::GOOD,
+                30
+            )]
+        );
+        states.report_texts("t", 1, Vec::new(), 40);
+        assert!(states.texts().is_empty());
+    }
+
+    /// The module did not answer: its texts are no text with the quality of a lost link, at the
+    /// time that was found, and the next answer puts them back.
+    #[test]
+    fn a_module_that_does_not_answer_leaves_no_text_standing() {
+        let states = RuntimeStates::default();
+        states.report_texts(
+            "t",
+            1,
+            vec![("internal.P.T.a".to_string(), Ok("idle".to_string()))],
+            10,
+        );
+        states.report_texts(
+            "u",
+            1,
+            vec![("internal.P.U.a".to_string(), Ok("other".to_string()))],
+            10,
+        );
+        states.fail_texts("t", 1, 20);
+        assert_eq!(
+            read(&states),
+            vec![
+                (
+                    "internal.P.T.a".to_string(),
+                    None,
+                    QualityCode::BAD_COMM_FAILURE,
+                    20
+                ),
+                // Another runtime's text is its own.
+                (
+                    "internal.P.U.a".to_string(),
+                    Some("other".to_string()),
+                    QualityCode::GOOD,
+                    10
+                ),
+            ]
+        );
+        // One that never reported a text has none to fail.
+        states.fail_texts("never", 1, 20);
+        assert_eq!(states.texts().len(), 2);
+
+        states.report_texts(
+            "t",
+            1,
+            vec![("internal.P.T.a".to_string(), Ok("idle".to_string()))],
+            30,
+        );
+        assert_eq!(read(&states)[0].1, Some("idle".to_string()));
+    }
+
+    /// A driver a later one has replaced neither reports, fails nor removes the texts of the one
+    /// that replaced it; the instance forgotten, its texts go with it.
+    #[test]
+    fn a_replaced_driver_does_not_touch_the_texts_of_its_replacement() {
+        let states = RuntimeStates::default();
+        let now = |text: &str| vec![("internal.P.T.a".to_string(), Ok(text.to_string()))];
+        loaded_for(&states, "t", 2, None);
+        states.report_texts("t", 2, now("new"), 10);
+
+        states.report_texts("t", 1, now("old"), 20);
+        states.report_texts("t", 1, Vec::new(), 20);
+        states.fail_texts("t", 1, 20);
+        states.forget("t", 1);
+        assert_eq!(
+            read(&states),
+            vec![(
+                "internal.P.T.a".to_string(),
+                Some("new".to_string()),
+                QualityCode::GOOD,
+                10
+            )]
+        );
+
+        // The replacement takes over the texts of the driver before it.
+        states.report_texts("t", 3, now("newer"), 30);
+        assert_eq!(read(&states)[0].1, Some("newer".to_string()));
+
+        loaded_for(&states, "t", 3, None);
+        states.forget("t", 3);
+        assert!(states.texts().is_empty());
     }
 }

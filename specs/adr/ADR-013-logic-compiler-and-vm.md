@@ -561,9 +561,9 @@ As built (C3):
   an editor knows whether what it shows is what a runtime runs; each variable whether the LD
   front-end made it for itself (`hidden`: a part of its path begins with two underscores, which
   §6.1.2 forbids in every name a program declares); and for a Ladder Diagram `power`, where the
-  power of each element output is held (§2.15, power flow). A STRING cannot be bound because a tag holds no text: a tag's
+  power of each element output is held (§2.15, power flow). A STRING is bound to no tag of the bus, which holds no text (published, it is a text the core keeps beside the bus, ADR-014 §6, D5e part 3a): a tag's
   value is a BOOL or a number (`mythos_plugin_sdk::SampleValue`, and the tag bus's slot);
-  it is watched instead.
+  it is watched as any variable is.
 - `build` compiles the saved source and answers with the runtime instance of §2.4, its version
   a hash of the code, the interval, the bindings and the layouts of the data blocks the program
   uses. A program that a configured runtime runs is not built alone: its build is refused with

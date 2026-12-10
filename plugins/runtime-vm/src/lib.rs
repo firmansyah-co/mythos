@@ -34,7 +34,7 @@ use mythos_module::protocol::{
     check_data, check_tasks, implied_task, CarryReport, DataBlock, ExchangeReply, InputOf,
     ModuleKind, ModuleManifest, NotCarried, ProgramVariables, RetainedValue, RuntimeMode,
     RuntimeProgram, RuntimeState, TaskConfig, WatchReply, WatchedValue, WireInput, WireOutput,
-    WireSample, PROTOCOL_VERSION,
+    WireSample, WireText, PROTOCOL_VERSION,
 };
 use mythos_module::RuntimeEngine;
 use mythos_plugin_sdk::{
@@ -173,6 +173,9 @@ struct Plan {
     inputs: Vec<(Var, String, InputOf)>,
     outputs: Vec<(Var, String)>,
     published: Vec<(Var, String, bool)>,
+    /// Its published STRINGs, each read as a text beside the tag bus: `(offset, n, tag)` of a
+    /// `STRING[n]`. Never in `published`: the tag bus holds no text.
+    texts: Vec<(u32, u16, String)>,
     /// Every symbol of the program, by its path in lower case: what can be watched.
     symbols: HashMap<String, SymbolEntry>,
     /// Its RETAIN variables, each as one span of memory: `(path, type, offset, size)`.
@@ -210,10 +213,11 @@ fn bound_type(name: &str) -> Option<ElemType> {
 const TIME_TAG_UNIT_NS: i64 = 1_000_000;
 
 /// Why a variable of the type `name` cannot be bound, beyond its not being a number: the tag
-/// bus carries numbers and BOOLs (`SampleValue`), and no text.
+/// bus carries numbers and BOOLs (`SampleValue`), and no text. A STRING is published as a
+/// text beside the bus, to be read, and is nothing else: not an input, an output or a setpoint.
 fn not_on_the_bus(name: &str) -> &'static str {
     if string_length(name).is_some() {
-        " (a tag carries a number, never text)"
+        " (a STRING is published to be read, and is bound to nothing else)"
     } else {
         ""
     }
@@ -386,9 +390,10 @@ fn plan(config: &Value) -> Result<Loaded, PluginError> {
                 )));
             }
         }
-        for (_, tag, _) in &plan.published {
-            if !published.insert(tag.as_str()) {
-                return Err(invalid(format!("two variables are published as {tag}")));
+        // A number and a text alike: a tag names one variable.
+        for b in &plan.program.published {
+            if !published.insert(b.tag.as_str()) {
+                return Err(invalid(format!("two variables are published as {}", b.tag)));
             }
         }
     }
@@ -569,11 +574,37 @@ fn plan_program(program: RuntimeProgram) -> Result<Plan, PluginError> {
         }
         outputs.push((resolve(&b.variable)?, b.tag.clone()));
     }
+    // A published STRING: where its text is and how long it may be. `None` for any other type,
+    // which `resolve` then takes or refuses.
+    let text_of = |variable: &str| -> Result<Option<(u32, u16)>, PluginError> {
+        let (entry, name, indices) = symbol_of(variable)?;
+        let (type_name, offset) = element(entry, &name, &indices).map_err(invalid)?;
+        let Some(n) = string_length(&type_name) else {
+            return Ok(None);
+        };
+        if offset + u64::from(string_size(n)) > memory_size as u64 {
+            return Err(invalid(format!(
+                "{variable} lies outside the program's memory"
+            )));
+        }
+        Ok(Some((offset as u32, n)))
+    };
     let mut seen = HashSet::new();
     let mut published = Vec::new();
+    let mut texts = Vec::new();
     for b in &program.published {
         if !seen.insert(b.tag.as_str()) {
             return Err(invalid(format!("two variables are published as {}", b.tag)));
+        }
+        if let Some((offset, n)) = text_of(&b.variable)? {
+            if b.writable {
+                return Err(invalid(format!(
+                    "{} is a STRING: it is published to be read, and a text is not written to it through its tag",
+                    b.variable
+                )));
+            }
+            texts.push((offset, n, b.tag.clone()));
+            continue;
         }
         let var = resolve(&b.variable)?;
         if b.writable {
@@ -598,6 +629,7 @@ fn plan_program(program: RuntimeProgram) -> Result<Plan, PluginError> {
         inputs,
         outputs,
         published,
+        texts,
         symbols: entries
             .iter()
             .map(|s| (s.path.to_ascii_lowercase(), s.clone()))
@@ -846,11 +878,19 @@ fn declarations(layout: &Layout) -> Vec<TagDeclaration> {
         .plans
         .iter()
         .flat_map(|plan| {
-            plan.program.published.iter().map(|b| TagDeclaration {
-                uri: b.tag.clone(),
-                description: format!("variable {} of program {}", b.variable, plan.program.name),
-                writable: b.writable,
-            })
+            // A published STRING is no tag of the bus: its text is in each exchange's `texts`.
+            plan.program
+                .published
+                .iter()
+                .filter(|b| plan.texts.iter().all(|(_, _, tag)| *tag != b.tag))
+                .map(|b| TagDeclaration {
+                    uri: b.tag.clone(),
+                    description: format!(
+                        "variable {} of program {}",
+                        b.variable, plan.program.name
+                    ),
+                    writable: b.writable,
+                })
         })
         .collect()
 }
@@ -1287,7 +1327,18 @@ impl ProtocolDriver for VmEngine {
                     .map(|b| (p, b))
             })
             .ok_or_else(|| {
-                PluginError::InvalidTag(format!("the program publishes no tag {tag_uri}"))
+                let text = running
+                    .layout
+                    .plans
+                    .iter()
+                    .any(|plan| plan.texts.iter().any(|(_, _, tag)| tag == tag_uri));
+                PluginError::InvalidTag(if text {
+                    format!(
+                        "{tag_uri} is a STRING published to be read: a text is not written to it"
+                    )
+                } else {
+                    format!("the program publishes no tag {tag_uri}")
+                })
             })?;
         if !writable {
             return Err(PluginError::InvalidTag(format!(
@@ -1341,9 +1392,24 @@ impl RuntimeEngine for VmEngine {
 
         let mut samples = Vec::new();
         let mut outputs = Vec::new();
+        let mut texts = Vec::new();
         for (p, plan) in layout.plans.iter().enumerate() {
             let silent = g.silent_because(layout, p);
             let image = &g.programs[p].image;
+            texts.extend(plan.texts.iter().map(|(offset, n, tag)| {
+                match (&silent, watched_text(image, *offset, *n)) {
+                    (Some(why), _) => {
+                        WireText::fault(tag.clone(), &SampleFault::DeviceFailure(why.clone()))
+                    }
+                    (None, (Some(Value::String(text)), _)) => WireText::text(tag.clone(), text),
+                    (None, (_, why)) => WireText::fault(
+                        tag.clone(),
+                        &SampleFault::ConfigError(why.unwrap_or_else(|| {
+                            "the variable holds no text that can be read".to_string()
+                        })),
+                    ),
+                }
+            }));
             samples.extend(plan.published.iter().map(|(var, tag, _)| {
                 let sample = match (&silent, read(image, var.offset, var.ty)) {
                     (None, Some(v)) => TagSample::value(tag.clone(), to_sample(v)),
@@ -1372,6 +1438,7 @@ impl RuntimeEngine for VmEngine {
             state: g.state(layout),
             samples,
             outputs,
+            texts,
         })
     }
 

@@ -1192,6 +1192,54 @@ pub struct ExchangeReply {
     pub samples: Vec<WireSample>,
     /// The outputs as the last scan left them. Empty unless the program is running.
     pub outputs: Vec<WireOutput>,
+    /// One per published STRING: its text while the program runs, a fault otherwise. Beside
+    /// `samples`, not among them: a tag of the tag bus holds a number or a BOOL, never text,
+    /// so a text is kept by the host beside the bus (ADR-014, D5e part 3). A runtime that
+    /// publishes no STRING sends none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<WireText>,
+}
+
+/// One published STRING's outcome: exactly one of `text` and `fault`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireText {
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<WireFault>,
+}
+
+impl WireText {
+    pub fn text(uri: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            uri: uri.into(),
+            text: Some(text.into()),
+            fault: None,
+        }
+    }
+
+    pub fn fault(uri: impl Into<String>, fault: &SampleFault) -> Self {
+        Self {
+            uri: uri.into(),
+            text: None,
+            fault: Some(fault.into()),
+        }
+    }
+
+    /// What it says: the text, or why there is none. One that carries both a text and a
+    /// fault, or neither, is malformed, and is a communication failure: a text the module
+    /// did not clearly report is not a reading.
+    pub fn reading(self) -> (String, Result<String, SampleFault>) {
+        let reading = match (self.text, self.fault) {
+            (Some(text), None) => Ok(text),
+            (None, Some(fault)) => Err(fault.into()),
+            _ => Err(SampleFault::CommFailure(
+                "the module sent a text with neither or both of a text and a fault".to_string(),
+            )),
+        };
+        (self.uri, reading)
+    }
 }
 
 /// One variable of a [`WatchReply`]: its value, or why it has none.
@@ -1541,6 +1589,67 @@ mod tests {
             fault: Some(WireFault::Comm("x".into())),
         };
         assert!(TagSample::from(both).reading.is_err());
+    }
+
+    #[test]
+    fn a_text_has_a_fixed_shape_on_the_wire_and_an_older_reply_carries_none() {
+        assert_eq!(
+            serde_json::to_value(WireText::text("internal.a.b.c", "idle")).unwrap(),
+            json!({"uri": "internal.a.b.c", "text": "idle"})
+        );
+        assert_eq!(
+            serde_json::to_value(WireText::fault(
+                "internal.a.b.c",
+                &SampleFault::DeviceFailure("stopped".into())
+            ))
+            .unwrap(),
+            json!({"uri": "internal.a.b.c", "fault": {"device": "stopped"}})
+        );
+        // An empty text is a text: it is not the absence of one.
+        assert_eq!(
+            WireText::text("internal.a.b.c", "").reading(),
+            ("internal.a.b.c".to_string(), Ok(String::new()))
+        );
+        assert_eq!(
+            WireText::fault("u", &SampleFault::DeviceFailure("stopped".into())).reading(),
+            (
+                "u".to_string(),
+                Err(SampleFault::DeviceFailure("stopped".into()))
+            )
+        );
+
+        // A module built before texts existed sends a reply without the key, and it is read
+        // as a reply with no text. A reply with none is written without the key.
+        let reply: ExchangeReply = serde_json::from_value(json!({
+            "state": {
+                "mode": "run", "program": "P", "version": "1", "scans": 1,
+                "last_scan_us": 1, "max_scan_us": 1, "overruns": 0
+            },
+            "samples": [],
+            "outputs": []
+        }))
+        .unwrap();
+        assert!(reply.texts.is_empty());
+        assert!(serde_json::to_value(&reply).unwrap().get("texts").is_none());
+    }
+
+    #[test]
+    fn a_text_with_neither_or_both_is_a_fault_not_a_text() {
+        let neither = WireText {
+            uri: "u".into(),
+            text: None,
+            fault: None,
+        };
+        assert!(matches!(
+            neither.reading().1,
+            Err(SampleFault::CommFailure(_))
+        ));
+        let both = WireText {
+            uri: "u".into(),
+            text: Some("idle".into()),
+            fault: Some(WireFault::Device("x".into())),
+        };
+        assert!(matches!(both.reading().1, Err(SampleFault::CommFailure(_))));
     }
 
     fn program(name: &str) -> RuntimeProgram {

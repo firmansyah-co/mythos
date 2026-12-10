@@ -121,6 +121,7 @@ impl RuntimeEngine for Stubborn {
             .as_ref()
             .ok_or_else(|| PluginError::RuntimeError("not started".to_string()))?;
         Ok(ExchangeReply {
+            texts: Vec::new(),
             state: self.state(),
             samples: program
                 .published

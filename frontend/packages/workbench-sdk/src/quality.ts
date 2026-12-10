@@ -13,7 +13,7 @@ export type StreamState = 'IDLE' | 'CONNECTING' | 'OPEN' | 'CLOSED';
 /** One tag as the most recent telemetry batch reported it. */
 export interface TagSample {
   uri: string;
-  /** Declared type name: "BOOL", "REAL", ..., or "UNSPECIFIED". */
+  /** Declared type name: "BOOL", "REAL", ..., "TEXT" for a STRING a program publishes, or "UNSPECIFIED". */
   type: string;
   /** The value in the tag's own JSON type. `null` when the tag has none. */
   value: unknown;
@@ -103,6 +103,10 @@ export function formatValue(type: string, value: unknown): string | null {
     case 'UDINT':
     case 'ULINT':
       return typeof value === 'number' && Number.isInteger(value) ? String(value) : null;
+    case 'TEXT':
+      // A STRING a program publishes, kept beside the tag bus: written as a string is written,
+      // between single quotes, so an empty text is seen to be one.
+      return typeof value === 'string' ? `'${value}'` : null;
     default:
       return null;
   }

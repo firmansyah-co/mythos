@@ -405,7 +405,7 @@ fn encode(value: SampleValue) -> (TagDataType, TagValueRaw) {
     }
 }
 
-fn quality_for(fault: &SampleFault) -> QualityCode {
+pub(crate) fn quality_for(fault: &SampleFault) -> QualityCode {
     match fault {
         SampleFault::CommFailure(_) => QualityCode::BAD_COMM_FAILURE,
         SampleFault::DeviceFailure(_) => QualityCode::BAD_DEVICE_FAILURE,
@@ -413,7 +413,7 @@ fn quality_for(fault: &SampleFault) -> QualityCode {
     }
 }
 
-fn now_unix_ns() -> u64 {
+pub(crate) fn now_unix_ns() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)

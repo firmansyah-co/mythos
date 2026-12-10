@@ -811,7 +811,12 @@ function BindingEditor({
             onChange={(event) => setSettings(entry.name, setSafe(entry, row, parseSafeNumber(event.target.value)))}
           />
         ))}
-      {row.kind === 'published' && (
+      {row.kind === 'published' && variable?.text === true && (
+        <span className="muted" data-testid="binding-text" title="A STRING is published as a text, to be read: a text is not written to it through its tag.">
+          text, read only
+        </span>
+      )}
+      {row.kind === 'published' && variable?.text !== true && (
         <label className="settings__check" title="Whether an operator may write it: a setpoint.">
           <input
             type="checkbox"
@@ -1192,6 +1197,23 @@ function VariablesPanel({
                               </option>
                             ))}
                           </select>
+                        ) : variable.text === true ? (
+                          // A STRING is published as a text, to be read: one tag, and nothing else.
+                          own.length === 0 && (
+                            <select
+                              className="logic-binding__add"
+                              aria-label={`Bind ${variable.path}`}
+                              title="A STRING is published as a text, to be read. It is not read from a tag, written to one, or a setpoint."
+                              value=""
+                              disabled={readOnly}
+                              onChange={(event) => {
+                                if (event.target.value === 'published') setSettings(entry.name, addBinding(entry, 'published', variable.path));
+                              }}
+                            >
+                              <option value="">Bind…</option>
+                              <option value="published">{KIND_LABEL.published}</option>
+                            </select>
+                          )
                         ) : (
                           own.length === 0 && (
                             <span
