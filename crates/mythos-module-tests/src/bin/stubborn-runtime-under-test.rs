@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 use mythos_module::protocol::{
     ExchangeReply, ModuleKind, ModuleManifest, RuntimeMode, RuntimeProgram, RuntimeState,
-    WireInput, WireOutput, WireSample, PROTOCOL_VERSION,
+    WireInput, WireOutput, WireSample, WireText, PROTOCOL_VERSION,
 };
 use mythos_module::RuntimeEngine;
 use mythos_plugin_sdk::{
@@ -121,7 +121,11 @@ impl RuntimeEngine for Stubborn {
             .as_ref()
             .ok_or_else(|| PluginError::RuntimeError("not started".to_string()))?;
         Ok(ExchangeReply {
-            texts: Vec::new(),
+            // A text under a tag its program does not publish: the server takes none of it.
+            texts: vec![WireText::text(
+                "internal.Plant.Stubborn.unpublished",
+                "a text it made up",
+            )],
             state: self.state(),
             samples: program
                 .published

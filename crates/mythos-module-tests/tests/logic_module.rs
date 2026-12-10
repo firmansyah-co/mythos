@@ -920,6 +920,56 @@ END_PROGRAM
         assert!(Instant::now() < deadline, "the text stayed: {all:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+
+    // A replacement that is unloaded before its first exchange: the text the build before it
+    // said does not stand for a runtime that is gone. (The replacement is listed from its
+    // start, so the build before it is not the one that is forgotten last.)
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/runtimes",
+        Some(json!({"instances": [built["instance"]]})),
+        200,
+    )
+    .await;
+    state_when("the text again", |u| u["value"].is_string()).await;
+    let mut renamed = built["instance"].clone();
+    let state_binding = renamed["program"]["published"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|b| b["tag"] == STATE)
+        .expect("the instance publishes the text");
+    state_binding["tag"] = json!("internal.Plant.Tank.state2");
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/runtimes",
+        Some(json!({"instances": [renamed]})),
+        200,
+    )
+    .await;
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/runtimes",
+        Some(json!({"instances": []})),
+        200,
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let all = values().await;
+        if all.iter().all(|u| u["type"] != "TEXT") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a text of a runtime that is gone stayed: {all:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        rig.eng("GET", "/api/v1/runtimes", None, 200).await["runtimes"],
+        json!([]),
+    );
     rig.close().await;
 }
 

@@ -606,8 +606,11 @@ value and an HMI I/O field bound to it draws it. It is not in the tag catalog
 a program that is not in RUN gives none (the quality of a device failure, as its published
 numbers have), a module that does not answer gives none (the quality of a lost link), a STRING
 whose stored length exceeds its declared one gives none (a configuration error), and a runtime
-that is unloaded has none at all. A text is as old as the last exchange, like any published
-value. A check's `variables` say of a STRING `text`, and the program editor offers it
+that is unloaded has none at all: a driver that stops takes its texts with it, and those of
+any driver it replaced, so a replacement unloaded before its first exchange leaves nothing of
+the build before it. A text is taken only under a tag the instance publishes, and that tag is
+held to the tag namespace when the runtimes are saved, as a tag of the bus is when its driver
+declares it. A text is as old as the last exchange, like any published value. A check's `variables` say of a STRING `text`, and the program editor offers it
 "Published as" and nothing else; one element of an array of STRING is published over the API
 and the MCP, and the editor does not offer it.
 

@@ -346,6 +346,15 @@ impl RuntimeInstance {
                         b.tag
                     ));
                 }
+                // Held to the tag namespace here, for every published tag: a STRING's is a text
+                // beside the tag bus, which the module does not declare, so the check of a
+                // driver's declared tags never sees it.
+                if let Err(e) = crate::tag::TagMetadata::new(b.tag.clone(), 0) {
+                    return Err(format!(
+                        "{at}: the published tag '{}' is not valid: {e}",
+                        b.tag
+                    ));
+                }
             }
         }
         Ok(())
@@ -1088,6 +1097,9 @@ impl RuntimeStates {
             if *known > generation {
                 return;
             }
+            // They are this driver's from now, as the instance's state is: when it stops they
+            // go with it.
+            *known = generation;
             for t in texts.iter_mut() {
                 t.text = None;
                 t.quality = QualityCode::BAD_COMM_FAILURE;
@@ -1602,6 +1614,15 @@ impl RuntimeStates {
     /// Forget an instance, unless a newer driver has since reported for it (its replacement).
     fn forget(&self, id: &str, generation: u64) {
         let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+        // Its texts go with the driver that reported them, whoever reports the instance's state
+        // by now: a replacement is listed from its start, before it has exchanged once, and one
+        // that stops before it does would leave the texts of the driver before it standing as
+        // current for a runtime that is gone. So a driver that stops takes its own texts and
+        // those of any driver before it; one still held reports its texts again at its next
+        // exchange.
+        if inner.texts.get(id).is_some_and(|(g, _)| *g <= generation) {
+            inner.texts.remove(id);
+        }
         // Its configuration stays until the driver is dropped ([`Self::dropped`]): stopped, it may
         // be started again in place.
         if inner
@@ -1610,10 +1631,6 @@ impl RuntimeStates {
             .is_some_and(|(g, _)| *g == generation)
         {
             inner.statuses.remove(id);
-            // Its texts go with it: nothing reports them any more.
-            if inner.texts.get(id).is_some_and(|(g, _)| *g == generation) {
-                inner.texts.remove(id);
-            }
             // A replacement that stops while the driver before it is still held never took the
             // instance over: a run, a stop or a cold start asked is that driver's, which reports
             // again at its next exchange, and stays. A hand Stop dropped here would let the
@@ -3141,10 +3158,34 @@ impl ProtocolDriver for RuntimeDriver {
         self.take(reply.state.clone());
         // Its published STRINGs, kept beside the tag bus: after its state, so a text is never
         // listed for a runtime that reports nothing.
+        // Only under a tag the instance publishes, as a sample is taken only for a tag its
+        // driver declared: a module does not get to name a text of its own.
+        let publishes = |uri: &str| {
+            self.instance.as_ref().is_some_and(|i| {
+                i.all_programs()
+                    .iter()
+                    .any(|p| p.published.iter().any(|b| b.tag == uri))
+            })
+        };
         self.env.states.report_texts(
             &id,
             self.generation,
-            reply.texts.iter().cloned().map(WireText::reading).collect(),
+            reply
+                .texts
+                .iter()
+                .filter(|t| {
+                    let known = publishes(&t.uri);
+                    if !known {
+                        tracing::warn!(
+                            "runtime '{}': its module reported a text for '{}', which it does not publish",
+                            id, t.uri
+                        );
+                    }
+                    known
+                })
+                .cloned()
+                .map(WireText::reading)
+                .collect(),
             crate::io::runtime::now_unix_ns(),
         );
 
@@ -3297,6 +3338,19 @@ mod tests {
             with(&|i| i["program"]["published"][0]["tag"] = json!("external.A.B.c"))
                 .contains("must start with 'internal.'")
         );
+        // Held to the tag namespace whatever the variable is: a STRING's tag is declared by no
+        // driver, so nothing later would refuse it.
+        for (tag, why) in [
+            ("internal.mode", "Insufficient URI segments"),
+            ("internal.no such name", "is not valid"),
+        ] {
+            let said = with(&|i| i["program"]["published"][0]["tag"] = json!(tag));
+            assert!(
+                said.contains(&format!("the published tag '{tag}' is not valid"))
+                    && said.contains(why),
+                "{said}"
+            );
+        }
         // No default: an output without a safe value, or an instance that does not say
         // whether it runs, is not a configuration.
         assert!(with(&|i| {
@@ -6155,5 +6209,70 @@ mod tests {
         loaded_for(&states, "t", 3, None);
         states.forget("t", 3);
         assert!(states.texts().is_empty());
+    }
+
+    /// A replacement is listed from its start, before it has exchanged once. When it stops
+    /// before it does, the texts of the driver before it do not stand for a runtime that is
+    /// gone: neither as they were last said, nor as the lost link the replacement found.
+    #[test]
+    fn a_replacement_that_never_exchanged_leaves_no_text_of_the_driver_before_it() {
+        let now = |text: &str| vec![("internal.P.T.a".to_string(), Ok(text.to_string()))];
+        let before = || {
+            let states = RuntimeStates::default();
+            loaded_for(&states, "t", 1, None);
+            states.report_texts("t", 1, now("old"), 10);
+            // The replacement is loaded and listed; it has said nothing of the texts.
+            loaded_for(&states, "t", 2, None);
+            states
+        };
+
+        // The driver before it stops, then the replacement, which never exchanged.
+        let states = before();
+        states.forget("t", 1);
+        assert!(
+            states.texts().is_empty(),
+            "they went with the driver that said them"
+        );
+        states.forget("t", 2);
+        assert!(states.snapshot().is_empty());
+        assert!(states.texts().is_empty());
+
+        // The replacement stops first: it takes the texts of the one before it, which reports
+        // them again at its next exchange if it is still held.
+        let states = before();
+        states.forget("t", 2);
+        assert!(states.texts().is_empty());
+        states.report_texts("t", 1, now("old"), 20);
+        assert_eq!(read(&states)[0].1, Some("old".to_string()));
+        states.forget("t", 1);
+        assert!(states.texts().is_empty());
+
+        // The replacement's only exchange failed: the texts are its own from then, a lost link,
+        // and go when it stops, whether the driver before it stopped earlier or not.
+        for old_stops_first in [true, false] {
+            let states = before();
+            states.fail_texts("t", 2, 20);
+            assert_eq!(
+                read(&states),
+                vec![(
+                    "internal.P.T.a".to_string(),
+                    None,
+                    QualityCode::BAD_COMM_FAILURE,
+                    20
+                )]
+            );
+            // What the driver before it says by then is not taken.
+            states.report_texts("t", 1, now("old"), 30);
+            assert_eq!(read(&states)[0].1, None);
+            if old_stops_first {
+                states.forget("t", 1);
+                assert_eq!(read(&states)[0].1, None, "not the old driver's to take");
+            }
+            states.forget("t", 2);
+            assert!(
+                states.texts().is_empty(),
+                "old stops first: {old_stops_first}"
+            );
+        }
     }
 }

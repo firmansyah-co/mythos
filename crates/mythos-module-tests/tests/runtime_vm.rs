@@ -744,6 +744,9 @@ async fn a_module_that_ignores_stop_still_cannot_write_once_an_engineer_has_stop
     .unwrap();
     let p = plant_running(stubborn, 20).await;
     p.until("it commands 300", |s| s.speed == Some(300)).await;
+    // It also reports, at every exchange, a text under a tag its program does not publish. None
+    // of it is listed: a module does not get to name a text of its own.
+    assert_eq!(p.states.texts(), Vec::new(), "exchanged with, and no text");
 
     assert!(p.states.command("tank", false, None).is_ok());
     p.until("the safe value is written", |s| s.speed == Some(SAFE_SPEED))
