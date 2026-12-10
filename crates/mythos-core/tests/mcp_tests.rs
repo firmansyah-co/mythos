@@ -613,6 +613,57 @@ async fn the_bodies_the_tools_document_are_what_the_routes_accept() {
     rig.io.shutdown().await;
 }
 
+/// `write_tag` takes a text where the route does: the schema an agent is given says so, and a
+/// text reaches the one write path (here to be told that nothing provides the tag), while a
+/// value that is neither a number, a boolean nor a text is refused before it.
+#[tokio::test]
+async fn an_agent_writes_a_text_through_the_tool_a_number_is_written_through() {
+    let rig = rig().await;
+    let listed = rig.rpc("tools/list", json!({})).await;
+    let write_tag = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "write_tag")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        write_tag["inputSchema"]["properties"]["body"]["properties"]["value"]["type"],
+        json!(["number", "boolean", "string"]),
+        "{write_tag}"
+    );
+
+    for (value, status, said) in [
+        (
+            json!("a text"),
+            404,
+            "no running connection provides this tag",
+        ),
+        (json!(7), 404, "no running connection provides this tag"),
+        (
+            json!(["a text"]),
+            422,
+            "the value must be a number, a boolean or a text",
+        ),
+    ] {
+        let (error, answered, body) = rig
+            .tool(
+                "write_tag",
+                json!({"uri": "internal.Test.No.text", "body": {"value": value}}),
+            )
+            .await;
+        assert!(error, "{value}: {body}");
+        assert_eq!(answered, json!(status), "{value}: {body}");
+        assert_eq!(body["written"], json!(false), "{value}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains(said),
+            "{value}: {body}"
+        );
+    }
+
+    rig.io.shutdown().await;
+}
+
 #[tokio::test]
 async fn an_agent_saving_runtimes_it_read_before_another_save_is_refused_with_words() {
     let rig = rig().await;

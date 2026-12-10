@@ -761,37 +761,24 @@ impl IoRuntime {
                         continue;
                     }
                 };
-                // A text it did not declare before is a new name: not one another source
-                // provides. Refused as a configuration that cannot be started is, and the
-                // running one is kept.
-                let taken = prepared
-                    .texts()
-                    .find(|d| !running.texts.contains(&d.uri) && self.status.provides(&d.uri))
-                    .map(|d| d.uri.clone());
-                if let Some(uri) = taken {
-                    let reason = format!("tag '{uri}' is already provided by another source");
-                    let mut prepared = prepared;
-                    let _ = prepared.driver.stop(&prepared.ctx).await;
-                    error!(
-                        "I/O connection '{}' not replaced, the running one is kept: {}",
-                        connection.id, reason
-                    );
-                    self.status.update_connection(&connection.id, |s| {
-                        s.detail = Some(format!(
-                            "the new configuration could not be started, so the previous \
-                             one is still running: {reason}"
-                        ));
-                    });
-                    report.failed.push((connection.id.clone(), reason));
-                    continue;
-                }
                 let same_tags = running
                     .tags
                     .iter()
                     .map(|(uri, _)| uri.as_str())
                     .eq(prepared.bus().map(|d| d.uri.as_str()));
+                // A text it did not declare before is a new name. One that is held now, or is
+                // no name of the tag namespace, is settled as a changed tag of the bus is: this
+                // connection gives up its names with every other that changes, and `add` then
+                // refuses whichever is still taken. (The replacement is started by now, and
+                // for a runtime has its outputs: it is not stopped here beside the one it
+                // replaces.)
+                let new_text_for_add = prepared.texts().any(|d| {
+                    !running.texts.contains(&d.uri)
+                        && (self.status.provides(&d.uri)
+                            || TagMetadata::new(d.uri.clone(), 0).is_err())
+                });
                 let identity = identity.unwrap_or_default();
-                if same_tags {
+                if same_tags && !new_text_for_add {
                     self.swap(connection, prepared, identity).await;
                     report.swapped.push(connection.id.clone());
                 } else {
@@ -868,14 +855,19 @@ impl IoRuntime {
         let mut rejection: Option<String> = None;
         // A text has no slot and is not in the catalog, and its name is still one name: not
         // that of a tag another source provides.
-        if let Some(text) = prepared
-            .texts()
-            .find(|d| catalog.get_by_uri(&d.uri).is_some() || self.status.provides(&d.uri))
-        {
-            rejection = Some(format!(
-                "tag '{}' is already provided by another source",
-                text.uri
-            ));
+        for text in prepared.texts() {
+            if catalog.get_by_uri(&text.uri).is_some() || self.status.provides(&text.uri) {
+                rejection = Some(format!(
+                    "tag '{}' is already provided by another source",
+                    text.uri
+                ));
+                break;
+            }
+            // In no slot, and named as a tag of the bus is.
+            if let Err(e) = TagMetadata::new(text.uri.clone(), 0) {
+                rejection = Some(format!("tag '{}' is not valid: {}", text.uri, e));
+                break;
+            }
         }
         for declaration in prepared.bus() {
             if rejection.is_some() {

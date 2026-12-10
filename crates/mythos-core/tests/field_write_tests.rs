@@ -13,7 +13,7 @@ use axum::{
 use driver_modbus::sim::ModbusSimServer;
 use mythos_core::{
     api::{create_router, ApiState},
-    io::{DriverRegistry, IoConfig, IoRuntime, IoStatusHandle, WriteError},
+    io::{ConnectionState, DriverRegistry, IoConfig, IoRuntime, IoStatusHandle, WriteError},
     storage::ControllerStorage,
     tag::TagCatalog,
 };
@@ -530,6 +530,9 @@ async fn a_write_the_driver_never_answers_ends_at_the_deadline_as_unknown_and_re
 
 const TEXTS_BUS_URI: &str = "external.Test.Texts.n";
 static TEXTS_WRITTEN: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
+/// The writes of the connections that say who they are (`who`): who was asked, for what.
+static NAMED_WRITTEN: std::sync::Mutex<Vec<(String, String, Value)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// One number on the bus, and the texts its configuration names (`texts`), writable or not
 /// (`writable`). It records every write it is asked for.
@@ -605,10 +608,17 @@ impl ProtocolDriver for DeclaresTexts {
         tag_uri: &str,
         value: &Value,
     ) -> Result<(), PluginError> {
-        TEXTS_WRITTEN
-            .lock()
-            .unwrap()
-            .push((tag_uri.to_string(), value.clone()));
+        match self.config["who"].as_str() {
+            Some(who) => NAMED_WRITTEN.lock().unwrap().push((
+                who.to_string(),
+                tag_uri.to_string(),
+                value.clone(),
+            )),
+            None => TEXTS_WRITTEN
+                .lock()
+                .unwrap()
+                .push((tag_uri.to_string(), value.clone())),
+        }
         Ok(())
     }
 }
@@ -748,8 +758,9 @@ async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write
     assert_eq!(rig.status.write_tag(TEXTS_BUS_URI, json!(4)).await, Ok(()));
     assert_eq!(written(), [(TEXTS_BUS_URI.to_string(), json!(4))]);
 
-    // Nor is a running connection replaced in place by a driver whose new text is another
-    // source's tag, or another connection's text: the one running is kept, with its text.
+    // Nor does a running connection take, with a new driver, a text that is another source's
+    // tag or another connection's text. It is settled as a changed tag of the bus is: the
+    // connection gives up its names and is not started, and the name stays the other's.
     let other = json!({"id": "v", "driver": "texts", "poll_interval_ms": 50,
         "config": {"bus": "external.Test.Other.n", "texts": ["internal.Test.Other.label"], "writable": true}});
     let report = rig
@@ -777,8 +788,37 @@ async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write
                 ))),
             "{taken}: {report:?}"
         );
-        assert_eq!(rig.status.write_tag(RENAMED, json!("still")).await, Ok(()));
-        assert_eq!(written(), [(RENAMED.to_string(), json!("still"))]);
+        assert_eq!(
+            rig.status.write_tag(RENAMED, json!("gone")).await,
+            Err(WriteError::UnknownTag)
+        );
+        assert_eq!(
+            rig.status
+                .write_tag("internal.Test.Other.label", json!("still"))
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            rig.status.write_tag(taken, json!(1)).await,
+            if taken == "external.Test.Other.n" {
+                Ok(())
+            } else {
+                Err(WriteError::Refused(
+                    "the value must be a text: this tag is a text".to_string(),
+                ))
+            },
+            "{taken} is still what the other connection declared"
+        );
+        let states: Vec<(String, ConnectionState)> = rig
+            .status
+            .snapshot()
+            .connections
+            .iter()
+            .map(|c| (c.id.clone(), c.state))
+            .collect();
+        assert_eq!(states[0], ("t".to_string(), ConnectionState::ConfigError));
+        assert_ne!(states[1].1, ConnectionState::ConfigError, "{states:?}");
+        written();
     }
     // A connection whose tag of the bus is another connection's text is not started either.
     let report = rig
@@ -794,6 +834,7 @@ async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write
             &registry(),
         )
         .await;
+    assert_eq!(report.started, ["t"], "{report:?}");
     assert!(
         report.failed.iter().any(|(id, why)| id == "w"
             && why.contains(&format!(
@@ -811,6 +852,158 @@ async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write
         Err(WriteError::UnknownTag)
     );
     assert_eq!(written(), []);
+
+    rig.runtime.shutdown().await;
+}
+
+/// A name changes hands in one download, and the order of the connections in the configuration
+/// does not decide it: a text moves from one connection to the one before it, a connection's
+/// own tag of the bus becomes its text, and its own text its tag of the bus. Each is what the
+/// connection that now declares it says, and nothing is refused.
+#[tokio::test]
+async fn a_name_that_changes_hands_in_one_download_is_the_new_holders() {
+    const LABEL: &str = "internal.Test.Moves.label";
+    const A: &str = "external.Test.MovesA.n";
+    const B: &str = "external.Test.MovesB.n";
+    const C: &str = "external.Test.MovesC.n";
+    let registry = || {
+        let mut registry = DriverRegistry::empty();
+        registry.register("texts", || Box::new(DeclaresTexts::default()));
+        registry
+    };
+    let config = |connections: Value| -> IoConfig {
+        serde_json::from_value(json!({ "connections": connections })).unwrap()
+    };
+    let conn = |id: &str, bus: &str, texts: Value| {
+        json!({"id": id, "driver": "texts", "poll_interval_ms": 50,
+               "config": {"who": id, "bus": bus, "texts": texts, "writable": true}})
+    };
+    let asked = || std::mem::take(&mut *NAMED_WRITTEN.lock().unwrap());
+    let mut rig = rig_with(
+        json!({"connections": [conn("a", A, json!([])), conn("b", B, json!([LABEL]))]}),
+        registry(),
+    )
+    .await;
+    assert_eq!(rig.status.write_tag(LABEL, json!("one")).await, Ok(()));
+    assert_eq!(
+        asked(),
+        [("b".to_string(), LABEL.to_string(), json!("one"))]
+    );
+
+    // The text moves to the connection listed first, which is looked at while the other still
+    // holds it.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", A, json!([LABEL])),
+                conn("b", B, json!([]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.failed, [], "{report:?}");
+    assert_eq!(report.restarted, ["a"], "{report:?}");
+    assert_eq!(report.swapped, ["b"], "{report:?}");
+    assert_eq!(rig.status.write_tag(LABEL, json!("two")).await, Ok(()));
+    assert_eq!(
+        asked(),
+        [("a".to_string(), LABEL.to_string(), json!("two"))]
+    );
+
+    // And back, to the connection listed last: each is replaced in place.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", A, json!([])),
+                conn("b", B, json!([LABEL]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.failed, [], "{report:?}");
+    assert_eq!(report.swapped, ["a", "b"], "{report:?}");
+    assert_eq!(rig.status.write_tag(LABEL, json!("three")).await, Ok(()));
+    assert_eq!(
+        asked(),
+        [("b".to_string(), LABEL.to_string(), json!("three"))]
+    );
+
+    // A connection's own tag of the bus becomes its text: its own name, not another source's.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", C, json!([A])),
+                conn("b", B, json!([LABEL]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.failed, [], "{report:?}");
+    assert_eq!(report.restarted, ["a"], "{report:?}");
+    assert_eq!(rig.status.write_tag(A, json!("a text now")).await, Ok(()));
+    assert_eq!(
+        rig.status.write_tag(A, json!(1)).await,
+        Err(WriteError::Refused(
+            "the value must be a text: this tag is a text".to_string()
+        ))
+    );
+    assert_eq!(
+        asked(),
+        [("a".to_string(), A.to_string(), json!("a text now"))]
+    );
+
+    // And its own text its tag of the bus.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", A, json!([])),
+                conn("b", B, json!([LABEL]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert_eq!(report.failed, [], "{report:?}");
+    assert_eq!(report.restarted, ["a"], "{report:?}");
+    assert_eq!(rig.status.write_tag(A, json!(1)).await, Ok(()));
+    assert_eq!(
+        rig.status.write_tag(A, json!("no text now")).await,
+        Err(WriteError::Refused(
+            "the value must be a number or a boolean: this tag holds no text".to_string()
+        ))
+    );
+    assert_eq!(asked(), [("a".to_string(), A.to_string(), json!(1))]);
+
+    // A text that is not a name of the tag namespace is not started under it.
+    let report = rig
+        .runtime
+        .apply(
+            config(json!([
+                conn("a", A, json!(["internal.Test.Moves.not a name"])),
+                conn("b", B, json!([LABEL]))
+            ])),
+            None,
+            &registry(),
+        )
+        .await;
+    assert!(
+        report.failed.iter().any(|(id, why)| id == "a"
+            && why.starts_with("tag 'internal.Test.Moves.not a name' is not valid: ")),
+        "{report:?}"
+    );
+    assert_eq!(
+        rig.status
+            .write_tag("internal.Test.Moves.not a name", json!("x"))
+            .await,
+        Err(WriteError::UnknownTag)
+    );
 
     rig.runtime.shutdown().await;
 }

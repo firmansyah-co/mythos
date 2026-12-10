@@ -631,7 +631,12 @@ refused and never replaced, and a program that is not in RUN takes no setpoint. 
 in the program's image at once and in the program at its next task run; into a member of a
 data block it is in the master at once, and the program it is bound in is the member's writer
 (D5e part 2). When a driver is replaced in place, what a write finds is what the new driver
-declares: its texts, and whether each tag is writable.
+declares: its texts, and whether each tag is writable. A text's name is one name of the tag
+namespace: a connection whose text is a tag or a text another connection provides is not
+started, in the words a tag of the bus is refused with. A name may change hands in one
+download (a text moved to another connection, a published number retyped as a STRING under
+the same tag): a connection that takes a new text which is held at that moment is restarted
+as one whose tags of the bus change, after every changed connection has given up its names.
 
 *A text of another device of the plant is read.* `crate::remote` takes from the other
 device's stream its own tags, which have a slot there, and its own texts, which have none and
