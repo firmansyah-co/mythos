@@ -103,6 +103,9 @@ struct WriteTarget {
     connection: mpsc::Sender<WriteRequest>,
     /// What the driver declared.
     writable: bool,
+    /// Whether the tag is a text ([`TagDeclaration::text`]): it is written a text, and a tag of
+    /// the bus a number or a BOOL.
+    text: bool,
 }
 
 struct WriteRequest {
@@ -223,6 +226,22 @@ impl IoStatusHandle {
         if !target.writable {
             return Err(WriteError::ReadOnly);
         }
+        // Told here, before the driver is asked: a driver of field devices is never handed a
+        // text, nor a program's STRING a number.
+        match (target.text, &value) {
+            (true, serde_json::Value::String(_)) => {}
+            (true, _) => {
+                return Err(WriteError::Refused(
+                    "the value must be a text: this tag is a text".to_string(),
+                ))
+            }
+            (false, serde_json::Value::String(_)) => {
+                return Err(WriteError::Refused(
+                    "the value must be a number or a boolean: this tag holds no text".to_string(),
+                ))
+            }
+            (false, _) => {}
+        }
         let (done, answer) = oneshot::channel();
         let request = WriteRequest {
             uri: uri.to_string(),
@@ -291,14 +310,24 @@ impl IoStatusHandle {
             .map(|(who, _)| who.clone())
     }
 
-    fn set_write_targets(&self, tags: &[(String, bool)], connection: &mpsc::Sender<WriteRequest>) {
+    /// Whether a running connection provides `uri`: a tag of the bus, or a text, which is in
+    /// no catalog.
+    fn provides(&self, uri: &str) -> bool {
+        self.writes
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(uri)
+    }
+
+    fn set_write_targets(&self, tags: &[TagDeclaration], connection: &mpsc::Sender<WriteRequest>) {
         let mut writes = self.writes.write().unwrap_or_else(|e| e.into_inner());
-        for (uri, writable) in tags {
+        for tag in tags {
             writes.insert(
-                uri.clone(),
+                tag.uri.clone(),
                 WriteTarget {
                     connection: connection.clone(),
-                    writable: *writable,
+                    writable: tag.writable,
+                    text: tag.text,
                 },
             );
         }
@@ -524,6 +553,18 @@ struct Prepared {
     declared: Vec<TagDeclaration>,
 }
 
+impl Prepared {
+    /// The tags it declared for the tag bus, in declaration order: each gets a slot.
+    fn bus(&self) -> impl Iterator<Item = &TagDeclaration> {
+        self.declared.iter().filter(|d| !d.text)
+    }
+
+    /// The texts it declared: kept beside the bus by whoever takes its reports.
+    fn texts(&self) -> impl Iterator<Item = &TagDeclaration> {
+        self.declared.iter().filter(|d| d.text)
+    }
+}
+
 /// A replacement driver for a running connection whose tags stay the same.
 struct Swap {
     prepared: Prepared,
@@ -536,6 +577,11 @@ struct Running {
     identity: String,
     /// Tag URI and slot, in declaration order.
     tags: Vec<(String, usize)>,
+    /// The texts its driver declared: no slot, no place in the catalog, and a write target
+    /// each, as a tag has.
+    texts: Vec<String>,
+    /// Where a write to one of its tags is sent.
+    writes: mpsc::Sender<WriteRequest>,
     swap: mpsc::Sender<Swap>,
     shutdown: watch::Sender<bool>,
     task: JoinHandle<()>,
@@ -715,11 +761,35 @@ impl IoRuntime {
                         continue;
                     }
                 };
+                // A text it did not declare before is a new name: not one another source
+                // provides. Refused as a configuration that cannot be started is, and the
+                // running one is kept.
+                let taken = prepared
+                    .texts()
+                    .find(|d| !running.texts.contains(&d.uri) && self.status.provides(&d.uri))
+                    .map(|d| d.uri.clone());
+                if let Some(uri) = taken {
+                    let reason = format!("tag '{uri}' is already provided by another source");
+                    let mut prepared = prepared;
+                    let _ = prepared.driver.stop(&prepared.ctx).await;
+                    error!(
+                        "I/O connection '{}' not replaced, the running one is kept: {}",
+                        connection.id, reason
+                    );
+                    self.status.update_connection(&connection.id, |s| {
+                        s.detail = Some(format!(
+                            "the new configuration could not be started, so the previous \
+                             one is still running: {reason}"
+                        ));
+                    });
+                    report.failed.push((connection.id.clone(), reason));
+                    continue;
+                }
                 let same_tags = running
                     .tags
                     .iter()
                     .map(|(uri, _)| uri.as_str())
-                    .eq(prepared.declared.iter().map(|d| d.uri.as_str()));
+                    .eq(prepared.bus().map(|d| d.uri.as_str()));
                 let identity = identity.unwrap_or_default();
                 if same_tags {
                     self.swap(connection, prepared, identity).await;
@@ -796,8 +866,25 @@ impl IoRuntime {
         let mut taken: HashSet<u32> = HashSet::new();
         let mut probe: u32 = 0;
         let mut rejection: Option<String> = None;
-        for declaration in &prepared.declared {
-            if catalog.get_by_uri(&declaration.uri).is_some() {
+        // A text has no slot and is not in the catalog, and its name is still one name: not
+        // that of a tag another source provides.
+        if let Some(text) = prepared
+            .texts()
+            .find(|d| catalog.get_by_uri(&d.uri).is_some() || self.status.provides(&d.uri))
+        {
+            rejection = Some(format!(
+                "tag '{}' is already provided by another source",
+                text.uri
+            ));
+        }
+        for declaration in prepared.bus() {
+            if rejection.is_some() {
+                break;
+            }
+            // In the catalog, or a text of another connection, which is in none.
+            if catalog.get_by_uri(&declaration.uri).is_some()
+                || self.status.provides(&declaration.uri)
+            {
                 rejection = Some(format!(
                     "tag '{}' is already provided by another source",
                     declaration.uri
@@ -863,12 +950,8 @@ impl IoRuntime {
         }
         drop(catalog);
 
-        let tags: Vec<(String, usize)> = prepared
-            .declared
-            .iter()
-            .map(|d| d.uri.clone())
-            .zip(slots)
-            .collect();
+        let tags: Vec<(String, usize)> = prepared.bus().map(|d| d.uri.clone()).zip(slots).collect();
+        let texts: Vec<String> = prepared.texts().map(|d| d.uri.clone()).collect();
 
         self.status.upsert_connection(ConnectionStatus {
             state: ConnectionState::Running,
@@ -879,11 +962,7 @@ impl IoRuntime {
         let (shutdown, shutdown_rx) = watch::channel(false);
         let (swap, swap_rx) = mpsc::channel::<Swap>(1);
         let (writes, writes_rx) = mpsc::channel::<WriteRequest>(16);
-        let targets: Vec<(String, bool)> = prepared
-            .declared
-            .iter()
-            .map(|d| (d.uri.clone(), d.writable))
-            .collect();
+        let targets = prepared.declared.clone();
         info!(
             "I/O connection '{}' started with {} tag(s)",
             connection.id,
@@ -910,6 +989,8 @@ impl IoRuntime {
                 config: connection.clone(),
                 identity,
                 tags,
+                texts,
+                writes,
                 swap,
                 shutdown,
                 task,
@@ -924,11 +1005,22 @@ impl IoRuntime {
         let Some(running) = self.connections.get_mut(&connection.id) else {
             return;
         };
+        // Its tags of the bus are the ones before; its texts need not be.
+        let declared = prepared.declared.clone();
         let (done, swapped) = oneshot::channel();
         let sent = running.swap.send(Swap { prepared, done }).await;
         if sent.is_ok() && swapped.await.is_ok() {
             running.config = connection.clone();
             running.identity = identity;
+            // What the new driver declared is what a write finds from now: a text it no longer
+            // declares is no target, and a tag's writability is the new driver's.
+            self.status.drop_write_targets(running.texts.iter());
+            self.status.set_write_targets(&declared, &running.writes);
+            running.texts = declared
+                .iter()
+                .filter(|d| d.text)
+                .map(|d| d.uri.clone())
+                .collect();
             let interval_ms = connection.poll_interval_ms;
             let timeout_ms = connection.effective_cycle_timeout_ms();
             self.status.update_connection(&connection.id, |s| {
@@ -951,8 +1043,13 @@ impl IoRuntime {
             return;
         };
         // First: no new write may find a connection that is about to stop.
-        self.status
-            .drop_write_targets(running.tags.iter().map(|(uri, _)| uri));
+        self.status.drop_write_targets(
+            running
+                .tags
+                .iter()
+                .map(|(uri, _)| uri)
+                .chain(running.texts.iter()),
+        );
         let _ = running.shutdown.send(true);
         let _ = running.task.await;
 
@@ -982,8 +1079,13 @@ impl IoRuntime {
         let mut all: Vec<(String, Running)> = self.connections.drain().collect();
         all.sort_by_key(|(id, _)| (!crate::runtimes::is_runtime_connection(id), id.clone()));
         for (id, running) in all {
-            self.status
-                .drop_write_targets(running.tags.iter().map(|(uri, _)| uri));
+            self.status.drop_write_targets(
+                running
+                    .tags
+                    .iter()
+                    .map(|(uri, _)| uri)
+                    .chain(running.texts.iter()),
+            );
             let _ = running.shutdown.send(true);
             let _ = running.task.await;
             tags.extend(running.tags.into_iter().map(|(uri, _)| uri));

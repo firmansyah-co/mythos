@@ -302,8 +302,8 @@ fn write_tag_body() -> Value {
         "required": ["value"],
         "properties": {
             "value": {
-                "type": ["number", "boolean"],
-                "description": "The value in engineering units, as the tag is read"
+                "type": ["number", "boolean", "string"],
+                "description": "The value in engineering units, as the tag is read: a number or a boolean; a text for a text tag (type TEXT in read_tag_values)"
             }
         }
     })
@@ -1065,7 +1065,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "write_tag",
         title: "Write a value to a field device",
-        description: "Write a value to the field device behind a tag, as an operator. Only a tag whose access_mode is READ_WRITE can be written. The answer's 'written' is true when the device confirmed, false when nothing reached it, and \"unknown\" when a request went out and no confirmation came back. The tag's value does not change with the write: read it again after the next poll to see what the device now holds.",
+        description: "Write a value to the field device behind a tag, as an operator. Only a tag whose access_mode is READ_WRITE can be written. The answer's 'written' is true when the device confirmed, false when nothing reached it, and \"unknown\" when a request went out and no confirmation came back. The tag's value does not change with the write: read it again after the next poll to see what the device now holds. A setpoint a control program publishes is written the same way, and its program takes it at its next task run. A STRING published as a setpoint is a text tag (type TEXT in read_tag_values, not in list_tags): it is written a text, whole; one longer than the STRING, or with a character a STRING does not hold (one byte each), is refused and nothing is written. A text is refused (422) for a tag of the bus, and a number or a boolean for a text tag.",
         method: "PUT",
         path: "/api/v1/tags/:uri/value",
         query: &[],

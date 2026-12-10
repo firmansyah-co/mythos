@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tasks::{Control, Forced, Layout, Shared};
+use tasks::{Control, Forced, Layout, Put, Shared};
 
 pub const MODULE_ID: &str = "org.mythos.runtime.vm";
 /// The name a runtime instance's `module` field uses.
@@ -173,9 +173,10 @@ struct Plan {
     inputs: Vec<(Var, String, InputOf)>,
     outputs: Vec<(Var, String)>,
     published: Vec<(Var, String, bool)>,
-    /// Its published STRINGs, each read as a text beside the tag bus: `(offset, n, tag)` of a
-    /// `STRING[n]`. Never in `published`: the tag bus holds no text.
-    texts: Vec<(u32, u16, String)>,
+    /// Its published STRINGs, each a text beside the tag bus: `(offset, n, tag, writable)` of a
+    /// `STRING[n]`, writable when it is a setpoint. Never in `published`: the tag bus holds no
+    /// text.
+    texts: Vec<(u32, u16, String, bool)>,
     /// Every symbol of the program, by its path in lower case: what can be watched.
     symbols: HashMap<String, SymbolEntry>,
     /// Its RETAIN variables, each as one span of memory: `(path, type, offset, size)`.
@@ -214,10 +215,11 @@ const TIME_TAG_UNIT_NS: i64 = 1_000_000;
 
 /// Why a variable of the type `name` cannot be bound, beyond its not being a number: the tag
 /// bus carries numbers and BOOLs (`SampleValue`), and no text. A STRING is published as a
-/// text beside the bus, to be read, and is nothing else: not an input, an output or a setpoint.
+/// text beside the bus, read there and written there when it is a setpoint, and is neither an
+/// input nor an output.
 fn not_on_the_bus(name: &str) -> &'static str {
     if string_length(name).is_some() {
-        " (a STRING is published to be read, and is bound to nothing else)"
+        " (a STRING is published as a text, and is neither an input nor an output)"
     } else {
         ""
     }
@@ -598,12 +600,9 @@ fn plan_program(program: RuntimeProgram) -> Result<Plan, PluginError> {
         }
         if let Some((offset, n)) = text_of(&b.variable)? {
             if b.writable {
-                return Err(invalid(format!(
-                    "{} is a STRING: it is published to be read, and a text is not written to it through its tag",
-                    b.variable
-                )));
+                writable(&b.variable, "a setpoint")?;
             }
-            texts.push((offset, n, b.tag.clone()));
+            texts.push((offset, n, b.tag.clone(), b.writable));
             continue;
         }
         let var = resolve(&b.variable)?;
@@ -878,19 +877,14 @@ fn declarations(layout: &Layout) -> Vec<TagDeclaration> {
         .plans
         .iter()
         .flat_map(|plan| {
-            // A published STRING is no tag of the bus: its text is in each exchange's `texts`.
-            plan.program
-                .published
-                .iter()
-                .filter(|b| plan.texts.iter().all(|(_, _, tag)| *tag != b.tag))
-                .map(|b| TagDeclaration {
-                    uri: b.tag.clone(),
-                    description: format!(
-                        "variable {} of program {}",
-                        b.variable, plan.program.name
-                    ),
-                    writable: b.writable,
-                })
+            // A published STRING is declared as a text: it is no tag of the bus, and its text is
+            // in each exchange's `texts`.
+            plan.program.published.iter().map(|b| TagDeclaration {
+                uri: b.tag.clone(),
+                description: format!("variable {} of program {}", b.variable, plan.program.name),
+                writable: b.writable,
+                text: plan.texts.iter().any(|(_, _, tag, _)| *tag == b.tag),
+            })
         })
         .collect()
 }
@@ -1003,6 +997,35 @@ fn watched_text(memory: &[u8], offset: u32, n: u16) -> (Option<Value>, Option<St
             )),
         ),
     }
+}
+
+/// A text written to the `STRING[n]` behind `tag_uri`, as it is stored: its length, then its
+/// characters, each the byte of its code as a watch shows a byte as the character of its code.
+/// Refused, with nothing to store: what is not a text, a character a STRING does not hold (one
+/// byte each), and a text longer than the STRING, which is never cut to fit.
+fn stored_text(tag_uri: &str, n: u16, value: &Value) -> Result<Vec<u8>, PluginError> {
+    let Value::String(text) = value else {
+        return Err(invalid(format!(
+            "{value} is not a text, and the variable behind {tag_uri} is a STRING[{n}]"
+        )));
+    };
+    let mut stored = vec![0, 0];
+    for c in text.chars() {
+        let byte = u8::try_from(u32::from(c)).map_err(|_| {
+            invalid(format!(
+                "'{c}' is not a character a STRING holds (one byte each), so the text was not written to {tag_uri}"
+            ))
+        })?;
+        stored.push(byte);
+    }
+    let length = stored.len() - 2;
+    if length > usize::from(n) {
+        return Err(invalid(format!(
+            "the text has {length} characters and the STRING[{n}] behind {tag_uri} holds {n}: it was not written, and is not cut to fit"
+        )));
+    }
+    stored[..2].copy_from_slice(&(length as u16).to_le_bytes());
+    Ok(stored)
 }
 
 /// A tag's value as a bound variable of type `ty` ([`to_vm`]). A TIME is a whole number of
@@ -1307,7 +1330,8 @@ impl ProtocolDriver for VmEngine {
 
     /// An operator writes a setpoint: a published variable marked writable. It is in the
     /// program's image at once, and its program takes it when its task next begins a run. A
-    /// member of a data block is in the block's master at once too (`Shared::set`).
+    /// member of a data block is in the block's master at once too (`Shared::set`). A STRING
+    /// takes a text, whole: one that does not fit it is refused, never cut.
     async fn write_tag(
         &mut self,
         _ctx: &PluginContext,
@@ -1315,41 +1339,52 @@ impl ProtocolDriver for VmEngine {
         value: &Value,
     ) -> Result<(), PluginError> {
         let running = self.running()?;
-        let (p, (var, _, writable)) = running
+        let read_only = || {
+            PluginError::InvalidTag(format!(
+                "{tag_uri} is not a setpoint: its variable is published read-only"
+            ))
+        };
+        let text = running
             .layout
             .plans
             .iter()
             .enumerate()
             .find_map(|(p, plan)| {
-                plan.published
+                plan.texts
                     .iter()
-                    .find(|(_, tag, _)| tag == tag_uri)
-                    .map(|b| (p, b))
-            })
-            .ok_or_else(|| {
-                let text = running
-                    .layout
-                    .plans
-                    .iter()
-                    .any(|plan| plan.texts.iter().any(|(_, _, tag)| tag == tag_uri));
-                PluginError::InvalidTag(if text {
-                    format!(
-                        "{tag_uri} is a STRING published to be read: a text is not written to it"
-                    )
-                } else {
-                    format!("the program publishes no tag {tag_uri}")
+                    .find(|(_, _, tag, _)| tag == tag_uri)
+                    .map(|t| (p, t))
+            });
+        let (p, offset, v) = if let Some((p, (offset, n, _, writable))) = text {
+            if !writable {
+                return Err(read_only());
+            }
+            (p, *offset, Put::Text(stored_text(tag_uri, *n, value)?))
+        } else {
+            let (p, (var, _, writable)) = running
+                .layout
+                .plans
+                .iter()
+                .enumerate()
+                .find_map(|(p, plan)| {
+                    plan.published
+                        .iter()
+                        .find(|(_, tag, _)| tag == tag_uri)
+                        .map(|b| (p, b))
                 })
+                .ok_or_else(|| {
+                    PluginError::InvalidTag(format!("the program publishes no tag {tag_uri}"))
+                })?;
+            if !writable {
+                return Err(read_only());
+            }
+            let v = from_tag(var.ty, value).ok_or_else(|| {
+                invalid(format!(
+                    "{value} does not fit the variable behind {tag_uri}"
+                ))
             })?;
-        if !writable {
-            return Err(PluginError::InvalidTag(format!(
-                "{tag_uri} is not a setpoint: its variable is published read-only"
-            )));
-        }
-        let v = from_tag(var.ty, value).ok_or_else(|| {
-            invalid(format!(
-                "{value} does not fit the variable behind {tag_uri}"
-            ))
-        })?;
+            (p, var.offset, Put::Value(v))
+        };
         let mut g = running.control.lock();
         if g.mode != RuntimeMode::Run {
             return Err(PluginError::InvalidTag(
@@ -1357,12 +1392,12 @@ impl ProtocolDriver for VmEngine {
             ));
         }
         let live = &mut g.programs[p];
-        if live.is_forced(var.offset) {
+        if live.is_forced(offset) {
             return Err(PluginError::InvalidTag(format!(
                 "{tag_uri} is forced by an engineer, so the setpoint was not taken"
             )));
         }
-        g.set(&running.layout, p, var.offset, v);
+        g.set(&running.layout, p, offset, v);
         Ok(())
     }
 }
@@ -1396,7 +1431,7 @@ impl RuntimeEngine for VmEngine {
         for (p, plan) in layout.plans.iter().enumerate() {
             let silent = g.silent_because(layout, p);
             let image = &g.programs[p].image;
-            texts.extend(plan.texts.iter().map(|(offset, n, tag)| {
+            texts.extend(plan.texts.iter().map(|(offset, n, tag, _)| {
                 match (&silent, watched_text(image, *offset, *n)) {
                     (Some(why), _) => {
                         WireText::fault(tag.clone(), &SampleFault::DeviceFailure(why.clone()))

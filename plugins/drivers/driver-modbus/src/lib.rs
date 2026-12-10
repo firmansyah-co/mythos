@@ -89,6 +89,7 @@ fn declarations(config: &ModbusDriverConfig) -> Vec<TagDeclaration> {
                 m.address
             ),
             writable: writable(m),
+            text: false,
         })
         .collect()
 }

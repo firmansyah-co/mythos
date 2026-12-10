@@ -355,6 +355,33 @@ pub(crate) struct Forced {
     pub value: VmValue,
 }
 
+/// What a setpoint writes: one value, or the text of a STRING.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Put {
+    Value(VmValue),
+    /// A STRING as it is stored: its length (two bytes, little endian), then its characters.
+    /// The characters past its length are left as they were, as an assignment leaves them.
+    Text(Vec<u8>),
+}
+
+/// Write a setpoint at `offset`. Nothing is written of one that lies outside `memory`.
+pub(crate) fn put(memory: &mut [u8], offset: u32, value: &Put) {
+    match value {
+        Put::Value(v) => {
+            write(memory, offset, *v);
+        }
+        Put::Text(bytes) => {
+            let at = offset as usize;
+            if let Some(stored) = at
+                .checked_add(bytes.len())
+                .and_then(|end| memory.get_mut(at..end))
+            {
+                stored.copy_from_slice(bytes);
+            }
+        }
+    }
+}
+
 /// Write every forced variable its value.
 pub(crate) fn hold(forces: &[Forced], memory: &mut [u8]) {
     for f in forces {
@@ -369,7 +396,7 @@ pub(crate) struct ProgramLive {
     /// The variables held at a value. Only while in RUN: leaving it releases every one.
     pub forces: Vec<Forced>,
     /// Setpoints written since its last latch: taken into its working memory at the next.
-    pub setpoints: Vec<(u32, VmValue)>,
+    pub setpoints: Vec<(u32, Put)>,
     /// Whether it has been put in RUN since it was loaded: its image then holds its values.
     pub ran: bool,
     /// Until then, the RETAIN values the host gave for it, for its first warm start.
@@ -777,19 +804,19 @@ impl Shared {
     /// program is the writer of is the master's too at once: every other program takes it at
     /// its next run, a warm restart and the host's kept value have it, whether or not the
     /// writer's task ever runs again (a startup task does not).
-    pub fn set(&mut self, layout: &Layout, p: usize, offset: u32, value: VmValue) {
+    pub fn set(&mut self, layout: &Layout, p: usize, offset: u32, value: Put) {
         let live = &mut self.programs[p];
         live.setpoints.retain(|(at, _)| *at != offset);
-        live.setpoints.push((offset, value));
-        write(&mut live.image, offset, value);
-        self.set_master(layout, p, offset, value);
+        put(&mut live.image, offset, &value);
+        self.set_master(layout, p, offset, &value);
+        self.programs[p].setpoints.push((offset, value));
     }
 
     /// The same value in the master, for a member of a data block that program `p` writes.
-    fn set_master(&mut self, layout: &Layout, p: usize, offset: u32, value: VmValue) {
+    fn set_master(&mut self, layout: &Layout, p: usize, offset: u32, value: &Put) {
         if let Some((b, at)) = layout.in_master(p, offset) {
             if let Some(master) = self.blocks[b].master.as_mut() {
-                write(master, at, value);
+                put(master, at, value);
             }
         }
     }
@@ -817,8 +844,8 @@ impl Shared {
         }
         for &p in &layout.tasks[k].programs {
             for n in 0..self.programs[p].setpoints.len() {
-                let (offset, value) = self.programs[p].setpoints[n];
-                self.set_master(layout, p, offset, value);
+                let (offset, value) = self.programs[p].setpoints[n].clone();
+                self.set_master(layout, p, offset, &value);
             }
         }
     }
@@ -1080,7 +1107,7 @@ impl Shared {
         }
         let live = &mut self.programs[p];
         for (offset, value) in live.setpoints.drain(..) {
-            write(memory, offset, value);
+            put(memory, offset, &value);
         }
         hold(&live.forces, memory);
     }
@@ -1102,7 +1129,7 @@ impl Shared {
             hold(&live.forces, memory);
             live.image.copy_from_slice(memory);
             for (offset, value) in &live.setpoints {
-                write(&mut live.image, *offset, *value);
+                put(&mut live.image, *offset, value);
             }
             live.completed = true;
         }

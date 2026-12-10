@@ -290,6 +290,10 @@ pub struct TagDeclaration {
     /// Whether `write_tag` can write it. The host refuses a write to a tag that is not
     /// writable without asking the driver, and registers the tag as read-only.
     pub writable: bool,
+    /// Whether it is a text: a value the tag bus does not hold (a slot is a number or a BOOL).
+    /// The host gives it no slot and expects no sample for it; a runtime module reports it
+    /// beside its samples, and it is written, when writable, with a text.
+    pub text: bool,
 }
 
 /// Protocol Driver Service Provider Interface (SPI).

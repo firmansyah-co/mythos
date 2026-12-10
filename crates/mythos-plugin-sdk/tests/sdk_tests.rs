@@ -66,6 +66,7 @@ impl ProtocolDriver for MockDriver {
             uri: "external.Plant.PT101.pv".to_string(),
             description: "mock register".to_string(),
             writable: false,
+            text: false,
         }]
     }
 

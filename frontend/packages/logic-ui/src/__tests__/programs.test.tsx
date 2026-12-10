@@ -436,7 +436,7 @@ describe('bindings', () => {
     expect(doc().entry.outputs[0]?.safe).toBe(false);
   });
 
-  it('offers a STRING to be published as a text, and nothing else: no setpoint, no other kind', async () => {
+  it('offers a STRING to be published as a text, read or as a setpoint, and no other kind', async () => {
     const text: Variable = { ...variable('state', 'STRING[16]', 'local', false), text: true };
     const { container } = await opened(tank({ check: () => ({ ...compiles(), variables: [...VARIABLES, text] }) }));
     const bind = byLabel(container, 'Bind state') as HTMLSelectElement;
@@ -446,13 +446,31 @@ describe('bindings', () => {
 
     typeInto(bind, 'published');
     expect(doc().entry.published).toEqual([{ variable: 'state', tag: '', writable: false }]);
-    // Bound once: a text has one tag, and is not a setpoint.
+    // Bound once: a text has one tag. It is a setpoint when the engineer says so, as a number is.
     expect(byLabel(container, 'Bind state')).toBeNull();
-    expect(byTestId(container, 'binding-text')?.textContent).toBe('text, read only');
-    expect(byLabel(container, 'state may be written by an operator')).toBeNull();
-    // A number published beside it keeps its setpoint choice.
-    typeInto(byLabel(container, 'Bind level'), 'published');
-    expect(byLabel(container, 'level may be written by an operator')).not.toBeNull();
+    const writable = byLabel(container, 'state may be written by an operator') as HTMLInputElement;
+    expect(writable.checked).toBe(false);
+    click(writable);
+    expect(doc().entry.published).toEqual([{ variable: 'state', tag: '', writable: true }]);
+  });
+
+  it('offers one element of an array of STRING to be published, and nothing else', async () => {
+    const names: Variable = { ...variable('names', 'ARRAY [1..2] OF STRING[4]', 'local', false), text_elements: true };
+    const hist: Variable = { path: 'hist', type: 'ARRAY [1..4] OF INT', section: 'local', bindable: false, bindable_elements: true };
+    const { container } = await opened(tank({ check: () => ({ ...compiles(), variables: [...VARIABLES, names, hist] }) }));
+    // The array itself is bound to nothing: an element of it is named first.
+    expect(byLabel(container, 'Bind names')).toBeNull();
+    const bind = byLabel(container, 'Bind an element of names') as HTMLSelectElement;
+    expect([...bind.options].map((o) => o.value)).toEqual(['', 'published']);
+    expect(bind.disabled).toBe(true);
+    typeInto(byLabel(container, 'Element of names'), '2');
+    typeInto(byLabel(container, 'Bind an element of names'), 'published');
+    expect(doc().entry.published).toEqual([{ variable: 'names[2]', tag: '', writable: false }]);
+    click(byLabel(container, 'names[2] may be written by an operator'));
+    expect(doc().entry.published).toEqual([{ variable: 'names[2]', tag: '', writable: true }]);
+    // An array of numbers keeps every kind.
+    const numbers = byLabel(container, 'Bind an element of hist') as HTMLSelectElement;
+    expect([...numbers.options].map((o) => o.value)).toEqual(['', 'input', 'output', 'published']);
   });
 
   it('shows a binding the program has no variable for, and removing one leaves the others', async () => {
