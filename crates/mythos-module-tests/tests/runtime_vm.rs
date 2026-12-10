@@ -19,7 +19,7 @@ use mythos_module::protocol::{
     ProgramIdentity, ProgramVariables, RetainedValue, RuntimeMode, WatchReply, WatchedValue,
 };
 use mythos_pal::DefaultShm;
-use mythos_shm::ShmWriterHandle;
+use mythos_shm::{QualityCode, ShmWriterHandle};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -598,6 +598,69 @@ async fn when_the_runtime_process_dies_its_outputs_go_safe_and_it_is_started_aga
     p.runtime.shutdown().await;
 }
 
+/// The one text of the plant's runtime, once `holds` is so of it: what it says, its quality and
+/// when the server took it.
+async fn text_until(
+    p: &Plant,
+    what: &str,
+    holds: impl Fn(&(Option<String>, QualityCode, u64)) -> bool,
+) -> (Option<String>, QualityCode, u64) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let texts = p.states.texts();
+        assert!(texts.len() <= 1, "{texts:?}");
+        let seen = texts
+            .into_iter()
+            .next()
+            .map(|t| (t.text, t.quality, t.at_ns));
+        if let Some(t) = seen.as_ref().filter(|t| holds(t)) {
+            return t.clone();
+        }
+        assert!(Instant::now() < deadline, "never: {what}\n  {seen:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A published STRING while its module is gone: no text, with the quality of a lost link, never
+/// the last one it said; and the text again when the module is back (ADR-014, D5e part 3a).
+#[tokio::test]
+async fn when_the_runtime_process_dies_its_text_is_no_text_until_it_is_back() {
+    const T_STATE: &str = "internal.Plant.Tank.state";
+    let source = TANK
+        .replace("  scans : DINT;", "  scans : DINT;\n  state : STRING[8];")
+        .replace(
+            "  scans := scans + 1;",
+            "  scans := scans + 1;\n  IF pump THEN state := 'pumping'; ELSE state := 'idle'; END_IF;",
+        );
+    assert!(source.contains("STRING[8]") && source.contains("'pumping'"));
+    let mut config = serde_json::to_value(runtimes(&source, true)).unwrap();
+    config["instances"][0]["program"]["published"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"variable": "state", "tag": T_STATE}));
+    let p = plant_running(serde_json::from_value(config).unwrap(), 20).await;
+    p.drive_is("the pump runs at 300", 1, 300).await;
+
+    let said = text_until(&p, "the text of a pumping tank", |t| {
+        t.0.as_deref() == Some("pumping")
+    })
+    .await;
+    assert_eq!(said.1, QualityCode::GOOD);
+    // The text is no tag of the bus: the catalog lists the three numbers and BOOLs only.
+    assert_eq!(p.tag(T_STATE).await, (None, false));
+
+    kill(p.tank().pid.unwrap());
+    let lost = text_until(&p, "no text while the module is gone", |t| t.0.is_none()).await;
+    assert_eq!(lost.1, QualityCode::BAD_COMM_FAILURE);
+    assert!(lost.2 >= said.2, "{lost:?} {said:?}");
+
+    let back = text_until(&p, "the text again", |t| t.0.as_deref() == Some("pumping")).await;
+    assert_eq!(back.1, QualityCode::GOOD);
+    assert!(back.2 > lost.2, "{back:?} {lost:?}");
+
+    p.runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_program_an_engineer_stopped_stays_stopped_when_its_process_is_started_again() {
     let p = plant(TANK, 20, true).await;
@@ -681,6 +744,9 @@ async fn a_module_that_ignores_stop_still_cannot_write_once_an_engineer_has_stop
     .unwrap();
     let p = plant_running(stubborn, 20).await;
     p.until("it commands 300", |s| s.speed == Some(300)).await;
+    // It also reports, at every exchange, a text under a tag its program does not publish. None
+    // of it is listed: a module does not get to name a text of its own.
+    assert_eq!(p.states.texts(), Vec::new(), "exchanged with, and no text");
 
     assert!(p.states.command("tank", false, None).is_ok());
     p.until("the safe value is written", |s| s.speed == Some(SAFE_SPEED))

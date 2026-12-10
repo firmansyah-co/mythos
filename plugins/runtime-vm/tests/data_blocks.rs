@@ -362,6 +362,64 @@ const READER: &str = "PROGRAM B
   S.back := 21;
 END_PROGRAM";
 
+const NOTED: &str = "TYPE
+  T : STRUCT cnt : INT; note : STRING[8]; END_STRUCT;
+END_TYPE";
+
+/// A STRING member of a data block is published as a text (ADR-014, D5e part 3), from the
+/// program that writes it and from one that only reads it: the reader's text is what the
+/// writer's completed run handed over, whole, as a number is.
+#[test]
+fn a_string_member_of_a_data_block_is_published_as_a_text_by_any_program_that_declares_it() {
+    let _one = one_at_a_time();
+    let writer = "PROGRAM A
+  VAR_EXTERNAL S : T; END_VAR
+  S.cnt := S.cnt + 1;
+  IF S.cnt > 3 THEN S.note := 'running'; ELSE S.note := 'start'; END_IF;
+END_PROGRAM";
+    let reader = "PROGRAM B
+  VAR_EXTERNAL S : T; END_VAR
+  VAR n : INT; END_VAR
+  n := S.cnt;
+END_PROGRAM";
+    let mut a = program(NOTED, writer);
+    a["published"] = json!([{"variable": "S.note", "tag": "internal.P.A.note"}]);
+    let mut b = program(NOTED, reader);
+    b["published"] = json!([{"variable": "S.note", "tag": "internal.P.B.note"}]);
+    let mut engine = start(json!({"run": true, "data": data(NOTED, false),
+        "programs": [a, b],
+        "tasks": [cyclic("fast", 2, 5, &["A"]), cyclic("slow", 3, 9, &["B"])]}));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let reply = feed(&mut engine);
+        let said: Vec<(&str, Option<&str>)> = reply
+            .texts
+            .iter()
+            .map(|t| (t.uri.as_str(), t.text.as_deref()))
+            .collect();
+        // Only ever a text the writer wrote, never a mix of two; before a program's first
+        // completed run it says nothing, with the reason.
+        for t in &reply.texts {
+            match t.text.as_deref() {
+                Some("" | "start" | "running") => assert_eq!(t.fault, None, "{t:?}"),
+                None => assert!(t.fault.is_some(), "{t:?}"),
+                other => panic!("{}: {other:?}", t.uri),
+            }
+        }
+        if said
+            == [
+                ("internal.P.A.note", Some("running")),
+                ("internal.P.B.note", Some("running")),
+            ]
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{said:?}");
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert!(feed(&mut engine).samples.is_empty());
+}
+
 #[test]
 fn a_member_reaches_a_program_of_another_task_by_the_writers_completed_run() {
     let _one = one_at_a_time();

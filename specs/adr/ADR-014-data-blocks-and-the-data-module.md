@@ -252,7 +252,8 @@ module is the one owner of the project's types (D3).
   each member's writer from the configuration; the live values of a member are those of a
   program's own copy, which the watch of that program's variables reads, and the core has no
   route that reads a master copy. A scalar member can be bound to a tag like a published
-  variable; a structure, array or STRING member cannot, because a tag cannot hold it.
+  variable, and a STRING member is published as a text the core keeps beside the tag bus
+  (D5e part 3a, §6); a structure or an array as a whole cannot, because a tag cannot hold it.
 - The **workbench** gets an editor for types and data blocks in the data module's own UI
   (ADR-011), which is built (D4a, §6), and an editor for the project's library in the logic
   module's own UI, which is built (D4c, §6), and shows live values of a data block per runtime,
@@ -339,7 +340,8 @@ Each is one slice, built through the workflow topology, with its own evidence fi
 | D5d (done) | Workbench: the instance data block made when a function block call is placed in a program (the call options of TIA Portal: an instance data block, or an instance in the program) | D5c |
 | D5e part 1 (done) | Every variable exposable as a tag: an element of an array and a TIME bound to a tag | D5b |
 | D5e part 2 (done) | A tag written into a member of a data block, an input of an instance block among them: an input or a setpoint bound in the one program that is then the member's writer | D5e part 1 |
-| D5e part 3 | A STRING as a tag: needs text on the tag bus | D5e part 2 |
+| D5e part 3a (done) | A STRING published as a text: kept by the core beside the tag bus, read where tag values are read | D5e part 2 |
+| D5e part 3b | A text written through its tag (a setpoint into a STRING); a text of another device of the plant | D5e part 3a |
 | T2 | Tier 2: data segments between runtimes of one device | D2; after alarms and historian |
 | T3 | Tier 3: data blocks between devices | T2 and the IEC 62443 foundation |
 
@@ -533,7 +535,7 @@ MythOS follows TIA Portal and CODESYS: a function block call has an instance dat
 an object of the project, and every variable can be given to the HMI as a tag. The block of
 D5a to D5c is that object. An instance declared in a program's own variables, as CODESYS has
 it, stays. Two things follow: D5d, the workbench making the instance data block when a call
-is placed (built), and D5e, the variables that could not be a tag (parts 1 and 2 built).
+is placed (built), and D5e, the variables that could not be a tag (parts 1, 2 and 3a built).
 
 **D5d is built in the workbench** (`frontend/packages/logic-ui/src/instanceblocks.ts`, the
 Ladder Diagram and Function Block Diagram editors). Where the instance of a call is declared,
@@ -588,10 +590,36 @@ call at every run, after the tag. Refused, each in its own words: a second write
 program's code or a tag bound in another program; a block the program declares CONSTANT; what
 names no member; what a function block writes (an output or a variable of an instance block).
 
-**Refused today**: a STRING (a tag holds no text; D5e part 3) and a tag written into what a
-function block writes.
+**D5e part 3a is built** (`crates/mythos-module/src/protocol.rs`, `ExchangeReply::texts`;
+`plugins/runtime-vm`; `crates/mythos-core/src/runtimes.rs`, `RuntimeStates::texts`;
+`crates/mythos-core/src/api/telemetry.rs`; `plugins/logic`; `frontend/packages/logic-ui`). The
+tag bus is not changed: a slot holds a number or a BOOL of at most 64 bits, and a text is not
+one. A STRING a program publishes, a member of a data block or one element of an array of
+STRING among them, is **a text the core keeps beside the bus**. The runtime module answers it
+in each exchange in `texts`, apart from the samples, and does not declare it as a tag of the
+bus. The core keeps the texts of each loaded runtime as that exchange gave them, and answers
+them where tag values are read, `GET /api/v1/tags/values`, the telemetry stream and the MCP's
+`read_tag_values`: an update of type `TEXT` whose value is the text, with a quality and the
+time the server took it, and no `slot_id`. So the workbench shows it as a bound tag's live
+value and an HMI I/O field bound to it draws it. It is not in the tag catalog
+(`GET /api/v1/tags`), which lists the slots of the bus. No text stands longer than it is true:
+a program that is not in RUN gives none (the quality of a device failure, as its published
+numbers have), a module that does not answer gives none (the quality of a lost link), a STRING
+whose stored length exceeds its declared one gives none (a configuration error), and a runtime
+that is unloaded has none at all: a driver that stops takes its texts with it, and those of
+any driver it replaced, so a replacement unloaded before its first exchange leaves nothing of
+the build before it. A text is taken only under a tag the instance publishes, and that tag is
+held to the tag namespace when the runtimes are saved, as a tag of the bus is when its driver
+declares it. A text is as old as the last exchange, like any published value. A check's `variables` say of a STRING `text`, and the program editor offers it
+"Published as" and nothing else; one element of an array of STRING is published over the API
+and the MCP, and the editor does not offer it.
 
-**Not built.** D5e part 3, T2 and T3 are not built. A runtime with data blocks is configured over the API and the MCP,
+**Refused today**: a STRING bound as an input, an output or a setpoint (a text is published to
+be read; D5e part 3b) and a tag written into what a function block writes.
+
+**Not built.** D5e part 3b, T2 and T3 are not built. A text is not read from another device of
+the plant: `crate::remote` takes the tags of the other device's own bus, and a text has no slot
+there. A runtime with data blocks is configured over the API and the MCP,
 and since C8d-1 also in the workbench, which edits and loads runtimes and tasks. A retained block that moves into a configured
 runtime loses its kept values, since the core keeps them per runtime id, and no warning of the
 build says so (only RETAIN variables are

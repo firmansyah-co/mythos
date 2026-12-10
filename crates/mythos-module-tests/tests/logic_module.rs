@@ -742,6 +742,237 @@ END_PROGRAM
     rig.close().await;
 }
 
+/// A STRING a program publishes is a text beside the tag bus (ADR-014, D5e part 3): bound in
+/// the logic module, built, loaded, and read where a tag's value is read, with a quality and
+/// no slot. It follows the program, says nothing while the program is stopped, goes with its
+/// runtime, and is not written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_string_a_program_publishes_is_read_as_a_text_beside_the_tag_bus() {
+    const MODE: &str = "internal.Plant.Tank.mode";
+    const STATE: &str = "internal.Plant.Tank.state";
+    let rig = rig().await;
+    let tank = format!("{PROGRAMS}/Tank");
+    rig.eng("POST", PROGRAMS, Some(json!({"name": "Tank"})), 201)
+        .await;
+    let source = "PROGRAM Tank
+VAR_INPUT level : INT; END_VAR
+VAR mode : INT; state : STRING[16]; END_VAR
+VAR_OUTPUT speed : INT; END_VAR
+  IF mode = 1 THEN state := 'filling'; ELSE state := 'idle'; END_IF;
+  speed := level;
+END_PROGRAM
+";
+    rig.eng(
+        "PUT",
+        &format!("{tank}/source"),
+        Some(json!({"source": source})),
+        200,
+    )
+    .await;
+    let bound = |text_writable: bool| {
+        json!({
+            "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
+            "inputs": [{"variable": "level", "tag": LEVEL}],
+            "outputs": [{"variable": "speed", "tag": SPEED, "safe": 7}],
+            "published": [
+                {"variable": "mode", "tag": MODE, "writable": true},
+                {"variable": "state", "tag": STATE, "writable": text_writable}
+            ]
+        })
+    };
+
+    // A text is read, never written: a setpoint into a STRING is told and not built.
+    rig.eng("PUT", &format!("{tank}/settings"), Some(bound(true)), 200)
+        .await;
+    let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
+    assert_eq!(
+        checked["binding_problems"],
+        json!(["setpoint internal.Plant.Tank.state: state is a STRING: it is published to be read, and a text is not written to it through its tag"]),
+        "{checked}"
+    );
+    rig.eng("POST", &format!("{tank}/build"), None, 400).await;
+
+    rig.eng("PUT", &format!("{tank}/settings"), Some(bound(false)), 200)
+        .await;
+    let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
+    assert_eq!(checked["binding_problems"], json!([]), "{checked}");
+    let state = checked["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["path"] == "state")
+        .unwrap();
+    assert_eq!(
+        (&state["bindable"], &state["text"]),
+        (&json!(false), &json!(true)),
+        "{checked}"
+    );
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/io",
+        Some(rig.io_config()),
+        200,
+    )
+    .await;
+    let built = rig.eng("POST", &format!("{tank}/build"), None, 200).await;
+    assert_eq!(built["warnings"], json!([]), "{built}");
+    let applied = rig
+        .eng(
+            "PUT",
+            "/api/v1/projects/plant/runtimes",
+            Some(json!({"instances": [built["instance"]]})),
+            200,
+        )
+        .await;
+    assert_eq!(
+        applied["changes"]["started"],
+        json!(["runtime:Tank"]),
+        "{applied}"
+    );
+
+    // The program's tags as a reader reads them, by URI.
+    let values = || {
+        let rig = &rig;
+        async move {
+            let answer = rig
+                .eng(
+                    "GET",
+                    "/api/v1/tags/values?prefix=internal.Plant.Tank.",
+                    None,
+                    200,
+                )
+                .await;
+            answer["updates"].as_array().unwrap().clone()
+        }
+    };
+    let state_when = |what: &'static str, holds: fn(&Value) -> bool| {
+        let values = &values;
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let all = values().await;
+                if let Some(state) = all.iter().find(|u| u["uri"] == STATE) {
+                    if holds(state) {
+                        return state.clone();
+                    }
+                }
+                assert!(Instant::now() < deadline, "never: {what}; {all:?}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    let idle = state_when("the text is idle", |u| u["value"] == "idle").await;
+    assert_eq!(
+        (&idle["type"], &idle["quality_name"], &idle["slot_id"]),
+        (&json!("TEXT"), &json!("GOOD"), &Value::Null),
+        "{idle}"
+    );
+    assert!(
+        idle["timestamp_ns"].as_u64().is_some_and(|t| t > 0),
+        "{idle}"
+    );
+    // The number beside it is a tag of the bus, in the catalog with its slot; the text is not.
+    // (This rig's server has no reader of the bus, so a number's value is not asked here.)
+    let listed = rig.eng("GET", "/api/v1/tags", None, 200).await;
+    let listed: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["uri"].as_str())
+        .filter(|uri| uri.starts_with("internal.Plant.Tank."))
+        .collect();
+    assert_eq!(listed, [MODE]);
+
+    // It follows the program.
+    rig.eng(
+        "PUT",
+        &format!("/api/v1/tags/{MODE}/value"),
+        Some(json!({"value": 1})),
+        200,
+    )
+    .await;
+    state_when("the text is filling", |u| u["value"] == "filling").await;
+
+    // Stopped, the program says nothing: no text, and a quality that is not GOOD.
+    rig.eng("POST", "/api/v1/runtimes/Tank/stop", None, 200)
+        .await;
+    let stopped = state_when("the text is gone", |u| u["value"].is_null()).await;
+    assert_eq!(
+        (&stopped["quality"], &stopped["quality_name"]),
+        (&json!("BAD"), &json!("BAD_DEVICE_FAILURE")),
+        "{stopped}"
+    );
+
+    // Its runtime unloaded, nothing reports it: it is not answered at all.
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/runtimes",
+        Some(json!({"instances": []})),
+        200,
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let all = values().await;
+        if all.iter().all(|u| u["uri"] != STATE) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the text stayed: {all:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // A replacement that is unloaded before its first exchange: the text the build before it
+    // said does not stand for a runtime that is gone. (The replacement is listed from its
+    // start, so the build before it is not the one that is forgotten last.)
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/runtimes",
+        Some(json!({"instances": [built["instance"]]})),
+        200,
+    )
+    .await;
+    state_when("the text again", |u| u["value"].is_string()).await;
+    let mut renamed = built["instance"].clone();
+    let state_binding = renamed["program"]["published"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|b| b["tag"] == STATE)
+        .expect("the instance publishes the text");
+    state_binding["tag"] = json!("internal.Plant.Tank.state2");
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/runtimes",
+        Some(json!({"instances": [renamed]})),
+        200,
+    )
+    .await;
+    rig.eng(
+        "PUT",
+        "/api/v1/projects/plant/runtimes",
+        Some(json!({"instances": []})),
+        200,
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let all = values().await;
+        if all.iter().all(|u| u["type"] != "TEXT") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a text of a runtime that is gone stayed: {all:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        rig.eng("GET", "/api/v1/runtimes", None, 200).await["runtimes"],
+        json!([]),
+    );
+    rig.close().await;
+}
+
 /// A program that calls a block of a library package (ADR-015 step 1, P1c): the package added
 /// through the server, the program checked, built with it, loaded, and it runs the plant; the
 /// library check answers the package's block with its id.

@@ -248,6 +248,39 @@ describe('what stands between the operator and a current value', () => {
     expect(container.querySelector('[data-testid="runtime-updated"]')?.textContent).toMatch(/^updated \d\d:\d\d:\d\d/);
   });
 
+  it('shows a published STRING as the text it is, and no text when the program gives none', async () => {
+    server({ active: [screenOf('s1', 'Overview', [FIELD])], draft: [] });
+    const container = await openRuntime();
+    const text = (over: Parameters<typeof sample>[1]) =>
+      act(() =>
+        useTelemetry.setState({
+          tags: new Map([[TAG, sample(TAG, { type: 'TEXT', ...over })]]),
+          stream: 'OPEN',
+          lastBatchAtMs: 1_700_000_000_000,
+        })
+      );
+
+    text({ value: 'filling' });
+    expect(field(container).state).toBe('live');
+    expect(field(container).text).toContain("'filling'");
+
+    // An empty text is a text, and is seen to be one.
+    text({ value: '' });
+    expect(field(container).state).toBe('live');
+    expect(field(container).text).toContain("''");
+
+    // The program stopped: there is no text, and the field says why instead of the last one.
+    text({ value: null, qualityName: 'BAD_DEVICE_FAILURE', qualityCode: 0x000c });
+    expect(field(container).state).toBe('never-read');
+    expect(field(container).text).not.toContain('filling');
+    expect(field(container).text).toContain('BAD DEVICE FAILURE');
+
+    // A number under the name TEXT is not a text: nothing is drawn from it.
+    text({ value: 7 });
+    expect(field(container).state).toBe('never-read');
+    expect(field(container).text).not.toContain('7');
+  });
+
   it('says the connection is lost, and shows no value and no update time', async () => {
     server({ active: [screenOf('s1', 'Overview', [FIELD])], draft: [] });
     const container = await openRuntime();

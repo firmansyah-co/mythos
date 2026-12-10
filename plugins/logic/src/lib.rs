@@ -1120,13 +1120,20 @@ fn check_entry(entry: &ProgramEntry) -> Result<(), String> {
 /// A type a tag can be bound to: a BOOL, an integer, a real or a TIME (on the tag bus a whole
 /// number of milliseconds, as the runtime module carries it). It is decided by the type's name,
 /// as the runtime module decides it: an array, a structure, an instance and a STRING each have
-/// another. A STRING is not bindable because a tag holds no text
-/// (`mythos_plugin_sdk::SampleValue` is a BOOL or a number, and so is a tag's slot).
+/// another. A STRING is not bound to a tag of the bus, which holds no text
+/// (`mythos_plugin_sdk::SampleValue` is a BOOL or a number, and so is a tag's slot): published,
+/// it is a text kept beside the bus ([`is_text`]).
 fn bindable_type(name: &str) -> bool {
     matches!(
         name,
         "BOOL" | "SINT" | "INT" | "DINT" | "LINT" | "REAL" | "LREAL" | "TIME"
     )
+}
+
+/// A STRING, by the name the compiler gives its type (`STRING[n]`): published, it is a text
+/// kept beside the tag bus, as the runtime module decides it.
+fn is_text(symbol: &Symbol) -> bool {
+    symbol.array.is_none() && symbol.ty.starts_with("STRING[")
 }
 
 /// A variable a tag can be bound to by its own path ([`bindable_type`]). An array is bound by
@@ -1205,11 +1212,14 @@ fn check_bindings(entry: &ProgramEntry, symbols: &[Symbol]) -> Vec<String> {
                 problems.push(format!("{kind} {tag}: {why}"));
                 None
             }
+            // A published STRING is a text the server keeps beside the tag bus (ADR-014, D5e
+            // part 3): read there, and nothing else.
+            Ok(s) if kind == "published" && is_text(&s) => Some(s),
             Ok(s) if !bindable(&s) => {
-                // The tag bus carries numbers and BOOLs (`SampleValue`): a STRING has no tag
-                // to be bound to, as an array or a structure has none.
-                let text = if s.ty.starts_with("STRING[") {
-                    " (a tag carries a number, never text)"
+                // The tag bus carries numbers and BOOLs (`SampleValue`): a STRING is no input
+                // and no output, as an array or a structure is none.
+                let text = if is_text(&s) {
+                    " (a STRING is published to be read, and is bound to nothing else)"
                 } else {
                     ""
                 };
@@ -1247,13 +1257,20 @@ fn check_bindings(entry: &ProgramEntry, symbols: &[Symbol]) -> Vec<String> {
     for b in &entry.outputs {
         look("output", &b.variable, &b.tag);
     }
+    let mut text_setpoints = Vec::new();
     for b in &entry.published {
         if let Some(s) = look("published", &b.variable, &b.tag) {
-            if b.writable {
+            if b.writable && is_text(&s) {
+                text_setpoints.push(format!(
+                    "setpoint {}: {} is a STRING: it is published to be read, and a text is not written to it through its tag",
+                    b.tag, b.variable
+                ));
+            } else if b.writable {
                 written("setpoint", &s, &b.tag);
             }
         }
     }
+    problems.extend(text_setpoints);
     problems.extend(good_not_bool);
     problems.extend(private);
     let mut seen = std::collections::BTreeSet::new();
@@ -1295,6 +1312,8 @@ fn variables(symbols: &[Symbol]) -> Vec<Value> {
                 // An array is bound by one of its elements, named `path[i]`: whether an
                 // element can be.
                 "bindable_elements": s.array.as_ref().is_some_and(|a| bindable_type(&a.element_type)),
+                // A STRING: published, it is a text beside the tag bus, read and nothing else.
+                "text": is_text(s),
                 // Bound only to be read (an output, a published tag that is not a setpoint):
                 // only its function block writes it.
                 "private": s.private,
@@ -2017,7 +2036,7 @@ pub fn manifest() -> ModuleManifest {
                 "Remove a program and its source from a project. A runtime that already runs it is not touched. A program made again under its name is another program to the core (each program is marked when it is made, and its builds carry the mark since 0.8.0): it is not changed online from the deleted one's running build, nor given the RETAIN values kept for it.",
                 None, &[]),
             route("POST", "/programs/:program/check", "viewer", "check_logic_program",
-                "Compile a program, Structured Text, Ladder Diagram, Function Block Diagram or Sequential Function Chart, without building it: every mistake in it as a diagnostic with the range it is about (line, col, end_line, end_col, counted from 1, the end exclusive; all 0 when it is about the whole program; in a diagram the range is the element's tag in the document and 'element' names it: pou, local_id, x, y, or the interface's variable, or a chart's action or transition by name, or ('inline') the local_id of the action or transition of the chart whose inline body in LD or FBD the element is in, and the characters of its text, with the line of the text when it has several), or its variables (hidden: made by the diagram front-end for itself; bindable: a tag can be bound to it by its path; bindable_elements: it is an array one element of which can be bound, named as hist[2]), what its bindings get wrong and the version a build of it would have. A Ladder Diagram that compiles also gives 'power', to watch for power flow: for each output of an element that carries power ('output') and each input where links join ('input'), the hidden variable assigned when it is evaluated in the scan (or on: ON whenever its network runs); for each network ('network': its elements' local_ids), the variable that is TRUE when it ran in the last scan. A Function Block Diagram that compiles gives 'values' of the same shape: for every output of every element (a block's by its formal parameter, ENO among them; '' for a variable's), the hidden variable holding the value it gave when it was evaluated in the scan, of the output's own type (or on: ENO always TRUE), with 'ran' where the value is computed only where that BOOL is TRUE (a function under EN); for each network the variable that is TRUE when it ran. A Sequential Function Chart that compiles gives 'chart' of the same shape: for each step ('step': 'X') the variable that is TRUE while it is active and ('step': 'T') its elapsed time, a TIME; for each transition ('transition': true) the variable holding its condition, with 'ran', the variable that is TRUE when the transition was enabled and its condition evaluated in the last scan; for each action of an action block ('action': 'Q', by the action's local_id) the variable holding the state of the action it names. A chart also gives 'bodies': for every action and transition condition written in LD or FBD, the entries of its 'power' (LD) or 'values' (FBD), each with 'body', the body it is in: {'action': name} (an action of the POU), {'transition': name} (a transition of the POU), {'inline': local_id} (written in the action of an action block or in the transition of that local_id), or {'wired': local_id} (a network drawn in the chart that gives that transition its condition), with 'language' ld or fbd; a body's elements' local_ids are its own, and its networks' variables are FALSE where the body did not run in the scan (an action whose Q was FALSE, a transition not enabled). With 'source' it checks that text instead of the saved one.",
+                "Compile a program, Structured Text, Ladder Diagram, Function Block Diagram or Sequential Function Chart, without building it: every mistake in it as a diagnostic with the range it is about (line, col, end_line, end_col, counted from 1, the end exclusive; all 0 when it is about the whole program; in a diagram the range is the element's tag in the document and 'element' names it: pou, local_id, x, y, or the interface's variable, or a chart's action or transition by name, or ('inline') the local_id of the action or transition of the chart whose inline body in LD or FBD the element is in, and the characters of its text, with the line of the text when it has several), or its variables (hidden: made by the diagram front-end for itself; bindable: a tag can be bound to it by its path; bindable_elements: it is an array one element of which can be bound, named as hist[2]; text: it is a STRING, which 'published' gives a tag as a text the server keeps beside the tag bus, read with the tag values as type TEXT, and which is bound to nothing else, a setpoint included), what its bindings get wrong and the version a build of it would have. A Ladder Diagram that compiles also gives 'power', to watch for power flow: for each output of an element that carries power ('output') and each input where links join ('input'), the hidden variable assigned when it is evaluated in the scan (or on: ON whenever its network runs); for each network ('network': its elements' local_ids), the variable that is TRUE when it ran in the last scan. A Function Block Diagram that compiles gives 'values' of the same shape: for every output of every element (a block's by its formal parameter, ENO among them; '' for a variable's), the hidden variable holding the value it gave when it was evaluated in the scan, of the output's own type (or on: ENO always TRUE), with 'ran' where the value is computed only where that BOOL is TRUE (a function under EN); for each network the variable that is TRUE when it ran. A Sequential Function Chart that compiles gives 'chart' of the same shape: for each step ('step': 'X') the variable that is TRUE while it is active and ('step': 'T') its elapsed time, a TIME; for each transition ('transition': true) the variable holding its condition, with 'ran', the variable that is TRUE when the transition was enabled and its condition evaluated in the last scan; for each action of an action block ('action': 'Q', by the action's local_id) the variable holding the state of the action it names. A chart also gives 'bodies': for every action and transition condition written in LD or FBD, the entries of its 'power' (LD) or 'values' (FBD), each with 'body', the body it is in: {'action': name} (an action of the POU), {'transition': name} (a transition of the POU), {'inline': local_id} (written in the action of an action block or in the transition of that local_id), or {'wired': local_id} (a network drawn in the chart that gives that transition its condition), with 'language' ld or fbd; a body's elements' local_ids are its own, and its networks' variables are FALSE where the body did not run in the scan (an action whose Q was FALSE, a transition not enabled). With 'source' it checks that text instead of the saved one.",
                 Some(json!({
                     "type": "object",
                     "properties": { "source": { "type": "string" } }
@@ -3257,8 +3276,10 @@ mod tests {
         assert_eq!(
             var("note")["bindable"],
             false,
-            "nor a STRING: a tag holds no text"
+            "nor a STRING: a tag of the bus holds no text"
         );
+        assert_eq!(var("note")["text"], true, "it is published as a text");
+        assert_eq!(var("level")["text"], false);
 
         let mut e = entry();
         e.inputs[0].variable = "flow".into();
@@ -3280,7 +3301,27 @@ mod tests {
         assert_eq!(
             check(&e, TANK)["binding_problems"],
             json!([
-                "output external.P.P1.speed: note is of type STRING[8]; only BOOL, integer, real and TIME variables can be bound to a tag (a tag carries a number, never text)"
+                "output external.P.P1.speed: note is of type STRING[8]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published to be read, and is bound to nothing else)"
+            ])
+        );
+        // A STRING is published as a text, to be read: not an input, and not a setpoint.
+        let mut e = entry();
+        e.published[0].variable = "note".into();
+        e.published[0].writable = false;
+        assert_eq!(check(&e, TANK)["binding_problems"], json!([]));
+        e.published[0].writable = true;
+        assert_eq!(
+            check(&e, TANK)["binding_problems"],
+            json!([
+                "setpoint internal.P.Tank.setpoint: note is a STRING: it is published to be read, and a text is not written to it through its tag"
+            ])
+        );
+        let mut e = entry();
+        e.inputs[0].variable = "note".into();
+        assert_eq!(
+            check(&e, TANK)["binding_problems"],
+            json!([
+                "input external.P.LT1.level: note is of type STRING[8]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published to be read, and is bound to nothing else)"
             ])
         );
         // One element of an array is bound, named as a watch names it; never one it has not.

@@ -68,6 +68,25 @@ pub struct TagValueUpdate {
     pub timestamp_ns: u64,
 }
 
+/// The type a published STRING is answered with: a text, which the tag bus does not hold.
+pub const TEXT_TYPE: &str = "TEXT";
+
+/// A published STRING as a reading: its text as the value, `null` when there is none.
+fn text_update(text: crate::runtimes::TextTag) -> TagValueUpdate {
+    TagValueUpdate {
+        uri: text.uri,
+        slot_id: None,
+        type_name: Cow::Borrowed(TEXT_TYPE),
+        value: text
+            .text
+            .map_or(serde_json::Value::Null, serde_json::Value::String),
+        quality: text.quality.class_str().to_string(),
+        quality_code: text.quality.code(),
+        quality_name: Cow::Borrowed(text.quality.as_str()),
+        timestamp_ns: text.at_ns,
+    }
+}
+
 /// Decode a slot value according to its declared `type_code`.
 ///
 /// The code-to-type mapping lives in exactly one place: `TagDataType` in `mythos-shm`. This
@@ -205,6 +224,12 @@ pub(crate) async fn snapshot_batch<S: PlatformShm + 'static>(
                 });
             }
         }
+    }
+
+    // The published STRINGs of the loaded runtimes: texts kept beside the tag bus, which holds
+    // none. Each has a quality and a time as a tag has, and no slot.
+    if let Some(io) = &state.io_manager {
+        updates.extend(io.runtimes().texts().into_iter().map(text_update));
     }
 
     // The tags of the plant's other devices, named with the device; not current while their

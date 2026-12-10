@@ -436,6 +436,25 @@ describe('bindings', () => {
     expect(doc().entry.outputs[0]?.safe).toBe(false);
   });
 
+  it('offers a STRING to be published as a text, and nothing else: no setpoint, no other kind', async () => {
+    const text: Variable = { ...variable('state', 'STRING[16]', 'local', false), text: true };
+    const { container } = await opened(tank({ check: () => ({ ...compiles(), variables: [...VARIABLES, text] }) }));
+    const bind = byLabel(container, 'Bind state') as HTMLSelectElement;
+    expect([...bind.options].map((o) => o.value)).toEqual(['', 'published']);
+    // The module before a text was published answers no `text`: its STRING stays unbound.
+    expect(byLabel(container, 'Bind note')).toBeNull();
+
+    typeInto(bind, 'published');
+    expect(doc().entry.published).toEqual([{ variable: 'state', tag: '', writable: false }]);
+    // Bound once: a text has one tag, and is not a setpoint.
+    expect(byLabel(container, 'Bind state')).toBeNull();
+    expect(byTestId(container, 'binding-text')?.textContent).toBe('text, read only');
+    expect(byLabel(container, 'state may be written by an operator')).toBeNull();
+    // A number published beside it keeps its setpoint choice.
+    typeInto(byLabel(container, 'Bind level'), 'published');
+    expect(byLabel(container, 'level may be written by an operator')).not.toBeNull();
+  });
+
   it('shows a binding the program has no variable for, and removing one leaves the others', async () => {
     const entry = entryOf('Tank', {
       inputs: [{ variable: 'flow', tag: 'external.Plant.FT1.flow' }, { variable: 'level', tag: LEVEL }],

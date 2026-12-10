@@ -1229,3 +1229,109 @@ END_PROGRAM";
         assert!(refused.contains(said), "{variable}: {refused}");
     }
 }
+
+/// A published STRING is a text beside the tag bus (ADR-014, D5e part 3): each exchange
+/// answers its text in `texts`, never a sample; it is not a tag the module declares for the
+/// bus; in STOP it is a fault, as a published number is; and it is read, nothing else.
+#[test]
+fn a_published_string_is_a_text_beside_the_tag_bus() {
+    let _one = one_at_a_time();
+    let source = "PROGRAM T
+VAR
+  count : INT;
+  state : STRING[12];
+  names : ARRAY [1..2] OF STRING[4] := ['ab', 'cd'];
+  n : INT;
+END_VAR
+count := count + 1;
+IF count >= 3 THEN state := 'running'; ELSE state := 'starting'; END_IF;
+n := count;
+END_PROGRAM";
+    let bindings = json!({"published": [
+        {"variable": "state", "tag": "internal.T.state"},
+        {"variable": "names[2]", "tag": "internal.T.second"},
+        {"variable": "n", "tag": "internal.T.n"},
+    ]});
+    let mut engine = start(json!({"run": true, "program": program(source, 5, bindings)}));
+    let text = |r: &ExchangeReply, uri: &str| {
+        r.texts
+            .iter()
+            .find(|t| t.uri == uri)
+            .unwrap_or_else(|| panic!("no text {uri}: {:?}", r.texts))
+            .clone()
+    };
+    let reply = until(&mut engine, "the program says running", |r| {
+        r.texts
+            .iter()
+            .any(|t| t.uri == "internal.T.state" && t.text.as_deref() == Some("running"))
+    });
+    // Its texts, and only them, beside the bus: the number alone is a sample.
+    assert_eq!(
+        text(&reply, "internal.T.second").text.as_deref(),
+        Some("cd")
+    );
+    assert_eq!(reply.texts.len(), 2, "{:?}", reply.texts);
+    let sampled: Vec<&str> = reply.samples.iter().map(|s| s.uri.as_str()).collect();
+    assert_eq!(sampled, ["internal.T.n"]);
+    let declared: Vec<String> = engine.declared_tags().into_iter().map(|t| t.uri).collect();
+    assert_eq!(declared, ["internal.T.n"]);
+
+    // A text is not written through its tag.
+    let refused = finish(engine.write_tag(&ctx(), "internal.T.state", &json!("x")))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains(
+            "internal.T.state is a STRING published to be read: a text is not written to it"
+        ),
+        "{refused}"
+    );
+
+    // Stopped, it says nothing: a fault with the reason, as a published number.
+    finish(engine.set_mode(&ctx(), false, false)).unwrap();
+    let stopped = exchange(&mut engine, Vec::new());
+    let state = text(&stopped, "internal.T.state");
+    assert_eq!(state.text, None);
+    let number = stopped
+        .samples
+        .iter()
+        .find(|s| s.uri == "internal.T.n")
+        .unwrap();
+    assert!(
+        state.fault.is_some() && state.fault == number.fault,
+        "{state:?} {number:?}"
+    );
+
+    // A STRING is published to be read and bound to nothing else; one tag names one variable.
+    for (bindings, said) in [
+        (
+            json!({"published": [{"variable": "state", "tag": "internal.T.x", "writable": true}]}),
+            "state is a STRING: it is published to be read, and a text is not written to it through its tag",
+        ),
+        (
+            json!({"inputs": [{"variable": "state", "tag": "external.T.x"}]}),
+            "state is a STRING[12]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published to be read, and is bound to nothing else)",
+        ),
+        (
+            json!({"outputs": [{"variable": "state", "tag": "external.T.x", "safe": 0}]}),
+            "(a STRING is published to be read, and is bound to nothing else)",
+        ),
+        (
+            json!({"published": [{"variable": "state", "tag": "internal.T.x"}, {"variable": "n", "tag": "internal.T.x"}]}),
+            "two variables are published as internal.T.x",
+        ),
+        (
+            json!({"published": [{"variable": "names", "tag": "internal.T.x"}]}),
+            "names is an ARRAY [1..2] OF STRING[4]; name one element, as in names[…]",
+        ),
+    ] {
+        let mut engine = VmEngine::default();
+        let refused = finish(engine.start(
+            &ctx(),
+            &json!({"run": true, "program": program(source, 10, bindings.clone())}),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains(said), "{bindings}: {refused}");
+    }
+}

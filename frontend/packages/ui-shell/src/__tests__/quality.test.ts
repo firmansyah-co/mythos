@@ -76,6 +76,9 @@ describe('formatting a value in its declared type', () => {
     expect(formatValue('UINT', 0)).toBe('0');
     expect(formatValue('BOOL', true)).toBe('TRUE');
     expect(formatValue('BOOL', false)).toBe('FALSE');
+    // A STRING a program publishes: its text between quotes, so an empty one is seen to be one.
+    expect(formatValue('TEXT', 'idle')).toBe("'idle'");
+    expect(formatValue('TEXT', '')).toBe("''");
   });
 
   it.each([
@@ -86,6 +89,8 @@ describe('formatting a value in its declared type', () => {
     ['REAL', Number.NaN],
     ['UNSPECIFIED', 0],
     ['SOMETHING_NEW', 7],
+    ['TEXT', 7],
+    ['TEXT', null],
   ])('returns no text for %s holding %o, rather than a guess', (type, value) => {
     expect(formatValue(type, value)).toBeNull();
   });

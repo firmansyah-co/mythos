@@ -165,6 +165,8 @@ export interface Variable {
   bindable: boolean;
   /** An array whose elements a tag can be bound to, each named `path[i]`; absent from an older module. */
   bindable_elements?: boolean;
+  /** A STRING: published, it is a text kept beside the tag bus, read and nothing else; absent from an older module. */
+  text?: boolean;
   /** Made by the diagram front-end for itself (`__LD_…`, `__FBD_…`, `__EDGE_…`), not declared. */
   hidden?: boolean;
 }

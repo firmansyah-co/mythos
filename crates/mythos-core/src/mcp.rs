@@ -1032,7 +1032,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "read_tag_values",
         title: "Read tag values",
-        description: "Each tag's current value, type and quality, read from the tag bus now. Only a quality_name of GOOD means the value is current; anything else is stale or was never read.",
+        description: "Each tag's current value, type and quality, read from the tag bus now. Only a quality_name of GOOD means the value is current; anything else is stale or was never read. A STRING a program publishes is answered here too, with type TEXT and its text as the value: it is kept beside the tag bus, has no slot, and is not in list_tags.",
         method: "GET",
         path: "/api/v1/tags/values",
         query: &[("prefix", "Only tags whose URI starts with this")],
@@ -1484,9 +1484,9 @@ fn tag_values_answer() -> Value {
                     "type": "object",
                     "properties": {
                         "uri": { "type": "string" },
-                        "slot_id": { "type": "integer", "description": "Left out for a tag of another device of the plant" },
-                        "type": { "type": "string", "description": "The tag's declared type, or UNSPECIFIED" },
-                        "value": { "description": "A number or a boolean; null when the type is UNSPECIFIED or the number is one JSON cannot say (NaN, an infinity). A tag of another device of the plant gives what that device sent" },
+                        "slot_id": { "type": "integer", "description": "Left out for a tag of another device of the plant, and for a published STRING (type TEXT), which has no slot" },
+                        "type": { "type": "string", "description": "The tag's declared type, or UNSPECIFIED; TEXT for a STRING a program publishes" },
+                        "value": { "description": "A number or a boolean, or for type TEXT the text (null when the program gives none: its quality says why); null when the type is UNSPECIFIED or the number is one JSON cannot say (NaN, an infinity). A tag of another device of the plant gives what that device sent" },
                         "quality": { "enum": ["GOOD", "BAD", "UNCERTAIN"], "description": "The class of quality_name" },
                         "quality_code": { "type": "integer" },
                         "quality_name": { "type": "string" },
