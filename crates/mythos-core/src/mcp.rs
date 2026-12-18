@@ -1060,7 +1060,7 @@ pub const TOOLS: &[Tool] = &[
         title: "List alarm events",
         description: "Recent durable alarm transition events.",
         method: "GET",
-        path: "/api/v1/alarms/events",
+        path: "/api/v1/alarm-events",
         query: &[],
         body: None,
         read_only: true,

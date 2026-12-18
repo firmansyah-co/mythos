@@ -138,6 +138,98 @@
   background: var(--c-chrome-border);
 }
 
+/* Runtime alarm banner --------------------------------------------------- */
+
+.alarm-banner {
+  flex: none;
+  border-bottom: 1px solid var(--c-chrome-border);
+  font-size: var(--fs-sm);
+}
+
+.alarm-banner--bad {
+  background: var(--c-bad-soft);
+  color: var(--c-bad);
+}
+
+.alarm-banner--warn {
+  background: var(--c-warn-soft);
+  color: var(--c-warn);
+}
+
+.alarm-banner__summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+}
+
+.alarm-banner__summary span {
+  color: var(--c-text-muted);
+}
+
+.alarm-banner__toggle {
+  margin-left: auto;
+  color: inherit;
+}
+
+.alarm-banner__list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 10px 6px;
+}
+
+.alarm-banner__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  padding: 2px 6px;
+  background: color-mix(in srgb, var(--c-surface) 78%, transparent);
+  color: var(--c-text);
+}
+
+.alarm-banner__name {
+  min-width: 140px;
+  font-weight: 600;
+}
+
+.alarm-banner__tag {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--c-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alarm-banner__quality {
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.alarm-banner__ack {
+  height: 22px;
+  padding: 0 6px;
+  color: var(--c-text);
+}
+
+@media (max-width: 720px) {
+  .alarm-banner__row {
+    flex-wrap: wrap;
+  }
+
+  .alarm-banner__name {
+    min-width: 0;
+  }
+
+  .alarm-banner__tag {
+    flex-basis: 100%;
+    order: 5;
+  }
+}
+
 /* Body layout ------------------------------------------------------------- */
 
 .pv__body {

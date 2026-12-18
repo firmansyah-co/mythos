@@ -185,7 +185,7 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
             "/api/v1/alarms",
             get(alarms::list::<S>).post(alarms::create::<S>),
         )
-        .route("/api/v1/alarms/events", get(alarms::events::<S>))
+        .route("/api/v1/alarm-events", get(alarms::events::<S>))
         .route(
             "/api/v1/alarms/:id",
             put(alarms::update::<S>).delete(alarms::delete::<S>),

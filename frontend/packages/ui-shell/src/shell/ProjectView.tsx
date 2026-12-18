@@ -14,6 +14,7 @@ import { useEditorNames } from './useEditorNames';
 import { useResizable } from './useResizable';
 import { WorkArea } from './WorkArea';
 import { useConfirmDialog } from './ConfirmDialog';
+import { AlarmBanner } from './AlarmBanner';
 
 const STREAM_WORDS = {
   IDLE: { label: 'OFFLINE', tone: 'neutral' },
@@ -177,6 +178,8 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
           {words.label}
         </span>
       </div>
+
+      <AlarmBanner />
 
       <div className="pv__body">
         {panes.tree ? (

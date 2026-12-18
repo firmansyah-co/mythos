@@ -12,6 +12,7 @@ import { formatLocation, parseLocation } from './data/location';
 import { log } from './data/log';
 import { useSession } from './data/session';
 import { goOffline, goOnline, useTelemetry } from './data/telemetry';
+import { startAlarmPolling, stopAlarmPolling } from './data/alarms';
 import { CORE_EDITOR_KINDS, useWorkbench } from './data/workbench';
 import { loadModuleUis, unloadModuleUis } from './modules/loader';
 import { ModuleViewHost } from './modules/ModuleViewHost';
@@ -129,6 +130,15 @@ function Workbench() {
       return;
     }
     void useIoConfig.getState().load(projectId);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (projectId === null) {
+      stopAlarmPolling();
+      return;
+    }
+    startAlarmPolling();
+    return stopAlarmPolling;
   }, [projectId]);
 
   // The tags its programs publish are read when it opens, and again as often as the controller

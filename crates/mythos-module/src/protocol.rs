@@ -861,18 +861,13 @@ pub struct PublishedBinding {
 
 /// Explicit cross-module tag contract for one binding. Existing bindings remain valid because
 /// this enum is available to new protocol extensions without changing the legacy binding shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BindingVisibility {
+    #[default]
     Public,
     Local,
     Protected,
-}
-
-impl Default for BindingVisibility {
-    fn default() -> Self {
-        Self::Public
-    }
 }
 
 /// A tag a runtime reads, as it is at this exchange.
