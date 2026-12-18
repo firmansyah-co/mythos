@@ -62,6 +62,8 @@ pub struct ApiState<S: PlatformShm + 'static = mythos_pal::DefaultShm> {
     /// The paired nodes calling this one home, and the requests waiting for them (ADR-012
     /// §2.6). Made with the pairings.
     pub call_home: Option<Arc<crate::callhome::CallHome>>,
+    /// Alarm definitions and state bound to canonical tag URIs.
+    pub alarms: Arc<crate::alarms::AlarmRegistry>,
 }
 
 impl<S: PlatformShm + 'static> Clone for ApiState<S> {
@@ -82,6 +84,7 @@ impl<S: PlatformShm + 'static> Clone for ApiState<S> {
             pairings: self.pairings.clone(),
             remote: self.remote.clone(),
             call_home: self.call_home.clone(),
+            alarms: self.alarms.clone(),
         }
     }
 }
@@ -97,6 +100,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
             .filter(|v| !v.trim().is_empty())
             .map(PathBuf::from);
 
+        let alarms = Arc::new(crate::alarms::AlarmRegistry::new(storage.system_dir()));
         Self {
             storage,
             tag_catalog,
@@ -115,6 +119,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
             pairings: None,
             remote: None,
             call_home: None,
+            alarms,
         }
     }
 

@@ -1,8 +1,8 @@
 # Portable runtime separation
 
-> Status: Implemented foundation. The unsigned, checksummed envelope contract is now available
-> in the portable logic crate. Signature verification and PC adapter lifecycle integration remain
-> follow-up milestones.
+> Status: MLAR validation is integrated into the PC runtime adapter. The envelope remains
+> unsigned. Signature verification and embedded adapter lifecycle integration remain follow-up
+> milestones.
 
 ## Decision
 
@@ -23,8 +23,10 @@ tracks faults and metrics, and engages a safe-output latch when stopped or fault
 retained-memory snapshot and restore operations.
 
 The PC runtime module in [`plugins/runtime-vm`](../../plugins/runtime-vm) remains a protocol adapter.
-It translates module messages and tag-bus exchanges into the portable lifecycle. A future device
-agent replaces that adapter with UART, CAN, Ethernet or a vendor HAL.
+It accepts legacy MLBC payloads and MLAR envelopes. MLAR artifacts are checked against the PC
+target profile, their resource metadata is verified, and their declared cycle budget is passed to
+the scheduler. A future device agent replaces that adapter with UART, CAN, Ethernet or a vendor
+HAL.
 
 ## HMI runtime
 
@@ -35,6 +37,12 @@ The desktop HMI service in [`plugins/hmi`](../../plugins/hmi) remains the author
 adapter. The React package remains an editor and browser renderer. Embedded targets can provide a
 renderer adapter for LVGL, embedded-graphics or another display stack without carrying the editor
 or service module.
+
+All cross-module values use the canonical tag namespace. Compiled symbols expose public, local or
+protected visibility in the logic check response. Public program inputs, outputs and published
+values can cross the tag bus. Local variables remain inside their owning POU. Protected members
+remain observable for diagnostics, while tag bindings cannot write them. External and internal
+tags are public communication namespaces. Kernel tags are protected diagnostics.
 
 ## Deployment contract
 

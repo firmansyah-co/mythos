@@ -1,6 +1,6 @@
 //! Tag metadata, retention classes, access permissions, and in-memory TagCatalog.
 
-use crate::namespace::{TagDomain, TagNamespaceError, TagUri};
+use crate::namespace::{TagCommunicationScope, TagDomain, TagNamespaceError, TagUri};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -92,6 +92,15 @@ impl TagMetadata {
     pub fn with_access(mut self, mode: AccessMode) -> Self {
         self.access_mode = mode;
         self
+    }
+
+    /// The cross-module communication scope derived from this tag's canonical namespace.
+    pub fn communication_scope(&self) -> TagCommunicationScope {
+        // `TagMetadata::new` validates the URI, while deserialised metadata may be received from
+        // a remote node. Keep this method total and conservative for malformed remote data.
+        TagUri::parse(&self.uri)
+            .map(|uri| uri.communication_scope())
+            .unwrap_or(TagCommunicationScope::Protected)
     }
 }
 

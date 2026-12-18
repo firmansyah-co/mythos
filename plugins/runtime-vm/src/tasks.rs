@@ -28,9 +28,7 @@
 //! all, and a task run that faults, or that a change of mode drops, hands nothing over. Every
 //! copy is made by the scheduler thread between two pieces, never while a piece runs.
 
-use crate::{
-    describe, from_tag, restore, snapshot, to_vm, watchdog_limit, Plan, BUDGET, DEFAULT_WATCHDOG,
-};
+use crate::{describe, from_tag, restore, snapshot, to_vm, watchdog_limit, Plan, DEFAULT_WATCHDOG};
 use mythos_logic_vm::sched::{self, Kind, Next};
 use mythos_logic_vm::{cold_start, write, ElemType, Frame, Piece, Program, Run, Value as VmValue};
 use mythos_module::protocol::{
@@ -1304,7 +1302,11 @@ pub(crate) fn schedule(layout: Arc<Layout>, control: Arc<Control>, quit: Arc<Ato
                         g.hand_in(&layout, first, &mut work);
                         runs[k] = Some(TaskRun {
                             at: 0,
-                            run: Run::begin(&programs[first], clock(since), BUDGET),
+                            run: Run::begin(
+                                &programs[first],
+                                clock(since),
+                                layout.plans[first].scan_budget,
+                            ),
                         });
                         Turn::Piece(k)
                     }
@@ -1363,7 +1365,11 @@ pub(crate) fn schedule(layout: Arc<Layout>, control: Arc<Control>, quit: Arc<Ato
                     g.hand_in(&layout, next, &mut work);
                 }
                 task_run.at += 1;
-                task_run.run = Run::begin(&programs[next], clock(since), BUDGET);
+                task_run.run = Run::begin(
+                    &programs[next],
+                    clock(since),
+                    layout.plans[next].scan_budget,
+                );
             }
             Ok(Piece::Ended(_)) => {
                 runs[k] = None;

@@ -1284,6 +1284,20 @@ fn check_bindings(entry: &ProgramEntry, symbols: &[Symbol]) -> Vec<String> {
     problems
 }
 
+/// Return the explicit cross-module visibility of a compiled symbol. The compiler's existing
+/// `private` bit remains authoritative for protected function-block members and generated probe
+/// variables. Ordinary VAR symbols are local, while program inputs/outputs and externally
+/// published values are public at the tag boundary.
+fn visibility(symbol: &Symbol) -> &'static str {
+    if symbol.private {
+        "protected"
+    } else if symbol.section == mythos_logic_st::ast::Section::Var {
+        "local"
+    } else {
+        "public"
+    }
+}
+
 /// A variable the front-end made for itself (ADR-013 §2.15, §2.16: an LD edge's memory, a
 /// power or a value kept for monitoring, a network's flag, a jump), or a member of one: a part of its path begins with two underscores,
 /// which IEC 61131-3 ed. 3 §6.1.2 forbids in every name a program declares.
@@ -1313,6 +1327,10 @@ fn variables(symbols: &[Symbol]) -> Vec<Value> {
                 // Bound only to be read (an output, a published tag that is not a setpoint):
                 // only its function block writes it.
                 "private": s.private,
+                // Explicit cross-module visibility from the compiler. Existing program VAR
+                // symbols are public for backwards compatibility. Protected/private symbols are
+                // observable but cannot be written through a tag.
+                "visibility": visibility(s),
                 "hidden": hidden(&s.path),
             })
         })

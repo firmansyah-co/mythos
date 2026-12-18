@@ -4,6 +4,7 @@
 //! configuration, the routes of service modules (the HMI among them), and the SSE telemetry stream (`/api/v1/telemetry/stream`, one batch
 //! every 100 ms).
 
+pub mod alarms;
 pub mod auth;
 pub mod datatypes;
 mod fleet;
@@ -180,6 +181,21 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         .route("/api/v1/tags/:uri", get(get_tag_handler::<S>))
         // The one way to command a field device: an operator writes a value to a tag.
         .route("/api/v1/tags/:uri/value", put(write_tag_handler::<S>))
+        .route(
+            "/api/v1/alarms",
+            get(alarms::list::<S>).post(alarms::create::<S>),
+        )
+        .route("/api/v1/alarms/events", get(alarms::events::<S>))
+        .route(
+            "/api/v1/alarms/:id",
+            put(alarms::update::<S>).delete(alarms::delete::<S>),
+        )
+        .route(
+            "/api/v1/alarms/:id/acknowledge",
+            post(alarms::acknowledge::<S>),
+        )
+        .route("/api/v1/alarms/:id/shelve", post(alarms::shelve::<S>))
+        .route("/api/v1/alarms/:id/unshelve", post(alarms::unshelve::<S>))
         // Projects
         .route(
             "/api/v1/projects",

@@ -296,6 +296,32 @@ fn password_change_body() -> Value {
     })
 }
 
+fn alarm_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["id", "tag", "severity", "trigger"],
+        "properties": {
+            "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "tag": { "type": "string", "minLength": 1, "description": "Canonical tag URI shared by field I/O, logic and HMI" },
+            "severity": { "type": "string", "enum": ["INFO", "WARNING", "MAJOR", "CRITICAL"] },
+            "trigger": { "type": "string", "enum": ["HIGH", "LOW", "BOOLEAN"] },
+            "threshold": { "type": "number" },
+            "deadband": { "type": "number", "minimum": 0 },
+            "on_delay_ms": { "type": "integer", "minimum": 0 },
+            "off_delay_ms": { "type": "integer", "minimum": 0 },
+            "latching": { "type": "boolean" }
+        }
+    })
+}
+
+fn shelve_alarm_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["duration_ms"],
+        "properties": { "duration_ms": { "type": "integer", "minimum": 1 } }
+    })
+}
+
 fn write_tag_body() -> Value {
     json!({
         "type": "object",
@@ -1017,6 +1043,94 @@ pub const TOOLS: &[Tool] = &[
         body: None,
         read_only: true,
         destructive: false,
+    },
+    Tool {
+        name: "list_alarms",
+        title: "List alarms",
+        description: "Alarm state bound to canonical tag URIs, including quality and acknowledgement state.",
+        method: "GET",
+        path: "/api/v1/alarms",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "list_alarm_events",
+        title: "List alarm events",
+        description: "Recent durable alarm transition events.",
+        method: "GET",
+        path: "/api/v1/alarms/events",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "create_alarm",
+        title: "Create alarm",
+        description: "Create a durable alarm bound to a shared canonical tag URI. The tag quality is exposed with the alarm and only GOOD samples drive the trigger state.",
+        method: "POST",
+        path: "/api/v1/alarms",
+        query: &[],
+        body: Some(alarm_body),
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "update_alarm",
+        title: "Update alarm",
+        description: "Replace one alarm definition while keeping its shared tag binding explicit.",
+        method: "PUT",
+        path: "/api/v1/alarms/:id",
+        query: &[],
+        body: Some(alarm_body),
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "delete_alarm",
+        title: "Delete alarm",
+        description: "Delete one alarm definition and its future event history.",
+        method: "DELETE",
+        path: "/api/v1/alarms/:id",
+        query: &[],
+        body: None,
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "acknowledge_alarm",
+        title: "Acknowledge alarm",
+        description: "Acknowledge an active or latched alarm.",
+        method: "POST",
+        path: "/api/v1/alarms/:id/acknowledge",
+        query: &[],
+        body: None,
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "shelve_alarm",
+        title: "Shelve alarm",
+        description: "Shelve an alarm for a bounded duration in milliseconds.",
+        method: "POST",
+        path: "/api/v1/alarms/:id/shelve",
+        query: &[],
+        body: Some(shelve_alarm_body),
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "unshelve_alarm",
+        title: "Unshelve alarm",
+        description: "Remove shelving from an alarm and resume its state machine.",
+        method: "POST",
+        path: "/api/v1/alarms/:id/unshelve",
+        query: &[],
+        body: None,
+        read_only: false,
+        destructive: true,
     },
     Tool {
         name: "list_tags",

@@ -27,7 +27,9 @@
 mod tasks;
 
 use async_trait::async_trait;
-use mythos_logic_runtime_core::{validate, ResourceLimits};
+use mythos_logic_runtime_core::{
+    envelope_payload, validate, validate_envelope, ResourceLimits, ENVELOPE_MAGIC,
+};
 use mythos_logic_vm::{read, read_string, string_size, write, ElemType, Fault, Value as VmValue};
 use mythos_module::protocol::{
     check_data, check_tasks, implied_task, CarryReport, DataBlock, ExchangeReply, InputOf,
@@ -56,6 +58,11 @@ pub const RUNTIME_NAME: &str = "vm";
 /// Instructions one run of a program may execute. A run that needs more is taken for a loop
 /// that never ends and stops the runtime.
 const BUDGET: u32 = 5_000_000;
+/// Stable target id carried by MLAR envelopes produced for the PC runtime adapter.
+///
+/// The envelope is deliberately target-specific. A device agent must use its own profile id and
+/// will therefore refuse an artifact made for this adapter before loading its VM payload.
+pub const PC_TARGET_PROFILE: u32 = 0x5043_0001;
 
 pub fn manifest() -> ModuleManifest {
     ModuleManifest {
@@ -72,7 +79,10 @@ pub fn manifest() -> ModuleManifest {
         always_on: false,
         profile: json!({
             "name": "pc",
+            "target_profile": PC_TARGET_PROFILE,
             "format_version": mythos_logic_vm::FORMAT_VERSION,
+            "artifact_formats": ["MLBC", "MLAR"],
+            "signed_artifacts": false,
             "max_memory": 64 * 1024 * 1024,
             "max_code": 64 * 1024 * 1024,
             // ADR-013 §2.19: it runs several programs in tasks of every kind.
@@ -169,6 +179,8 @@ struct Plan {
     program: RuntimeProgram,
     bytes: Vec<u8>,
     memory_size: usize,
+    /// Instruction budget carried by an MLAR envelope, or the historic PC default for raw MLBC.
+    scan_budget: u32,
     inputs: Vec<(Var, String, InputOf)>,
     outputs: Vec<(Var, String)>,
     published: Vec<(Var, String, bool)>,
@@ -502,18 +514,25 @@ fn first_segment(path: &str) -> &str {
 
 /// Check one program and work out where its variables are.
 fn plan_program(program: RuntimeProgram) -> Result<Plan, PluginError> {
-    let bytes = hex::decode(&program.code)
+    let encoded = hex::decode(&program.code)
         .map_err(|e| invalid(format!("the program's code is not hex: {e}")))?;
-    let memory_size = validate(
-        &bytes,
-        ResourceLimits {
-            memory: 64 * 1024 * 1024,
-            stack_depth: u16::MAX as usize,
-            call_depth: u16::MAX as usize,
-        },
-    )
-    .map_err(|e| invalid(format!("the program does not load: {e:?}")))?
-    .memory_size;
+    let limits = ResourceLimits {
+        memory: 64 * 1024 * 1024,
+        stack_depth: u16::MAX as usize,
+        call_depth: u16::MAX as usize,
+    };
+    let (bytes, scan_budget) = if encoded.starts_with(&ENVELOPE_MAGIC) {
+        let info = validate_envelope(&encoded, PC_TARGET_PROFILE, limits)
+            .map_err(|e| invalid(format!("the MLAR artifact does not load: {e:?}")))?;
+        let payload = envelope_payload(&encoded)
+            .map_err(|e| invalid(format!("the MLAR artifact payload cannot be read: {e:?}")))?;
+        (payload.to_vec(), info.cycle_budget.max(1))
+    } else {
+        (encoded, BUDGET)
+    };
+    let memory_size = validate(&bytes, limits)
+        .map_err(|e| invalid(format!("the program does not load: {e:?}")))?
+        .memory_size;
 
     let entries: Vec<SymbolEntry> = serde_json::from_value(program.symbols.clone())
         .map_err(|e| invalid(format!("the program's symbols cannot be read: {e}")))?;
@@ -631,6 +650,7 @@ fn plan_program(program: RuntimeProgram) -> Result<Plan, PluginError> {
         program,
         bytes,
         memory_size,
+        scan_budget,
         inputs,
         outputs,
         published,
@@ -1708,6 +1728,71 @@ mod tests {
     }
 
     #[test]
+    fn an_mlar_program_uses_its_target_and_cycle_budget() {
+        let payload = include_bytes!(
+            "../../../crates/mythos-logic-compiler/tests/fixtures/format1/integers_and_control.mlbc"
+        );
+        let limits = ResourceLimits {
+            memory: 64 * 1024 * 1024,
+            stack_depth: u16::MAX as usize,
+            call_depth: u16::MAX as usize,
+        };
+        let mut envelope =
+            vec![0; mythos_logic_runtime_core::envelope_size(payload.len()).unwrap()];
+        mythos_logic_runtime_core::write_envelope(
+            &mut envelope,
+            payload,
+            PC_TARGET_PROFILE,
+            limits,
+            321,
+        )
+        .unwrap();
+        let plan = plan(&json!({ "program": {
+            "name": "P", "version": "mlar", "interval_ms": 10,
+            "code": hex::encode(envelope), "symbols": []
+        }}))
+        .unwrap()
+        .layout
+        .plans
+        .into_iter()
+        .next()
+        .unwrap();
+        assert_eq!(plan.scan_budget, 321);
+        assert_eq!(plan.bytes, payload);
+    }
+
+    #[test]
+    fn an_mlar_program_for_another_target_is_refused_before_runtime_start() {
+        let payload = include_bytes!(
+            "../../../crates/mythos-logic-compiler/tests/fixtures/format1/integers_and_control.mlbc"
+        );
+        let limits = ResourceLimits {
+            memory: 64 * 1024 * 1024,
+            stack_depth: u16::MAX as usize,
+            call_depth: u16::MAX as usize,
+        };
+        let mut envelope =
+            vec![0; mythos_logic_runtime_core::envelope_size(payload.len()).unwrap()];
+        mythos_logic_runtime_core::write_envelope(
+            &mut envelope,
+            payload,
+            PC_TARGET_PROFILE.wrapping_add(1),
+            limits,
+            321,
+        )
+        .unwrap();
+        let error = match plan(&json!({ "program": {
+            "name": "P", "version": "mlar", "interval_ms": 10,
+            "code": hex::encode(envelope), "symbols": []
+        }})) {
+            Ok(_) => panic!("an MLAR artifact for another target was accepted"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("MLAR artifact does not load"), "{error}");
+        assert!(error.contains("TargetProfileMismatch"), "{error}");
+    }
+
+    #[test]
     fn a_tag_is_never_bound_to_write_what_only_a_function_block_writes() {
         let bytes = include_bytes!(
             "../../../crates/mythos-logic-compiler/tests/fixtures/format1/integers_and_control.mlbc"
@@ -2223,6 +2308,9 @@ mod tests {
         let m = manifest();
         assert_eq!(m.kind, ModuleKind::Runtime);
         assert_eq!(m.provides, "vm");
+        assert_eq!(m.profile["target_profile"], json!(PC_TARGET_PROFILE));
+        assert_eq!(m.profile["artifact_formats"], json!(["MLBC", "MLAR"]));
+        assert_eq!(m.profile["signed_artifacts"], json!(false));
         assert_eq!(
             m.profile["format_version"],
             json!(mythos_logic_vm::FORMAT_VERSION)
