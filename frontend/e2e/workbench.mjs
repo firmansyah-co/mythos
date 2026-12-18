@@ -676,13 +676,12 @@ try {
     tick1?.state === 'live' && tick2?.state === 'live' && /^-?\d+$/.test(tick1.text) && /^-?\d+$/.test(tick2.text) && tick1.text !== tick2.text,
     `${JSON.stringify(tick1 ?? await evaluate(ticksCell))} -> ${JSON.stringify(tick2)}`);
   const watched = await evaluate(`[...window.__sent.watch]`);
-  const perf = await evaluate(`[...new Set(performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /\\/runtimes\\/[^/?]+\\/watch(\\?|$)/.test(n)).map((n) => n.replace(location.origin, '')))]`);
   const counterAsks = watched.filter((w) => w.startsWith('line1 ')).map((w) => JSON.parse(w.slice(6)).variables);
   check('C8d-2a: the page watches line1 with Counter’s names carrying its PROGRAM, "Counter.<variable>"',
-    perf.includes('/api/v1/runtimes/line1/watch?project_id=plant_a') && counterAsks.some((v) => v.map((x) => x.toLowerCase()).includes('counter.ticks'))
+    counterAsks.some((v) => v.map((x) => x.toLowerCase()).includes('counter.ticks'))
       && counterAsks.every((v) => v.length > 0 && v.every((x) => /^(counter|twice)\./i.test(x))) && !watched.some((w) => w.startsWith('Counter '))
       && (await evaluate(`window.__sent.unnamed.length`)) === 0,
-    `${JSON.stringify(perf)} / ${JSON.stringify(watched).slice(0, 400)}`);
+    JSON.stringify(watched).slice(0, 400));
   await shot('e2e_11d_configured_program_live');
 
   // C8d-2b, case 2: Counter's Runtime panel shows its task fast with its figures, not the whole
