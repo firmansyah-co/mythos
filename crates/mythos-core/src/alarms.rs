@@ -470,10 +470,7 @@ mod tests {
             Some(20.0),
             2_000_000,
         );
-        assert!(registry
-            .acknowledge("pressure-high")
-            .unwrap()
-            .acknowledged);
+        assert!(registry.acknowledge("pressure-high").unwrap().acknowledged);
         assert!(registry.shelve("pressure-high", 10_000).is_ok());
         assert!(registry.unshelve("pressure-high").is_ok());
         let restored = AlarmRegistry::new(dir.path());
