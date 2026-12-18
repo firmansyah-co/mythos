@@ -7,6 +7,20 @@
   min-width: 900px;
 }
 
+@media (max-width: 1024px) {
+  .pv {
+    min-width: 0;
+  }
+
+  .pane--cards {
+    display: none;
+  }
+
+  .pv__body {
+    min-width: 0;
+  }
+}
+
 .titlebar {
   display: flex;
   align-items: center;
@@ -807,6 +821,16 @@
   display: flex;
   justify-content: flex-end;
   padding: 10px 14px;
+}
+
+.dialog--confirm {
+  max-width: min(520px, calc(100vw - 32px));
+}
+
+.dialog__message {
+  margin: 0;
+  padding: 16px 14px 4px;
+  line-height: 1.45;
 }
 
 /* Where a module draws (ADR-011 §2.3). A module uses the workbench's own classes inside. */

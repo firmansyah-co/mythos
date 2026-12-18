@@ -263,6 +263,8 @@ export function Inspector({ collapsed }: { collapsed: boolean }) {
               type="button"
               role="tab"
               aria-selected={tab === id}
+              aria-controls={`inspector-panel-${id}`}
+              id={`inspector-tab-${id}`}
               className={`inspector__tab${tab === id ? ' is-active' : ''}`}
               onClick={() => {
                 setTab(id);
@@ -288,7 +290,12 @@ export function Inspector({ collapsed }: { collapsed: boolean }) {
         </button>
       </header>
       {!collapsed && (
-        <div className="inspector__body" role="tabpanel">
+        <div
+          className="inspector__body"
+          role="tabpanel"
+          id={`inspector-panel-${tab}`}
+          aria-labelledby={`inspector-tab-${tab}`}
+        >
           {tab === 'properties' && <PropertiesTab />}
           {tab === 'info' && <InfoTab />}
           {tab === 'diagnostics' && <DiagnosticsTab />}

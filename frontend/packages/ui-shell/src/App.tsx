@@ -57,9 +57,17 @@ export function App() {
 
 function Workbench() {
   const view = useWorkbench((state) => state.view);
+  const theme = useWorkbench((state) => state.theme);
   const projectId = useWorkbench((state) => state.project?.id ?? null);
   const activeProjectId = useController((state) => state.activeProjectId);
   const [about, setAbout] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme ?? 'light';
+    return () => {
+      delete document.documentElement.dataset.theme;
+    };
+  }, [theme]);
 
   // Return to the project and editor named in the URL, once, when the page loads.
   useEffect(() => {

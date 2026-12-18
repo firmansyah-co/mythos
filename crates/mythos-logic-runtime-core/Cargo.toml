@@ -1,0 +1,16 @@
+[package]
+name = "mythos-logic-runtime-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Portable, allocation-free logic runtime lifecycle around the MythOS VM"
+
+[lints]
+workspace = true
+
+# This crate is deliberately independent from Tokio, JSON, filesystems and the MythOS host.
+# A PC process, an RTOS task and bare-metal firmware can all use the same scan lifecycle.
+[dependencies]
+mythos-logic-vm.workspace = true

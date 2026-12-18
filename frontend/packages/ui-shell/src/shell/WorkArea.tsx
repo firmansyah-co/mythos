@@ -110,7 +110,12 @@ export function WorkArea() {
           <X size={14} />
         </button>
       </header>
-      <div className="workarea__body">
+      <div
+        className="workarea__body"
+        role="tabpanel"
+        id={`editor-panel-${editor.id}`}
+        aria-labelledby={`editor-tab-${editor.id}`}
+      >
         <EditorBody editor={editor} />
       </div>
     </section>

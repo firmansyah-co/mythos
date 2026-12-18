@@ -27,9 +27,8 @@
 mod tasks;
 
 use async_trait::async_trait;
-use mythos_logic_vm::{
-    read, read_string, string_size, write, ElemType, Fault, Program, Value as VmValue,
-};
+use mythos_logic_runtime_core::{validate, ResourceLimits};
+use mythos_logic_vm::{read, read_string, string_size, write, ElemType, Fault, Value as VmValue};
 use mythos_module::protocol::{
     check_data, check_tasks, implied_task, CarryReport, DataBlock, ExchangeReply, InputOf,
     ModuleKind, ModuleManifest, NotCarried, ProgramVariables, RetainedValue, RuntimeMode,
@@ -505,9 +504,16 @@ fn first_segment(path: &str) -> &str {
 fn plan_program(program: RuntimeProgram) -> Result<Plan, PluginError> {
     let bytes = hex::decode(&program.code)
         .map_err(|e| invalid(format!("the program's code is not hex: {e}")))?;
-    let memory_size = Program::load(&bytes)
-        .map_err(|e| invalid(format!("the program does not load: {e:?}")))?
-        .memory_size();
+    let memory_size = validate(
+        &bytes,
+        ResourceLimits {
+            memory: 64 * 1024 * 1024,
+            stack_depth: u16::MAX as usize,
+            call_depth: u16::MAX as usize,
+        },
+    )
+    .map_err(|e| invalid(format!("the program does not load: {e:?}")))?
+    .memory_size;
 
     let entries: Vec<SymbolEntry> = serde_json::from_value(program.symbols.clone())
         .map_err(|e| invalid(format!("the program's symbols cannot be read: {e}")))?;

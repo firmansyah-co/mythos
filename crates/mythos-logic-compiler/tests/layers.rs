@@ -24,6 +24,7 @@ use std::path::Path;
 const LAYERS: &[(&str, &[&str])] = &[
     ("mythos-logic-ir", &[]),
     ("mythos-logic-vm", &[]),
+    ("mythos-logic-runtime-core", &["mythos-logic-vm"]),
     ("mythos-logic-package", &[]),
     ("mythos-logic-st", &["mythos-logic-ir"]),
     (

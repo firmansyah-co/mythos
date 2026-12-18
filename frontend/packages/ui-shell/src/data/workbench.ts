@@ -47,8 +47,19 @@ export type Selection =
 
 export type InspectorTab = 'properties' | 'info' | 'diagnostics';
 
+export type Theme = 'light' | 'dark';
+
 export function editorId(kind: EditorKind, target?: string): string {
   return target ? `${kind}:${target}` : kind;
+}
+
+function savedTheme(): Theme {
+  if (typeof window === 'undefined') return 'light';
+  try {
+    return window.localStorage.getItem('mythos.theme') === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
 }
 
 export interface WorkbenchState {
@@ -64,6 +75,7 @@ export interface WorkbenchState {
   activeEditorId: string | null;
   selection: Selection;
   inspectorTab: InspectorTab;
+  theme: Theme;
   panes: { tree: boolean; inspector: boolean; taskCards: boolean };
 
   openProject: (project: ProjectConfig) => void;
@@ -79,6 +91,7 @@ export interface WorkbenchState {
   focusEditor: (id: string) => void;
   select: (selection: Selection) => void;
   setInspectorTab: (tab: InspectorTab) => void;
+  setTheme: (theme: Theme) => void;
   togglePane: (pane: 'tree' | 'inspector' | 'taskCards') => void;
 }
 
@@ -92,6 +105,7 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   activeEditorId: null,
   selection: null,
   inspectorTab: 'properties',
+  theme: savedTheme(),
   panes: { tree: true, inspector: true, taskCards: true },
 
   openProject: (project) =>
@@ -163,5 +177,14 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   focusEditor: (id) => set({ activeEditorId: id }),
   select: (selection) => set({ selection }),
   setInspectorTab: (inspectorTab) => set({ inspectorTab }),
+  setTheme: (theme) => {
+    try {
+      if (typeof window !== 'undefined') window.localStorage.setItem('mythos.theme', theme);
+    } catch {
+      // Private browsing or a locked-down WebView may refuse persistence. The in-memory theme
+      // still changes for this session.
+    }
+    set({ theme });
+  },
   togglePane: (pane) => set((state) => ({ panes: { ...state.panes, [pane]: !state.panes[pane] } })),
 }));

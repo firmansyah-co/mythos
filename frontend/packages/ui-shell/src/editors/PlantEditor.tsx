@@ -13,6 +13,7 @@ import { log } from '../data/log';
 import { useSession } from '../data/session';
 import { useWorkbench } from '../data/workbench';
 import { downloadAllWords, downloadWords, type DownloadTone } from './plantDownload';
+import { useConfirmDialog } from '../shell/ConfirmDialog';
 
 /** What a comparison says, in words and tone; unreachable is never "the same". */
 const STATES: Record<DeviceComparison['state'], { label: string; tone: string }> = {
@@ -83,6 +84,7 @@ export function PlantEditor() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; tone: DownloadTone } | null>(null);
   const [adding, setAdding] = useState({ id: '', name: '' });
+  const { ask, dialog } = useConfirmDialog();
   const projectId = project?.id ?? null;
 
   const compareAll = useCallback(async (list: PlantDevice[], id: string) => {
@@ -152,7 +154,11 @@ export function PlantEditor() {
 
   const download = async (device: PlantDevice) => {
     const where = device.node?.name ?? device.node?.id ?? 'its node';
-    if (!window.confirm(`Download ${device.name} to ${where}? It changes what that controller reads and shows.`)) return;
+    if (!(await ask({
+      title: 'Download device configuration',
+      message: `Download ${device.name} to ${where}? It changes what that controller reads and shows.`,
+      confirmLabel: 'Download',
+    }))) return;
     setNotice(null);
     try {
       const result = await api.downloadDevice(project.id, device.id);
@@ -166,7 +172,11 @@ export function PlantEditor() {
   };
 
   const downloadAll = async () => {
-    if (!window.confirm('Download every assigned device? It changes what each of those controllers reads and shows.')) return;
+    if (!(await ask({
+      title: 'Download all device configurations',
+      message: 'Download every assigned device? It changes what each of those controllers reads and shows.',
+      confirmLabel: 'Download all',
+    }))) return;
     setNotice(null);
     try {
       const result = await api.downloadPlant(project.id);
@@ -322,6 +332,7 @@ export function PlantEditor() {
           </form>
         )}
       </div>
+      {dialog}
     </div>
   );
 }

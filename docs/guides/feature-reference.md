@@ -32,6 +32,8 @@ Everything that runs today, piece by piece, with where it lives in the tree. Thi
 | Device catalog | `catalog/`, `crates/mythos-core/src/catalog` | Manifest format and parser, with two reference device packages. |
 | Desktop shell | `src-tauri` | A Tauri window that embeds the same API server. |
 
+| Portable runtime cores | `crates/mythos-logic-runtime-core`, `crates/mythos-hmi-runtime-core`, `crates/mythos-alarm-runtime-core` | No-std, allocation-free lifecycle, HMI intent and alarm state foundations. Logic artifacts now have a checksummed MLAR envelope with target/resource metadata. The PC runtime still uses its existing multi-program scheduler adapter. Alarm persistence, quality mapping, signature verification and embedded device agents are planned. |
+
 ## What does not exist yet
 
 - **Any driver other than Modbus TCP.** A Modbus RTU configuration is rejected; there is no

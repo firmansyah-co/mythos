@@ -57,6 +57,10 @@ they described, and so was the collaboration room (#155). They remain in git his
   — `crates/mythos-pal`.
 - [08 Installers and distribution](01-architecture/08-one-click-installers-and-distribution.md)
   — a design; no release has been published.
+- [09 Portable runtime separation](01-architecture/09-portable-runtime-separation.md)
+  — the portable logic and HMI runtime boundary and its deployment contract.
+- [10 Portable alarm runtime core](01-architecture/10-alarm-runtime-core.md)
+  — bounded alarm trigger, delay, latching and shelving semantics.
 
 ## Data and addressing (`docs/02-data-and-addressing/`)
 

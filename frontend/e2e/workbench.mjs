@@ -1152,7 +1152,7 @@ END_FUNCTION_BLOCK
     tRow?.writer === 'Writer' && tRow.type === 'TIME' && /^\d+(\.\d+)? ms$/.test(tRow.text ?? '') && tRow.state === 'live' && typeof tApi.value === 'number',
     `${JSON.stringify(tRow)} / api ${JSON.stringify(tApi)}`);
   check('D4b: the live part says whose value each cell is: the writer’s own copy, not a master the runtime has no read of',
-    (await textOf('live-note')) === "Each value is the member as its writer's task last completed a run, the value every other program of the runtime takes: read from the writer's own copy. The runtime has no read of its master copy.",
+    (await textOf('live-note')) === "Each value is the member as its writer's task last completed a run, or as a setpoint written since set it, the value every other program of the runtime takes: read from the writer's own copy. The runtime has no read of its master copy.",
     await textOf('live-note'));
 
   // 3. Geometry at 1440 px: each cell of the live table inside its container, or the container
