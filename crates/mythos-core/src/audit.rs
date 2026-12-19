@@ -126,10 +126,13 @@ impl AuditLedger {
 
     fn open_locked(&self) -> Result<fs::File, AuditError> {
         fs::create_dir_all(self.path.parent().unwrap_or_else(|| Path::new(".")))?;
+        // The ledger is serialized by the OS file lock before any seek or write. Open the file
+        // read-write instead of with append semantics so recovery can truncate an unterminated
+        // tail on Windows, where an append-only handle cannot change the file length.
         let file = OpenOptions::new()
             .create(true)
             .read(true)
-            .append(true)
+            .write(true)
             .open(&self.path)?;
         file.lock()?;
         Ok(file)
