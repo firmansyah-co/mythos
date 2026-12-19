@@ -48,6 +48,28 @@ pub struct HealthResponse {
     pub timestamp_ms: u64,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AuditQuery {
+    pub limit: Option<usize>,
+}
+
+/// `GET /api/v1/system/audit` — newest durable host audit records.
+pub async fn audit_handler<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    axum::extract::Query(query): axum::extract::Query<AuditQuery>,
+) -> Result<axum::Json<Vec<crate::audit::AuditRecord>>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .audit
+        .read(query.limit.unwrap_or(100))
+        .map(axum::Json)
+        .map_err(|error| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })
+}
+
 /// Project creation schema for POST /api/v1/projects
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CreateProjectRequest {
@@ -88,6 +110,7 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
     Router::new()
         // Health
         .route("/api/v1/health", get(health_handler))
+        .route("/api/v1/system/audit", get(audit_handler::<S>))
         // Signing in, and one's own account
         .route("/api/v1/auth/status", get(auth::status::<S>))
         .route("/api/v1/auth/setup", post(auth::setup::<S>))
