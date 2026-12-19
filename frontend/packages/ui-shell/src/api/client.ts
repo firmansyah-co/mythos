@@ -177,6 +177,29 @@ export interface AlarmSnapshot {
   updated_unix_ms: number;
 }
 
+export interface AlarmEventRecord {
+  sequence: number;
+  id: string;
+  event: string;
+  at_unix_ms: number;
+}
+
+export interface HistorianSample {
+  seq: number;
+  timestamp_ns: number;
+  uri: string;
+  type_name: string;
+  quality_code: number;
+  value: number | boolean | string | null;
+}
+
+export interface HistorianStatus {
+  accepted: number;
+  dropped_batches: number;
+  write_errors: number;
+  available: boolean;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -704,6 +727,16 @@ export const api = {
   },
   listTags: () => request<TagMetadata[]>('/api/v1/tags'),
   listAlarms: () => request<AlarmSnapshot[]>('/api/v1/alarms'),
+  listAlarmEvents: () => request<AlarmEventRecord[]>('/api/v1/alarm-events'),
+  queryHistory: (params: { uri?: string; fromNs?: number; toNs?: number; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.uri) query.set('uri', params.uri);
+    if (params.fromNs !== undefined) query.set('from_ns', String(params.fromNs));
+    if (params.toNs !== undefined) query.set('to_ns', String(params.toNs));
+    query.set('limit', String(params.limit ?? 300));
+    return request<HistorianSample[]>(`/api/v1/history?${query.toString()}`);
+  },
+  historyStatus: () => request<HistorianStatus>('/api/v1/history/status'),
   acknowledgeAlarm: (id: string) =>
     request<AlarmSnapshot>(`/api/v1/alarms/${encodeURIComponent(id)}/acknowledge`, {
       method: 'POST',

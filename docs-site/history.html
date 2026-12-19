@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="MythOS historian, trend preview and alarm history workspace guide.">
+  <title>Historian and alarm history | MythOS Docs</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar"><div class="shell topbar-inner">
+    <a class="brand" href="index.html"><span class="brand-mark">M</span> MythOS Docs</a>
+    <nav aria-label="Primary"><a href="guide.html">Use MythOS</a><a href="architecture.html">Architecture</a><a href="history.html">History</a><a href="evidence.html">Proof &amp; evidence</a><a href="reference.html">Reference library</a><a href="https://github.com/firmansyah-co/mythos">GitHub</a></nav>
+  </div></header>
+  <main class="shell">
+    <p class="eyebrow">Runtime observation</p>
+    <h1>Historian, trends and alarm history</h1>
+    <p class="lead">The workbench history editor presents bounded scanner samples and alarm event records in one operator surface. It keeps source time, tag URI and quality visible so a missing record cannot look like a measured process value.</p>
+    <p class="callout warning"><strong>Current status.</strong> The bounded historian store, REST/MCP queries and initial history workspace are implemented. Recipe workflows, power-loss integration tests, signed audit context and richer engineering charts remain open product-complete work. This page documents the shipped slice and does not upgrade those roadmap items.</p>
+
+    <section>
+      <h2>Data path</h2>
+      <img class="proof" src="assets/historian-flow.svg" alt="Data path from scanner samples through a bounded handoff and CRC-framed historian to REST, MCP and the history workspace">
+      <p>The scanner is the authoritative history source. The browser event stream is never used as a persistence feed. A bounded non-blocking handoff protects the control scan from storage latency. The writer stores typed values, quality codes and source timestamps in CRC-framed records with recovery for a partial tail.</p>
+    </section>
+
+    <section>
+      <h2>Open the workspace</h2>
+      <ol>
+        <li>Open a project and expand <strong>Project → Trends &amp; alarm history</strong> in the tree.</li>
+        <li>Leave the Tag URI filter empty to inspect the bounded latest sample window, or enter a canonical URI such as <code>external.BoilerRoom.PT101.pressure</code>.</li>
+        <li>Use <strong>Refresh</strong> after changing the filter. The surface polls every five seconds while it is open.</li>
+        <li>Read the status strip before interpreting a trend. <strong>AVAILABLE</strong> reports the store status. <strong>DEGRADED</strong>, dropped batches or write errors require investigation.</li>
+        <li>Use the latest-samples table for exact source order and quality. Alarm history is ordered by the event sequence returned by the host.</li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>Honest UI states</h2>
+      <div class="table-wrap"><table><thead><tr><th>State</th><th>What the operator sees</th><th>Meaning</th></tr></thead><tbody>
+        <tr><td>Available</td><td>Green <code>AVAILABLE</code> badge and accepted sample count</td><td>The host reports the historian service available. The count is a runtime counter, not a guarantee that a requested URI has data.</td></tr>
+        <tr><td>Degraded</td><td>Amber warning for dropped batches or write errors</td><td>Some persistence work was rejected or failed. Investigate before treating a gap as a process event.</td></tr>
+        <tr><td>Unavailable</td><td>Visible warning with the host error</td><td>The query or status endpoint could not be read. The UI must not invent values or a healthy status.</td></tr>
+        <tr><td>No samples</td><td><code>No historian samples match this filter.</code></td><td>No returned record matched the URI and bounded query window. This is not evidence that the plant value was zero.</td></tr>
+        <tr><td>Bad sample</td><td>Quality code is shown and the chart point is marked red</td><td>The record carries an explicit non-good quality. A null value is displayed as <code>NO VALUE</code>.</td></tr>
+      </tbody></table></div>
+    </section>
+
+    <section>
+      <h2>Bounded host interfaces</h2>
+      <pre><code>GET /api/v1/history?uri=&lt;canonical-uri&gt;&amp;from_ns=&lt;u64&gt;&amp;to_ns=&lt;u64&gt;&amp;limit=&lt;1..1000&gt;
+GET /api/v1/history/status
+GET /api/v1/alarm-events</code></pre>
+      <p>The same bounded history query is available through the <code>read_history</code> MCP tool. Query results preserve source sequence and timestamp. Consumers should treat the explicit quality code as authoritative and handle an unavailable response as an operational fault.</p>
+    </section>
+
+    <section>
+      <h2>Evidence and remaining gates</h2>
+      <p>The SVG on this page is an architecture proof diagram generated from the implemented contract. A live screenshot of this workspace is intentionally not included until a browser capture is measured against the current build. The test and route evidence remains in the repository source of truth.</p>
+      <ul>
+        <li><a href="https://github.com/firmansyah-co/mythos/blob/dev/crates/mythos-core/src/historian.rs">Historian store and runtime status</a></li>
+        <li><a href="https://github.com/firmansyah-co/mythos/blob/dev/crates/mythos-core/src/api/historian.rs">History API routes</a></li>
+        <li><a href="https://github.com/firmansyah-co/mythos/blob/dev/frontend/packages/ui-shell/src/editors/HistoryWorkspace.tsx">History workspace</a></li>
+        <li><a href="https://github.com/firmansyah-co/mythos/blob/dev/docs/roadmap/product-complete-plan.md">Product-complete plan and exit gates</a></li>
+      </ul>
+    </section>
+  </main>
+  <footer class="footer"><div class="shell"><a href="index.html">Back to documentation home</a></div></footer>
+</body>
+</html>
