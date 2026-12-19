@@ -41,7 +41,7 @@
 
 - [ ] 1440x900 keeps the work area usable with all desktop regions.
 - [ ] 1024x768 does not create horizontal document overflow.
-- [ ] 720px wide view collapses secondary regions into strips or drawers.
+- [ ] 720px wide view collapses secondary regions into labeled strips with explicit reopen controls.
 - [ ] All icon-only controls have accessible names.
 - [ ] Tabs expose selected state and control a visible panel.
 - [ ] Tables have meaningful labels and headers.

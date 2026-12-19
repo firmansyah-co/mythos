@@ -27,7 +27,7 @@ Run visual and interaction checks at these sizes.
 | --- | --- | --- |
 | Desktop | 1440x900 | Five-region project view remains available |
 | Tablet | 1024x768 | Task cards collapse without horizontal document overflow |
-| Small | 720x800 | Secondary panes become strips or drawers |
+| Small | 720x800 | Secondary panes become labeled strips with explicit reopen controls |
 | Runtime | 1920x1080 | Operator surface remains readable at distance |
 
 ## State matrix
@@ -51,7 +51,7 @@ Every changed component must include evidence for the states it can reach.
 - Component tests cover accessible names, selected state and error copy.
 - Frontend lint and test gates run through `./scripts/check.sh --frontend`.
 - Browser E2E covers Portal, project tree, online state, HMI runtime and critical dialogs.
-- Visual captures use the GitHub Pages proof workflow or a local deterministic fixture.
+- Visual captures use the GitHub Pages proof workflow or a local deterministic fixture. Current browser screenshot and axe evidence for the responsive breakpoints remains `NOT MEASURED` until that workflow runs against the current build.
 - Changes to tokens or shared shell styles include light and dark screenshots.
 
 ## Proof receipt
