@@ -192,6 +192,19 @@ export interface AlarmRuntimeStatus {
   degraded: boolean;
 }
 
+/** One durable host audit record. The hash chain is integrity-evident, not signed. */
+export interface AuditRecord {
+  seq: number;
+  timestamp_ms: number;
+  actor: string;
+  action: string;
+  target: string;
+  value: number | boolean | string | null;
+  outcome: string;
+  previous_hash: string;
+  hash: string;
+}
+
 export interface HistorianSample {
   seq: number;
   timestamp_ns: number;
@@ -737,6 +750,7 @@ export const api = {
   listAlarms: () => request<AlarmSnapshot[]>('/api/v1/alarms'),
   listAlarmEvents: () => request<AlarmEventRecord[]>('/api/v1/alarm-events'),
   alarmRuntimeStatus: () => request<AlarmRuntimeStatus>('/api/v1/alarm-runtime/status'),
+  listAuditRecords: (limit = 200) => request<AuditRecord[]>(`/api/v1/system/audit?limit=${encodeURIComponent(String(limit))}`),
   queryHistory: (params: { uri?: string; fromNs?: number; toNs?: number; limit?: number } = {}) => {
     const query = new URLSearchParams();
     if (params.uri) query.set('uri', params.uri);

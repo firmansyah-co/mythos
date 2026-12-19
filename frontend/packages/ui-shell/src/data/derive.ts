@@ -98,6 +98,8 @@ export function editorTitle(
       return editor.target ? `Tags [${editor.target}]` : 'All tags';
     case 'diagnostics':
       return `Online & diagnostics [${editor.target ?? ''}]`;
+    case 'audit':
+      return 'Audit ledger';
     default: {
       const registered = modules && moduleEditor(modules, editor.kind);
       if (!registered) return editor.kind;
@@ -127,6 +129,8 @@ export function editorPath(
       return editor.target ? [projectName, editor.target, 'Tags'] : [projectName, 'All tags'];
     case 'diagnostics':
       return [projectName, editor.target ?? '', 'Online & diagnostics'];
+    case 'audit':
+      return [projectName, 'Diagnostics', 'Audit ledger'];
     default: {
       const registered = modules && moduleEditor(modules, editor.kind);
       // Before the module has loaded, or with it disabled, the kind is all that is known.

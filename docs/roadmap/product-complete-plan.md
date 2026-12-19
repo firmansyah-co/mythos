@@ -151,9 +151,10 @@ guarded HMI write policy remain open. Runtime TEXT tags also need a source-owned
   projects, `READ_WRITE` metadata, GOOD samples and non-forced tags. Add server-side interlocks,
   range checks, reason capture, audit records and portable-intent integration before this gate is
   complete.
-- Operator write attempts and outcomes now use a durable hash-chain ledger exposed through REST
-  and MCP. The ledger still needs external signing, retention bounds, broader lifecycle coverage
-  and a read-only workbench viewer.
+- Operator write attempts and outcomes now use a durable hash-chain ledger exposed through REST,
+  MCP and the Audit ledger editor. The ledger still needs external signing, retention bounds and
+  broader lifecycle coverage for login, configuration, force, simulation, deployment,
+  acknowledgement, update and rollback actions.
 
 **Exit gate**. A simulator test covers communication loss, recovery and alarm acknowledgement with
 no SSE or tag-values client, then forced values, rejected writes, stale values and safe output
