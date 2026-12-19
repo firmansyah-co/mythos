@@ -4,6 +4,7 @@
 //! it as `modules-ui/org.mythos.hmi/`.
 
 pub mod faceplate;
+pub mod runtime;
 pub mod screens;
 pub mod udt;
 

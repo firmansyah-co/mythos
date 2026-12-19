@@ -28,6 +28,11 @@ target profile, their resource metadata is verified, and their declared cycle bu
 the scheduler. A future device agent replaces that adapter with UART, CAN, Ethernet or a vendor
 HAL.
 
+`mythos-logic-runtime-core` also exposes an opt-in, no-std monotonic activation check. It uses an
+explicit numeric `ArtifactRevision` and refuses a missing, equal or lower candidate. The check is
+only a policy contract. It does not persist active or known-good slots, verify signatures, or
+change the legacy MLAR v1 wire format.
+
 ## HMI runtime
 
 [`mythos-hmi-runtime-core`](../../crates/mythos-hmi-runtime-core) owns fixed-capacity widget
@@ -37,6 +42,14 @@ The desktop HMI service in [`plugins/hmi`](../../plugins/hmi) remains the author
 adapter. The React package remains an editor and browser renderer. Embedded targets can provide a
 renderer adapter for LVGL, embedded-graphics or another display stack without carrying the editor
 or service module.
+
+The HMI service exposes a bounded host adapter in `plugins/hmi::runtime`. It reads released
+`io_field` components, resolves their tag URI through a host-owned catalog, and binds the resolved
+numeric IDs into the portable core. Unknown URIs fail the complete bind and empty tags remain
+explicitly unbound. Telemetry quality and force state map to the portable quality enum. Operator
+writes produce a single portable intent for the host to authorize and execute. The adapter never
+writes the tag bus itself. Renderer integration, host authorization, range checks and audit
+records remain separate gates.
 
 All cross-module values use the canonical tag namespace. Compiled symbols expose public, local or
 protected visibility in the logic check response. Public program inputs, outputs and published
