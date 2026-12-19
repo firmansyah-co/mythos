@@ -120,8 +120,8 @@ integration remain separate gates.
 - `mythos-hmi-runtime-core` stores fixed-capacity widget state, quality, forced state, screen
   selection and one pending operator intent.
 - Extend the current MLAR envelope with signature and rollback metadata. The runtime driver now
-  enforces optional per-instance revisions in memory. It still needs a persisted host activation
-  record and a signed artifact policy.
+  enforces optional per-instance revisions in memory. It still needs a persisted active/
+  known-good activation record and a signed artifact policy.
 - Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
 - Connect `plugins/hmi::runtime` to the operator renderer and host-authorized write/audit path.
 

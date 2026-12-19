@@ -58,6 +58,9 @@ the final merge-queue result.
   quality, force state and guarded write intents without performing host writes
 - `crates/mythos-alarm-runtime-core` provides deterministic alarm transitions
 - MLAR envelope validation is integrated into the PC runtime adapter
+- Runtime instances accept an optional monotonic `artifact_revision`. The host refuses lower
+  revisions before start and commits the accepted revision only after successful start and output
+  claim. Cross-process persistence, signature verification and rollback remain unimplemented.
 - `check_monotonic_activation` provides an explicit no-std revision policy contract. Active slot
   persistence, signature verification and rollback are not implemented
 - Legacy MLBC payloads remain accepted as a migration path
