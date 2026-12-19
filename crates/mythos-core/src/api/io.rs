@@ -7,6 +7,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use mythos_pal::PlatformShm;
+use mythos_plugin_sdk::SampleValue;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -14,6 +16,150 @@ type ApiError = (StatusCode, Json<Value>);
 
 fn failure(status: StatusCode, message: impl ToString) -> ApiError {
     (status, Json(json!({ "error": message.to_string() })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SimulationSampleRequest {
+    /// Canonical tag URI declared by the selected connection.
+    pub uri: String,
+    /// Explicit SDK type. This prevents a JSON number from silently changing its width or sign.
+    pub type_name: String,
+    /// JSON bool or number. The JSON representation is converted to a typed SDK sample without
+    /// a floating-point fallback for integer values.
+    pub value: Value,
+}
+
+fn sample_value(type_name: &str, value: &Value) -> Result<SampleValue, String> {
+    if type_name == "BOOL" {
+        return value
+            .as_bool()
+            .map(SampleValue::Bool)
+            .ok_or_else(|| "BOOL simulation value must be a boolean".to_string());
+    }
+    let Some(number) = value.as_number() else {
+        return Err("numeric simulation value must be a JSON number".to_string());
+    };
+    let signed = || {
+        number
+            .as_i64()
+            .ok_or_else(|| "value is outside the signed integer range".to_string())
+    };
+    let unsigned = || {
+        number
+            .as_u64()
+            .ok_or_else(|| "value must be a non-negative integer".to_string())
+    };
+    let float = || {
+        number
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| "simulation number must be finite".to_string())
+    };
+    match type_name {
+        "U8" => u8::try_from(unsigned()?)
+            .map(SampleValue::U8)
+            .map_err(|_| "value is outside U8 range".to_string()),
+        "U16" => u16::try_from(unsigned()?)
+            .map(SampleValue::U16)
+            .map_err(|_| "value is outside U16 range".to_string()),
+        "U32" => u32::try_from(unsigned()?)
+            .map(SampleValue::U32)
+            .map_err(|_| "value is outside U32 range".to_string()),
+        "U64" => Ok(SampleValue::U64(unsigned()?)),
+        "I16" => i16::try_from(signed()?)
+            .map(SampleValue::I16)
+            .map_err(|_| "value is outside I16 range".to_string()),
+        "I32" => i32::try_from(signed()?)
+            .map(SampleValue::I32)
+            .map_err(|_| "value is outside I32 range".to_string()),
+        "I64" => Ok(SampleValue::I64(signed()?)),
+        "F32" => {
+            let value = float()?;
+            let narrowed = value as f32;
+            if !narrowed.is_finite() {
+                return Err("value is outside F32 range".to_string());
+            }
+            Ok(SampleValue::F32(narrowed))
+        }
+        "F64" => Ok(SampleValue::F64(float()?)),
+        _ => {
+            Err("type_name must be BOOL, U8, U16, U32, U64, I16, I32, I64, F32 or F64".to_string())
+        }
+    }
+}
+
+/// `POST /api/v1/io/simulation/:connection` — inject one typed sample into a manual simulation.
+/// This route never starts simulation by itself and never writes a physical device.
+pub async fn simulate<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    Path(connection): Path<String>,
+    identity: Option<axum::Extension<crate::auth::Identity>>,
+    Json(request): Json<SimulationSampleRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = identity
+        .map(|axum::Extension(i)| format!("{} ({})", i.username, i.via))
+        .unwrap_or_else(|| "an unauthenticated caller".to_string());
+    let value = sample_value(&request.type_name, &request.value)
+        .map_err(|e| failure(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    let audit_value = json!({ "connection": connection, "uri": request.uri, "type": request.type_name, "value": request.value });
+    if let Err(error) = state.audit.append(
+        &actor,
+        "simulation_sample_attempt",
+        &request.uri,
+        Some(audit_value.clone()),
+        "pending",
+    ) {
+        return Err(failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("manual simulation refused: audit ledger unavailable: {error}"),
+        ));
+    }
+    let Some(manager) = &state.io_manager else {
+        return Err(failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "field I/O is not running",
+        ));
+    };
+    match manager.simulate_tag(&connection, &request.uri, value).await {
+        Ok(()) => {
+            state
+                .audit
+                .append(
+                    &actor,
+                    "simulation_sample_result",
+                    &request.uri,
+                    Some(audit_value),
+                    "accepted",
+                )
+                .map_err(|error| {
+                    failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("sample accepted but audit result unavailable: {error}"),
+                    )
+                })?;
+            Ok(Json(
+                json!({ "connection": connection, "uri": request.uri, "accepted": true }),
+            ))
+        }
+        Err(error) => {
+            state
+                .audit
+                .append(
+                    &actor,
+                    "simulation_sample_result",
+                    &request.uri,
+                    Some(audit_value),
+                    "refused",
+                )
+                .map_err(|audit_error| {
+                    failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("{error}; audit result unavailable: {audit_error}"),
+                    )
+                })?;
+            Err(failure(StatusCode::CONFLICT, error))
+        }
+    }
 }
 
 /// The path of an existing project's `io.json`.

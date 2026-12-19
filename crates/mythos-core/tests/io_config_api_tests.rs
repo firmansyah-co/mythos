@@ -18,7 +18,7 @@ use driver_modbus::sim::ModbusSimServer;
 use futures_util::StreamExt;
 use mythos_core::{
     api::{create_router, ApiState},
-    io::{DriverRegistry, IoManager},
+    io::{DriverRegistry, ExecutionMode, IoManager},
     storage::{ControllerStorage, ProjectConfig},
     tag::TagCatalog,
 };
@@ -475,6 +475,47 @@ async fn a_project_that_is_not_active_is_saved_and_nothing_running_is_touched() 
     let (_, status) = rig.request("GET", "/api/v1/io/status", None).await;
     assert_eq!(status["connections"][0]["id"], "plc1", "body: {status}");
 
+    rig.io.shutdown().await;
+}
+
+#[tokio::test]
+async fn manual_simulation_route_injects_uncertain_sample_and_sets_status_marker() {
+    let rig = rig().await;
+    let (_, saved) = rig
+        .put_io(
+            "plant_a",
+            json!({"connections": [{
+                "id": "sim",
+                "driver": "modbus",
+                "poll_interval_ms": 50,
+                "mode": "manual_simulation",
+                "config": {
+                    "transport": "tcp",
+                    "host": "127.0.0.1",
+                    "port": 1,
+                    "timeout_ms": 300,
+                    "mappings": [{"uri": PRESSURE, "address": 0, "function_code": 3}]
+                }
+            }]}),
+        )
+        .await;
+    assert_eq!(saved["applied"], true, "{saved}");
+    let (status, body) = rig
+        .request(
+            "POST",
+            "/api/v1/io/simulation/sim",
+            Some(json!({"uri": PRESSURE, "type_name": "I32", "value": -55})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let update = rig
+        .wait_for(PRESSURE, |u| u["quality_name"] == "UNCERTAIN_SUBSTITUTE")
+        .await;
+    assert_eq!(update["value"], json!(-55));
+    assert_eq!(
+        rig.io.status().snapshot().connections[0].mode,
+        ExecutionMode::ManualSimulation
+    );
     rig.io.shutdown().await;
 }
 

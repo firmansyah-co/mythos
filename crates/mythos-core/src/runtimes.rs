@@ -517,6 +517,7 @@ impl RuntimesConfig {
                 poll_interval_ms: i.exchange_ms(),
                 cycle_timeout_ms: Some(CYCLE_TIMEOUT_MS),
                 config: serde_json::to_value(i).unwrap_or(Value::Null),
+                mode: crate::io::ExecutionMode::PhysicalHardware,
                 project: None,
             })
             .collect()

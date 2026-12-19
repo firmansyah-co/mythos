@@ -12,6 +12,7 @@ use crate::storage::ControllerStorage;
 use crate::tag::{TagCatalog, TagMetadata};
 use mythos_module::ModuleProblem;
 use mythos_pal::PlatformShm;
+use mythos_plugin_sdk::SampleValue;
 use mythos_shm::ShmWriterHandle;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -210,6 +211,21 @@ impl<S: PlatformShm + 'static> IoManager<S> {
 
     pub fn status(&self) -> IoStatusHandle {
         self.status.clone()
+    }
+
+    /// Inject one typed sample into an explicitly manual-simulation connection.
+    pub async fn simulate_tag(
+        &self,
+        connection: &str,
+        uri: &str,
+        value: SampleValue,
+    ) -> Result<(), String> {
+        let running = self.running.lock().await;
+        let runtime = running
+            .runtime
+            .as_ref()
+            .ok_or_else(|| "field I/O is not running".to_string())?;
+        runtime.simulate_tag(connection, uri, value).await
     }
 
     pub fn historian_status(&self) -> Arc<crate::historian::HistorianRuntimeStatus> {

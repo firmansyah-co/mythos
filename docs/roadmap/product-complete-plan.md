@@ -136,8 +136,8 @@ the PC adapter and the firmware harness.
 bounded event persistence, REST/MCP actions, telemetry evaluation, the workbench alarm banner and
 an initial alarm-history workspace and scanner-owned physical-tag alarm evaluation are implemented.
 The scanner handoff preserves post-apply values and exposes explicit degraded state for overflow and
-observer failure. The signed event audit trail, explicit simulation mode and
-guarded HMI write policy remain open. Runtime TEXT tags also need a source-owned observation path.
+observer failure. The signed event audit trail and guarded HMI write policy remain open. Runtime
+TEXT tags also need a source-owned observation path.
 
 - Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
   by the runtime and host tests. Scanner tests prove transitions occur with no telemetry client,
@@ -146,7 +146,10 @@ guarded HMI write policy remain open. Runtime TEXT tags also need a source-owned
   alarm history.
 - Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
 - Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
-  record. Disconnect never silently switches to simulation.
+  record. The host now enforces this per connection. `manual_simulation` is engineer-only, accepts
+  explicit typed tag samples through `POST /api/v1/io/simulation/:connection`, marks them
+  `UNCERTAIN_SUBSTITUTE` plus `SIMULATION_ACTIVE`, and refuses physical writes. Disconnect never
+  silently switches to simulation. HMI scenario controls and embedded-device parity remain open.
 - HMI fields now expose a confirmed-write flow only for operator-or-higher users, active online
   projects, `READ_WRITE` metadata, GOOD samples and non-forced tags. Add server-side interlocks,
   range checks, reason capture, audit records and portable-intent integration before this gate is

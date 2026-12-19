@@ -11,6 +11,24 @@ pub const IO_CONFIG_FILE: &str = "io.json";
 /// Smallest accepted poll interval.
 pub const MIN_POLL_INTERVAL_MS: u64 = 10;
 
+/// Where a connection obtains its values.
+///
+/// Physical hardware is the default. Manual simulation is an explicit engineering mode and
+/// never activates automatically when a device is unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    #[default]
+    PhysicalHardware,
+    ManualSimulation,
+}
+
+impl ExecutionMode {
+    fn is_physical(&self) -> bool {
+        *self == Self::PhysicalHardware
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum IoConfigError {
     #[error("cannot read {path}: {source}")]
@@ -53,6 +71,9 @@ pub struct ConnectionConfig {
     pub cycle_timeout_ms: Option<u64>,
     /// Driver-specific configuration, validated by the driver.
     pub config: serde_json::Value,
+    /// Explicit source of samples for this connection.
+    #[serde(default, skip_serializing_if = "ExecutionMode::is_physical")]
+    pub mode: ExecutionMode,
     /// The project a runtime's connection is of (ADR-013): set by the reload that loads the
     /// active project's runtimes, never read from or written to a file. A runtime configured the
     /// same in two projects is then two connections, so an activation never keeps the project

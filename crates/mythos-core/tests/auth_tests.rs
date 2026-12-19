@@ -270,6 +270,35 @@ async fn each_role_may_do_what_its_level_allows_and_no_more() {
         assert_eq!(body["written"], json!(false), "{body}");
     }
 
+    // Manual simulation is an engineering action. Operators and viewers cannot reach the
+    // injection route, while an engineer reaches the handler and receives an honest unavailable
+    // response because this auth-only rig has no field-I/O manager.
+    let simulation = Some(json!({"uri": "external.A.B.c", "type_name": "I32", "value": 1}));
+    for who in [&viewer, &operator] {
+        let (status, body, _) = rig
+            .send(
+                who,
+                "POST",
+                "/api/v1/io/simulation/test",
+                simulation.clone(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let (status, body, _) = rig
+        .send(
+            &engineer,
+            "POST",
+            "/api/v1/io/simulation/test",
+            simulation.clone(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let (status, body, _) = rig
+        .send(&admin, "POST", "/api/v1/io/simulation/test", simulation)
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
     let (status, _, _) = rig.send(&engineer, "GET", "/api/v1/users", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, body, _) = rig.send(&admin, "GET", "/api/v1/users", None).await;

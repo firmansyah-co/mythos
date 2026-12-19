@@ -335,6 +335,18 @@ fn write_tag_body() -> Value {
     })
 }
 
+fn simulation_sample_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["uri", "type_name", "value"],
+        "properties": {
+            "uri": { "type": "string", "description": "Canonical tag URI declared by the connection" },
+            "type_name": { "type": "string", "enum": ["BOOL", "U8", "U16", "U32", "U64", "I16", "I32", "I64", "F32", "F64"] },
+            "value": { "type": ["number", "boolean"] }
+        }
+    })
+}
+
 fn new_token_body() -> Value {
     json!({
         "type": "object",
@@ -1378,6 +1390,17 @@ pub const TOOLS: &[Tool] = &[
         body: None,
         read_only: true,
         destructive: false,
+    },
+    Tool {
+        name: "inject_simulation_sample",
+        title: "Inject a manual simulation sample",
+        description: "Engineer-only. Inject one explicitly typed sample into a connection configured with mode manual_simulation. The tag is marked UNCERTAIN_SUBSTITUTE and SIMULATION_ACTIVE. Physical writes are disabled and every attempt is audited.",
+        method: "POST",
+        path: "/api/v1/io/simulation/:connection",
+        query: &[],
+        body: Some(simulation_sample_body),
+        read_only: false,
+        destructive: true,
     },
     Tool {
         name: "list_modules",
