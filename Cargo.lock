@@ -2466,6 +2466,7 @@ dependencies = [
  "mythos-update",
  "rand",
  "rcgen",
+ "ring",
  "rustls",
  "semver",
  "serde",

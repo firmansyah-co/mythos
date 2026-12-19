@@ -390,6 +390,13 @@ pub struct RuntimeProgram {
     pub created: Option<String>,
     /// What identifies this build of the program: shown as the version that runs.
     pub version: String,
+    /// Optional host-side authentication for the exact artifact, program name and build version.
+    ///
+    /// When omitted, the program follows the legacy unsigned-artifact policy. When one program
+    /// in a runtime carries this field, the host requires every program in that runtime to carry
+    /// a valid signature before starting the module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_auth: Option<ArtifactAuth>,
     /// The interval of its cyclic task.
     pub interval_ms: u64,
     /// The program in the runtime module's own form, as lowercase hex.
@@ -411,6 +418,24 @@ pub struct RuntimeProgram {
     /// and absent from the JSON, for a program that declares none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data: Vec<DataUse>,
+}
+
+/// Host-side authentication metadata for a compiled runtime artifact.
+///
+/// The signature covers a canonical, domain-separated representation of the exact MLAR bytes,
+/// target profile, program name, build version and optional artifact revision. Host tag bindings are
+/// validated separately and are deliberately not part of this authentication record. This
+/// metadata is kept in the runtime protocol so a builder can supply it without coupling the
+/// portable runtime core to a filesystem or cryptography implementation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactAuth {
+    /// Signature algorithm identifier. The first implementation accepts `ed25519`.
+    pub algorithm: String,
+    /// Key identifier resolved in the controller's trusted artifact keyring.
+    pub key_id: String,
+    /// Standard-base64 signature bytes.
+    pub signature_b64: String,
 }
 
 impl RuntimeProgram {
@@ -1713,6 +1738,7 @@ mod tests {
             built_from: None,
             created: None,
             version: "1".into(),
+            artifact_auth: None,
             interval_ms: 100,
             code: String::new(),
             symbols: Value::Null,
