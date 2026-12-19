@@ -26,6 +26,7 @@ const A: Access = Access::Role(Role::Admin);
 pub const POLICY: &[(&str, &str, Access)] = &[
     ("GET", "/api/v1/health", Access::Public),
     ("GET", "/api/v1/system/audit", V),
+    ("POST", "/api/v1/system/audit/rotate", E),
     ("GET", "/api/v1/history", V),
     ("GET", "/api/v1/history/status", V),
     // Signing in

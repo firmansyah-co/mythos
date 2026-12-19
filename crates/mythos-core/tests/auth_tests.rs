@@ -551,3 +551,66 @@ async fn the_server_always_runs_with_accounts() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn audit_rotation_is_an_authenticated_engineering_action_tied_to_a_reviewed_head() {
+    let rig = rig();
+    let admin = rig.admin().await;
+    let viewer = rig.user(&admin, "vera", "viewer").await;
+    let operator = rig.user(&admin, "otto", "operator").await;
+    let engineer = rig.user(&admin, "erin", "engineer").await;
+    let path = "/api/v1/system/audit/rotate";
+    let audit = "/api/v1/system/audit?limit=1";
+    let write = "/api/v1/tags/external.A.B.c/value";
+    let (_, token, _) = rig
+        .send(
+            &engineer,
+            "POST",
+            "/api/v1/auth/me/tokens",
+            Some(json!({"name": "shift"})),
+        )
+        .await;
+    let token = As::Bearer(token["secret"].as_str().unwrap().to_string());
+    let (status, _, _) = rig
+        .send(&operator, "PUT", write, Some(json!({"value":42})))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, before, _) = rig.send(&viewer, "GET", audit, None).await;
+    let body = json!({"expected_hash": before[0]["hash"], "reason": "shift change"});
+    for who in [&viewer, &operator] {
+        let (status, _, _) = rig.send(who, "POST", path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let (status, _, _) = rig
+        .send(
+            &admin,
+            "POST",
+            path,
+            Some(json!({"expected_hash": before[0]["hash"], "reason": "  "})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, rotated, _) = rig.send(&engineer, "POST", path, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{rotated}");
+    let (_, current, _) = rig.send(&viewer, "GET", audit, None).await;
+    assert_eq!(current[0]["actor"], "erin (session)");
+    assert_eq!(current[0]["action"], "audit_rotate");
+    assert_eq!(current[0]["target"], rotated["archive"]);
+    assert_eq!(current[0]["value"]["reason"], "shift change");
+    assert_eq!(current[0]["value"]["previous_hash"], before[0]["hash"]);
+    let (status, _, _) = rig.send(&admin, "POST", path, Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let _ = rig
+        .send(&operator, "PUT", write, Some(json!({"value":43})))
+        .await;
+    let (_, head, _) = rig.send(&viewer, "GET", audit, None).await;
+    let (_, result) = rig.mcp(&token, json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
+        "params":{"name":"rotate_audit","arguments":{"body":{"expected_hash":head[0]["hash"],"reason":"review"}}}})).await;
+    assert_eq!(
+        result["result"]["structuredContent"]["status"], 200,
+        "{result}"
+    );
+    let (_, current, _) = rig.send(&viewer, "GET", audit, None).await;
+    assert_eq!(current[0]["actor"], "erin (token:shift)");
+    assert_eq!(current[0]["value"]["previous_hash"], head[0]["hash"]);
+}

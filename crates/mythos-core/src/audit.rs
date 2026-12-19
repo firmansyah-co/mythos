@@ -13,9 +13,10 @@ use std::sync::Mutex;
 use thiserror::Error;
 
 const FILE_NAME: &str = "audit.jsonl";
+const ARCHIVES: &str = "audit-archives";
 const MAX_QUERY: usize = 1000;
 /// The audit ledger is deliberately bounded. Once a quota is reached, new audited actions fail
-/// closed until an operator archives or rotates the ledger. Silent pruning would break the hash
+/// closed until an engineer archives and rotates the ledger. Silent pruning would break the hash
 /// chain and make a successful write look unaudited.
 const DEFAULT_MAX_RECORDS: usize = 100_000;
 const DEFAULT_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -41,6 +42,17 @@ pub enum AuditError {
     Json(#[from] serde_json::Error),
     #[error("audit ledger is corrupt at record {seq}: {reason}")]
     Corrupt { seq: u64, reason: String },
+    #[error("provide a rotation reason of 1–240 characters")]
+    InvalidReason,
+    #[error("the audit ledger has no new records to archive")]
+    NoRecords,
+    #[error("the audit ledger changed, refresh and review its newest entry before rotating")]
+    Changed,
+    #[error("audit rotation to {archive} completed but directory sync failed: {source}. Refresh before retrying")]
+    UncertainRotation {
+        archive: String,
+        source: std::io::Error,
+    },
     #[error("audit sequence is exhausted")]
     SequenceExhausted,
     #[error("audit retention limit reached (maximum {max_records} records or {max_bytes} bytes)")]
@@ -94,6 +106,7 @@ impl AuditLedger {
         outcome: impl Into<String>,
     ) -> Result<AuditRecord, AuditError> {
         let _guard = self.lock.lock().expect("audit lock poisoned");
+        let _sidecar = self.lock_directory()?;
         let mut file = self.open_locked()?;
         let records = read_all_locked(&mut file)?;
         let previous = records.last();
@@ -139,6 +152,7 @@ impl AuditLedger {
 
     pub fn read(&self, limit: usize) -> Result<Vec<AuditRecord>, AuditError> {
         let _guard = self.lock.lock().expect("audit lock poisoned");
+        let _sidecar = self.lock_directory()?;
         let mut file = self.open_locked()?;
         let mut records = read_all_locked(&mut file)?;
         let limit = limit.clamp(1, MAX_QUERY);
@@ -148,8 +162,120 @@ impl AuditLedger {
         Ok(records)
     }
 
-    fn open_locked(&self) -> Result<fs::File, AuditError> {
+    /// Serialize on a stable path. An active-file lock alone would let a waiting
+    /// writer append to the retired inode after a successful rotation.
+    fn lock_directory(&self) -> Result<fs::File, AuditError> {
         fs::create_dir_all(self.path.parent().unwrap_or_else(|| Path::new(".")))?;
+        let sidecar = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.path.with_extension("lock"))?;
+        sidecar.lock()?;
+        Ok(sidecar)
+    }
+
+    /// Seal the validated active file, including a full one. The first entry in
+    /// the next segment names the preceding segment and its terminal hash.
+    pub fn rotate(
+        &self,
+        actor: String,
+        reason: &str,
+        expected_hash: &str,
+    ) -> Result<String, AuditError> {
+        let reason = reason.trim();
+        if reason.is_empty() || reason.chars().count() > 240 {
+            return Err(AuditError::InvalidReason);
+        }
+        let _guard = self.lock.lock().expect("audit lock poisoned");
+        let _sidecar = self.lock_directory()?;
+        let mut current = self.open_locked()?;
+        let records = read_all_locked(&mut current)?;
+        let head = records.last().ok_or(AuditError::NoRecords)?;
+        if head.hash != expected_hash {
+            return Err(AuditError::Changed);
+        }
+        if records.len() == 1 && head.action == "audit_rotate" {
+            return Err(AuditError::NoRecords);
+        }
+
+        let timestamp_ms = now_unix_ms();
+        let name = format!("audit-{timestamp_ms}-{:016x}.jsonl", rand::random::<u64>());
+        let mut continuity = AuditRecord {
+            seq: 0,
+            timestamp_ms,
+            actor,
+            action: "audit_rotate".into(),
+            target: name.clone(),
+            value: Some(serde_json::json!({
+                "previous_seq": head.seq,
+                "previous_hash": head.hash,
+                "reason": reason,
+            })),
+            outcome: "completed".into(),
+            previous_hash: String::new(),
+            hash: String::new(),
+        };
+        continuity.hash = hash_record(&continuity)?;
+        let mut line = serde_json::to_vec(&continuity)?;
+        line.push(b'\n');
+        // A rotation request must never truncate a working ledger. Check the
+        // next segment against the quota before creating even the archive.
+        if line.len() as u64 > self.max_bytes {
+            return Err(AuditError::RetentionLimit {
+                max_records: self.max_records,
+                max_bytes: self.max_bytes,
+            });
+        }
+        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let dir = parent.join(ARCHIVES);
+        fs::create_dir_all(&dir)?;
+        if !dir.symlink_metadata()?.is_dir() {
+            return Err(
+                std::io::Error::other("audit archive path must be a real directory").into(),
+            );
+        }
+        let archive_path = dir.join(&name);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        current.seek(SeekFrom::Start(0))?;
+        let mut archive = options.open(&archive_path)?;
+        let publish = (|| -> std::io::Result<()> {
+            std::io::copy(&mut current, &mut archive)?;
+            archive.sync_all()?;
+            drop(archive);
+            drop(current);
+            #[cfg(unix)]
+            {
+                fs::File::open(&dir)?.sync_all()?;
+                fs::File::open(parent)?.sync_all()?;
+            }
+            // This helper fsyncs the temporary file before the same-directory rename.
+            crate::storage::atomic_write_private(&self.path, &line)
+        })();
+        if let Err(error) = publish {
+            // Only files created exclusively by this request can be removed.
+            let _ = fs::remove_file(&archive_path);
+            return Err(error.into());
+        }
+        // Never discard the archive after the replacement has become visible.
+        #[cfg(unix)]
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|source| AuditError::UncertainRotation {
+                archive: name.clone(),
+                source,
+            })?;
+        Ok(name)
+    }
+
+    fn open_locked(&self) -> Result<fs::File, AuditError> {
         // The ledger is serialized by the OS file lock before any seek or write. Open the file
         // read-write instead of with append semantics so recovery can truncate an unterminated
         // tail on Windows, where an append-only handle cannot change the file length.
@@ -394,5 +520,134 @@ mod tests {
         sequences.sort_unstable();
         assert_eq!(sequences, (0..8).collect::<Vec<_>>());
         assert_eq!(AuditLedger::new(dir.path()).read(100).unwrap().len(), 8);
+    }
+
+    #[test]
+    fn rotate_full_ledger_keeps_bytes_and_resumes_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::with_limits(dir.path(), 2, 4096);
+        ledger
+            .append("alice", "login", "", None, "success")
+            .unwrap();
+        let head = ledger
+            .append("alice", "logout", "", None, "success")
+            .unwrap();
+        assert!(matches!(
+            ledger.append("alice", "blocked", "", None, "ok"),
+            Err(AuditError::RetentionLimit { .. })
+        ));
+        let before = fs::read(ledger.path()).unwrap();
+        let name = ledger
+            .rotate("erin".into(), "  end of shift  ", &head.hash)
+            .unwrap();
+        let archive = dir.path().join(ARCHIVES).join(&name);
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        let next = AuditLedger::with_limits(dir.path(), 2, 4096);
+        let records = next.read(10).unwrap();
+        assert_eq!(records.len(), 1);
+        let link = &records[0];
+        assert_eq!(link.seq, 0);
+        assert_eq!(link.actor, "erin");
+        assert_eq!(link.action, "audit_rotate");
+        assert_eq!(link.target, name);
+        assert_eq!(
+            link.value,
+            Some(serde_json::json!({
+                "previous_hash": head.hash, "previous_seq": head.seq, "reason": "end of shift"
+            }))
+        );
+        let new_head = next.append("alice", "login", "", None, "success").unwrap();
+        assert_eq!(new_head.seq, 1);
+        assert_eq!(new_head.previous_hash, link.hash);
+        let second = next.rotate("erin".into(), "next", &new_head.hash).unwrap();
+        assert_ne!(second, name);
+        assert_eq!(fs::read(archive).unwrap(), before);
+    }
+
+    #[test]
+    fn rotation_refuses_invalid_or_unreviewed_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::new(dir.path());
+        let rotate = |reason: &str, hash: &str| ledger.rotate("erin".into(), reason, hash);
+        assert!(matches!(rotate("today", ""), Err(AuditError::NoRecords)));
+        let first = ledger
+            .append("alice", "login", "", None, "success")
+            .unwrap();
+        for reason in ["  ", &"x".repeat(241)] {
+            assert!(matches!(
+                rotate(reason, &first.hash),
+                Err(AuditError::InvalidReason)
+            ));
+        }
+        let head = ledger
+            .append("alice", "logout", "", None, "success")
+            .unwrap();
+        assert!(matches!(
+            rotate("today", &first.hash),
+            Err(AuditError::Changed)
+        ));
+        let bytes = fs::read_to_string(ledger.path())
+            .unwrap()
+            .replace("success", "failure");
+        fs::write(ledger.path(), &bytes).unwrap();
+        assert!(matches!(
+            rotate("today", &head.hash),
+            Err(AuditError::Corrupt { .. })
+        ));
+        assert_eq!(fs::read_to_string(ledger.path()).unwrap(), bytes);
+        assert!(!dir.path().join(ARCHIVES).exists());
+    }
+
+    #[test]
+    fn rotation_preserves_existing_records_on_quota_and_archive_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::new(dir.path());
+        let head = ledger
+            .append("alice", "login", "", None, "success")
+            .unwrap();
+        let bytes = fs::read(ledger.path()).unwrap();
+        let tiny = AuditLedger::with_limits(dir.path(), 100, bytes.len() as u64);
+        assert!(matches!(
+            tiny.rotate("erin".into(), "today", &head.hash),
+            Err(AuditError::RetentionLimit { .. })
+        ));
+        assert_eq!(fs::read(ledger.path()).unwrap(), bytes);
+        fs::write(dir.path().join(ARCHIVES), "not a directory").unwrap();
+        assert!(matches!(
+            ledger.rotate("erin".into(), "today", &head.hash),
+            Err(AuditError::Io(_))
+        ));
+        assert_eq!(fs::read(ledger.path()).unwrap(), bytes);
+        assert_eq!(ledger.read(10).unwrap(), vec![head]);
+    }
+
+    #[test]
+    fn a_writer_racing_a_rotation_is_never_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::new(dir.path());
+        let head = ledger
+            .append("alice", "login", "", None, "success")
+            .unwrap();
+        let other = AuditLedger::new(dir.path());
+        let writer = std::thread::spawn(move || {
+            other
+                .append("alice", "logout", "", None, "success")
+                .unwrap()
+        });
+        let result = ledger.rotate("erin".into(), "today", &head.hash);
+        let written = writer.join().unwrap();
+        let active = ledger.read(10).unwrap();
+        assert_eq!(active.last(), Some(&written));
+        match result {
+            Ok(name) => {
+                assert_eq!(active[0].target, name);
+                assert_eq!(
+                    active[0].value.as_ref().unwrap()["previous_hash"],
+                    head.hash
+                );
+            }
+            Err(AuditError::Changed) => assert_eq!(active[0], head),
+            other => panic!("{other:?}"),
+        }
     }
 }
