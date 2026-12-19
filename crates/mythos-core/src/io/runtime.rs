@@ -664,6 +664,7 @@ async fn run_scanner<S: PlatformShm>(
     // as current for as long as the segment exists.
     for slot in image.values_mut() {
         slot.quality = QualityCode::BAD_NOT_CONNECTED;
+        slot.flags = 0;
     }
     flush(&mut writer, &image);
 }
