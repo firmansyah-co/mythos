@@ -133,6 +133,7 @@ impl AuditLedger {
             .create(true)
             .read(true)
             .write(true)
+            .truncate(false)
             .open(&self.path)?;
         file.lock()?;
         Ok(file)
