@@ -1,0 +1,218 @@
+# MythOS product-complete delivery plan
+
+> This is the execution plan for a reliable, portable MythOS product. It is checked against the
+> product-foundation snapshot at commit `9644e0e` on 2026-12-19. The feature reference,
+> `docs/PROJECT_STATE.md`, `docs/DECISIONS.md`, and the ADR evidence remain
+> the source of truth for individual behavior.
+
+## Product goal
+
+MythOS will be a modular automation workbench and runtime with a TIA Portal style engineering
+workflow, a compact edge runtime, and an open source extension model. The desktop editor, the
+supervisory core, the PC runtime, and an embedded device agent are separate deliverables that
+share versioned contracts and artifacts.
+
+The product promise has four parts.
+
+1. **Engineering workflow**. A user can model a plant, configure I/O, author ST, LD, FBD and SFC,
+   create data types and blocks, configure runtime tasks, build, validate, preview, deploy and
+   observe a project.
+2. **Operator workflow**. A released HMI presents current values, quality, alarms, trends and
+   safe operator commands. It remains honest when the controller, project or field connection is
+   unavailable.
+3. **Edge workflow**. A signed, bounded artifact can run on a PC or a small controller without
+   the editor, Axum, Tokio, JSON, a filesystem or a heap on the scan path.
+4. **Lifecycle workflow**. Install, upgrade, rollback, backup, restore, audit and recovery are
+   testable on every supported platform.
+
+## Current baseline after synchronization
+
+The latest branch has a strong core slice.
+
+- The Rust gate passes 1,584 tests across 171 binaries.
+- The frontend gate passes 1,105 tests across 71 files.
+- ST, LD, FBD and SFC compiler paths exist with runtime task configuration.
+- Data types, data blocks, library packages and cross-program data flow exist.
+- The VM is `no_std`, allocation-free, bounded and already suitable as a firmware foundation.
+- The host runtime and HMI remain service modules that the core supervises.
+- Modbus TCP, project storage, field I/O, node pairing, MCP, update and rollback paths exist.
+
+The snapshot has a working alarm core, host registry, quality gating, persistence, API, MCP
+actions, telemetry integration and workbench alarm banner. It still has no complete alarm audit
+workspace, historian, recipes, full HMI graphics and faceplate workflow, field-device discovery
+catalog, embedded device agent, or published release. The remaining work is tracked below and in
+`docs/PROJECT_STATE.md`.
+
+## Delivery rules
+
+- A feature is complete only when its contract, implementation, tests, failure behavior, UI state,
+  documentation and upgrade behavior are present.
+- A runtime artifact is immutable after signing. Activation validates format, limits, checksum,
+  signature, target profile and monotonic version before the old artifact is replaced.
+- The scan path does not allocate, block on the network, parse JSON or access a filesystem.
+- Every live value carries a quality word. Colour and icons are secondary cues.
+- Draft, preview and active runtime states are separate. Promotion is explicit and atomic.
+- The core supervises modules and transports. It does not compile editor sources or render HMI
+  widgets.
+- Every release candidate must pass clean builds, cross-platform tests, module restart tests,
+  artifact compatibility tests, E2E browser tests, accessibility checks and recovery drills.
+
+## Architecture target
+
+```text
+                         mythos-desktop / web workbench
+                                      |
+                         versioned HTTP and module SDK
+                                      |
+       +------------------------------+------------------------------+
+       |                              |                              |
+   mythos-core                    service modules              device agent
+   supervisor/API                 HMI authoring                  host adapter
+   storage/auth/I/O               logic authoring                UART/CAN/TCP
+       |                              |                              |
+       +------------------------------+------------------------------+
+                                      |
+                              signed runtime artifacts
+                                      |
+                   +------------------+------------------+
+                   |                                     |
+           mythos-logic-runtime-core             mythos-hmi-runtime-core
+           fixed VM lifecycle                     fixed widget state
+           safe-output latch                      quality and intents
+                   |                                     |
+             mythos-logic-vm                      target renderer/HAL
+             no_std, no heap                       LVGL, web, native UI
+```
+
+The first portable runtime milestone is implemented in
+[`mythos-logic-runtime-core`](../../crates/mythos-logic-runtime-core) and
+[`mythos-hmi-runtime-core`](../../crates/mythos-hmi-runtime-core). The existing PC processes are
+adapters. Future device agents must depend on the portable crates rather than on
+[`mythos-module`](../../crates/mythos-module), Axum or Tokio.
+
+## Milestones and acceptance criteria
+
+### M0 — baseline and release gates
+
+**Status**. Complete for the synchronized branch.
+
+- Rust and frontend checks are green.
+- The E2E harness covers project, field I/O, HMI, logic and settings paths.
+- CI runs workspace, frontend, release build and package checks.
+- ADR evidence identifies which requirements are implemented, partial or removed.
+
+**Exit gate**. A clean checkout reproduces the green gates without relying on a stale target
+directory. Any warning that affects release confidence is recorded as a tracked issue.
+
+### M1 — portable runtime contracts
+
+**Status**. The portable core types, bounded lifecycle state and PC-side MLAR envelope validation
+are implemented. Full lifecycle adapter integration, signature verification, monotonic activation,
+rollback and embedded conformance remain open.
+
+- `mythos-logic-runtime-core` validates a VM artifact against fixed memory, stack and call limits.
+- It exposes load, start, stop, cold restart, bounded scan, fault state, metrics, snapshot and
+  restore without heap allocation.
+- A fault or stop engages a safe-output latch. The host adapter owns the tag map and safe values.
+- `mythos-hmi-runtime-core` stores fixed-capacity widget state, quality, forced state, screen
+  selection and one pending operator intent.
+- Extend the current MLAR envelope with signature, monotonic version and rollback metadata.
+- Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
+
+**Exit gate**. `cargo build -Zbuild-std` or an equivalent target check succeeds for a supported
+bare-metal target. A deterministic test proves that the same artifact has the same scan result on
+the PC adapter and the firmware harness.
+
+### M2 — reliable field I/O and alarms
+
+**Status**. Field I/O, quality propagation, the portable alarm state machine, host quality mapping,
+bounded event persistence, REST/MCP actions, telemetry evaluation and the workbench alarm banner are
+implemented. Direct scanner callback evaluation, durable event sequence audit, explicit simulation
+mode, guarded HMI writes and a full alarm history workspace remain open.
+
+- Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
+  by the runtime and host tests.
+- Add event sequence numbers and recovery behavior to the persisted alarm history.
+- Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
+- Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
+  record. Disconnect never silently switches to simulation.
+- Add HMI write interlocks, range checks, reason capture and operator role checks.
+
+**Exit gate**. A simulator test covers communication loss, recovery, alarm acknowledgement,
+forced values, rejected writes, stale values and safe output behavior.
+
+### M3 — historian, trends and recipes
+
+- Add a data module for timestamped samples, retention policy and query windows.
+- Store durable data in a documented format with crash recovery and bounded write behavior.
+- Add trend and alarm history widgets to the HMI.
+- Add recipe definitions, validation, versioning, preview and transactional apply.
+
+**Exit gate**. Power-loss and restart tests show no corrupt index, no silent sample reordering and
+clear UI behavior when history is unavailable.
+
+### M4 — TIA-style workbench experience
+
+- Use a five-zone desktop workbench with title/menu/toolbar, project tree, document host, inspector
+  and task deck.
+- Expand the project taxonomy to plant, devices and networks, controller, PLC tags, data types,
+  programs, runtimes, HMI screens, faceplates, libraries, diagnostics and updates.
+- Add true tab semantics, keyboard navigation, focus restoration, accessible tree navigation and
+  custom confirmation dialogs for live actions.
+- Add MythOS dark control-room theme and retain the clean light theme. Alarm colours keep their
+  semantic meaning in both themes.
+- Support 1440x900 desktop and 1024x768 tablet layouts without horizontal overflow. Small screens
+  collapse secondary panes into drawers.
+- Add HMI edit, preview and release lifecycle. The editor supports select, move, resize,
+  duplicate, delete, undo, redo, clipboard, alignment and grid snapping.
+- Add faceplate library and instances with explicit bindings and version propagation.
+- Add runtime fullscreen, `fullscreenchange` fallback and credential-protected exit.
+
+**Exit gate**. Keyboard-only Portal to tree to editor to inspector works. Axe checks pass for the
+  shell and HMI. A visual regression set covers both themes and both target sizes.
+
+### M5 — protocols, discovery and device agent
+
+- Keep Modbus TCP as the reference driver.
+- Add Modbus RTU and a capability-scoped driver contract for MQTT, OPC UA and future protocols.
+- Add field-device discovery with cancellation, timeouts and explicit user approval before writes.
+- Build a `mythos-device-agent` for PC first, then ESP32-class targets. The agent embeds the
+  portable logic and HMI cores, watchdog, retained storage, signed artifacts, dual-bank rollback
+  and a small transport adapter.
+- Keep telemetry and updates off the deterministic scan path.
+
+**Exit gate**. An ESP32 or equivalent board can load a signed artifact, run a bounded cycle, report
+  health, survive a watchdog restart and roll back an invalid update.
+
+### M6 — release, security and operations
+
+- Replace placeholder installer hosts with published release feeds.
+- Sign bundles and artifacts. Verify checksums and signatures before writing anything.
+- Add durable audit records for login, configuration, writes, forces, simulation, deployment,
+  acknowledgement, update and rollback.
+- Add encrypted backup and restore with schema migration and dry-run validation.
+- Run soak, fault-injection, power-loss, process-restart and network-partition tests.
+- Publish support matrix for Linux, Windows, macOS, ARM64 and the first embedded target.
+
+**Exit gate**. A release candidate can be installed, upgraded, rolled back, restored and audited
+by a clean operator runbook on every supported host.
+
+## Immediate execution queue
+
+The next implementation slices are intentionally small and independently verifiable.
+
+1. Add signature verification and activation policy around the checksummed MLAR envelope.
+2. Adapt `plugins/runtime-vm` to use `mythos-logic-runtime-core` for lifecycle and safety state.
+3. Add an HMI compiler route that produces a compact runtime model consumed by
+   `mythos-hmi-runtime-core`.
+4. Add direct scanner callback evaluation, durable event sequence audit and an end-to-end fault simulator.
+5. Add the shell theme switch, semantic tree keyboard model and custom safety dialog.
+6. Add cross-target build checks and a deterministic PC-versus-firmware conformance fixture.
+
+## Definition of product complete
+
+MythOS may use the label **product complete** only when all M0 through M6 exit gates pass, the
+feature reference has no unowned “not built” entry that affects the supported release profile, and
+the published support matrix names the exact limits. “Product complete” does not require every
+possible protocol or renderer. Each omitted capability must have a documented extension point,
+clear UI state and a supported fallback.

@@ -159,6 +159,24 @@ export interface TagMetadata {
   access_mode: string;
 }
 
+export type AlarmSeverity = 'INFO' | 'WARNING' | 'MAJOR' | 'CRITICAL';
+export type AlarmTrigger = 'HIGH' | 'LOW' | 'BOOLEAN';
+
+/** Runtime alarm state exposed by the controller. */
+export interface AlarmSnapshot {
+  id: string;
+  tag: string;
+  severity: AlarmSeverity;
+  trigger: AlarmTrigger;
+  state: string;
+  acknowledged: boolean;
+  condition_active: boolean;
+  quality: string;
+  value: number | null;
+  last_event: string | null;
+  updated_unix_ms: number;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -685,6 +703,11 @@ export const api = {
     throw new ApiError(message, response.status);
   },
   listTags: () => request<TagMetadata[]>('/api/v1/tags'),
+  listAlarms: () => request<AlarmSnapshot[]>('/api/v1/alarms'),
+  acknowledgeAlarm: (id: string) =>
+    request<AlarmSnapshot>(`/api/v1/alarms/${encodeURIComponent(id)}/acknowledge`, {
+      method: 'POST',
+    }),
 
   // Updates
   getNode: () => request<NodeInfo>('/api/v1/node'),

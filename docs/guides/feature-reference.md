@@ -1,6 +1,9 @@
 # Feature reference
 
-Everything that runs today, piece by piece, with where it lives in the tree. This page is the detailed status of the project; the [README](../../README.md) has the summary. Anything under `docs/01-…` to `docs/04-…` and `specs/` is design intent and may describe things that do not exist.
+Everything that runs today, piece by piece, with where it lives in the tree. This page explains
+shipped behavior. The canonical implementation matrix is [PROJECT_STATE](../PROJECT_STATE.md),
+and durable decisions are in [DECISIONS](../DECISIONS.md). Anything under `docs/01-…` to
+`docs/04-…` and `specs/` is design intent unless its status line says otherwise.
 
 ## What runs
 
@@ -31,6 +34,8 @@ Everything that runs today, piece by piece, with where it lives in the tree. Thi
 | Accounts | `crates/mythos-core/src/auth`, Settings in the workbench | Every route requires an account with enough of a role: viewer (reads), operator (also writes values to field devices), engineer (changes projects), admin (manages accounts). The workbench signs in with a session cookie; programs and MCP agents use personal access tokens. A new controller prints a one-time setup code in its log for creating the first administrator. Passwords are Argon2id hashes; sessions live in memory, so a restart signs everyone out. A password that is lost is replaced from the command line, by whoever holds the storage: `mythos account reset-password <username> [--storage <root>]` prints a new password once, and `mythos account list` names the accounts (the root is the one named, else `MYTHOS_STORAGE_ROOT`, else the platform's). The command does not write `users.json`: it keeps the new password's hash beside it (`password-resets.json`), and the server makes it the account's password when it next starts, then removes that file. Until the restart the server takes the old password, and what it writes meanwhile does not undo the reset. The later word holds: a reset asked for again replaces the one waiting, and a password set for the account, or the account removed, through the server before the restart lets the reset go. The start that makes a reset says so in the server's log, naming the account. The account's role, its access tokens and whether it is switched off stay. |
 | Device catalog | `catalog/`, `crates/mythos-core/src/catalog` | Manifest format and parser, with two reference device packages. |
 | Desktop shell | `src-tauri` | A Tauri window that embeds the same API server. |
+
+| Portable runtime cores | `crates/mythos-logic-runtime-core`, `crates/mythos-hmi-runtime-core`, `crates/mythos-alarm-runtime-core` | No-std, allocation-free lifecycle, HMI intent and alarm state foundations. Logic artifacts use a checksummed MLAR envelope with target/resource metadata. The PC runtime still uses its existing multi-program scheduler adapter. Alarm persistence, quality mapping and the operator alarm banner are integrated. Signature verification, direct scanner callbacks and embedded device agents remain planned. |
 
 ## What does not exist yet
 
@@ -66,7 +71,9 @@ Everything that runs today, piece by piece, with where it lives in the tree. Thi
   Runtimes lists each runtime's tasks with their figures (C8d-2c).
 - **Writes to field devices from the HMI.** The API has one (`PUT /api/v1/tags/<uri>/value`,
   see the table above); no screen element writes yet.
-- **Alarms, historian, recipes, discovery of field devices, disaster recovery.** (MythOS nodes
+- **Historian, recipes, discovery of field devices, disaster recovery.** Runtime alarms, alarm
+  persistence, quality gating, REST/MCP actions and the workbench alarm banner are implemented.
+  MythOS nodes
   find each other over mDNS; field devices are not discovered.)
 - **A device catalog for every protocol.** `crates/mythos-core/src/catalog` parses Modbus RTU
   device manifests only, and nothing uses it yet.

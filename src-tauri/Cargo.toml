@@ -20,3 +20,6 @@ tracing = { workspace = true }
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
+
+[lints]
+workspace = true

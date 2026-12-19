@@ -1,0 +1,120 @@
+# MythOS project state
+
+This is the current product-status reference for MythOS. It is intentionally short and must be
+updated whenever an implementation milestone changes the supported behavior of the product.
+
+## Source-of-truth order
+
+When documents disagree, use these sources in order.
+
+1. Compiled code, tests, and route definitions
+2. This document and [DECISIONS.md](DECISIONS.md)
+3. The feature reference
+4. ADRs and subsystem design documents
+5. The original product specification and sprint notes
+
+Design documents can describe a future capability. They do not prove that the capability exists.
+Every design document must carry a status line.
+
+## Verified baseline
+
+The current milestone branch has these verified results.
+
+| Area | Result |
+| --- | --- |
+| Rust workspace | 1,584 passed, 0 failed, 6 ignored across 171 test binaries |
+| Frontend | 1,105 passed across 71 test files |
+| Browser E2E | `ALL CHECKS PASSED` |
+| Release lint | Workspace lints and unused SDK dependency cleaned |
+| Git branch | `codex/product-foundation` |
+| Pull request | [#255](https://github.com/firmansyah-co/mythos/pull/255) into `dev` |
+
+The last local verification was run against commit `9644e0e`. GitHub remains the authority for
+the final merge-queue result.
+
+## Implemented product slices
+
+### Core and module platform
+
+- Rust core API, project storage, authentication, roles, MCP, telemetry and field I/O
+- Process-isolated driver, service and runtime modules
+- Hot replacement and restart handling for module processes
+- Modbus TCP reference driver
+- Project, plant, pairing, fleet, update and rollback workflows
+
+### Logic and data
+
+- Structured Text, Ladder Diagram, Function Block Diagram and Sequential Function Chart
+- Compiler, bounded VM, runtime tasks, watchdogs, safe outputs and online change
+- User types and data blocks with per-member writer ownership
+- Library sources and function block instances
+- Runtime forcing with explicit `FORCED` state
+
+### Portable runtime foundation
+
+- `crates/mythos-logic-runtime-core` provides no-std lifecycle and bounded VM state
+- `crates/mythos-hmi-runtime-core` provides fixed-capacity HMI state and operator intents
+- `crates/mythos-alarm-runtime-core` provides deterministic alarm transitions
+- MLAR envelope validation is integrated into the PC runtime adapter
+- Legacy MLBC payloads remain accepted as a migration path
+
+### Alarms
+
+- Durable alarm definitions and bounded event history
+- Canonical tag binding
+- GOOD-quality gating for alarm transitions
+- High, low and boolean triggers
+- Deadband, on-delay, off-delay and latching
+- Acknowledge, shelve and unshelve actions
+- REST routes under `/api/v1/alarms` and `/api/v1/alarm-events`
+- MCP tools for alarm definitions, events and operator actions
+- Workbench alarm banner with operator acknowledge
+
+Alarm observation currently happens while the core creates telemetry snapshots. Direct scanner
+callback integration remains a future improvement.
+
+### HMI and workbench
+
+- Portal, project view, project tree, inspector and task cards
+- Light and dark themes
+- Responsive pane behavior
+- Keyboard project-tree navigation
+- HMI screen authoring and release
+- Operator runtime with live values and quality state
+- Custom confirmation dialog for the critical project and plant actions
+
+## Partial or intentionally incomplete
+
+| Area | Current state | Next required slice |
+| --- | --- | --- |
+| Signed runtime artifacts | MLAR checksum and target/resource validation exist. Signatures are disabled. | Add keyring, signature verification, monotonic version and activation rollback |
+| PC runtime adapter | Validates MLAR and uses the existing scheduler. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core` |
+| HMI portable core | Core types exist. Host renderer integration is partial. | Produce a compact HMI runtime model and connect the PC operator adapter |
+| Alarm host integration | Persistence, quality mapping and UI exist. | Scanner callback path, event sequence numbers and full audit trail |
+| Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
+| Quality and simulation modes | Quality propagation exists. | Add explicit physical versus manual simulation mode and audit marker |
+| HMI controls | Read-only runtime fields are available. | Add guarded writes, ranges, reason capture and role-aware interlocks |
+| Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
+
+## Not started for the supported product profile
+
+- Historian storage, trends and recipes
+- Full HMI graphics and faceplate placement workflow
+- Field-device discovery and a broad device catalog
+- ESP32-class device agent and signed dual-bank firmware update
+- Encrypted backup, restore and schema migration workflow
+- Complete IEC 62443 security hardening
+- Published release feed and installers for the supported matrix
+- Full-screen operator exit credential challenge
+
+These are tracked in [the product-complete plan](roadmap/product-complete-plan.md). Do not describe
+the product as product complete until every required milestone exit gate passes.
+
+## Maintenance rules
+
+- Update this file in the same pull request as a product behavior change.
+- Record exact test counts and the verification commit. Do not copy old counts forward.
+- Mark a feature as partial when any host adapter, persistence, authorization or UI path is missing.
+- Keep removed designs marked as superseded. Do not silently restore fictional modules or routes.
+- When a route changes, update the route definition, policy table, MCP tool, tests and this file.
+- When a decision changes, update [DECISIONS.md](DECISIONS.md) and the affected ADR.

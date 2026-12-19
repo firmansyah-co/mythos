@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, LayoutGrid, MonitorPlay, Plug, Unplug, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, LayoutGrid, MonitorPlay, Moon, Plug, Sun, Unplug, X } from 'lucide-react';
 import { editorTitle } from '../data/derive';
 import { isDirty, useIoConfig } from '../data/ioConfig';
 import { useLog } from '../data/log';
@@ -13,6 +13,8 @@ import { ModuleTaskCards, OnlineTools } from './TaskCards';
 import { useEditorNames } from './useEditorNames';
 import { useResizable } from './useResizable';
 import { WorkArea } from './WorkArea';
+import { useConfirmDialog } from './ConfirmDialog';
+import { AlarmBanner } from './AlarmBanner';
 
 const STREAM_WORDS = {
   IDLE: { label: 'OFFLINE', tone: 'neutral' },
@@ -64,13 +66,17 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const dirty = ioDirty || modulesDirty;
   const names = useEditorNames();
   const modules = useModuleUi();
+  const theme = useWorkbench((state) => state.theme);
+  const setTheme = useWorkbench((state) => state.setTheme);
+  const { ask, dialog } = useConfirmDialog();
 
   /** Close the project, unless there are unsaved changes the engineer wants to keep. */
-  const close = () => {
-    if (
-      dirty &&
-      !window.confirm('This project has unsaved changes. Close it and lose them?')
-    ) {
+  const close = async () => {
+    if (dirty && !(await ask({
+      title: 'Close project',
+      message: 'This project has unsaved changes. Close it and lose them?',
+      confirmLabel: 'Close project',
+    }))) {
       return;
     }
     goOffline();
@@ -158,10 +164,22 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
           </span>
         ))}
         <span className="toolbar__sep" aria-hidden />
+        <button
+          type="button"
+          className="btn btn--flat"
+          aria-pressed={theme === 'dark'}
+          aria-label={theme === 'dark' ? 'Use light theme' : 'Use dark theme'}
+          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+        >
+          {theme === 'dark' ? <Sun size={14} aria-hidden /> : <Moon size={14} aria-hidden />}
+          {theme === 'dark' ? 'Light' : 'Dark'}
+        </button>
         <span className={`badge badge--${words.tone}`} data-testid="toolbar-stream">
           {words.label}
         </span>
       </div>
+
+      <AlarmBanner />
 
       <div className="pv__body">
         {panes.tree ? (
@@ -241,6 +259,8 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
                 type="button"
                 role="tab"
                 aria-selected={editor.id === activeEditorId}
+                aria-controls={`editor-panel-${editor.id}`}
+                id={`editor-tab-${editor.id}`}
                 className="editorbar__tab-label"
                 onClick={() => focusEditor(editor.id)}
               >
@@ -261,6 +281,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
           {lastLog?.text ?? ''}
         </span>
       </footer>
+      {dialog}
     </div>
   );
 }

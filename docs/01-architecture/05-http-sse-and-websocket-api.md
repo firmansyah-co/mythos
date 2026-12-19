@@ -1,11 +1,11 @@
 # MythOS Architecture Specification: HTTP, SSE, and WebSocket API
 
-> **Status:** Partly built — The SSE stream `/api/v1/telemetry/stream`, the tag, node, pairing, fleet, runtime, update and auth routes, and `/mcp` exist (`crates/mythos-core/src/api/`). The collaboration WebSocket and `POST /api/v1/control/deploy` were removed in #155; the project hot-switch, autosave and staging endpoints are not verified in `mythos-core` (HMI and logic routes live in service modules). Checked against the code on 2026-11-19.
+> **Status:** Historical and partly built. Use `docs/PROJECT_STATE.md`, `docs/DECISIONS.md` and the route definitions as the current contract. The implemented alarm surface is `GET /api/v1/alarms`, `GET /api/v1/alarm-events`, `POST /api/v1/alarms`, `PUT /api/v1/alarms/:id`, `DELETE /api/v1/alarms/:id`, plus acknowledge, shelve and unshelve actions. The `/api/v1/alarms/active` and `/api/v1/alarms/summary` rows below are design-only examples. The collaboration WebSocket and `POST /api/v1/control/deploy` were removed in #155. The project hot-switch, autosave, staging, recipes and historian sections remain design material.
 
 - **Document Identifier**: MYTHOS-ARCH-005
 - **Version**: 2.0.0
 - **Author**: Neo (VP Software & Infrastructure)
-- **Status**: APPROVED / SPECIFICATION
+- **Status**: HISTORICAL SPECIFICATION / PARTIAL IMPLEMENTATION
 - **Language**: ASD-STE100 Technical English
 
 ---

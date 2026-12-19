@@ -2421,6 +2421,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mythos-alarm-runtime-core"
+version = "0.1.0"
+
+[[package]]
 name = "mythos-cli"
 version = "0.1.0"
 dependencies = [
@@ -2453,6 +2457,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hyper-util",
+ "mythos-alarm-runtime-core",
  "mythos-module",
  "mythos-pal",
  "mythos-plugin-sdk",
@@ -2530,6 +2535,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mythos-hmi-runtime-core"
+version = "0.1.0"
+
+[[package]]
 name = "mythos-logic"
 version = "0.15.5"
 dependencies = [
@@ -2597,6 +2606,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "zip",
+]
+
+[[package]]
+name = "mythos-logic-runtime-core"
+version = "0.1.0"
+dependencies = [
+ "mythos-logic-vm",
 ]
 
 [[package]]
@@ -2683,6 +2699,7 @@ dependencies = [
  "async-trait",
  "hex",
  "mythos-logic-compiler",
+ "mythos-logic-runtime-core",
  "mythos-logic-vm",
  "mythos-module",
  "mythos-plugin-sdk",

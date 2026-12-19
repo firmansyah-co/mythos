@@ -1,6 +1,10 @@
 # ADR-008: Universal Plugin Harness Architecture ("Everything is a Plugin")
 
-- **Status**: ACCEPTED
+- **Status**: SUPERSEDED IN PART
+
+The active module boundary is the process-isolated protocol in ADR-010 and ADR-011. The WASI
+plugin harness, Dockview universal shell and automatic `McpContributor` design below are future
+directions unless the current code and status register say otherwise.
 - **Date**: 2026-10-14
 - **Author**: Neo (VP Software & Infrastructure)
 - **Deciders**: Adrian (Board of Commissioners), Aria (CEO), Neo (VP Software)

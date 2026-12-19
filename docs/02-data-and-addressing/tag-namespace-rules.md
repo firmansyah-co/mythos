@@ -1,6 +1,9 @@
 # MythOS Data and Addressing Specification: Tag Namespace Rules
 
-> **Status:** Partly built — Tags live on the bus in `crates/mythos-shm` and are served by `crates/mythos-core/src/tag.rs` and `/api/v1/tags`. Enforcement of the full grammar and the metadata attributes is not verified. Checked against the code on 2026-11-19.
+> **Status:** Active parser and scope reference. Tags live on the bus in `crates/mythos-shm` and
+> are served by `crates/mythos-core/src/tag.rs` and `/api/v1/tags`. Use `TagUri::parse` and
+> [`docs/DECISIONS.md`](../DECISIONS.md) as the authority. Older aspirational sections mentioning
+> STruC++, historians or unimplemented transports are future design only.
 
 - **Document Identifier**: MYTHOS-DATA-001
 - **Version**: 2.0.0
@@ -12,7 +15,9 @@
 
 ## 1. Scope and Objective
 
-This specification establishes the canonical addressing rules and hierarchical Uniform Resource Identifier (URI) nomenclature for process variables (tags) in MythOS.
+This specification establishes the canonical addressing rules and hierarchical Uniform Resource
+Identifier (URI) nomenclature for process variables (tags) in MythOS. It describes the parser
+contract that exists today. It does not require an unimplemented protocol, historian or FFI bridge.
 
 In legacy SCADA platforms, variables are addressed through raw register numbers (e.g., `40001`, `DB1.DBX0.0`) or flat tag names without plant hierarchy. These legacy schemes cause:
 - High configuration error rates during plant commissioning.

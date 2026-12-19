@@ -1,0 +1,13 @@
+[package]
+name = "mythos-hmi-runtime-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Portable, allocation-free HMI state and operator intent contract"
+
+[lints]
+workspace = true
+
+[dependencies]

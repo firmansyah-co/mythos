@@ -859,6 +859,17 @@ pub struct PublishedBinding {
     pub writable: bool,
 }
 
+/// Explicit cross-module tag contract for one binding. Existing bindings remain valid because
+/// this enum is available to new protocol extensions without changing the legacy binding shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingVisibility {
+    #[default]
+    Public,
+    Local,
+    Protected,
+}
+
 /// A tag a runtime reads, as it is at this exchange.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WireInput {

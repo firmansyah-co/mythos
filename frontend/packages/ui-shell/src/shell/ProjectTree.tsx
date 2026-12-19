@@ -59,6 +59,17 @@ function TreeNode({
         if (event.key === 'Enter') onOpen?.();
         if (event.key === 'ArrowRight' && expanded === false) onToggle?.();
         if (event.key === 'ArrowLeft' && expanded === true) onToggle?.();
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          const nodes = Array.from(
+            event.currentTarget.closest('[role="tree"]')?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []
+          );
+          const index = nodes.indexOf(event.currentTarget);
+          const next = event.key === 'ArrowDown' ? nodes[index + 1] : nodes[index - 1];
+          if (next) {
+            event.preventDefault();
+            next.focus();
+          }
+        }
       }}
     >
       <span

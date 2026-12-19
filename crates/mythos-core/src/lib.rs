@@ -4,6 +4,7 @@
 //! storage, the tag catalog, the device catalog parser, the data-type registry, accounts and the
 //! module host. The HMI is a service module (`plugins/hmi`, ADR-011).
 
+pub mod alarms;
 pub mod api;
 pub mod auth;
 pub mod callhome;
@@ -34,7 +35,9 @@ pub use catalog::{
     PhysicalInterface, PinoutEntry, ProtocolConfig, RegisterDefinition, ScalingConfig,
     SupplyVoltage, UiConfig,
 };
-pub use namespace::{TagDomain, TagNamespaceError, TagUri};
+pub use namespace::{
+    TagCommunicationScope, TagDomain, TagNamespaceError, TagUri, VariableVisibility,
+};
 pub use pal::*;
 pub use storage::{
     default_projects_dir, ControllerStorage, ProjectConfig, ProjectWal, ProjectWalEntry,

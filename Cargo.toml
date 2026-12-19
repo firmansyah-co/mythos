@@ -12,6 +12,9 @@ members = [
     "crates/mythos-logic-ir",
     "crates/mythos-logic-st",
     "crates/mythos-logic-vm",
+    "crates/mythos-logic-runtime-core",
+    "crates/mythos-hmi-runtime-core",
+    "crates/mythos-alarm-runtime-core",
     "crates/mythos-logic-backend-vm",
     "crates/mythos-logic-compiler",
     "crates/mythos-logic-graphic",
@@ -48,6 +51,8 @@ mythos-update = { path = "crates/mythos-update" }
 mythos-logic-ir = { path = "crates/mythos-logic-ir" }
 mythos-logic-st = { path = "crates/mythos-logic-st" }
 mythos-logic-vm = { path = "crates/mythos-logic-vm" }
+mythos-logic-runtime-core = { path = "crates/mythos-logic-runtime-core" }
+mythos-alarm-runtime-core = { path = "crates/mythos-alarm-runtime-core" }
 mythos-logic-backend-vm = { path = "crates/mythos-logic-backend-vm" }
 mythos-logic-compiler = { path = "crates/mythos-logic-compiler" }
 mythos-logic-graphic = { path = "crates/mythos-logic-graphic" }

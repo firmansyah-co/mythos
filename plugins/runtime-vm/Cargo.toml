@@ -18,6 +18,7 @@ workspace = true
 mythos-plugin-sdk = { path = "../../crates/mythos-plugin-sdk" }
 mythos-module.workspace = true
 mythos-logic-vm.workspace = true
+mythos-logic-runtime-core.workspace = true
 async-trait.workspace = true
 hex.workspace = true
 serde.workspace = true

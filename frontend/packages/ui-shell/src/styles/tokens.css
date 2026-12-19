@@ -69,3 +69,35 @@
   --gap-6: 24px;
   --radius: 2px;
 }
+
+:root[data-theme='dark'] {
+  --c-titlebar: #090d14;
+  --c-titlebar-text: #f8fafc;
+  --c-chrome: #111827;
+  --c-chrome-strong: #1e293b;
+  --c-chrome-border: #334155;
+  --c-surface: #0f141c;
+  --c-surface-alt: #161e2e;
+  --c-surface-sunken: #0a0d12;
+  --c-rule: #263244;
+  --c-text: #f8fafc;
+  --c-text-muted: #94a3b8;
+  --c-text-faint: #64748b;
+  --c-text-inverse: #020617;
+  --c-accent: #38bdf8;
+  --c-accent-hover: #7dd3fc;
+  --c-select: #164e63;
+  --c-select-inactive: #334155;
+  --c-hover: #1e293b;
+  --c-focus: #38bdf8;
+  --c-online: #fb923c;
+  --c-online-soft: #431407;
+  --c-good: #4ade80;
+  --c-good-soft: #052e16;
+  --c-bad: #f87171;
+  --c-bad-soft: #450a0a;
+  --c-warn: #fbbf24;
+  --c-warn-soft: #451a03;
+  --c-neutral: #94a3b8;
+  --c-neutral-soft: #1e293b;
+}

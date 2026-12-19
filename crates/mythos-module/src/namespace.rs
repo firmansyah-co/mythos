@@ -68,6 +68,48 @@ pub enum TagDomain {
     Kernel,
 }
 
+/// Communication boundary for a variable or tag.
+///
+/// A public variable may be exchanged between modules through a tag. Local variables stay inside
+/// their owning program. Protected variables may be observed for diagnostics, but they cannot be
+/// used as an input, output or writable setpoint. A tag URI itself is public or protected based
+/// on its root domain, while a program symbol's visibility is supplied by the logic compiler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariableVisibility {
+    Public,
+    Local,
+    Protected,
+}
+
+impl VariableVisibility {
+    pub const fn can_bind_read(self) -> bool {
+        matches!(self, Self::Public | Self::Protected)
+    }
+
+    pub const fn can_bind_write(self) -> bool {
+        matches!(self, Self::Public)
+    }
+}
+
+impl From<VariableVisibility> for &'static str {
+    fn from(value: VariableVisibility) -> Self {
+        match value {
+            VariableVisibility::Public => "public",
+            VariableVisibility::Local => "local",
+            VariableVisibility::Protected => "protected",
+        }
+    }
+}
+
+/// Whether a tag namespace is intended for cross-module communication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TagCommunicationScope {
+    Public,
+    Protected,
+}
+
 /// Parsed canonical tag uniform resource identifier (URI).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagUri {
@@ -202,6 +244,14 @@ impl TagUri {
         }
     }
 
+    /// The communication scope implied by the root tag domain.
+    pub const fn communication_scope(&self) -> TagCommunicationScope {
+        match self.domain {
+            TagDomain::External | TagDomain::Internal => TagCommunicationScope::Public,
+            TagDomain::Kernel => TagCommunicationScope::Protected,
+        }
+    }
+
     /// Dissects remaining tokens into (PlantArea, Device/Block, Variable, Subfield).
     /// Last segment may be subfield if variable is before it, or variable is last.
     fn dissect_hierarchy(
@@ -320,5 +370,42 @@ impl TagUri {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_and_internal_tags_are_public_while_kernel_is_protected() {
+        assert_eq!(
+            TagUri::parse("external.Plant.Pump.speed")
+                .unwrap()
+                .communication_scope(),
+            TagCommunicationScope::Public
+        );
+        assert_eq!(
+            TagUri::parse("internal.Plant.Pump.speed")
+                .unwrap()
+                .communication_scope(),
+            TagCommunicationScope::Public
+        );
+        assert_eq!(
+            TagUri::parse("kernel.runtime.scan_time")
+                .unwrap()
+                .communication_scope(),
+            TagCommunicationScope::Protected
+        );
+    }
+
+    #[test]
+    fn visibility_helpers_match_cross_module_rules() {
+        assert!(VariableVisibility::Public.can_bind_read());
+        assert!(VariableVisibility::Public.can_bind_write());
+        assert!(VariableVisibility::Protected.can_bind_read());
+        assert!(!VariableVisibility::Protected.can_bind_write());
+        assert!(!VariableVisibility::Local.can_bind_read());
+        assert!(!VariableVisibility::Local.can_bind_write());
     }
 }

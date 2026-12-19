@@ -14,6 +14,7 @@ import type {
   ProjectConfig,
 } from '../api/client';
 import { useController } from '../data/controller';
+import { useAlarms, stopAlarmPolling } from '../data/alarms';
 import { useIoConfig } from '../data/ioConfig';
 import { useProgramTags } from '../data/programTags';
 import { toForm, type DriverSchemas } from '../data/ioForm';
@@ -63,6 +64,8 @@ export function unmountAll(): void {
 }
 
 export function resetStores(): void {
+  stopAlarmPolling();
+  useAlarms.setState({ alarms: [], error: null });
   goOffline();
   unloadModuleUis();
   useTelemetry.setState({ tags: new Map(), stream: 'IDLE', lastBatchAtMs: null, wantOnline: false });
