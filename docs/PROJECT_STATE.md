@@ -122,6 +122,7 @@ TEXT tags remain a separate host boundary until they have an equivalent source-o
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Quality propagation exists. | Add explicit physical versus manual simulation mode and audit marker |
 | HMI controls | Runtime fields offer guarded operator writes only for active, online, GOOD, non-forced tags with `READ_WRITE` metadata. Results distinguish confirmed, unknown and refused writes. | Add server-side range/interlock policy, reason capture, audit records and portable-intent integration |
+| Write audit integrity | Operator write attempts and outcomes are persisted in a durable SHA-256 hash chain and exposed through REST and MCP. The chain is tamper-evident but unsigned, with no retention bound or HMI viewer. | Add external signature or trust anchor, bounded retention, lifecycle coverage and an audit viewer |
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 
