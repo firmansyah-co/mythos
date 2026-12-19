@@ -2,8 +2,10 @@
 
 > Status: MLAR validation is integrated into the PC runtime adapter. Revisioned PC activations
 > persist active and known-good revision metadata atomically after successful start and output
-> claim. The envelope remains unsigned. Signature verification, keyring trust and embedded adapter
-> lifecycle integration remain follow-up milestones.
+> claim. Programs may opt into host-side Ed25519 verification through `artifact_auth` and the
+> versioned `.mythos-system/artifact-keys.json` keyring. Build-time signing, keyring lifecycle,
+> embedded adapter verification and rollback remain follow-up milestones. Unsigned legacy artifacts
+> remain accepted only as an explicit migration policy.
 
 ## Decision
 
@@ -41,8 +43,9 @@ instance can carry an optional numeric `artifact_revision`. Once a revisioned ar
 accepted, the driver refuses a missing or lower revision before module start, permits an exact
 same-revision replay for idempotent restart, and records a newer revision only after the module
 starts and its outputs are claimed. Legacy instances omit the field and keep their previous
-behavior. Persistence of the accepted revision across process replacement, signature verification
-and rollback slots remain open. The MLAR v1 wire format is unchanged.
+behavior. Persistence of the accepted revision across process replacement is implemented. Signature
+verification is implemented for opt-in host-side `artifact_auth` records, while producer signing,
+keyring administration and rollback slots remain open. The MLAR v1 wire format is unchanged.
 
 ## HMI runtime
 
@@ -87,9 +90,10 @@ the following metadata before this separation is considered complete.
 Activation validates the complete envelope before changing the active slot. A failed validation,
 watchdog restart or boot failure keeps the last known-good artifact active.
 
-The current host check provides monotonic ordering and persists PC revision metadata. It does not
-yet verify a signature, maintain a trusted keyring, provide an embedded active slot, or perform
-rollback. Those remain deployment milestones.
+The current host check provides monotonic ordering, persists PC revision metadata and verifies
+opt-in Ed25519 signatures against the trusted keyring before a module starts. It does not provide
+producer signing, keyring administration, an embedded active slot or rollback. Those remain
+deployment milestones.
 
 ## Safety boundary
 

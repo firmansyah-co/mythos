@@ -64,11 +64,12 @@ The current reliability slice was verified locally at commit `4f3dec9`. Rust pas
 - Runtime instances accept an optional monotonic `artifact_revision`. The host refuses lower
   revisions before start and commits the accepted revision only after successful start and output
   claim. The PC host now persists active and known-good revision metadata atomically under the
-  controller system directory. Signature verification, keyring trust and rollback execution remain
-  unimplemented.
+  controller system directory. Signed MLAR programs may opt into host-side Ed25519 verification
+  through `artifact_auth` and the trusted `.mythos-system/artifact-keys.json` keyring. Build-time
+  signing, keyring administration, embedded verification and rollback execution remain incomplete.
 - `check_monotonic_activation` provides an explicit no-std revision policy contract. Persisted PC
-  activation metadata survives process replacement, while signature verification and rollback are
-  not implemented.
+  activation metadata survives process replacement, while producer signing, keyring administration
+  and rollback are not implemented.
 - Legacy MLBC payloads remain accepted as a migration path
 
 ### Alarms
@@ -128,8 +129,8 @@ must archive or rotate the ledger before audited actions can continue.
 
 | Area | Current state | Next required slice |
 | --- | --- | --- |
-| Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. Signatures, keyring trust, embedded slots and rollback execution remain disabled. | Add keyring and signature verification, then embedded dual-bank rollback and recovery proof |
-| PC runtime adapter | Validates MLAR, uses the existing scheduler, rejects lower artifact revisions before module start, and persists active/known-good revision metadata atomically across process replacement. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core`, then add signature verification and rollback execution |
+| Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. The host verifies opt-in Ed25519 `artifact_auth` records against a versioned trusted keyring before module start. The compiler/build producer, keyring administration, embedded slots and rollback execution remain incomplete. | Add producer signing, authenticated keyring lifecycle, embedded dual-bank verification and recovery proof |
+| PC runtime adapter | Validates MLAR, uses the existing scheduler, rejects lower artifact revisions before module start, verifies opt-in host-side signatures and persists active/known-good revision metadata atomically across process replacement. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core`, then add producer signing, keyring administration and rollback execution |
 | HMI portable core | Core types and a bounded PC host binding adapter exist. The adapter returns host-authorized intents but does not perform tag writes or render screens. | Connect the adapter to the operator renderer and authorized tag-write/audit path |
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI, scanner-owned physical-tag evaluation and monotonic event sequence numbers exist. Runtime TEXT tags still use a telemetry fallback, and delay timing uses a host monotonic clock while signed audit context remains incomplete. | Complete TEXT source handoff and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |

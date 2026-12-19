@@ -122,7 +122,9 @@ integration remain separate gates.
   selection and one pending operator intent.
 - Extend the current MLAR envelope with signature and rollback metadata. The runtime driver now
   enforces optional per-instance revisions with an atomic persisted active/known-good activation
-  record. It still needs a keyring, signed artifact policy, embedded slots and rollback behavior.
+  record. It verifies opt-in `artifact_auth` records against a versioned Ed25519 keyring before
+  module start. The compiler/build producer, keyring administration, embedded slots and rollback
+  behavior remain incomplete.
 - Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
 - Connect `plugins/hmi::runtime` to the operator renderer and host-authorized write/audit path.
 

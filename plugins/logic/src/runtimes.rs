@@ -134,6 +134,7 @@ fn stub(name: &str, interval_ms: u64) -> RuntimeProgram {
         built_from: None,
         created: None,
         version: String::new(),
+        artifact_auth: None,
         interval_ms,
         code: String::new(),
         symbols: Value::Null,
@@ -711,6 +712,7 @@ fn runtime_program(
         built_from: Some(entry.name.clone()),
         created: entry.created.clone(),
         version: version_in_runtime(entry, compiled, task),
+        artifact_auth: None,
         // Stored, and not used by a runtime given tasks; never a value made up here.
         interval_ms: entry.interval_ms,
         code: hex::encode(&compiled.bytecode),

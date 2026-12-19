@@ -45,6 +45,7 @@ tower = { workspace = true, features = ["util"] }
 ts-rs = { workspace = true, features = ["serde-json-impl", "no-serde-warnings"] }
 
 argon2 = "0.5"
+ring = "0.17"
 
 [dev-dependencies]
 # The Modbus driver in-process and its device simulator, for the read path tests. The
