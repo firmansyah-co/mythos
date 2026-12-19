@@ -107,8 +107,9 @@ directory. Any warning that affects release confidence is recorded as a tracked 
 ### M1 — portable runtime contracts
 
 **Status**. The portable core types, bounded lifecycle state, PC-side MLAR validation, opt-in
-monotonic policy contract and HMI host adapter are implemented. Persisted activation, signature
-verification, rollback and embedded conformance remain open. The HMI adapter resolves released
+monotonic policy contract, revision gate in the PC runtime driver and HMI host adapter are
+implemented. Cross-process persistence, signature verification, rollback and embedded conformance
+remain open. The HMI adapter resolves released
 tag bindings and returns guarded intents. Host authorization, actual tag writes and renderer
 integration remain separate gates.
 
@@ -118,8 +119,9 @@ integration remain separate gates.
 - A fault or stop engages a safe-output latch. The host adapter owns the tag map and safe values.
 - `mythos-hmi-runtime-core` stores fixed-capacity widget state, quality, forced state, screen
   selection and one pending operator intent.
-- Extend the current MLAR envelope with signature and rollback metadata. The no-std monotonic
-  revision helper is a policy contract only and still needs a persisted host activation record.
+- Extend the current MLAR envelope with signature and rollback metadata. The runtime driver now
+  enforces optional per-instance revisions in memory. It still needs a persisted host activation
+  record and a signed artifact policy.
 - Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
 - Connect `plugins/hmi::runtime` to the operator renderer and host-authorized write/audit path.
 

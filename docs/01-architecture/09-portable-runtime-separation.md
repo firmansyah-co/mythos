@@ -28,10 +28,12 @@ target profile, their resource metadata is verified, and their declared cycle bu
 the scheduler. A future device agent replaces that adapter with UART, CAN, Ethernet or a vendor
 HAL.
 
-`mythos-logic-runtime-core` also exposes an opt-in, no-std monotonic activation check. It uses an
-explicit numeric `ArtifactRevision` and refuses a missing, equal or lower candidate. The check is
-only a policy contract. It does not persist active or known-good slots, verify signatures, or
-change the legacy MLAR v1 wire format.
+`mythos-logic-runtime-core` exposes an opt-in, no-std monotonic activation check. The host runtime
+instance can carry an optional numeric `artifact_revision`. A revisioned driver refuses a missing,
+equal or lower replacement, accepts an exact same-revision restart, and records the new revision
+only after the module starts and its outputs are claimed. Legacy instances omit the field and keep
+their previous behavior. Persistence of the accepted revision across process replacement,
+signature verification and rollback slots remain open. The MLAR v1 wire format is unchanged.
 
 ## HMI runtime
 

@@ -2458,6 +2458,7 @@ dependencies = [
  "hex",
  "hyper-util",
  "mythos-alarm-runtime-core",
+ "mythos-logic-runtime-core",
  "mythos-module",
  "mythos-pal",
  "mythos-plugin-sdk",
