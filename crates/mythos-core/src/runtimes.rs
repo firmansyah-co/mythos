@@ -1756,41 +1756,47 @@ impl RetainStore {
         revision: ArtifactRevision,
     ) -> Result<(), String> {
         let path = self.activation_file_in(project, id)?;
-        let existing = match std::fs::read_to_string(&path) {
-            Ok(text) => Some(
-                serde_json::from_str::<ActivationRecord>(&text)
-                    .map_err(|e| format!("activation record {} is invalid: {e}", path.display()))?,
-            ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
+        // The monotonic check and atomic rename are one serialized operation. Without this
+        // lock two concurrent starts could both observe revision N, then let N+1 and N overwrite
+        // each other in either order. A stale activation must fail before it becomes visible.
+        let lock_name = format!("activation:{project}:{id}");
+        self.storage.editing_project(&lock_name, || {
+            let existing =
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => Some(serde_json::from_str::<ActivationRecord>(&text).map_err(
+                        |e| format!("activation record {} is invalid: {e}", path.display()),
+                    )?),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => {
+                        return Err(format!(
+                            "activation record {} cannot be read: {e}",
+                            path.display()
+                        ))
+                    }
+                };
+            if existing
+                .as_ref()
+                .is_some_and(|record| revision.0 < record.active_revision)
+            {
                 return Err(format!(
-                    "activation record {} cannot be read: {e}",
-                    path.display()
-                ))
+                    "artifact revision {} is lower than persisted active revision {}",
+                    revision.0,
+                    existing.expect("checked above").active_revision
+                ));
             }
-        };
-        if existing
-            .as_ref()
-            .is_some_and(|record| revision.0 < record.active_revision)
-        {
-            return Err(format!(
-                "artifact revision {} is lower than persisted active revision {}",
-                revision.0,
-                existing.expect("checked above").active_revision
-            ));
-        }
-        let record = ActivationRecord {
-            active_revision: revision.0,
-            known_good_revision: existing
-                .map(|record| record.known_good_revision)
-                .unwrap_or(revision.0),
-        };
-        let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
-        self.storage.atomic_write_file(&path, &bytes).map_err(|e| {
-            format!(
-                "activation record {} could not be committed: {e}",
-                path.display()
-            )
+            let record = ActivationRecord {
+                active_revision: revision.0,
+                known_good_revision: existing
+                    .map(|record| record.known_good_revision)
+                    .unwrap_or(revision.0),
+            };
+            let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+            self.storage.atomic_write_file(&path, &bytes).map_err(|e| {
+                format!(
+                    "activation record {} could not be committed: {e}",
+                    path.display()
+                )
+            })
         })
     }
 
@@ -5954,6 +5960,32 @@ mod tests {
             .commit_activation("plant_a", "runtime_1", ArtifactRevision(6))
             .unwrap_err()
             .contains("lower than persisted active revision"));
+    }
+
+    #[test]
+    fn concurrent_activation_commits_cannot_overwrite_newer_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
+        let store = RetainStore::new(storage);
+        store
+            .commit_activation("plant_a", "runtime_1", ArtifactRevision(8))
+            .unwrap();
+
+        let newer = store.clone();
+        let older = store.clone();
+        let newer = std::thread::spawn(move || {
+            newer.commit_activation("plant_a", "runtime_1", ArtifactRevision(9))
+        });
+        let older = std::thread::spawn(move || {
+            older.commit_activation("plant_a", "runtime_1", ArtifactRevision(7))
+        });
+        let _ = newer.join().unwrap();
+        let _ = older.join().unwrap();
+
+        assert_eq!(
+            store.activation_revision("plant_a", "runtime_1").unwrap(),
+            Some(ArtifactRevision(9))
+        );
     }
 
     #[test]
