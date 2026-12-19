@@ -136,14 +136,14 @@ the PC adapter and the firmware harness.
 bounded event persistence, REST/MCP actions, telemetry evaluation, the workbench alarm banner and
 an initial alarm-history workspace and scanner-owned physical-tag alarm evaluation are implemented.
 The scanner handoff preserves post-apply values and exposes explicit degraded state for overflow and
-observer failure. The signed event audit trail, monotonic delay clock, explicit simulation mode and
+observer failure. The signed event audit trail, explicit simulation mode and
 guarded HMI write policy remain open. Runtime TEXT tags also need a source-owned observation path.
 
 - Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
   by the runtime and host tests. Scanner tests prove transitions occur with no telemetry client,
-  source order is preserved, and BAD samples retain the last GOOD process value. Add a monotonic
-  delay clock, atomic durability failure reporting, signed event audit context and recovery behavior
-  to the persisted alarm history.
+  source order is preserved, and BAD samples retain the last GOOD process value. Atomic durability
+  failure reporting is covered. Add signed event audit context and recovery behavior to the persisted
+  alarm history.
 - Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
 - Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
   record. Disconnect never silently switches to simulation.
