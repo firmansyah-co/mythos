@@ -11,8 +11,10 @@ import {
   render,
   resetStores,
   sample,
+  typeInto,
   unmountAll,
   useController,
+  useSession,
   useShell,
   useTelemetry,
 } from './harness';
@@ -311,6 +313,72 @@ describe('what stands between the operator and a current value', () => {
     );
     expect(container.querySelector('[data-testid="runtime-unreachable"]')?.textContent).toContain('did not answer');
     expect(field(container).state).toBe('offline');
+  });
+});
+
+describe('guarded HMI writes', () => {
+  const writableMetadata = () =>
+    new Map([[TAG, { uri: TAG, slot_id: 1, description: 'Steam setpoint', engineering_units: '°C', access_mode: 'READ_WRITE' }]]);
+  const goodSample = () =>
+    act(() =>
+      useTelemetry.setState({
+        tags: new Map([[TAG, sample(TAG, { type: 'REAL', value: 56.25 })]]),
+        stream: 'OPEN',
+        lastBatchAtMs: 1_700_000_000_000,
+      })
+    );
+
+  async function openWritableRuntime(response: Response, role: 'viewer' | 'operator' = 'operator') {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path.endsWith('view=active')) return Response.json([screenOf('s1', 'Overview', [FIELD])]);
+        if (path.endsWith('view=draft')) return Response.json([]);
+        if (path.endsWith('/value')) return response;
+        throw new Error(`unexpected request ${path} ${init?.method ?? 'GET'}`);
+      })
+    );
+    useSession.setState({ phase: 'signed-in', user: { username: role, display_name: role, role, via: 'session' } });
+    useController.setState({
+      activeProjectId: 'plant',
+      io: ioStatus([connection('plc1', [TAG])]),
+      tagMeta: writableMetadata(),
+    });
+    const container = await openRuntime();
+    goodSample();
+    return container;
+  }
+
+  it('does not offer a write to a viewer', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }), 'viewer');
+    expect(container.querySelector('[data-testid="io-field-write"]')).toBeNull();
+  });
+
+  it('confirms a good read-write tag and never changes telemetry optimistically', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    act(() => (container.querySelector('[data-testid="io-field-write"]') as HTMLButtonElement).click());
+    const input = container.querySelector('[data-testid="io-field-input"]') as HTMLInputElement;
+    typeInto(input, '77.5');
+    await act(async () => (container.querySelector('[data-testid="io-field-confirm"]') as HTMLButtonElement).click());
+    const calls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
+    const write = calls.find(([path]) => String(path).endsWith('/value'));
+    expect(write?.[1]).toMatchObject({ method: 'PUT', body: JSON.stringify({ value: 77.5 }) });
+    expect(container.querySelector('[data-testid="io-field-written"]')?.textContent).toContain('WRITTEN');
+    expect(container.querySelector('[data-testid="io-field"]')?.textContent).toContain('56.25');
+  });
+
+  it('states unknown confirmation and refused writes explicitly', async () => {
+    const unknown = await openWritableRuntime(new Response(JSON.stringify({ written: 'unknown' }), { status: 502 }));
+    act(() => (unknown.querySelector('[data-testid="io-field-write"]') as HTMLButtonElement).click());
+    await act(async () => (unknown.querySelector('[data-testid="io-field-confirm"]') as HTMLButtonElement).click());
+    expect(unknown.querySelector('[data-testid="io-field-unknown"]')).not.toBeNull();
+
+    unmountAll();
+    const refused = await openWritableRuntime(new Response(JSON.stringify({ written: false, error: 'read-only' }), { status: 409 }));
+    act(() => (refused.querySelector('[data-testid="io-field-write"]') as HTMLButtonElement).click());
+    await act(async () => (refused.querySelector('[data-testid="io-field-confirm"]') as HTMLButtonElement).click());
+    expect(refused.querySelector('[data-testid="io-field-refused"]')?.textContent).toContain('read-only');
   });
 });
 

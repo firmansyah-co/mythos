@@ -19,6 +19,7 @@ export {
   unmountAll,
 } from '../../../ui-shell/src/__tests__/harness';
 export { useController } from '../../../ui-shell/src/data/controller';
+export { useSession } from '../../../ui-shell/src/data/session';
 export { useProgramTags } from '../../../ui-shell/src/data/programTags';
 export { goOffline, useTelemetry } from '../../../ui-shell/src/data/telemetry';
 export { useWorkbench as useShell } from '../../../ui-shell/src/data/workbench';

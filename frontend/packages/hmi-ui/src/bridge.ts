@@ -26,6 +26,7 @@ const EMPTY_CONTROLLER: ControllerView = {
   error: null,
   configuredTags: [],
   forcedTags: null,
+  tagMeta: new Map(),
 };
 
 /** The live tag cache and the stream's state, as the workbench holds them. */
@@ -83,6 +84,15 @@ export function goOnline(): void {
 
 export function onStreamEvent(name: string, handler: (data: unknown) => void): Dispose {
   return host().events.subscribe(name, handler);
+}
+
+/** Write through the host API. The controller remains the authorization and device boundary. */
+export function writeTag(uri: string, value: boolean | number | string): Promise<unknown> {
+  return host().api(`/api/v1/tags/${encodeURIComponent(uri)}/value`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
 }
 
 export const log = {
