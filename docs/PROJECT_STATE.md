@@ -31,6 +31,10 @@ The last recorded product-foundation receipt has these results. It is retained f
 
 The last local verification was run against commit `9644e0e`. These totals must not be used as proof for later changes. The current branch requires a fresh gate before completion.
 
+### Current gate receipt
+
+The current reliability slice was verified locally at commit `6e712c8`. Rust passed with `1,614 passed, 0 failed, 6 ignored` across 169 test binaries. Frontend passed with 73 test files and 1,112 tests, plus typecheck and production builds. These receipts cover this branch only. Browser E2E, accessibility, visual regression, power-loss recovery and embedded-board gates remain unmeasured.
+
 ## Implemented product slices
 
 ### Core and module platform
@@ -124,13 +128,13 @@ lifecycle action.
 | Area | Current state | Next required slice |
 | --- | --- | --- |
 | Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. Signatures, keyring trust, embedded slots and rollback execution remain disabled. | Add keyring and signature verification, then embedded dual-bank rollback and recovery proof |
-| PC runtime adapter | Validates MLAR, uses the existing scheduler, and rejects lower artifact revisions before module start. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core` and persist accepted revisions across replacement |
+| PC runtime adapter | Validates MLAR, uses the existing scheduler, rejects lower artifact revisions before module start, and persists active/known-good revision metadata atomically across process replacement. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core`, then add signature verification and rollback execution |
 | HMI portable core | Core types and a bounded PC host binding adapter exist. The adapter returns host-authorized intents but does not perform tag writes or render screens. | Connect the adapter to the operator renderer and authorized tag-write/audit path |
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI, scanner-owned physical-tag evaluation and monotonic event sequence numbers exist. Runtime TEXT tags still use a telemetry fallback, and delay timing uses a host monotonic clock while signed audit context remains incomplete. | Complete TEXT source handoff and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Quality propagation exists. | Add explicit physical versus manual simulation mode and audit marker |
 | HMI controls | Runtime fields offer guarded operator writes only for active, online, GOOD, non-forced tags with `READ_WRITE` metadata. Results distinguish confirmed, unknown and refused writes. | Add server-side range/interlock policy, reason capture, audit records and portable-intent integration |
-| Write audit integrity | Operator write attempts and outcomes are persisted in a durable SHA-256 hash chain and exposed through REST and MCP. The chain is tamper-evident but unsigned, with no retention bound or HMI viewer. | Add external signature or trust anchor, bounded retention, lifecycle coverage and an audit viewer |
+| Write audit integrity | Operator write attempts and outcomes are persisted in a durable SHA-256 hash chain and exposed through REST, MCP and the read-only Audit ledger editor. The chain is tamper-evident but unsigned, with no retention bound and incomplete lifecycle coverage. | Add external signature or trust anchor, bounded retention and lifecycle coverage |
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 

@@ -59,9 +59,9 @@ These items must not be described as available in a release note or agent answer
 | Area | State | Next contract owner |
 | --- | --- | --- |
 | Artifact signatures, monotonic activation, dual-bank rollback, and embedded device agent | Design only or partial | M1, M5, M6 in [`product-complete-plan.md`](roadmap/product-complete-plan.md) |
-| Historian storage, bounded query and initial trend/alarm-history workspace are partial. Recipes, power-loss integration proof, durable audit ledger, backup, and restore remain design only. | Partial | M3 and M6, `crates/mythos-core/src/historian.rs`, `frontend/packages/ui-shell/src/editors/HistoryWorkspace.tsx` |
+| Historian storage, bounded query and initial trend/alarm-history workspace are partial. Recipes, power-loss integration proof, backup, and restore remain design only. | Partial | M3 and M6, `crates/mythos-core/src/historian.rs`, `frontend/packages/ui-shell/src/editors/HistoryWorkspace.tsx` |
 | Full HMI graphics, faceplate runtime presentation, guarded tag writes, and credential-protected fullscreen exit | Partial | M2/M4. HMI writes require operator-or-higher role, `READ_WRITE` metadata, active online GOOD quality and no force. Confirmed, unknown and refused outcomes remain explicit. |
-| Operator write attempts and outcomes are appended to a durable SHA-256 hash chain before and after the device command. The ledger is integrity-evident, not cryptographically signed. | Partial | `crates/mythos-core/src/audit.rs`, `crates/mythos-core/src/api/mod.rs` |
+| Operator write attempts and outcomes are appended to a durable SHA-256 hash chain before and after the device command, and shown in the read-only Audit ledger editor. The ledger is integrity-evident, not cryptographically signed, and lifecycle coverage is incomplete. | Partial | `crates/mythos-core/src/audit.rs`, `crates/mythos-core/src/api/mod.rs` |
 | Modbus RTU, OPC UA, MQTT, DCP, and general device discovery catalog | Partial or design only | M5 and the relevant ADRs |
 | Cross-runtime and cross-device data block tiers | Design only | ADR-014 tiers 2 and 3 |
 | Published installers and release feeds | Partial | M6 |
