@@ -124,7 +124,10 @@ fn start_as(name: &str, role: Option<&str>) -> Server {
             }
         });
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // TLS certificate generation can be CPU-bound while the workspace gate starts several servers.
+    // Give the child a bounded but realistic startup window instead of turning load into a flaky
+    // pairing failure.
+    let deadline = Instant::now() + Duration::from_secs(60);
     let (mut http_seen, mut https) = (false, None);
     while Instant::now() < deadline && !(http_seen && https.is_some()) {
         if let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) {
