@@ -3,8 +3,7 @@
 > Status: Core state machine, host persistence, quality mapping, REST/MCP actions, telemetry
 > observation, scanner-owned physical-tag evaluation, monotonic event sequence numbers and
 > workbench alarm banner are implemented. Atomic durability failure reporting is implemented in
-> the registry, while the monotonic delay clock, signed audit trail and richer HMI alarm views
-> remain open.
+> the registry, while the signed audit trail and richer HMI alarm views remain open.
 
 [`mythos-alarm-runtime-core`](../../crates/mythos-alarm-runtime-core) provides the deterministic
 alarm semantics shared by the PC runtime and future device agents. It is `no_std`, forbids unsafe
@@ -36,10 +35,8 @@ state as durable history.
 
 The remaining integration sequence is
 
-1. add a monotonic host clock for delay evaluation while retaining the source timestamp for API
-   display and audit context.
-2. add signed audit context and verify recovery behavior across an interrupted persistence write.
-3. expose richer active, unacknowledged and shelved views in the runtime HMI.
-4. extend fault-injection coverage for communication loss, recovery, force, rejected writes and safe
+1. add signed audit context and verify recovery behavior across an interrupted persistence write.
+2. expose richer active, unacknowledged and shelved views in the runtime HMI.
+3. extend fault-injection coverage for communication loss, recovery, force, rejected writes and safe
    outputs together with the logic runtime adapter.
 

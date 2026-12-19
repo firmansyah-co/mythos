@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 360" role="img" aria-labelledby="title desc">
-  <title id="title">Verified test totals</title><desc id="desc">Rust workspace 1584 tests passed and frontend 1105 tests passed.</desc>
+  <title id="title">Current local gate receipt</title><desc id="desc">Rust workspace 1614 tests passed and frontend 1113 tests passed at commit 1e148ab.</desc>
   <rect width="900" height="360" rx="16" fill="#0b111b"/>
   <text x="50" y="48" fill="#e6edf6" font-family="system-ui,sans-serif" font-size="24" font-weight="700">Verified milestone totals</text>
-  <text x="50" y="75" fill="#9aa9bc" font-family="system-ui,sans-serif" font-size="14">Historical product-foundation baseline, recorded in PROJECT_STATE.md</text>
+  <text x="50" y="75" fill="#9aa9bc" font-family="system-ui,sans-serif" font-size="14">Local receipt at commit 1e148ab. Browser E2E remains historical.</text>
   <line x1="80" y1="295" x2="840" y2="295" stroke="#334155"/><line x1="80" y1="115" x2="80" y2="295" stroke="#334155"/>
   <g fill="#9aa9bc" font-family="system-ui,sans-serif" font-size="12"><text x="52" y="299">0</text><text x="36" y="210">800</text><text x="29" y="120">1600</text></g>
-  <rect x="180" y="116.8" width="180" height="178.2" rx="8" fill="#fb923c"/><rect x="520" y="170.7" width="180" height="124.3" rx="8" fill="#38bdf8"/>
-  <g fill="#e6edf6" font-family="system-ui,sans-serif" text-anchor="middle"><text x="270" y="106" font-size="22" font-weight="700">1,584</text><text x="270" y="326" font-size="15">Rust workspace</text><text x="610" y="160" font-size="22" font-weight="700">1,105</text><text x="610" y="326" font-size="15">Frontend</text></g>
+  <rect x="180" y="124.0" width="180" height="171.0" rx="8" fill="#fb923c"/><rect x="520" y="176.9" width="180" height="118.1" rx="8" fill="#38bdf8"/>
+  <g fill="#e6edf6" font-family="system-ui,sans-serif" text-anchor="middle"><text x="270" y="106" font-size="22" font-weight="700">1,614</text><text x="270" y="326" font-size="15">Rust workspace</text><text x="610" y="160" font-size="22" font-weight="700">1,113</text><text x="610" y="326" font-size="15">Frontend</text></g>
 </svg>

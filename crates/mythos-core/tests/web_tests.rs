@@ -108,6 +108,45 @@ async fn test_history_endpoint_returns_scanner_sample_window() {
 }
 
 #[tokio::test]
+async fn test_audit_endpoint_returns_newest_bounded_records() {
+    let (state, _tmp) = setup_test_state();
+    state
+        .audit
+        .append(
+            "alice",
+            "tag_write_attempt",
+            "external.BoilerRoom.PT101.pressure.pv",
+            Some(serde_json::json!(42)),
+            "pending",
+        )
+        .unwrap();
+    state
+        .audit
+        .append(
+            "alice",
+            "tag_write_result",
+            "external.BoilerRoom.PT101.pressure.pv",
+            Some(serde_json::json!(42)),
+            "confirmed",
+        )
+        .unwrap();
+    let router = create_router(state);
+    let req = Request::builder()
+        .uri("/api/v1/system/audit?limit=1")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let records: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["seq"], 1);
+    assert_eq!(records[0]["outcome"], "confirmed");
+}
+
+#[tokio::test]
 async fn test_api_unknown_route_returns_404_json_not_html() {
     let (state, _tmp) = setup_test_state();
     let router = create_router(state);

@@ -1,0 +1,349 @@
+//! Durable, tamper-evident host audit records.
+//!
+//! Records are append-only JSON lines with a SHA-256 hash chain. This is an integrity ledger,
+//! not a signature system. A later verifier can anchor the chain to a key or external trust root
+//! without changing the record format.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use thiserror::Error;
+
+const FILE_NAME: &str = "audit.jsonl";
+const MAX_QUERY: usize = 1000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditRecord {
+    pub seq: u64,
+    pub timestamp_ms: u64,
+    pub actor: String,
+    pub action: String,
+    pub target: String,
+    pub value: Option<serde_json::Value>,
+    pub outcome: String,
+    pub previous_hash: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Error)]
+pub enum AuditError {
+    #[error("audit storage I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("audit record JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("audit ledger is corrupt at record {seq}: {reason}")]
+    Corrupt { seq: u64, reason: String },
+    #[error("audit sequence is exhausted")]
+    SequenceExhausted,
+}
+
+#[derive(Serialize)]
+struct HashInput<'a> {
+    seq: u64,
+    timestamp_ms: u64,
+    actor: &'a str,
+    action: &'a str,
+    target: &'a str,
+    value: &'a Option<serde_json::Value>,
+    outcome: &'a str,
+    previous_hash: &'a str,
+}
+
+#[derive(Debug)]
+pub struct AuditLedger {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl AuditLedger {
+    pub fn new(system_dir: impl AsRef<Path>) -> Self {
+        Self {
+            path: system_dir.as_ref().join(FILE_NAME),
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn append(
+        &self,
+        actor: impl Into<String>,
+        action: impl Into<String>,
+        target: impl Into<String>,
+        value: Option<serde_json::Value>,
+        outcome: impl Into<String>,
+    ) -> Result<AuditRecord, AuditError> {
+        let _guard = self.lock.lock().expect("audit lock poisoned");
+        let mut file = self.open_locked()?;
+        let records = read_all_locked(&mut file)?;
+        let previous = records.last();
+        let seq = previous
+            .map(|record| {
+                record
+                    .seq
+                    .checked_add(1)
+                    .ok_or(AuditError::SequenceExhausted)
+            })
+            .transpose()?
+            .unwrap_or(0);
+        let previous_hash = previous
+            .map(|record| record.hash.clone())
+            .unwrap_or_default();
+        let mut record = AuditRecord {
+            seq,
+            timestamp_ms: now_unix_ms(),
+            actor: actor.into(),
+            action: action.into(),
+            target: target.into(),
+            value,
+            outcome: outcome.into(),
+            previous_hash,
+            hash: String::new(),
+        };
+        record.hash = hash_record(&record)?;
+        let mut line = serde_json::to_vec(&record)?;
+        line.push(b'\n');
+        file.write_all(&line)?;
+        file.sync_data()?;
+        Ok(record)
+    }
+
+    pub fn read(&self, limit: usize) -> Result<Vec<AuditRecord>, AuditError> {
+        let _guard = self.lock.lock().expect("audit lock poisoned");
+        let mut file = self.open_locked()?;
+        let mut records = read_all_locked(&mut file)?;
+        let limit = limit.clamp(1, MAX_QUERY);
+        if records.len() > limit {
+            records.drain(..records.len() - limit);
+        }
+        Ok(records)
+    }
+
+    fn open_locked(&self) -> Result<fs::File, AuditError> {
+        fs::create_dir_all(self.path.parent().unwrap_or_else(|| Path::new(".")))?;
+        // The ledger is serialized by the OS file lock before any seek or write. Open the file
+        // read-write instead of with append semantics so recovery can truncate an unterminated
+        // tail on Windows, where an append-only handle cannot change the file length.
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&self.path)?;
+        file.lock()?;
+        Ok(file)
+    }
+}
+
+/// Read and validate the ledger while the caller holds the OS file lock.
+///
+/// A process can be terminated after writing part of the final JSON line. The final line has no
+/// newline in that case, so it is safe to discard that incomplete record and continue the chain.
+/// A complete line that fails validation remains a hard corruption error. A valid final record
+/// without a newline is normalized by adding the delimiter before the next append.
+fn read_all_locked(file: &mut fs::File) -> Result<Vec<AuditRecord>, AuditError> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let mut records = Vec::new();
+    let mut expected_seq = 0;
+    let mut previous_hash = String::new();
+    let mut offset = 0usize;
+    let mut chunks = bytes.split_inclusive(|byte| *byte == b'\n').peekable();
+    while let Some(chunk) = chunks.next() {
+        let newline = chunk.last() == Some(&b'\n');
+        let content = if newline {
+            &chunk[..chunk.len() - 1]
+        } else {
+            chunk
+        };
+        let last = chunks.peek().is_none();
+        let record = match serde_json::from_slice::<AuditRecord>(content) {
+            Ok(record) => record,
+            Err(_error) if last && !newline => {
+                // Only an unterminated final line is recoverable. The preceding records have
+                // already been checked, so truncating at this offset preserves their chain.
+                file.set_len(offset as u64)?;
+                file.seek(SeekFrom::End(0))?;
+                file.sync_data()?;
+                break;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if record.seq != expected_seq {
+            return Err(AuditError::Corrupt {
+                seq: record.seq,
+                reason: format!("expected sequence {expected_seq}"),
+            });
+        }
+        if record.previous_hash != previous_hash {
+            return Err(AuditError::Corrupt {
+                seq: record.seq,
+                reason: "previous hash does not match the chain".into(),
+            });
+        }
+        let actual = hash_record(&record)?;
+        if record.hash != actual {
+            return Err(AuditError::Corrupt {
+                seq: record.seq,
+                reason: "record hash does not match its contents".into(),
+            });
+        }
+        previous_hash = record.hash.clone();
+        expected_seq = expected_seq
+            .checked_add(1)
+            .ok_or(AuditError::SequenceExhausted)?;
+        records.push(record);
+        offset += chunk.len();
+        if last && !newline {
+            // Keep line-oriented storage valid if a complete write reached disk without its
+            // final delimiter.
+            file.write_all(b"\n")?;
+            file.sync_data()?;
+        }
+    }
+    Ok(records)
+}
+
+fn hash_record(record: &AuditRecord) -> Result<String, AuditError> {
+    let input = HashInput {
+        seq: record.seq,
+        timestamp_ms: record.timestamp_ms,
+        actor: &record.actor,
+        action: &record.action,
+        target: &record.target,
+        value: &record.value,
+        outcome: &record.outcome,
+        previous_hash: &record.previous_hash,
+    };
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&input)?)))
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_form_a_hash_chain_and_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::new(dir.path());
+        let first = ledger
+            .append(
+                "alice",
+                "tag_write",
+                "external.plant.temp",
+                Some(serde_json::json!(42)),
+                "confirmed",
+            )
+            .unwrap();
+        let second = ledger
+            .append(
+                "alice",
+                "tag_write",
+                "external.plant.temp",
+                Some(serde_json::json!(43)),
+                "refused",
+            )
+            .unwrap();
+        assert_eq!(first.seq, 0);
+        assert_eq!(second.seq, 1);
+        assert_eq!(second.previous_hash, first.hash);
+        assert_eq!(
+            AuditLedger::new(dir.path()).read(100).unwrap(),
+            vec![first, second]
+        );
+    }
+
+    #[test]
+    fn tampering_is_detected_before_a_new_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::new(dir.path());
+        ledger
+            .append("alice", "login", "", None, "success")
+            .unwrap();
+        let path = ledger.path();
+        let mut text = fs::read_to_string(path).unwrap();
+        text = text.replace("success", "failure");
+        fs::write(path, text).unwrap();
+        assert!(matches!(ledger.read(10), Err(AuditError::Corrupt { .. })));
+        assert!(matches!(
+            ledger.append("alice", "login", "", None, "success"),
+            Err(AuditError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn query_is_bounded_to_the_newest_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::new(dir.path());
+        for value in 0..3 {
+            ledger
+                .append("alice", "test", "", Some(serde_json::json!(value)), "ok")
+                .unwrap();
+        }
+        let records = ledger.read(2).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].seq, 1);
+        assert_eq!(records[1].seq, 2);
+    }
+
+    #[test]
+    fn an_unterminated_final_write_is_discarded_before_the_next_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::new(dir.path());
+        let first = ledger
+            .append("alice", "login", "", None, "success")
+            .unwrap();
+        let mut file = OpenOptions::new().append(true).open(ledger.path()).unwrap();
+        file.write_all(br#"{"seq":1,"actor":"crashed"}"#).unwrap();
+        file.sync_data().unwrap();
+        drop(file);
+
+        assert_eq!(ledger.read(10).unwrap(), vec![first.clone()]);
+        let second = ledger
+            .append("alice", "logout", "", None, "success")
+            .unwrap();
+        assert_eq!(second.seq, first.seq + 1);
+        assert_eq!(ledger.read(10).unwrap(), vec![first, second]);
+    }
+
+    #[test]
+    fn separate_ledger_instances_serialize_appends_with_the_os_lock() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let dir = tempfile::tempdir().unwrap();
+        let start = Arc::new(Barrier::new(8));
+        let mut workers = Vec::new();
+        for index in 0..8 {
+            let path = dir.path().to_path_buf();
+            let start = Arc::clone(&start);
+            workers.push(thread::spawn(move || {
+                start.wait();
+                AuditLedger::new(path)
+                    .append(format!("worker-{index}"), "test", "", None, "ok")
+                    .unwrap()
+                    .seq
+            }));
+        }
+        let mut sequences: Vec<u64> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        sequences.sort_unstable();
+        assert_eq!(sequences, (0..8).collect::<Vec<_>>());
+        assert_eq!(AuditLedger::new(dir.path()).read(100).unwrap().len(), 8);
+    }
+}

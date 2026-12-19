@@ -11,6 +11,7 @@ import {
   Settings2,
   Tags,
   ChartNoAxesCombined,
+  ScrollText,
 } from 'lucide-react';
 import { connectionLabel, currentProblems } from '../data/derive';
 import { isDirty, useIoConfig } from '../data/ioConfig';
@@ -146,6 +147,18 @@ export function ProjectTree() {
         onSelect={() => select({ kind: 'project' })}
         onOpen={open('overview')}
       />
+
+      {isOpen('project') && (
+        <TreeNode
+          depth={1}
+          icon={<ScrollText size={14} />}
+          label="Audit ledger"
+          testId="tree-audit"
+          selected={editorIs('audit') && selection === null}
+          onSelect={() => select(null)}
+          onOpen={open('audit')}
+        />
+      )}
 
       {isOpen('project') && (
         <TreeNode

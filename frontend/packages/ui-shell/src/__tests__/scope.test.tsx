@@ -151,6 +151,19 @@ describe('a project the controller is not running', () => {
     );
     expect(goOnlineButton?.hasAttribute('disabled')).toBe(true);
   });
+
+  it('keeps collapsed panes reachable from the responsive toolbar', () => {
+    act(() => useWorkbench.setState({ panes: { tree: false, inspector: false, taskCards: false } }));
+    const container = render(<ProjectView onAbout={() => {}} />);
+    const tree = container.querySelector<HTMLButtonElement>('[aria-label="Show project tree"]');
+    const inspector = container.querySelector<HTMLButtonElement>('[aria-label="Show inspector"]');
+    const tasks = container.querySelector<HTMLButtonElement>('[aria-label="Show task cards"]');
+    expect(tree).not.toBeNull();
+    expect(inspector).not.toBeNull();
+    expect(tasks).not.toBeNull();
+    act(() => tree?.click());
+    expect(useWorkbench.getState().panes.tree).toBe(true);
+  });
 });
 
 describe('the project the controller is running', () => {

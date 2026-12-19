@@ -108,9 +108,9 @@ directory. Any warning that affects release confidence is recorded as a tracked 
 ### M1 — portable runtime contracts
 
 **Status**. The portable core types, bounded lifecycle state, PC-side MLAR validation, opt-in
-monotonic policy contract, revision gate in the PC runtime driver and HMI host adapter are
-implemented. Cross-process persistence, signature verification, rollback and embedded conformance
-remain open. The HMI adapter resolves released
+monotonic policy contract, revision gate in the PC runtime driver, persisted PC active/known-good
+revision metadata and HMI host adapter are implemented. Signature verification, rollback and
+embedded conformance remain open. The HMI adapter resolves released
 tag bindings and returns guarded intents. Host authorization, actual tag writes and renderer
 integration remain separate gates.
 
@@ -121,8 +121,8 @@ integration remain separate gates.
 - `mythos-hmi-runtime-core` stores fixed-capacity widget state, quality, forced state, screen
   selection and one pending operator intent.
 - Extend the current MLAR envelope with signature and rollback metadata. The runtime driver now
-  enforces optional per-instance revisions in memory. It still needs a persisted active/
-  known-good activation record and a signed artifact policy.
+  enforces optional per-instance revisions with an atomic persisted active/known-good activation
+  record. It still needs a keyring, signed artifact policy, embedded slots and rollback behavior.
 - Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
 - Connect `plugins/hmi::runtime` to the operator renderer and host-authorized write/audit path.
 
@@ -136,14 +136,14 @@ the PC adapter and the firmware harness.
 bounded event persistence, REST/MCP actions, telemetry evaluation, the workbench alarm banner and
 an initial alarm-history workspace and scanner-owned physical-tag alarm evaluation are implemented.
 The scanner handoff preserves post-apply values and exposes explicit degraded state for overflow and
-observer failure. The signed event audit trail, monotonic delay clock, explicit simulation mode and
+observer failure. The signed event audit trail, explicit simulation mode and
 guarded HMI write policy remain open. Runtime TEXT tags also need a source-owned observation path.
 
 - Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
   by the runtime and host tests. Scanner tests prove transitions occur with no telemetry client,
-  source order is preserved, and BAD samples retain the last GOOD process value. Add a monotonic
-  delay clock, atomic durability failure reporting, signed event audit context and recovery behavior
-  to the persisted alarm history.
+  source order is preserved, and BAD samples retain the last GOOD process value. Atomic durability
+  failure reporting is covered. Add signed event audit context and recovery behavior to the persisted
+  alarm history.
 - Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
 - Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
   record. Disconnect never silently switches to simulation.
@@ -151,6 +151,10 @@ guarded HMI write policy remain open. Runtime TEXT tags also need a source-owned
   projects, `READ_WRITE` metadata, GOOD samples and non-forced tags. Add server-side interlocks,
   range checks, reason capture, audit records and portable-intent integration before this gate is
   complete.
+- Operator write attempts and outcomes now use a durable hash-chain ledger exposed through REST,
+  MCP and the Audit ledger editor. The ledger still needs external signing, retention bounds and
+  broader lifecycle coverage for login, configuration, force, simulation, deployment,
+  acknowledgement, update and rollback actions.
 
 **Exit gate**. A simulator test covers communication loss, recovery and alarm acknowledgement with
 no SSE or tag-values client, then forced values, rejected writes, stale values and safe output

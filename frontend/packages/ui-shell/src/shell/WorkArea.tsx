@@ -9,6 +9,7 @@ import { PlantEditor } from '../editors/PlantEditor';
 import { ProjectOverview } from '../editors/ProjectOverview';
 import { TagTable } from '../editors/TagTable';
 import { HistoryWorkspace } from '../editors/HistoryWorkspace';
+import { AuditWorkspace } from '../editors/AuditWorkspace';
 import { ModuleMount } from '../modules/ModuleMount';
 import { moduleEditor, useModuleUi } from '../modules/registry';
 import { useEditorNames } from './useEditorNames';
@@ -61,6 +62,8 @@ function EditorBody({ editor }: { editor: EditorRef }) {
       ) : null;
     case 'history':
       return <HistoryWorkspace />;
+    case 'audit':
+      return <AuditWorkspace />;
     default:
       return <ModuleEditorBody editor={editor} />;
   }

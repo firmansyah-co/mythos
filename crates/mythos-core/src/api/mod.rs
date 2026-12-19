@@ -48,6 +48,28 @@ pub struct HealthResponse {
     pub timestamp_ms: u64,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AuditQuery {
+    pub limit: Option<usize>,
+}
+
+/// `GET /api/v1/system/audit` — newest durable host audit records.
+pub async fn audit_handler<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    axum::extract::Query(query): axum::extract::Query<AuditQuery>,
+) -> Result<axum::Json<Vec<crate::audit::AuditRecord>>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .audit
+        .read(query.limit.unwrap_or(100))
+        .map(axum::Json)
+        .map_err(|error| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })
+}
+
 /// Project creation schema for POST /api/v1/projects
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CreateProjectRequest {
@@ -88,6 +110,7 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
     Router::new()
         // Health
         .route("/api/v1/health", get(health_handler))
+        .route("/api/v1/system/audit", get(audit_handler::<S>))
         // Signing in, and one's own account
         .route("/api/v1/auth/status", get(auth::status::<S>))
         .route("/api/v1/auth/setup", post(auth::setup::<S>))
@@ -386,10 +409,45 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
             Json(json!({ "uri": uri, "written": written, "error": error })),
         )
     };
+    let audit_result = |outcome: &str| {
+        state.audit.append(
+            &who,
+            "tag_write_result",
+            &uri,
+            Some(request.value.clone()),
+            outcome,
+        )
+    };
+    // Record every request before validating its target or value. That keeps rejected remote,
+    // malformed and unsupported writes visible in the same durable ledger as device outcomes.
+    if let Err(error) = state.audit.append(
+        &who,
+        "tag_write_attempt",
+        &uri,
+        Some(request.value.clone()),
+        "pending",
+    ) {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!(false),
+            format!("nothing was written: audit ledger unavailable: {error}"),
+        );
+    }
+    let refuse_after_audit =
+        |status: StatusCode, written: serde_json::Value, error: String| match audit_result(
+            "refused",
+        ) {
+            Ok(_) => refuse(status, written, error),
+            Err(audit_error) => refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                written,
+                format!("{error}; audit result unavailable: {audit_error}"),
+            ),
+        };
     // A tag of another device of the plant is read here over the pairing; this node has no
     // driver for it, and commanding another controller's outputs from here is not built.
     if uri.contains(':') {
-        return refuse(
+        return refuse_after_audit(
             StatusCode::CONFLICT,
             json!(false),
             "this is another device's tag, read here over the pairing; write it on the device that owns it".to_string(),
@@ -398,7 +456,7 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
     // Which of them a tag takes is told where the tag is found: a text tag takes a text, a tag
     // of the bus a number or a boolean.
     if !(request.value.is_number() || request.value.is_boolean() || request.value.is_string()) {
-        return refuse(
+        return refuse_after_audit(
             StatusCode::UNPROCESSABLE_ENTITY,
             json!(false),
             "nothing was written: the value must be a number, a boolean or a text".to_string(),
@@ -406,10 +464,25 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
     }
     match state.io_status.write_tag(&uri, request.value.clone()).await {
         Ok(()) => {
+            if let Err(error) = audit_result("confirmed") {
+                tracing::error!(target: "mythos::audit", "tag write to '{uri}' was confirmed but its result could not be recorded: {error}");
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!("unknown"),
+                    format!(
+                        "device confirmed the write, but the audit result is unavailable: {error}"
+                    ),
+                );
+            }
             tracing::info!(target: "mythos::audit", "{who} wrote {} to '{uri}'", request.value);
             (StatusCode::OK, Json(json!({ "uri": uri, "written": true })))
         }
         Err(e) => {
+            let outcome = if matches!(&e, WriteError::NotConfirmed(_)) {
+                "unknown"
+            } else {
+                "refused"
+            };
             let (status, written) = match &e {
                 WriteError::UnknownTag => (StatusCode::NOT_FOUND, json!(false)),
                 WriteError::ReadOnly | WriteError::Owned(_) => (StatusCode::CONFLICT, json!(false)),
@@ -417,7 +490,15 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
                 WriteError::Refused(_) => (StatusCode::UNPROCESSABLE_ENTITY, json!(false)),
                 WriteError::NotConfirmed(_) => (StatusCode::BAD_GATEWAY, json!("unknown")),
             };
-            refuse(status, written, e.to_string())
+            let reason = e.to_string();
+            if let Err(audit_error) = audit_result(outcome) {
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    written,
+                    format!("{reason}; audit result unavailable: {audit_error}"),
+                );
+            }
+            refuse(status, written, reason)
         }
     }
 }
