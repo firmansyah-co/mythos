@@ -140,7 +140,10 @@ mode, guarded HMI writes and a full alarm history workspace remain open.
 - Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
 - Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
   record. Disconnect never silently switches to simulation.
-- Add HMI write interlocks, range checks, reason capture and operator role checks.
+- HMI fields now expose a confirmed-write flow only for operator-or-higher users, active online
+  projects, `READ_WRITE` metadata, GOOD samples and non-forced tags. Add server-side interlocks,
+  range checks, reason capture, audit records and portable-intent integration before this gate is
+  complete.
 
 **Exit gate**. A simulator test covers communication loss, recovery, alarm acknowledgement,
 forced values, rejected writes, stale values and safe output behavior.

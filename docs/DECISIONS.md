@@ -58,7 +58,7 @@ These items must not be described as available in a release note or agent answer
 | --- | --- | --- |
 | Artifact signatures, monotonic activation, dual-bank rollback, and embedded device agent | Design only or partial | M1, M5, M6 in [`product-complete-plan.md`](roadmap/product-complete-plan.md) |
 | Historian, trends, recipes, durable audit ledger, backup, and restore | Design only | M3 and M6 |
-| Full HMI graphics, faceplate runtime presentation, screen writes, and credential-protected fullscreen exit | Partial or design only | M4 |
+| Full HMI graphics, faceplate runtime presentation, guarded tag writes, and credential-protected fullscreen exit | Partial | M2/M4. HMI writes require operator-or-higher role, `READ_WRITE` metadata, active online GOOD quality and no force. Confirmed, unknown and refused outcomes remain explicit. |
 | Modbus RTU, OPC UA, MQTT, DCP, and general device discovery catalog | Partial or design only | M5 and the relevant ADRs |
 | Cross-runtime and cross-device data block tiers | Design only | ADR-014 tiers 2 and 3 |
 | Published installers and release feeds | Partial | M6 |

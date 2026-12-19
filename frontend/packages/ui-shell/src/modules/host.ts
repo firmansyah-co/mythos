@@ -66,6 +66,7 @@ export function controllerView(): ControllerView {
     controller.io,
     controller.error,
     controller.forcedTags,
+    controller.tagMeta,
     io.draft,
     io.schemas,
     programs,
@@ -85,6 +86,7 @@ export function controllerView(): ControllerView {
       .filter((uri) => uri !== '')
       .sort((a, b) => a.localeCompare(b)),
     forcedTags: controller.forcedTags,
+    tagMeta: controller.tagMeta,
   };
   return lastView;
 }

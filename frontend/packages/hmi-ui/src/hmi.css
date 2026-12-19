@@ -120,6 +120,52 @@
   white-space: nowrap;
 }
 
+.iofield__write {
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin-top: 3px;
+  padding: 2px 6px;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: var(--radius);
+  background: var(--c-surface);
+  color: var(--c-accent);
+  font-size: var(--fs-xs);
+}
+
+.iofield__dialog {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 8px;
+  min-width: 220px;
+  padding: 10px;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: var(--radius);
+  background: var(--c-surface);
+  box-shadow: var(--shadow);
+}
+
+.iofield__dialog label {
+  display: grid;
+  gap: 4px;
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+}
+
+.iofield__dialog input {
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--c-chrome-border);
+  background: var(--c-surface);
+  color: var(--c-text);
+}
+
+.iofield__dialog > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 .iofield--bad .iofield__state {
   color: var(--c-bad);
 }

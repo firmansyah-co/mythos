@@ -101,7 +101,7 @@ callback integration remains a future improvement.
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI and monotonic event sequence numbers exist. | Scanner callback path and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Quality propagation exists. | Add explicit physical versus manual simulation mode and audit marker |
-| HMI controls | Read-only runtime fields are available. | Add guarded writes, ranges, reason capture and role-aware interlocks |
+| HMI controls | Runtime fields offer guarded operator writes only for active, online, GOOD, non-forced tags with `READ_WRITE` metadata. Results distinguish confirmed, unknown and refused writes. | Add server-side range/interlock policy, reason capture, audit records and portable-intent integration |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 
 ## Not started for the supported product profile

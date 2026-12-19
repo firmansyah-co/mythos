@@ -69,6 +69,17 @@ export interface ControllerView {
    * none of its forces.
    */
   forcedTags: string[] | null;
+  /** Catalog metadata used to decide whether an HMI control may offer a write affordance. */
+  tagMeta: ReadonlyMap<string, TagMetadata>;
+}
+
+/** The controller's authoritative metadata for one tag. */
+export interface TagMetadata {
+  uri: string;
+  slot_id: number;
+  description: string;
+  engineering_units: string;
+  access_mode: string;
 }
 
 export interface Identity {
