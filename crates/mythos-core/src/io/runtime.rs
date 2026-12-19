@@ -8,7 +8,7 @@
 //! cannot start leaves the one it was meant to replace running.
 
 use crate::alarms::{AlarmObservation, AlarmSink};
-use crate::io::config::{ConnectionConfig, IoConfig};
+use crate::io::config::{ConnectionConfig, ExecutionMode, IoConfig};
 use crate::io::registry::DriverRegistry;
 use crate::tag::{AccessMode, TagCatalog, TagMetadata};
 use mythos_pal::PlatformShm;
@@ -70,6 +70,8 @@ pub struct ConnectionStatus {
     pub tags_good: Option<usize>,
     /// The tags that had no reading in the last cycle, and why.
     pub faults: Vec<TagFaultStatus>,
+    /// Whether this connection is currently reading hardware or explicit manual samples.
+    pub mode: ExecutionMode,
 }
 
 /// What the I/O runtime is doing, for `GET /api/v1/io/status`.
@@ -107,6 +109,7 @@ struct WriteTarget {
     /// Whether the tag is a text ([`TagDeclaration::text`]): it is written a text, and a tag of
     /// the bus a number or a BOOL.
     text: bool,
+    mode: ExecutionMode,
 }
 
 struct WriteRequest {
@@ -224,6 +227,11 @@ impl IoStatusHandle {
             .get(uri)
             .cloned();
         let target = target.ok_or(WriteError::UnknownTag)?;
+        if target.mode == ExecutionMode::ManualSimulation {
+            return Err(WriteError::Refused(
+                "physical writes are disabled in manual simulation mode".to_string(),
+            ));
+        }
         if !target.writable {
             return Err(WriteError::ReadOnly);
         }
@@ -320,7 +328,12 @@ impl IoStatusHandle {
             .contains_key(uri)
     }
 
-    fn set_write_targets(&self, tags: &[TagDeclaration], connection: &mpsc::Sender<WriteRequest>) {
+    fn set_write_targets(
+        &self,
+        tags: &[TagDeclaration],
+        connection: &mpsc::Sender<WriteRequest>,
+        mode: ExecutionMode,
+    ) {
         let mut writes = self.writes.write().unwrap_or_else(|e| e.into_inner());
         for tag in tags {
             writes.insert(
@@ -329,6 +342,7 @@ impl IoStatusHandle {
                     connection: connection.clone(),
                     writable: tag.writable,
                     text: tag.text,
+                    mode,
                 },
             );
         }
@@ -390,27 +404,48 @@ struct SlotImage {
     quality: QualityCode,
     /// When the value was read from the device. `0` until one has been.
     timestamp_ns: u64,
+    /// Runtime mode marker written with every scanner publish.
+    flags: u32,
 }
 
 impl SlotImage {
-    fn unread(slot_id: usize) -> Self {
+    fn unread(slot_id: usize, mode: ExecutionMode) -> Self {
         Self {
             slot_id,
             type_code: 0,
             value: TagValueRaw::from_u64(0),
-            quality: QualityCode::BAD_NOT_CONNECTED,
+            quality: match mode {
+                ExecutionMode::PhysicalHardware => QualityCode::BAD_NOT_CONNECTED,
+                ExecutionMode::ManualSimulation => QualityCode::UNCERTAIN_INITIAL_VALUE,
+            },
             timestamp_ns: 0,
+            flags: match mode {
+                ExecutionMode::PhysicalHardware => 0,
+                ExecutionMode::ManualSimulation => mythos_shm::TagFlags::SIMULATION_ACTIVE,
+            },
         }
     }
 
-    fn apply(&mut self, reading: &Result<SampleValue, SampleFault>, at_ns: u64) {
+    fn apply(
+        &mut self,
+        reading: &Result<SampleValue, SampleFault>,
+        at_ns: u64,
+        mode: ExecutionMode,
+    ) {
         match reading {
             Ok(value) => {
                 let (data_type, raw) = encode(*value);
                 self.type_code = data_type.code();
                 self.value = raw;
-                self.quality = QualityCode::GOOD;
+                self.quality = match mode {
+                    ExecutionMode::PhysicalHardware => QualityCode::GOOD,
+                    ExecutionMode::ManualSimulation => QualityCode::UNCERTAIN_SUBSTITUTE,
+                };
                 self.timestamp_ns = at_ns;
+                self.flags = match mode {
+                    ExecutionMode::PhysicalHardware => 0,
+                    ExecutionMode::ManualSimulation => mythos_shm::TagFlags::SIMULATION_ACTIVE,
+                };
             }
             // The last value read from the device, its type and its timestamp stay as they
             // are. Only the quality changes: a reader sees a stale value marked bad, with the
@@ -472,6 +507,7 @@ fn historian_sample(
     uri: &str,
     at_ns: u64,
     reading: &Result<SampleValue, SampleFault>,
+    mode: ExecutionMode,
 ) -> crate::historian::HistorianSample {
     match reading {
         Ok(value) => {
@@ -488,11 +524,15 @@ fn historian_sample(
                 SampleValue::F32(v) => serde_json::json!(v),
                 SampleValue::F64(v) => serde_json::json!(v),
             };
+            let quality = match mode {
+                ExecutionMode::PhysicalHardware => QualityCode::GOOD,
+                ExecutionMode::ManualSimulation => QualityCode::UNCERTAIN_SUBSTITUTE,
+            };
             crate::historian::HistorianSample::new(
                 at_ns,
                 uri,
                 data_type.as_str(),
-                QualityCode::GOOD.code(),
+                quality.code(),
                 Some(value),
             )
         }
@@ -518,7 +558,7 @@ fn flush<S: PlatformShm>(writer: &mut ShmWriterHandle<S>, image: &BTreeMap<usize
             slot.quality,
             slot.value,
             slot.timestamp_ns,
-            0,
+            slot.flags,
         ) {
             error!("tag bus write failed for slot {}: {}", slot.slot_id, e);
         }
@@ -537,11 +577,13 @@ enum ScanMsg {
         at_ns: u64,
         updates: Vec<(usize, Result<SampleValue, SampleFault>)>,
         history: Vec<crate::historian::HistorianSample>,
+        mode: ExecutionMode,
     },
     /// Slots about to be given to new tags: publish them as never read before anyone can see
     /// the tags. A slot that held an older tag's value must not show it under a new name.
     Attach {
         slots: Vec<(usize, String)>,
+        mode: ExecutionMode,
         done: oneshot::Sender<()>,
     },
     /// Slots whose tags are going away: publish them as not connected.
@@ -569,10 +611,11 @@ async fn run_scanner<S: PlatformShm>(
                 at_ns,
                 updates,
                 history,
+                mode,
             } => {
                 for (slot, reading) in &updates {
                     if let Some(image) = image.get_mut(slot) {
-                        image.apply(reading, at_ns);
+                        image.apply(reading, at_ns, mode);
                     }
                 }
                 if let Some(alarm_sink) = &alarm_sink {
@@ -596,9 +639,9 @@ async fn run_scanner<S: PlatformShm>(
                 }
                 flush(&mut writer, &image);
             }
-            ScanMsg::Attach { slots, done } => {
+            ScanMsg::Attach { slots, mode, done } => {
                 for (slot, uri) in slots {
-                    image.insert(slot, SlotImage::unread(slot));
+                    image.insert(slot, SlotImage::unread(slot, mode));
                     tag_uris.insert(slot, uri);
                 }
                 flush(&mut writer, &image);
@@ -608,6 +651,7 @@ async fn run_scanner<S: PlatformShm>(
                 for slot in slots {
                     if let Some(image) = image.get_mut(&slot) {
                         image.quality = QualityCode::BAD_NOT_CONNECTED;
+                        image.flags = 0;
                     }
                 }
                 flush(&mut writer, &image);
@@ -620,6 +664,7 @@ async fn run_scanner<S: PlatformShm>(
     // as current for as long as the segment exists.
     for slot in image.values_mut() {
         slot.quality = QualityCode::BAD_NOT_CONNECTED;
+        slot.flags = 0;
     }
     flush(&mut writer, &image);
 }
@@ -636,6 +681,7 @@ struct Prepared {
     poll_interval: Duration,
     cycle_timeout: Duration,
     declared: Vec<TagDeclaration>,
+    mode: ExecutionMode,
 }
 
 impl Prepared {
@@ -670,6 +716,13 @@ struct Running {
     swap: mpsc::Sender<Swap>,
     shutdown: watch::Sender<bool>,
     task: JoinHandle<()>,
+    simulation: Option<mpsc::Sender<SimulationRequest>>,
+}
+
+struct SimulationRequest {
+    uri: String,
+    value: SampleValue,
+    done: oneshot::Sender<Result<(), String>>,
 }
 
 /// What [`IoRuntime::apply`] did to each connection.
@@ -701,6 +754,40 @@ pub struct IoRuntime {
     scanner: Option<mpsc::Sender<ScanMsg>>,
     scanner_task: Option<JoinHandle<()>>,
     connections: HashMap<String, Running>,
+}
+
+impl IoRuntime {
+    /// Inject one typed scalar into a connection explicitly configured for manual simulation.
+    pub async fn simulate_tag(
+        &self,
+        connection: &str,
+        uri: &str,
+        value: SampleValue,
+    ) -> Result<(), String> {
+        let running = self
+            .connections
+            .get(connection)
+            .ok_or_else(|| format!("connection '{connection}' is not running"))?;
+        if running.config.mode != ExecutionMode::ManualSimulation {
+            return Err("manual simulation is not enabled for this connection".to_string());
+        }
+        let sender = running
+            .simulation
+            .as_ref()
+            .ok_or_else(|| "manual simulation channel is unavailable".to_string())?;
+        let (done, answer) = oneshot::channel();
+        sender
+            .send(SimulationRequest {
+                uri: uri.to_string(),
+                value,
+                done,
+            })
+            .await
+            .map_err(|_| "connection stopped before accepting the sample".to_string())?;
+        answer
+            .await
+            .unwrap_or_else(|_| Err("connection stopped before applying the sample".to_string()))
+    }
 }
 
 impl IoRuntime {
@@ -907,7 +994,7 @@ impl IoRuntime {
                             || TagMetadata::new(d.uri.clone(), 0).is_err())
                 });
                 let identity = identity.unwrap_or_default();
-                if same_tags && !new_text_for_add {
+                if same_tags && !new_text_for_add && running.config.mode == connection.mode {
                     self.swap(connection, prepared, identity).await;
                     report.swapped.push(connection.id.clone());
                 } else {
@@ -1057,6 +1144,7 @@ impl IoRuntime {
                     .copied()
                     .zip(prepared.bus().map(|d| d.uri.clone()))
                     .collect(),
+                mode: connection.mode,
                 done,
             })
             .await
@@ -1087,7 +1175,9 @@ impl IoRuntime {
         let (shutdown, shutdown_rx) = watch::channel(false);
         let (swap, swap_rx) = mpsc::channel::<Swap>(1);
         let (writes, writes_rx) = mpsc::channel::<WriteRequest>(16);
+        let (simulation, simulation_rx) = mpsc::channel::<SimulationRequest>(64);
         let targets = prepared.declared.clone();
+        let mode = prepared.mode;
         info!(
             "I/O connection '{}' started with {} tag(s)",
             connection.id,
@@ -1102,11 +1192,12 @@ impl IoRuntime {
                 shutdown: shutdown_rx,
                 swaps: swap_rx,
                 writes: writes_rx,
+                simulation: simulation_rx,
             },
             self.status.clone(),
         ));
         // Only now can a write find the connection: its task exists and its tags are registered.
-        self.status.set_write_targets(&targets, &writes);
+        self.status.set_write_targets(&targets, &writes, mode);
 
         self.connections.insert(
             connection.id.clone(),
@@ -1119,6 +1210,7 @@ impl IoRuntime {
                 swap,
                 shutdown,
                 task,
+                simulation: (mode == ExecutionMode::ManualSimulation).then_some(simulation),
             },
         );
         Ok(())
@@ -1140,7 +1232,8 @@ impl IoRuntime {
             // What the new driver declared is what a write finds from now: a text it no longer
             // declares is no target, and a tag's writability is the new driver's.
             self.status.drop_write_targets(running.texts.iter());
-            self.status.set_write_targets(&declared, &running.writes);
+            self.status
+                .set_write_targets(&declared, &running.writes, connection.mode);
             running.texts = declared
                 .iter()
                 .filter(|d| d.text)
@@ -1246,6 +1339,7 @@ fn new_status(connection: &ConnectionConfig) -> ConnectionStatus {
         last_cycle_error: None,
         tags_good: None,
         faults: Vec::new(),
+        mode: connection.mode,
     }
 }
 
@@ -1270,12 +1364,21 @@ async fn prepare(
         let _ = driver.stop(&ctx).await;
         return Err(e.to_string());
     }
-    if let Err(e) = driver.start(&ctx, &connection.config).await {
-        let _ = driver.stop(&ctx).await;
-        return Err(e.to_string());
-    }
-
-    let declared = driver.declared_tags();
+    let declared = if connection.mode == ExecutionMode::ManualSimulation {
+        match driver.describe_config(&connection.config).await {
+            Ok(declared) => declared,
+            Err(e) => {
+                let _ = driver.stop(&ctx).await;
+                return Err(e.to_string());
+            }
+        }
+    } else {
+        if let Err(e) = driver.start(&ctx, &connection.config).await {
+            let _ = driver.stop(&ctx).await;
+            return Err(e.to_string());
+        }
+        driver.declared_tags()
+    };
     let mut seen = HashSet::new();
     // A field connection with no tags reads nothing: a mistake. A control program need not
     // publish a tag: one that only writes its outputs declares none, and still has to run.
@@ -1300,6 +1403,7 @@ async fn prepare(
         poll_interval: Duration::from_millis(connection.poll_interval_ms),
         cycle_timeout: Duration::from_millis(connection.effective_cycle_timeout_ms()),
         declared,
+        mode: connection.mode,
     })
 }
 
@@ -1318,6 +1422,7 @@ struct Inbox {
     shutdown: watch::Receiver<bool>,
     swaps: mpsc::Receiver<Swap>,
     writes: mpsc::Receiver<WriteRequest>,
+    simulation: mpsc::Receiver<SimulationRequest>,
 }
 
 async fn run_connection(
@@ -1332,6 +1437,7 @@ async fn run_connection(
         mut shutdown,
         mut swaps,
         mut writes,
+        mut simulation,
     } = inbox;
     let by_uri: HashMap<&str, usize> = tags
         .iter()
@@ -1354,6 +1460,12 @@ async fn run_connection(
                 continue;
             }
             Some(request) = writes.recv() => {
+                if current.mode == ExecutionMode::ManualSimulation {
+                    let _ = request.done.send(Err(WriteError::Refused(
+                        "physical writes are disabled in manual simulation mode".to_string(),
+                    )));
+                    continue;
+                }
                 // Between two poll cycles, never during one: the driver has one conversation
                 // with its device. Bounded like a poll, and for the same reason.
                 let outcome = timeout(
@@ -1392,7 +1504,44 @@ async fn run_connection(
                 }
                 continue;
             }
+            Some(request) = simulation.recv(), if current.mode == ExecutionMode::ManualSimulation => {
+                let Some(slot) = by_uri.get(request.uri.as_str()).copied() else {
+                    let _ = request.done.send(Err(format!("tag '{}' is not provided by this connection", request.uri)));
+                    continue;
+                };
+                let at_ns = now_unix_ns();
+                let reading = Ok(request.value);
+                let history = vec![historian_sample(
+                    &request.uri,
+                    at_ns,
+                    &reading,
+                    ExecutionMode::ManualSimulation,
+                )];
+                if scanner.send(ScanMsg::Batch {
+                    at_ns,
+                    updates: vec![(slot, reading)],
+                    history,
+                    mode: ExecutionMode::ManualSimulation,
+                }).await.is_err() {
+                    let _ = request.done.send(Err("the tag bus scanner has stopped".to_string()));
+                    stop_reason = Some("the tag bus scanner has stopped".to_string());
+                    break;
+                }
+                status.update_connection(&id, |s| {
+                    s.cycles_completed = s.cycles_completed.saturating_add(1);
+                    s.last_cycle_unix_ms = Some(now_unix_ms());
+                    s.last_cycle_error = None;
+                    s.tags_good = Some(1);
+                    s.faults.clear();
+                });
+                let _ = request.done.send(Ok(()));
+                continue;
+            }
             _ = ticker.tick() => {}
+        }
+
+        if current.mode == ExecutionMode::ManualSimulation {
+            continue;
         }
 
         let outcome = timeout(
@@ -1458,13 +1607,14 @@ async fn run_connection(
         let history = tags
             .iter()
             .zip(updates.iter())
-            .map(|((uri, _), (_, reading))| historian_sample(uri, at_ns, reading))
+            .map(|((uri, _), (_, reading))| historian_sample(uri, at_ns, reading, current.mode))
             .collect();
         if scanner
             .send(ScanMsg::Batch {
                 at_ns,
                 updates,
                 history,
+                mode: current.mode,
             })
             .await
             .is_err()
@@ -1510,7 +1660,12 @@ async fn run_connection(
         let history = tags
             .iter()
             .map(|(uri, _)| {
-                historian_sample(uri, at_ns, &Err(SampleFault::CommFailure(reason.clone())))
+                historian_sample(
+                    uri,
+                    at_ns,
+                    &Err(SampleFault::CommFailure(reason.clone())),
+                    current.mode,
+                )
             })
             .collect();
         let _ = scanner
@@ -1518,6 +1673,7 @@ async fn run_connection(
                 at_ns,
                 updates,
                 history,
+                mode: current.mode,
             })
             .await;
         status.update_connection(&id, |s| {

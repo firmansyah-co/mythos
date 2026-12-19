@@ -29,7 +29,7 @@ use mythos_plugin_sdk::{
     async_trait, MythosPlugin, PluginContext, PluginError, PluginHealthReport, PluginMetadata,
     PluginType, ProtocolDriver, SampleValue, TagDeclaration, TagSample,
 };
-use mythos_shm::{QualityCode, ShmReaderHandle, ShmWriterHandle, TagValueRaw};
+use mythos_shm::{QualityCode, ShmReaderHandle, ShmWriterHandle, TagFlags, TagValueRaw};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -681,6 +681,56 @@ async fn a_server_with_no_io_runtime_says_so() {
         status["note"].as_str().is_some_and(|n| !n.is_empty()),
         "an idle runtime must state why it is idle: {status}"
     );
+}
+
+#[tokio::test]
+async fn manual_simulation_is_explicit_typed_and_never_writes_hardware() {
+    let mut registry = DriverRegistry::empty();
+    registry.register("scripted", || {
+        Box::new(ScriptedDriver {
+            misbehave: &GO_SILENT_NOW,
+            then: Misbehaviour::ReportNothing,
+        })
+    });
+    let rig = rig_with(
+        json!({"connections": [{
+            "id": "sim",
+            "driver": "scripted",
+            "poll_interval_ms": 50,
+            "mode": "manual_simulation",
+            "config": {}
+        }]}),
+        registry,
+        Segment::new(),
+    )
+    .await;
+    assert_eq!(
+        rig.status.snapshot().connections[0].mode,
+        mythos_core::io::ExecutionMode::ManualSimulation
+    );
+    rig.runtime
+        .simulate_tag("sim", HANG_URI, SampleValue::I32(-55))
+        .await
+        .unwrap();
+    let update = wait_for_update(&rig.router, HANG_URI, |u| {
+        u["quality_name"] == "UNCERTAIN_SUBSTITUTE"
+    })
+    .await;
+    assert_eq!(update["value"], json!(-55));
+    let mut reader = ShmReaderHandle::<DefaultShm>::new(&rig.segment.0, CAPACITY).unwrap();
+    reader.update();
+    let slot = reader.read_tag(0).unwrap();
+    assert_eq!(slot.quality, QualityCode::UNCERTAIN_SUBSTITUTE);
+    assert_ne!(slot.flags & TagFlags::SIMULATION_ACTIVE, 0);
+    assert_eq!(
+        rig.status
+            .write_tag(HANG_URI, json!(1))
+            .await
+            .unwrap_err()
+            .to_string(),
+        "nothing was written: physical writes are disabled in manual simulation mode"
+    );
+    rig.runtime.shutdown().await;
 }
 
 /// The Modbus driver, in-process. A running server gets it as a module process instead; that

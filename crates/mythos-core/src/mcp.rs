@@ -335,6 +335,18 @@ fn write_tag_body() -> Value {
     })
 }
 
+fn simulation_sample_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["uri", "type_name", "value"],
+        "properties": {
+            "uri": { "type": "string", "description": "Canonical tag URI declared by the connection" },
+            "type_name": { "type": "string", "enum": ["BOOL", "U8", "U16", "U32", "U64", "I16", "I32", "I64", "F32", "F64"] },
+            "value": { "type": ["number", "boolean"] }
+        }
+    })
+}
+
 fn new_token_body() -> Value {
     json!({
         "type": "object",
@@ -1380,6 +1392,17 @@ pub const TOOLS: &[Tool] = &[
         destructive: false,
     },
     Tool {
+        name: "inject_simulation_sample",
+        title: "Inject a manual simulation sample",
+        description: "Engineer-only. Inject one explicitly typed sample into a connection configured with mode manual_simulation. The tag is marked UNCERTAIN_SUBSTITUTE and SIMULATION_ACTIVE. Physical writes are disabled and every attempt is audited.",
+        method: "POST",
+        path: "/api/v1/io/simulation/:connection",
+        query: &[],
+        body: Some(simulation_sample_body),
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
         name: "list_modules",
         title: "List modules",
         description: "The modules the server found, each with its manifest and the JSON Schema of the configuration it accepts, and the executables that could not be used as modules.",
@@ -1708,6 +1731,7 @@ fn io_status_answer() -> Value {
                     "properties": {
                         "id": { "type": "string" },
                         "driver": { "type": "string" },
+                        "mode": { "enum": ["physical_hardware", "manual_simulation"], "description": "Whether samples come from hardware or explicit manual simulation" },
                         "state": { "enum": ["RUNNING", "CONFIG_ERROR", "STOPPED"] },
                         "detail": { "type": ["string", "null"], "description": "Why it is not running, when it is not" },
                         "tags": { "type": "array", "items": { "type": "string" }, "description": "The URIs of the tags it feeds" },
@@ -1727,7 +1751,7 @@ fn io_status_answer() -> Value {
                             }
                         }
                     },
-                    "required": ["id", "driver", "state", "detail", "tags", "poll_interval_ms", "cycle_timeout_ms", "cycles_completed", "last_cycle_unix_ms", "last_cycle_error", "tags_good", "faults"]
+                    "required": ["id", "driver", "mode", "state", "detail", "tags", "poll_interval_ms", "cycle_timeout_ms", "cycles_completed", "last_cycle_unix_ms", "last_cycle_error", "tags_good", "faults"]
                 }
             }
         },
