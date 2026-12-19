@@ -64,6 +64,8 @@ pub struct ApiState<S: PlatformShm + 'static = mythos_pal::DefaultShm> {
     pub call_home: Option<Arc<crate::callhome::CallHome>>,
     /// Alarm definitions and state bound to canonical tag URIs.
     pub alarms: Arc<crate::alarms::AlarmRegistry>,
+    pub historian: Arc<crate::historian::HistorianStore>,
+    pub historian_status: Arc<crate::historian::HistorianRuntimeStatus>,
 }
 
 impl<S: PlatformShm + 'static> Clone for ApiState<S> {
@@ -85,6 +87,8 @@ impl<S: PlatformShm + 'static> Clone for ApiState<S> {
             remote: self.remote.clone(),
             call_home: self.call_home.clone(),
             alarms: self.alarms.clone(),
+            historian: self.historian.clone(),
+            historian_status: self.historian_status.clone(),
         }
     }
 }
@@ -101,6 +105,10 @@ impl<S: PlatformShm + 'static> ApiState<S> {
             .map(PathBuf::from);
 
         let alarms = Arc::new(crate::alarms::AlarmRegistry::new(storage.system_dir()));
+        let historian = Arc::new(crate::historian::HistorianStore::new(
+            storage.system_dir().join("history.bin"),
+        ));
+        let historian_status = Arc::new(crate::historian::HistorianRuntimeStatus::default());
         Self {
             storage,
             tag_catalog,
@@ -120,6 +128,8 @@ impl<S: PlatformShm + 'static> ApiState<S> {
             remote: None,
             call_home: None,
             alarms,
+            historian,
+            historian_status,
         }
     }
 
@@ -135,6 +145,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
     /// `GET /api/v1/io/status`.
     pub fn with_io_manager(mut self, manager: Arc<IoManager<S>>) -> Self {
         self.io_status = manager.status();
+        self.historian_status = manager.historian_status();
         self.io_manager = Some(manager);
         self
     }

@@ -73,6 +73,7 @@ pub struct IoManager<S: PlatformShm + 'static> {
     /// What the runtime drivers of every registry are given (ADR-013 §2.4): this server's tag
     /// bus to read, its field I/O to write through, and where they report.
     runtime_env: crate::runtimes::RuntimeEnv,
+    historian: crate::historian::HistorianSink,
     _shm: PhantomData<fn() -> S>,
 }
 
@@ -124,6 +125,8 @@ impl<S: PlatformShm + 'static> IoManager<S> {
             retain: Some(crate::runtimes::RetainStore::new(Arc::clone(&storage))),
         };
         registry.set_runtime_env(runtime_env.clone());
+        let (historian, _historian_task) =
+            crate::historian::HistorianSink::spawn(storage.system_dir().join("history.bin"), 256);
         Arc::new(Self {
             storage,
             catalog,
@@ -133,6 +136,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
             module_dirs,
             status,
             runtime_env,
+            historian,
             running: Mutex::new(Running {
                 runtime: None,
                 config: None,
@@ -201,6 +205,10 @@ impl<S: PlatformShm + 'static> IoManager<S> {
 
     pub fn status(&self) -> IoStatusHandle {
         self.status.clone()
+    }
+
+    pub fn historian_status(&self) -> Arc<crate::historian::HistorianRuntimeStatus> {
+        Arc::clone(&self.historian.status)
     }
 
     fn registry(&self) -> DriverRegistry {
@@ -665,13 +673,14 @@ impl<S: PlatformShm + 'static> IoManager<S> {
                             .await);
                     }
                 };
-                let (runtime, report) = IoRuntime::start_with_report(
+                let (runtime, report) = IoRuntime::start_with_historian(
                     config.clone(),
                     source.clone(),
                     registry,
                     Arc::clone(&self.catalog),
                     writer,
                     self.status.clone(),
+                    self.historian.clone(),
                 )
                 .await;
                 running.runtime = Some(runtime);
