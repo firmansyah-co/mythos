@@ -147,6 +147,9 @@ event audit trail, explicit simulation mode and guarded HMI write policy remain 
   projects, `READ_WRITE` metadata, GOOD samples and non-forced tags. Add server-side interlocks,
   range checks, reason capture, audit records and portable-intent integration before this gate is
   complete.
+- Operator write attempts and outcomes now use a durable hash-chain ledger exposed through REST
+  and MCP. The ledger still needs external signing, retention bounds, broader lifecycle coverage
+  and a read-only workbench viewer.
 
 **Exit gate**. A simulator test covers communication loss, recovery, alarm acknowledgement,
 forced values, rejected writes, stale values and safe output behavior.
