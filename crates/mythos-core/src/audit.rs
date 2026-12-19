@@ -305,6 +305,7 @@ mod tests {
         let mut file = OpenOptions::new().append(true).open(ledger.path()).unwrap();
         file.write_all(br#"{"seq":1,"actor":"crashed"}"#).unwrap();
         file.sync_data().unwrap();
+        drop(file);
 
         assert_eq!(ledger.read(10).unwrap(), vec![first.clone()]);
         let second = ledger
