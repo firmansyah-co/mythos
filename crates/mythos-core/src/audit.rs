@@ -14,6 +14,11 @@ use thiserror::Error;
 
 const FILE_NAME: &str = "audit.jsonl";
 const MAX_QUERY: usize = 1000;
+/// The audit ledger is deliberately bounded. Once a quota is reached, new audited actions fail
+/// closed until an operator archives or rotates the ledger. Silent pruning would break the hash
+/// chain and make a successful write look unaudited.
+const DEFAULT_MAX_RECORDS: usize = 100_000;
+const DEFAULT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AuditRecord {
@@ -38,6 +43,8 @@ pub enum AuditError {
     Corrupt { seq: u64, reason: String },
     #[error("audit sequence is exhausted")]
     SequenceExhausted,
+    #[error("audit retention limit reached (maximum {max_records} records or {max_bytes} bytes)")]
+    RetentionLimit { max_records: usize, max_bytes: u64 },
 }
 
 #[derive(Serialize)]
@@ -56,13 +63,21 @@ struct HashInput<'a> {
 pub struct AuditLedger {
     path: PathBuf,
     lock: Mutex<()>,
+    max_records: usize,
+    max_bytes: u64,
 }
 
 impl AuditLedger {
     pub fn new(system_dir: impl AsRef<Path>) -> Self {
+        Self::with_limits(system_dir, DEFAULT_MAX_RECORDS, DEFAULT_MAX_BYTES)
+    }
+
+    fn with_limits(system_dir: impl AsRef<Path>, max_records: usize, max_bytes: u64) -> Self {
         Self {
             path: system_dir.as_ref().join(FILE_NAME),
             lock: Mutex::new(()),
+            max_records: max_records.max(1),
+            max_bytes: max_bytes.max(1),
         }
     }
 
@@ -108,6 +123,15 @@ impl AuditLedger {
         record.hash = hash_record(&record)?;
         let mut line = serde_json::to_vec(&record)?;
         line.push(b'\n');
+        let current_bytes = file.metadata()?.len();
+        if records.len() >= self.max_records
+            || current_bytes.saturating_add(line.len() as u64) > self.max_bytes
+        {
+            return Err(AuditError::RetentionLimit {
+                max_records: self.max_records,
+                max_bytes: self.max_bytes,
+            });
+        }
         file.write_all(&line)?;
         file.sync_data()?;
         Ok(record)
@@ -297,6 +321,31 @@ mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].seq, 1);
         assert_eq!(records[1].seq, 2);
+    }
+
+    #[test]
+    fn retention_limit_fails_closed_without_breaking_the_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::with_limits(dir.path(), 1, 1024 * 1024);
+        let first = ledger
+            .append("alice", "login", "", None, "success")
+            .unwrap();
+        assert!(matches!(
+            ledger.append("alice", "logout", "", None, "success"),
+            Err(AuditError::RetentionLimit { .. })
+        ));
+        assert_eq!(ledger.read(10).unwrap(), vec![first]);
+    }
+
+    #[test]
+    fn byte_retention_limit_fails_before_partial_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = AuditLedger::with_limits(dir.path(), 100, 1);
+        assert!(matches!(
+            ledger.append("alice", "login", "", None, "success"),
+            Err(AuditError::RetentionLimit { .. })
+        ));
+        assert!(ledger.read(10).unwrap().is_empty());
     }
 
     #[test]

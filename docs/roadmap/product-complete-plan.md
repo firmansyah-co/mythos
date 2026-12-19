@@ -156,6 +156,10 @@ guarded HMI write policy remain open. Runtime TEXT tags also need a source-owned
   broader lifecycle coverage for login, configuration, force, simulation, deployment,
   acknowledgement, update and rollback actions.
 
+  The current host ledger is bounded to 16 MiB or 100,000 records. It fails closed when either
+  limit is reached so a write is never reported as audited after silent pruning. Archive and
+  rotation workflow remain open.
+
 **Exit gate**. A simulator test covers communication loss, recovery and alarm acknowledgement with
 no SSE or tag-values client, then forced values, rejected writes, stale values and safe output
 behavior. The receipt includes scanner sink ordering, BAD-value preservation and explicit degraded
