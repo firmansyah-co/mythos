@@ -116,8 +116,9 @@ retaining the project tree and inspector.
 
 ### 4.2 Tablet baseline
 
-At 1024 by 768 CSS pixels the task-card pane collapses. The project tree and inspector may become
-strips or drawers. The work area never gains horizontal overflow from a hidden fixed-width pane.
+At 1024 by 768 CSS pixels the task-card and inspector panes collapse and the work area takes the
+remaining width. At 720 pixels the project tree also collapses. The work area never gains
+horizontal overflow from a hidden fixed-width pane.
 
 ### 4.3 Small screens
 

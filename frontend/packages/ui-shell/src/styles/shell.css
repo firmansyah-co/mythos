@@ -12,12 +12,31 @@
     min-width: 0;
   }
 
-  .pane--cards {
+  .pv__body {
+    min-width: 0;
+  }
+
+  .pane--cards,
+  .pv__inspector {
     display: none;
   }
 
-  .pv__body {
+  .pv__center {
     min-width: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .pv {
+    min-width: 0;
+  }
+
+  .pane--tree {
+    display: none;
+  }
+
+  .editorbar__status {
+    display: none;
   }
 }
 

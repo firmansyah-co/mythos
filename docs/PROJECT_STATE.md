@@ -94,7 +94,7 @@ callback integration remains a future improvement.
 | Signed runtime artifacts | MLAR checksum and target/resource validation exist. Signatures are disabled. | Add keyring, signature verification, monotonic version and activation rollback |
 | PC runtime adapter | Validates MLAR and uses the existing scheduler. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core` |
 | HMI portable core | Core types exist. Host renderer integration is partial. | Produce a compact HMI runtime model and connect the PC operator adapter |
-| Alarm host integration | Persistence, quality mapping, UI and monotonic event sequence numbers exist. | Scanner callback path and full audit trail |
+| Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI and monotonic event sequence numbers exist. | Scanner callback path and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Quality propagation exists. | Add explicit physical versus manual simulation mode and audit marker |
 | HMI controls | Read-only runtime fields are available. | Add guarded writes, ranges, reason capture and role-aware interlocks |

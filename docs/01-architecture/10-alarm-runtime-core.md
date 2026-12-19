@@ -2,7 +2,8 @@
 
 > Status: Core state machine, host persistence, quality mapping, REST/MCP actions, telemetry
 > observation, monotonic event sequence numbers and workbench alarm banner are implemented.
-> Direct scanner-callback evaluation, signed audit trail and richer HMI alarm views remain open.
+> Direct scanner-callback evaluation, atomic durability failure reporting, signed audit trail and
+> richer HMI alarm views remain open.
 
 [`mythos-alarm-runtime-core`](../../crates/mythos-alarm-runtime-core) provides the deterministic
 alarm semantics shared by the PC runtime and future device agents. It is `no_std`, forbids unsafe

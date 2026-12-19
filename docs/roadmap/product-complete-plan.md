@@ -132,7 +132,7 @@ mode, guarded HMI writes and a full alarm history workspace remain open.
 
 - Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
   by the runtime and host tests.
-- Add event sequence numbers and recovery behavior to the persisted alarm history.
+- Add atomic durability failure reporting, signed event audit context and recovery behavior to the persisted alarm history.
 - Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
 - Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
   record. Disconnect never silently switches to simulation.

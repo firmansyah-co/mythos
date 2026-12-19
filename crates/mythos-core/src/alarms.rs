@@ -9,8 +9,11 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static PERSIST_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "UPPERCASE")]
@@ -114,6 +117,7 @@ struct Persisted {
     events: Vec<AlarmEventRecord>,
 }
 
+#[derive(Clone)]
 struct Entry {
     definition: AlarmDefinition,
     alarm: Alarm,
@@ -126,6 +130,7 @@ struct Entry {
 pub struct AlarmRegistry {
     state: RwLock<HashMap<String, Entry>>,
     events: RwLock<Vec<AlarmEventRecord>>,
+    operation_lock: Mutex<()>,
     path: PathBuf,
 }
 
@@ -168,6 +173,7 @@ impl AlarmRegistry {
         Self {
             state: RwLock::new(entries),
             events: RwLock::new(events),
+            operation_lock: Mutex::new(()),
             path,
         }
     }
@@ -188,6 +194,10 @@ impl AlarmRegistry {
 
     pub fn create(&self, definition: AlarmDefinition) -> Result<AlarmSnapshot, String> {
         validate_definition(&definition)?;
+        let _operation = self
+            .operation_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         if state.contains_key(&definition.id) {
             return Err(format!("alarm '{}' already exists", definition.id));
@@ -202,9 +212,15 @@ impl AlarmRegistry {
             updated_unix_ms: 0,
         };
         let answer = snapshot(&entry);
-        state.insert(id, entry);
+        state.insert(id.clone(), entry);
         drop(state);
-        self.persist();
+        if let Err(error) = self.persist() {
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            return Err(error);
+        }
         Ok(answer)
     }
 
@@ -213,10 +229,15 @@ impl AlarmRegistry {
         if definition.id != id {
             return Err("alarm id in body must match the route".into());
         }
+        let _operation = self
+            .operation_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         let entry = state
             .get_mut(id)
             .ok_or_else(|| format!("there is no alarm '{id}'"))?;
+        let before = entry.clone();
         entry.alarm = definition.alarm();
         entry.definition = definition;
         entry.quality = "UNKNOWN".to_string();
@@ -225,17 +246,33 @@ impl AlarmRegistry {
         entry.updated_unix_ms = now_ms();
         let answer = snapshot(entry);
         drop(state);
-        self.persist();
+        if let Err(error) = self.persist() {
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_string(), before);
+            return Err(error);
+        }
         Ok(answer)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
+        let _operation = self
+            .operation_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if state.remove(id).is_none() {
+        let Some(removed) = state.remove(id) else {
             return Err(format!("there is no alarm '{id}'"));
-        }
+        };
         drop(state);
-        self.persist();
+        if let Err(error) = self.persist() {
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_string(), removed);
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -252,8 +289,20 @@ impl AlarmRegistry {
     }
 
     /// Feed one canonical tag sample into every alarm bound to that tag.
-    pub fn observe(&self, tag: &str, quality: &str, value: Option<f32>, timestamp_ns: u64) {
+    pub fn observe(
+        &self,
+        tag: &str,
+        quality: &str,
+        value: Option<f32>,
+        timestamp_ns: u64,
+    ) -> Result<(), String> {
+        let _operation = self
+            .operation_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let before = state.clone();
+        let events_before = self.events();
         let at_ms = if timestamp_ns == 0 {
             now_ms()
         } else {
@@ -273,20 +322,29 @@ impl AlarmRegistry {
             let Some(value) = value else { continue };
             let event = entry.alarm.update(value, at_ms);
             if event != Event::None {
-                record_event(
+                if let Err(error) = record_event(
                     &mut entry.last_event,
                     &entry.definition.id,
                     event,
                     at_ms,
                     &self.events,
-                );
+                ) {
+                    *state = before;
+                    *self.events.write().unwrap_or_else(|e| e.into_inner()) = events_before;
+                    return Err(error);
+                }
                 changed = true;
             }
         }
         drop(state);
         if changed {
-            self.persist();
+            if let Err(error) = self.persist() {
+                *self.state.write().unwrap_or_else(|e| e.into_inner()) = before;
+                *self.events.write().unwrap_or_else(|e| e.into_inner()) = events_before;
+                return Err(error);
+            }
         }
+        Ok(())
     }
 
     fn action<F>(&self, id: &str, action: F) -> Result<AlarmSnapshot, String>
@@ -294,10 +352,16 @@ impl AlarmRegistry {
         F: FnOnce(&mut Alarm) -> Event,
     {
         let at_ms = now_ms();
+        let _operation = self
+            .operation_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         let entry = state
             .get_mut(id)
             .ok_or_else(|| format!("there is no alarm '{id}'"))?;
+        let before = entry.clone();
+        let events_before = self.events();
         let event = action(&mut entry.alarm);
         if event == Event::None {
             return Err(format!(
@@ -305,15 +369,26 @@ impl AlarmRegistry {
                 entry.alarm.state()
             ));
         }
-        record_event(&mut entry.last_event, id, event, at_ms, &self.events);
+        if let Err(error) = record_event(&mut entry.last_event, id, event, at_ms, &self.events) {
+            entry.alarm = before.alarm;
+            entry.last_event = before.last_event;
+            return Err(error);
+        }
         entry.updated_unix_ms = at_ms;
         let answer = snapshot(entry);
         drop(state);
-        self.persist();
+        if let Err(error) = self.persist() {
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_string(), before);
+            *self.events.write().unwrap_or_else(|e| e.into_inner()) = events_before;
+            return Err(error);
+        }
         Ok(answer)
     }
 
-    fn persist(&self) {
+    fn persist(&self) -> Result<(), String> {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         let mut definitions: Vec<_> = state
             .values()
@@ -326,17 +401,20 @@ impl AlarmRegistry {
             events: self.events(),
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&persisted) else {
-            return;
+            return Err("alarm definitions could not be serialized".into());
         };
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp = self
-            .path
-            .with_extension(format!("json.{}.tmp", std::process::id()));
-        if fs::write(&tmp, bytes).is_ok() {
-            let _ = fs::rename(tmp, &self.path);
-        }
+        let Some(parent) = self.path.parent() else {
+            return Err("alarm storage has no parent directory".into());
+        };
+        fs::create_dir_all(parent).map_err(|e| format!("cannot create alarm storage: {e}"))?;
+        let tmp = self.path.with_extension(format!(
+            "json.{}.{}.tmp",
+            std::process::id(),
+            PERSIST_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&tmp, bytes).map_err(|e| format!("cannot write alarm storage: {e}"))?;
+        fs::rename(&tmp, &self.path).map_err(|e| format!("cannot replace alarm storage: {e}"))?;
+        Ok(())
     }
 }
 
@@ -366,14 +444,15 @@ fn record_event(
     event: Event,
     at_ms: u64,
     events: &RwLock<Vec<AlarmEventRecord>>,
-) {
+) -> Result<(), String> {
     let name = format!("{event:?}");
-    *last = Some(name.clone());
     let mut history = events.write().unwrap_or_else(|e| e.into_inner());
     let sequence = history
         .last()
-        .map(|record| record.sequence.saturating_add(1))
-        .unwrap_or(1);
+        .map(|record| record.sequence.checked_add(1))
+        .unwrap_or(Some(1))
+        .ok_or_else(|| "alarm event sequence exhausted".to_string())?;
+    *last = Some(name.clone());
     history.push(AlarmEventRecord {
         sequence,
         id: id.to_string(),
@@ -384,15 +463,17 @@ fn record_event(
         let excess = history.len() - 1024;
         history.drain(0..excess);
     }
+    Ok(())
 }
 
 fn normalize_events(mut events: Vec<AlarmEventRecord>) -> Vec<AlarmEventRecord> {
-    let mut previous = 0;
-    for event in &mut events {
-        if event.sequence <= previous {
-            event.sequence = previous.saturating_add(1);
+    let valid = events
+        .windows(2)
+        .all(|pair| pair[0].sequence < pair[1].sequence);
+    if events.first().is_some_and(|event| event.sequence != 1) || !valid {
+        for (index, event) in events.iter_mut().enumerate() {
+            event.sequence = index as u64 + 1;
         }
-        previous = event.sequence;
     }
     events
 }
@@ -458,7 +539,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = AlarmRegistry::new(dir.path());
         registry.create(definition()).unwrap();
-        registry.observe(
+        let _ = registry.observe(
             "external.Boiler.PT101.pressure",
             "BAD_COMM_FAILURE",
             Some(20.0),
@@ -466,7 +547,7 @@ mod tests {
         );
         assert_eq!(registry.list()[0].quality, "BAD_COMM_FAILURE");
         assert_eq!(registry.list()[0].state, "Normal");
-        registry.observe(
+        let _ = registry.observe(
             "external.Boiler.PT101.pressure",
             "GOOD",
             Some(20.0),
@@ -485,7 +566,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = AlarmRegistry::new(dir.path());
         registry.create(definition()).unwrap();
-        registry.observe(
+        let _ = registry.observe(
             "external.Boiler.PT101.pressure",
             "GOOD",
             Some(20.0),
@@ -505,7 +586,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = AlarmRegistry::new(dir.path());
         registry.create(definition()).unwrap();
-        registry.observe(
+        let _ = registry.observe(
             "external.Boiler.PT101.pressure",
             "GOOD",
             Some(20.0),
@@ -521,5 +602,33 @@ mod tests {
 
         let restored = AlarmRegistry::new(dir.path());
         assert_eq!(restored.events()[0].sequence, 1);
+    }
+
+    #[test]
+    fn storage_failure_rolls_back_a_new_alarm_and_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, b"not a directory").unwrap();
+        let registry = AlarmRegistry::new(&blocked);
+
+        let error = registry.create(definition()).unwrap_err();
+        assert!(error.contains("cannot create alarm storage"));
+        assert!(registry.list().is_empty());
+        assert!(registry.events().is_empty());
+    }
+
+    #[test]
+    fn event_sequence_exhaustion_is_refused_without_mutating_history() {
+        let events = RwLock::new(vec![AlarmEventRecord {
+            sequence: u64::MAX,
+            id: "pressure-high".into(),
+            event: "Activated".into(),
+            at_unix_ms: 1,
+        }]);
+        let mut last = None;
+        let result = record_event(&mut last, "pressure-high", Event::Acknowledged, 2, &events);
+        assert_eq!(result, Err("alarm event sequence exhausted".into()));
+        assert!(last.is_none());
+        assert_eq!(events.read().unwrap().len(), 1);
     }
 }
