@@ -6,6 +6,7 @@
 
 pub mod alarms;
 pub mod api;
+pub mod audit;
 pub mod auth;
 pub mod callhome;
 pub mod catalog;

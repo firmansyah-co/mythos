@@ -404,12 +404,46 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
             "nothing was written: the value must be a number, a boolean or a text".to_string(),
         );
     }
+    if let Err(error) = state.audit.append(
+        &who,
+        "tag_write_attempt",
+        &uri,
+        Some(request.value.clone()),
+        "pending",
+    ) {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!(false),
+            format!("nothing was written: audit ledger unavailable: {error}"),
+        );
+    }
     match state.io_status.write_tag(&uri, request.value.clone()).await {
         Ok(()) => {
+            if let Err(error) = state.audit.append(
+                &who,
+                "tag_write_result",
+                &uri,
+                Some(request.value.clone()),
+                "confirmed",
+            ) {
+                tracing::error!(target: "mythos::audit", "tag write to '{uri}' was confirmed but its result could not be recorded: {error}");
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!("unknown"),
+                    format!(
+                        "device confirmed the write, but the audit result is unavailable: {error}"
+                    ),
+                );
+            }
             tracing::info!(target: "mythos::audit", "{who} wrote {} to '{uri}'", request.value);
             (StatusCode::OK, Json(json!({ "uri": uri, "written": true })))
         }
         Err(e) => {
+            let outcome = if matches!(&e, WriteError::NotConfirmed(_)) {
+                "unknown"
+            } else {
+                "refused"
+            };
             let (status, written) = match &e {
                 WriteError::UnknownTag => (StatusCode::NOT_FOUND, json!(false)),
                 WriteError::ReadOnly | WriteError::Owned(_) => (StatusCode::CONFLICT, json!(false)),
@@ -417,7 +451,21 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
                 WriteError::Refused(_) => (StatusCode::UNPROCESSABLE_ENTITY, json!(false)),
                 WriteError::NotConfirmed(_) => (StatusCode::BAD_GATEWAY, json!("unknown")),
             };
-            refuse(status, written, e.to_string())
+            let reason = e.to_string();
+            if let Err(audit_error) = state.audit.append(
+                &who,
+                "tag_write_result",
+                &uri,
+                Some(request.value.clone()),
+                outcome,
+            ) {
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    written,
+                    format!("{reason}; audit result unavailable: {audit_error}"),
+                );
+            }
+            refuse(status, written, reason)
         }
     }
 }
