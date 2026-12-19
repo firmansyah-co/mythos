@@ -1731,6 +1731,7 @@ fn io_status_answer() -> Value {
                     "properties": {
                         "id": { "type": "string" },
                         "driver": { "type": "string" },
+                        "mode": { "enum": ["physical_hardware", "manual_simulation"], "description": "Whether samples come from hardware or explicit manual simulation" },
                         "state": { "enum": ["RUNNING", "CONFIG_ERROR", "STOPPED"] },
                         "detail": { "type": ["string", "null"], "description": "Why it is not running, when it is not" },
                         "tags": { "type": "array", "items": { "type": "string" }, "description": "The URIs of the tags it feeds" },
@@ -1750,7 +1751,7 @@ fn io_status_answer() -> Value {
                             }
                         }
                     },
-                    "required": ["id", "driver", "state", "detail", "tags", "poll_interval_ms", "cycle_timeout_ms", "cycles_completed", "last_cycle_unix_ms", "last_cycle_error", "tags_good", "faults"]
+                    "required": ["id", "driver", "mode", "state", "detail", "tags", "poll_interval_ms", "cycle_timeout_ms", "cycles_completed", "last_cycle_unix_ms", "last_cycle_error", "tags_good", "faults"]
                 }
             }
         },

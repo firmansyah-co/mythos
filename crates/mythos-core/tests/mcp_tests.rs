@@ -1712,6 +1712,7 @@ async fn the_form_a_tool_says_its_answer_has_is_the_one_its_route_answers() {
         [
             "get_io_status/connections/[]/detail:string",
             "get_io_status/connections/[]/last_cycle_unix_ms:null",
+            "get_io_status/connections/[]/mode=\"manual_simulation\"",
             "get_io_status/connections/[]/state=\"CONFIG_ERROR\"",
             "get_io_status/connections/[]/state=\"STOPPED\"",
             "get_io_status/connections/[]/tags_good:null",
@@ -1749,6 +1750,10 @@ async fn the_form_a_tool_says_its_answer_has_is_the_one_its_route_answers() {
             word(serde_json::to_value(ConnectionState::ConfigError)),
             word(serde_json::to_value(ConnectionState::Stopped)),
         ])
+    );
+    assert_eq!(
+        io["properties"]["connections"]["items"]["properties"]["mode"]["enum"],
+        json!(["physical_hardware", "manual_simulation"]),
     );
     let tag = &form_of("get_tag")["anyOf"][0]["properties"]["body"];
     assert_eq!(
