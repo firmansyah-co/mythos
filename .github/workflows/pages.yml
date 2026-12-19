@@ -6,6 +6,9 @@ on:
     paths:
       - 'docs-site/**'
       - 'docs/**'
+      - 'specs/**'
+      - 'scripts/build-pages.py'
+      - 'scripts/test-pages.py'
       - 'README.md'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
@@ -13,68 +16,49 @@ on:
     paths:
       - 'docs-site/**'
       - 'docs/**'
+      - 'specs/**'
+      - 'scripts/build-pages.py'
+      - 'scripts/test-pages.py'
       - 'README.md'
       - '.github/workflows/pages.yml'
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
+    permissions:
+      contents: read
+      pages: read
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Assemble documentation site
+      - name: Install Markdown renderer
+        run: sudo apt-get update && sudo apt-get install -y pandoc
+      - name: Render and validate documentation
         run: |
-          mkdir -p docs-site/docs docs-site/roadmap
-          cp docs/PROJECT_STATE.md docs-site/docs/
-          cp docs/DECISIONS.md docs-site/docs/
-          cp docs/hig/*.md docs-site/docs/
-          cp docs/roadmap/product-complete-plan.md docs-site/roadmap/
-          cp docs/guides/getting-started.md docs-site/docs/
-          cp docs/guides/feature-reference.md docs-site/docs/
-          touch docs-site/.nojekyll
-      - name: Validate Pages assets and local links
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          from urllib.parse import urlparse
-          import re
-
-          root = Path('docs-site')
-          failures = []
-          for page in root.glob('*.html'):
-              text = page.read_text(encoding='utf-8')
-              for attribute in ('href', 'src'):
-                  for raw in re.findall(rf'{attribute}=["\']([^"\']+)', text):
-                      parsed = urlparse(raw)
-                      if parsed.scheme or parsed.netloc or raw.startswith('#'):
-                          continue
-                      target = (page.parent / parsed.path).resolve()
-                      if not target.exists():
-                          failures.append(f'{page}: {attribute}={raw}')
-          if failures:
-              raise SystemExit('Missing Pages assets or local links:\n' + '\n'.join(failures))
-          print('Pages asset and local-link validation passed')
-          PY
+          python3 scripts/test-pages.py
+          python3 scripts/build-pages.py
       - name: Configure Pages
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs-site
+          path: target/pages
   deploy:
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     needs: build
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

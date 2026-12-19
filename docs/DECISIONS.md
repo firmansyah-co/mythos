@@ -80,15 +80,14 @@ These items must not be described as available in a release note or agent answer
 
 ## Milestone evidence
 
-The current product-foundation branch is tracked by these semver-compatible tags.
+These tags identify the historical product-foundation milestones.
 
 - `v0.1.0-milestone-product-foundation`
 - `v0.1.0-milestone-runtime-alarm-contracts`
 - `v0.1.0-milestone-alarm-ui`
 - `v0.1.0-milestone-project-memory`
 
-The branch is proposed through pull request [#255](https://github.com/firmansyah-co/mythos/pull/255)
-using the repository merge queue. Its auto-merge setting is enabled while required checks run.
-The exact test receipt belongs in the pull request body and in the generated check summary. A
-local test run never replaces the required GitHub checks. Update this line after the PR actually
-merges.
+The product foundation merged through [#255](https://github.com/firmansyah-co/mythos/pull/255)
+as [`0bebc48`](https://github.com/firmansyah-co/mythos/commit/0bebc48).
+Use the checks on each new commit and the merge queue for its verification status.
+A pull request body should retain its own gate output and remaining limitations.

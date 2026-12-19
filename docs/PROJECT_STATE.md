@@ -29,11 +29,11 @@ The last recorded product-foundation receipt has these results. It is retained f
 | Git branch | Historical `codex/product-foundation` snapshot |
 | Pull request | Historical [#255](https://github.com/firmansyah-co/mythos/pull/255) into `dev` |
 
-The last local verification was run against commit `9644e0e`. These totals must not be used as proof for later changes. The current branch requires a fresh gate before completion.
+This baseline was measured at commit `9644e0e`. These totals must not be used as proof for later changes. The current branch requires a fresh gate before completion.
 
-### Current gate receipt
+### Historical reliability receipt
 
-The current reliability slice was verified locally at commit `4f3dec9`. Rust passed with `1,616 passed, 0 failed, 6 ignored` across 169 test binaries. Frontend passed with 73 test files and 1,113 tests, plus typecheck and production builds. These receipts cover this branch only. Browser E2E, accessibility, visual regression, power-loss recovery and embedded-board gates remain unmeasured.
+A later reliability slice was verified locally at commit `4f3dec9`. Rust passed with `1,616 passed, 0 failed, 6 ignored` across 169 test binaries. Frontend passed with 73 test files and 1,113 tests, plus typecheck and production builds. These receipts apply only to that revision. Browser E2E, accessibility, visual regression, power-loss recovery and embedded-board gates remain unmeasured.
 
 ## Implemented product slices
 
