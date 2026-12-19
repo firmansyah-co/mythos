@@ -82,6 +82,11 @@ the last GOOD value and source timestamp when quality becomes BAD. `/api/v1/alar
 reports accepted observations, queue drops, observer errors, task failures and degraded state. Runtime
 TEXT tags remain a separate host boundary until they have an equivalent source-owned observation path.
 
+The core also persists a tamper-evident hash-chain ledger for tag write attempts and outcomes,
+exposes read-only records at `GET /api/v1/system/audit`, and provides an operator-facing Audit ledger
+editor. The ledger is explicitly unsigned, has no retention quota yet, and does not cover every
+lifecycle action.
+
 ### Historian
 
 - A bounded CRC-framed historian store persists typed scanner samples with source timestamps,
