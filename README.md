@@ -156,18 +156,17 @@ where it lives in the tree.
 ## What is not built yet
 
 - Drivers other than Modbus TCP (Modbus RTU, OPC UA, MQTT, …) and a device catalog for every protocol.
-- The state of a task in the workbench, and the live values of a data block (tasks, types and data blocks have editors).
 - Drawing and editing a chart's actions and conditions written in LD or FBD, and a CFC mode for FBD.
   Instruction List is not planned.
 - Data blocks shared between runtimes and between devices.
-- Historian, trends and recipes. HMI graphics, faceplates on screens, and writes from a screen.
+- Recipes, richer historian analytics, HMI graphics and faceplate placement.
 - Full alarm lifecycle beyond the current runtime alarm core, durable registry, quality gating and
-  workbench alarm banner. Direct scanner callbacks, audit sequence records and alarm history UI
-  remain planned.
+  workbench alarm banner. The scanner already processes physical tags and the history editor shows
+  sequenced events. Signed alarm evidence and source-owned TEXT observations remain open.
 - A published release: `mythos update` and the one-line installers have nothing to install yet.
 
-The next product-complete slices are historian and recipes, full HMI controls, signed portable
-artifacts, an embedded device agent and IEC 62443 hardening. See [PROJECT_STATE](docs/PROJECT_STATE.md)
+Remaining work includes recipe handling, full HMI controls, portable artifact signing,
+an embedded device agent and IEC 62443 hardening. See [PROJECT_STATE](docs/PROJECT_STATE.md)
 and the [product-complete plan](docs/roadmap/product-complete-plan.md).
 
 ## Documentation
@@ -184,9 +183,10 @@ and the [product-complete plan](docs/roadmap/product-complete-plan.md).
 | [Current project state](docs/PROJECT_STATE.md) | Verified implementation matrix and remaining gaps |
 | [Durable decisions](docs/DECISIONS.md) | Shared contracts and contributor decisions |
 
-The human-facing documentation site is assembled from `docs-site/` by
-`.github/workflows/pages.yml` after changes land on `dev`. Repository Markdown remains the
-canonical source for agents and code review.
+Read [MythOS on GitHub Pages](https://firmansyah-co.github.io/mythos/) or search the
+[reference library](https://firmansyah-co.github.io/mythos/reference.html). Each release of the
+site renders the Markdown in `docs/` and `specs/` directly from the repository. Source files remain
+available for offline work and review. See [how to build the site](docs-site/README.md).
 
 ## Contributing
 
