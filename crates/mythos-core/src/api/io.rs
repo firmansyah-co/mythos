@@ -115,6 +115,13 @@ pub async fn simulate<S: PlatformShm + 'static>(
         ));
     }
     let Some(manager) = &state.io_manager else {
+        let _ = state.audit.append(
+            &actor,
+            "simulation_sample_result",
+            &request.uri,
+            Some(audit_value),
+            "refused",
+        );
         return Err(failure(
             StatusCode::SERVICE_UNAVAILABLE,
             "field I/O is not running",
