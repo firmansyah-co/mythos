@@ -1155,6 +1155,17 @@ pub const TOOLS: &[Tool] = &[
         destructive: false,
     },
     Tool {
+        name: "read_audit",
+        title: "Read audit records",
+        description: "Read the newest durable host audit records. Records form a SHA-256 integrity chain. The chain is tamper-evident but is not a cryptographic signature or external trust anchor.",
+        method: "GET",
+        path: "/api/v1/system/audit",
+        query: &[("limit", "Maximum number of newest records to return, bounded by the server")],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
         name: "read_history",
         title: "Read historian samples",
         description: "Read bounded, timestamped samples admitted by the field-I/O scanner. Results preserve source timestamps, declared type, quality code and null values for failed reads. The store is durable with crash recovery and retention quotas.",
