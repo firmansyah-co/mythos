@@ -79,6 +79,35 @@ async fn test_api_health_endpoint_still_serves_json() {
 }
 
 #[tokio::test]
+async fn test_history_endpoint_returns_scanner_sample_window() {
+    let (state, _tmp) = setup_test_state();
+    state
+        .historian
+        .append_sample(mythos_core::historian::HistorianSample::new(
+            123,
+            "external.BoilerRoom.PT101.pressure.pv",
+            "REAL",
+            0,
+            Some(serde_json::json!(12.5)),
+        ))
+        .unwrap();
+    let router = create_router(state);
+    let req = Request::builder()
+        .uri("/api/v1/history?uri=external.BoilerRoom.PT101.pressure.pv&limit=1")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let records: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["timestamp_ns"], 123);
+    assert_eq!(records[0]["value"], 12.5);
+}
+
+#[tokio::test]
 async fn test_api_unknown_route_returns_404_json_not_html() {
     let (state, _tmp) = setup_test_state();
     let router = create_router(state);

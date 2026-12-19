@@ -449,6 +449,44 @@ pub(crate) fn now_unix_ns() -> u64 {
         .unwrap_or(0)
 }
 
+fn historian_sample(
+    uri: &str,
+    at_ns: u64,
+    reading: &Result<SampleValue, SampleFault>,
+) -> crate::historian::HistorianSample {
+    match reading {
+        Ok(value) => {
+            let (data_type, _) = encode(*value);
+            let value = match value {
+                SampleValue::Bool(v) => serde_json::json!(v),
+                SampleValue::U8(v) => serde_json::json!(v),
+                SampleValue::I16(v) => serde_json::json!(v),
+                SampleValue::U16(v) => serde_json::json!(v),
+                SampleValue::I32(v) => serde_json::json!(v),
+                SampleValue::U32(v) => serde_json::json!(v),
+                SampleValue::I64(v) => serde_json::json!(v),
+                SampleValue::U64(v) => serde_json::json!(v),
+                SampleValue::F32(v) => serde_json::json!(v),
+                SampleValue::F64(v) => serde_json::json!(v),
+            };
+            crate::historian::HistorianSample::new(
+                at_ns,
+                uri,
+                data_type.as_str(),
+                QualityCode::GOOD.code(),
+                Some(value),
+            )
+        }
+        Err(fault) => crate::historian::HistorianSample::new(
+            at_ns,
+            uri,
+            "UNSPECIFIED",
+            quality_for(fault).code(),
+            None,
+        ),
+    }
+}
+
 /// Write every slot of the image and publish.
 ///
 /// The whole image is written each time because the triple buffer hands the writer a bank that
@@ -479,6 +517,7 @@ enum ScanMsg {
     Batch {
         at_ns: u64,
         updates: Vec<(usize, Result<SampleValue, SampleFault>)>,
+        history: Vec<crate::historian::HistorianSample>,
     },
     /// Slots about to be given to new tags: publish them as never read before anyone can see
     /// the tags. A slot that held an older tag's value must not show it under a new name.
@@ -496,6 +535,7 @@ enum ScanMsg {
 async fn run_scanner<S: PlatformShm>(
     mut writer: ShmWriterHandle<S>,
     mut rx: mpsc::Receiver<ScanMsg>,
+    historian: Option<crate::historian::HistorianSink>,
 ) {
     // Every slot this runtime has ever written. A detached slot stays here, not connected,
     // and is written on every publish: the triple buffer would otherwise bring back whatever
@@ -504,11 +544,18 @@ async fn run_scanner<S: PlatformShm>(
 
     while let Some(message) = rx.recv().await {
         match message {
-            ScanMsg::Batch { at_ns, updates } => {
+            ScanMsg::Batch {
+                at_ns,
+                updates,
+                history,
+            } => {
                 for (slot, reading) in &updates {
                     if let Some(image) = image.get_mut(slot) {
                         image.apply(reading, at_ns);
                     }
+                }
+                if let Some(historian) = &historian {
+                    historian.try_submit(history);
                 }
                 flush(&mut writer, &image);
             }
@@ -649,7 +696,33 @@ impl IoRuntime {
     ) -> (Self, ApplyReport) {
         let capacity = writer.max_tags();
         let (tx, rx) = mpsc::channel::<ScanMsg>(256);
-        let scanner_task = tokio::spawn(run_scanner(writer, rx));
+        let scanner_task = tokio::spawn(run_scanner(writer, rx, None));
+        status.update(|s| *s = IoStatus::default());
+        let mut runtime = Self {
+            status,
+            catalog,
+            capacity,
+            scanner: Some(tx),
+            scanner_task: Some(scanner_task),
+            connections: HashMap::new(),
+        };
+        let report = runtime.apply(config, source, registry).await;
+        (runtime, report)
+    }
+
+    /// Start with a non-blocking historian sink fed by scanner batches.
+    pub async fn start_with_historian<S: PlatformShm + 'static>(
+        config: IoConfig,
+        source: Option<String>,
+        registry: &DriverRegistry,
+        catalog: Arc<RwLock<TagCatalog>>,
+        writer: ShmWriterHandle<S>,
+        status: IoStatusHandle,
+        historian: crate::historian::HistorianSink,
+    ) -> (Self, ApplyReport) {
+        let capacity = writer.max_tags();
+        let (tx, rx) = mpsc::channel::<ScanMsg>(256);
+        let scanner_task = tokio::spawn(run_scanner(writer, rx, Some(historian)));
         status.update(|s| *s = IoStatus::default());
         let mut runtime = Self {
             status,
@@ -1321,10 +1394,17 @@ async fn run_connection(
             updates.push((*slot, reading));
         }
 
+        let at_ns = now_unix_ns();
+        let history = tags
+            .iter()
+            .zip(updates.iter())
+            .map(|((uri, _), (_, reading))| historian_sample(uri, at_ns, reading))
+            .collect();
         if scanner
             .send(ScanMsg::Batch {
-                at_ns: now_unix_ns(),
+                at_ns,
                 updates,
+                history,
             })
             .await
             .is_err()
@@ -1362,14 +1442,22 @@ async fn run_connection(
     // as they were: mark them, then report the connection stopped.
     if let Some(reason) = &stop_reason {
         error!("I/O connection '{}' stopped: {}", id, reason);
+        let at_ns = now_unix_ns();
         let updates = tags
             .iter()
             .map(|(_, slot)| (*slot, Err(SampleFault::CommFailure(reason.clone()))))
             .collect();
+        let history = tags
+            .iter()
+            .map(|(uri, _)| {
+                historian_sample(uri, at_ns, &Err(SampleFault::CommFailure(reason.clone())))
+            })
+            .collect();
         let _ = scanner
             .send(ScanMsg::Batch {
-                at_ns: now_unix_ns(),
+                at_ns,
                 updates,
+                history,
             })
             .await;
         status.update_connection(&id, |s| {

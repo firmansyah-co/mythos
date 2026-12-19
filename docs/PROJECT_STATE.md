@@ -80,6 +80,16 @@ the final merge-queue result.
 Alarm observation currently happens while the core creates telemetry snapshots. Direct scanner
 callback integration remains a future improvement.
 
+### Historian
+
+- A bounded CRC-framed historian store persists typed scanner samples with source timestamps,
+  quality codes and explicit null values for failed reads.
+- The I/O scanner admits samples through a non-blocking bounded handoff, so browser SSE and HMI
+  polling are never the historian source and cannot stall control scans.
+- `GET /api/v1/history` and MCP `read_history` provide bounded URI/time-window queries.
+- Crash-tail recovery, cross-process file locking and byte/record retention are covered by unit
+  tests. Trend widgets, historian availability status and recipe workflows remain incomplete.
+
 ### HMI and workbench
 
 - Portal, project view, project tree, inspector and task cards
@@ -105,11 +115,12 @@ callback integration remains a future improvement.
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Quality propagation exists. | Add explicit physical versus manual simulation mode and audit marker |
 | HMI controls | Runtime fields offer guarded operator writes only for active, online, GOOD, non-forced tags with `READ_WRITE` metadata. Results distinguish confirmed, unknown and refused writes. | Add server-side range/interlock policy, reason capture, audit records and portable-intent integration |
+| Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas and REST/MCP query exist. | Add trend and alarm-history widgets, availability/overflow presentation and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 
 ## Not started for the supported product profile
 
-- Historian storage, trends and recipes
+- Trends, recipes and full historian workspace
 - Full HMI graphics and faceplate placement workflow
 - Field-device discovery and a broad device catalog
 - ESP32-class device agent and signed dual-bank firmware update

@@ -8,6 +8,7 @@ pub mod alarms;
 pub mod auth;
 pub mod datatypes;
 mod fleet;
+pub mod historian;
 mod io;
 pub mod modules;
 mod node;
@@ -178,6 +179,8 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
             "/api/v1/tags/values",
             get(telemetry::tag_values_handler::<S>),
         )
+        .route("/api/v1/history", get(historian::query::<S>))
+        .route("/api/v1/history/status", get(historian::status::<S>))
         .route("/api/v1/tags/:uri", get(get_tag_handler::<S>))
         // The one way to command a field device: an operator writes a value to a tag.
         .route("/api/v1/tags/:uri/value", put(write_tag_handler::<S>))

@@ -152,8 +152,10 @@ forced values, rejected writes, stale values and safe output behavior.
 
 ### M3 — historian, trends and recipes
 
-- Add a data module for timestamped samples, retention policy and query windows.
-- Store durable data in a documented format with crash recovery and bounded write behavior.
+- The core historian now stores timestamped typed scanner samples with quality, CRC framing,
+  crash-tail recovery, cross-process locking and byte/record retention quotas.
+- `GET /api/v1/history` and MCP `read_history` expose bounded URI and time-window queries.
+- Add a data module and trend/alarm-history widgets with explicit unavailable and overflow states.
 - Add trend and alarm history widgets to the HMI.
 - Add recipe definitions, validation, versioning, preview and transactional apply.
 

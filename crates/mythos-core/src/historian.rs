@@ -15,7 +15,8 @@ use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 const MAGIC: u32 = 0x4D59_4853; // "MYHS"
@@ -92,6 +93,84 @@ pub struct HistorianStore {
     max_bytes: u64,
     max_records: usize,
     lock: Mutex<()>,
+}
+
+/// Runtime admission counters. These make queue overflow and storage failures visible instead
+/// of silently dropping history.
+#[derive(Debug, Default)]
+pub struct HistorianRuntimeStatus {
+    pub accepted: AtomicU64,
+    pub dropped: AtomicU64,
+    pub write_errors: AtomicU64,
+}
+
+impl Serialize for HistorianRuntimeStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (accepted, dropped, write_errors) = self.snapshot();
+        (accepted, dropped, write_errors).serialize(serializer)
+    }
+}
+
+impl HistorianRuntimeStatus {
+    pub fn snapshot(&self) -> (u64, u64, u64) {
+        (
+            self.accepted.load(Ordering::Relaxed),
+            self.dropped.load(Ordering::Relaxed),
+            self.write_errors.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// A non-blocking handoff from the scanner to the historian writer task.
+#[derive(Clone, Debug)]
+pub struct HistorianSink {
+    tx: tokio::sync::mpsc::Sender<Vec<HistorianSample>>,
+    pub status: Arc<HistorianRuntimeStatus>,
+}
+
+impl HistorianSink {
+    pub fn spawn(path: impl AsRef<Path>, capacity: usize) -> (Self, tokio::task::JoinHandle<()>) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(capacity.max(1));
+        let status = Arc::new(HistorianRuntimeStatus::default());
+        let writer_status = Arc::clone(&status);
+        let path = path.as_ref().to_path_buf();
+        let task = tokio::spawn(async move {
+            let store = HistorianStore::new(path);
+            while let Some(batch) = rx.recv().await {
+                for sample in batch {
+                    match store.append_sample(sample) {
+                        Ok(_) => {
+                            writer_status.accepted.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            writer_status.write_errors.fetch_add(1, Ordering::Relaxed);
+                            tracing::error!(target: "mythos::historian", "history sample was not persisted: {error}");
+                        }
+                    }
+                }
+            }
+        });
+        (Self { tx, status }, task)
+    }
+
+    pub fn try_submit(&self, batch: Vec<HistorianSample>) {
+        if batch.is_empty() {
+            return;
+        }
+        if self.tx.try_send(batch).is_err() {
+            self.status.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl HistorianStore {
+    /// Append one already-admitted scanner sample. This alias makes the source boundary explicit.
+    pub fn append_sample(
+        &self,
+        sample: HistorianSample,
+    ) -> Result<HistorianSample, HistorianError> {
+        self.append(sample)
+    }
 }
 
 impl HistorianStore {

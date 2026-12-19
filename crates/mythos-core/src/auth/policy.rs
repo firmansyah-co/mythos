@@ -25,6 +25,8 @@ const A: Access = Access::Role(Role::Admin);
 /// `(method, route pattern, access)` for every route.
 pub const POLICY: &[(&str, &str, Access)] = &[
     ("GET", "/api/v1/health", Access::Public),
+    ("GET", "/api/v1/history", V),
+    ("GET", "/api/v1/history/status", V),
     // Signing in
     ("GET", "/api/v1/auth/status", Access::Public),
     ("POST", "/api/v1/auth/setup", Access::Public),
