@@ -35,7 +35,8 @@ and durable decisions are in [DECISIONS](../DECISIONS.md). Anything under `docs/
 | Device catalog | `catalog/`, `crates/mythos-core/src/catalog` | Manifest format and parser, with two reference device packages. |
 | Desktop shell | `src-tauri` | A Tauri window that embeds the same API server. |
 
-| Portable runtime cores | `crates/mythos-logic-runtime-core`, `crates/mythos-hmi-runtime-core`, `crates/mythos-alarm-runtime-core` | No-std, allocation-free lifecycle, HMI intent and alarm state foundations. Logic artifacts use a checksummed MLAR envelope with target/resource metadata. The PC runtime still uses its existing multi-program scheduler adapter. Alarm persistence, quality mapping and the operator alarm banner are integrated. Signature verification, direct scanner callbacks and embedded device agents remain planned. |
+| Portable runtime cores | `crates/mythos-logic-runtime-core`, `crates/mythos-hmi-runtime-core`, `crates/mythos-alarm-runtime-core` | No-std, allocation-free lifecycle, HMI intent and alarm state foundations. Logic artifacts use a checksummed MLAR envelope with target/resource metadata. The PC runtime still uses its existing multi-program scheduler adapter. Alarm persistence, quality mapping and the operator alarm banner are integrated. Embedded device agents remain planned. |
+| PC artifact signatures | `crates/mythos-core/src/runtimes.rs`, [activation guide](../01-architecture/09-portable-runtime-separation.md#signed-mlar-programs) | The PC host verifies opt-in Ed25519 signatures before API save and module start. A signed instance requires all programs to authenticate against a trusted keyring with distinct key IDs. Unsigned instances remain accepted for migration. Built-in signing and key administration remain planned. |
 
 ## What does not exist yet
 

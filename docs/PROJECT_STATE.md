@@ -65,8 +65,12 @@ The current reliability slice was verified locally at commit `4f3dec9`. Rust pas
   revisions before start and commits the accepted revision only after successful start and output
   claim. The PC host now persists active and known-good revision metadata atomically under the
   controller system directory. Signed MLAR programs may opt into host-side Ed25519 verification
-  through `artifact_auth` and the trusted `.mythos-system/artifact-keys.json` keyring. Build-time
-  signing, keyring administration, embedded verification and rollback execution remain incomplete.
+  through `artifact_auth` and the trusted `.mythos-system/artifact-keys.json` keyring. The host
+  checks every signed program before API save and module start. Verification binds the program
+  name, build version, optional revision, selected module target and MLAR bytes. Duplicate or
+  blank key IDs and mixed signed/unsigned instances fail validation. Fully unsigned instances
+  remain accepted. Build-time signing, keyring administration, signed-only enforcement,
+  embedded verification and rollback execution remain incomplete.
 - `check_monotonic_activation` provides an explicit no-std revision policy contract. Persisted PC
   activation metadata survives process replacement, while producer signing, keyring administration
   and rollback are not implemented.

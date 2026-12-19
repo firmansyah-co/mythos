@@ -31,21 +31,45 @@ target profile, their resource metadata is verified, and their declared cycle bu
 the scheduler. A future device agent replaces that adapter with UART, CAN, Ethernet or a vendor
 HAL.
 
-The host runtime accepts an optional `artifact_revision` on each runtime instance. After a
-revisioned artifact starts and its outputs are claimed, the PC adapter atomically persists the
-active and known-good revision under the controller system directory. A lower revision is refused
-before the next module start, including after process replacement. Replaying the exact accepted
-revision is idempotent. A failed start does not replace the persisted active revision. Legacy
-instances without this field retain their previous behavior.
+### PC artifact activation
 
-`mythos-logic-runtime-core` exposes an opt-in, no-std monotonic activation check. The host runtime
-instance can carry an optional numeric `artifact_revision`. Once a revisioned artifact has been
-accepted, the driver refuses a missing or lower revision before module start, permits an exact
-same-revision replay for idempotent restart, and records a newer revision only after the module
-starts and its outputs are claimed. Legacy instances omit the field and keep their previous
-behavior. Persistence of the accepted revision across process replacement is implemented. Signature
-verification is implemented for opt-in host-side `artifact_auth` records, while producer signing,
-keyring administration and rollback slots remain open. The MLAR v1 wire format is unchanged.
+The optional numeric `artifact_revision` belongs to a runtime instance. After a revisioned
+artifact starts and claims its outputs, the PC adapter atomically persists the active and
+known-good revision under the controller system directory. Later starts reject a missing or
+lower revision even after process replacement. The same revision is allowed on restart.
+This gate compares numbers only. A failed start leaves the stored revision intact.
+
+### Signed MLAR programs
+
+The host checks `artifact_auth` before saving a runtime configuration through the API and
+again before starting its module. Each check reads one snapshot of the trusted keyring.
+All programs in an instance must be signed if any one is signed. Fully unsigned instances
+remain accepted for migration, including after signed configurations. This optional check
+alone cannot enforce a signed-only deployment policy.
+
+1. Provision `<controller-root>/.mythos-system/artifact-keys.json` on the host. Set `version`
+   to `1` and supply a `keys` array. Each entry has a unique, nonblank `key_id`, a
+   `public_key_b64` containing the raw 32-byte Ed25519 public key in standard Base64, and
+   an optional `revoked` boolean that defaults to false. A revoked ID cannot authenticate a program.
+   Keep private signing keys off the controller.
+2. Use a compatible external producer to sign the output of
+   `mythos_core::runtimes::artifact_signing_bytes`. Supply the MLAR program, the target
+   profile from the selected module manifest (`0x50430001` for the PC VM), and the
+   instance's optional revision. The MLAR envelope must match that target.
+3. Set each program's `artifact_auth` to an object with `algorithm` set to `ed25519`,
+   the trusted `key_id`, and `signature_b64` containing the signature in standard Base64.
+   Re-sign every program when the instance revision changes.
+
+The canonical message starts with the ASCII bytes `MYTHOS-ARTIFACT-AUTH-V1` and one
+zero byte, followed by the little-endian u32 target profile. Revision presence is encoded
+as one byte, either zero for absent or one followed by a little-endian u64 revision.
+The next three fields are the exact UTF-8 program name, UTF-8 program version, and
+decoded MLAR bytes, in that order. Each field starts with its byte length as a little-endian
+u64. The host validates tag bindings separately. Tasks, bindings and symbols are outside
+this signature. The MLAR v1 wire format is unchanged.
+
+Run `cargo test -p mythos-core --lib artifact_signature` to check the signature contract,
+target mismatch, key revocation, duplicate IDs and program identity changes.
 
 ## HMI runtime
 

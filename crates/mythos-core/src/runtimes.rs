@@ -1732,13 +1732,25 @@ pub fn artifact_signing_bytes(
             program.name
         )
     })?;
-    if !code.starts_with(&mythos_logic_runtime_core::ENVELOPE_MAGIC) {
-        return Err(format!(
-            "runtime program '{}' is not an MLAR envelope",
+    // Check the envelope against the selected module, without imposing PC limits on other
+    // targets. The runtime module still checks its own resource limits before accepting it.
+    mythos_logic_runtime_core::validate_envelope(
+        &code,
+        target_profile,
+        mythos_logic_runtime_core::ResourceLimits {
+            memory: u32::MAX as usize,
+            stack_depth: u16::MAX as usize,
+            call_depth: u16::MAX as usize,
+        },
+    )
+    .map_err(|e| {
+        format!(
+            "runtime program '{}' has an invalid MLAR envelope: {e:?}",
             program.name
-        ));
-    }
-    let mut bytes = Vec::with_capacity(64 + code.len() + program.version.len());
+        )
+    })?;
+    let mut bytes =
+        Vec::with_capacity(64 + code.len() + program.name.len() + program.version.len());
     bytes.extend_from_slice(ARTIFACT_AUTH_DOMAIN);
     bytes.extend_from_slice(&target_profile.to_le_bytes());
     match artifact_revision {
@@ -1748,6 +1760,7 @@ pub fn artifact_signing_bytes(
         }
         None => bytes.push(0),
     }
+    append_length_prefixed(&mut bytes, program.name.as_bytes());
     append_length_prefixed(&mut bytes, program.version.as_bytes());
     append_length_prefixed(&mut bytes, code.as_slice());
     Ok(bytes)
@@ -1776,9 +1789,23 @@ impl RetainStore {
                 keyring.version
             ));
         }
+        let mut ids = HashSet::with_capacity(keyring.keys.len());
+        for key in &keyring.keys {
+            if key.key_id.trim().is_empty() {
+                return Err("artifact keyring contains an empty key ID".into());
+            }
+            if !ids.insert(&key.key_id) {
+                return Err(format!(
+                    "artifact keyring contains duplicate key ID '{}'",
+                    key.key_id
+                ));
+            }
+        }
         Ok(keyring)
     }
+}
 
+impl ArtifactKeyringFile {
     fn verify_artifact(
         &self,
         program: &RuntimeProgram,
@@ -1792,8 +1819,7 @@ impl RetainStore {
                 program.name, auth.algorithm
             ));
         }
-        let keyring = self.load_artifact_keyring()?;
-        let key = keyring
+        let key = self
             .keys
             .iter()
             .find(|key| key.key_id == auth.key_id)
@@ -3214,12 +3240,16 @@ impl RuntimeDriver {
                 "signed runtime artifacts require the runtime module to declare a numeric target_profile".into(),
             ));
         };
+        // All programs in this check must use the same snapshot, even during key rotation.
+        let keyring = store
+            .load_artifact_keyring()
+            .map_err(PluginError::InvalidConfiguration)?;
         for program in programs {
             let auth = program
                 .artifact_auth
                 .as_ref()
                 .expect("signed count matches");
-            store
+            keyring
                 .verify_artifact(program, auth, target_profile, instance.artifact_revision)
                 .map_err(PluginError::InvalidConfiguration)?;
         }
@@ -3449,6 +3479,7 @@ impl ProtocolDriver for RuntimeDriver {
     async fn describe_config(&self, config: &Value) -> Result<Vec<TagDeclaration>, PluginError> {
         let instance = Self::parse(config)?;
         self.check_support(&instance)?;
+        self.verify_artifacts(&instance)?;
         self.process.describe_config(config).await
     }
 
@@ -5941,9 +5972,14 @@ mod tests {
 
     /// A driver of the instance `t`, loaded but never started: no module process.
     fn driver_of_t(states: &RuntimeStates) -> RuntimeDriver {
+        driver_of_t_with_profile(states, Value::Null)
+    }
+
+    fn driver_of_t_with_profile(states: &RuntimeStates, profile: Value) -> RuntimeDriver {
         let manifest: mythos_module::ModuleManifest = serde_json::from_value(json!({
             "protocol": 1, "id": "org.mythos.runtime.vm", "name": "VM", "version": "0.1.0",
-            "kind": "runtime", "provides": "vm", "description": "a runtime"
+            "kind": "runtime", "provides": "vm", "description": "a runtime",
+            "profile": profile
         }))
         .unwrap();
         let module = Arc::new(ModuleBinary {
@@ -6123,12 +6159,30 @@ mod tests {
         (root, store, path)
     }
 
+    const TEST_TARGET: u32 = 0x5043_0001;
+
+    fn test_envelope(target: u32, cycle_budget: u32) -> String {
+        use mythos_logic_runtime_core::{envelope_size, write_envelope, ResourceLimits};
+        let payload = include_bytes!(
+            "../../mythos-logic-compiler/tests/fixtures/format1/integers_and_control.mlbc"
+        );
+        let limits = ResourceLimits {
+            memory: 64 * 1024 * 1024,
+            stack_depth: u16::MAX as usize,
+            call_depth: u16::MAX as usize,
+        };
+        let mut envelope = vec![0; envelope_size(payload.len()).unwrap()];
+        write_envelope(&mut envelope, payload, target, limits, cycle_budget).unwrap();
+        hex::encode(envelope)
+    }
+
     fn signed_program(store: &RetainStore) -> (RuntimeProgram, ArtifactAuth) {
         let mut program: RuntimeProgram = serde_json::from_value(json!({
             "name": "P",
             "version": "1.2.3",
             "interval_ms": 20,
-            "code": "4d4c415201000000000000000000000000000000000000000000000000000000",
+            "code": test_envelope(TEST_TARGET, 321),
+            "symbols": [],
             "inputs": [],
             "outputs": [],
             "published": []
@@ -6152,7 +6206,7 @@ mod tests {
             serde_json::to_vec(&keyring).unwrap(),
         )
         .unwrap();
-        let bytes = artifact_signing_bytes(&program, 0x5043_0001, Some(9)).unwrap();
+        let bytes = artifact_signing_bytes(&program, TEST_TARGET, Some(9)).unwrap();
         let signature = pair.sign(&bytes);
         program.artifact_auth = Some(ArtifactAuth {
             algorithm: "ed25519".into(),
@@ -6164,41 +6218,124 @@ mod tests {
     }
 
     #[test]
-    fn artifact_signature_verifies_and_tampering_is_rejected() {
+    fn artifact_signature_binds_name_version_revision_profile_and_envelope() {
         let (_root, store, _path) = store_of_t();
         let (program, auth) = signed_program(&store);
-        assert!(store
-            .verify_artifact(&program, &auth, 0x5043_0001, Some(9))
-            .is_ok());
-        let mut tampered = program.clone();
-        tampered.version = "9.9.9".into();
-        assert!(store
-            .verify_artifact(&tampered, &auth, 0x5043_0001, Some(9))
+        let keys = store.load_artifact_keyring().unwrap();
+        keys.verify_artifact(&program, &auth, TEST_TARGET, Some(9))
+            .unwrap();
+        let invalid = |program: &RuntimeProgram, revision| {
+            assert!(keys
+                .verify_artifact(program, &auth, TEST_TARGET, revision)
+                .unwrap_err()
+                .contains("invalid artifact signature"));
+        };
+        invalid(&program, Some(10));
+        invalid(&program, None);
+        let mut renamed = program.clone();
+        renamed.name = "Q".into();
+        invalid(&renamed, Some(9));
+        let mut changed = program.clone();
+        changed.version = "9.9.9".into();
+        invalid(&changed, Some(9));
+        let mut repacked = program.clone();
+        repacked.code = test_envelope(TEST_TARGET, 322);
+        invalid(&repacked, Some(9));
+        assert!(keys
+            .verify_artifact(&program, &auth, TEST_TARGET + 1, Some(9))
             .unwrap_err()
-            .contains("invalid artifact signature"));
+            .contains("TargetProfileMismatch"));
     }
 
     #[test]
     fn artifact_signature_rejects_unknown_and_revoked_keys() {
         let (_root, store, _path) = store_of_t();
         let (program, mut auth) = signed_program(&store);
+        let mut keyring = store.load_artifact_keyring().unwrap();
         auth.key_id = "missing".into();
-        assert!(store
-            .verify_artifact(&program, &auth, 0x5043_0001, Some(9))
+        assert!(keyring
+            .verify_artifact(&program, &auth, TEST_TARGET, Some(9))
             .unwrap_err()
             .contains("unknown artifact key"));
-        let mut keyring = store.load_artifact_keyring().unwrap();
         keyring.keys[0].revoked = true;
-        std::fs::write(
-            store.artifact_keyring_path(),
-            serde_json::to_vec(&keyring).unwrap(),
-        )
-        .unwrap();
         let auth = program.artifact_auth.clone().unwrap();
-        assert!(store
-            .verify_artifact(&program, &auth, 0x5043_0001, Some(9))
+        assert!(keyring
+            .verify_artifact(&program, &auth, TEST_TARGET, Some(9))
             .unwrap_err()
             .contains("revoked artifact key"));
+    }
+
+    #[test]
+    fn artifact_signature_rejects_duplicate_and_blank_key_ids() {
+        let (_root, store, _path) = store_of_t();
+        signed_program(&store);
+        let mut keyring = store.load_artifact_keyring().unwrap();
+        let mut duplicate = keyring.keys[0].clone();
+        duplicate.revoked = true;
+        keyring.keys.push(duplicate);
+        let reject = |keyring: &ArtifactKeyringFile, reason: &str| {
+            std::fs::write(
+                store.artifact_keyring_path(),
+                serde_json::to_vec(keyring).unwrap(),
+            )
+            .unwrap();
+            assert!(store.load_artifact_keyring().unwrap_err().contains(reason));
+        };
+        reject(&keyring, "duplicate key ID");
+        keyring.keys.reverse();
+        reject(&keyring, "duplicate key ID");
+        keyring.keys[0].key_id = " ".into();
+        reject(&keyring, "empty key ID");
+    }
+
+    #[tokio::test]
+    async fn artifact_signature_preflight_uses_the_module_target_and_checks_all_programs() {
+        let (_root, store, _path) = store_of_t();
+        let (program, _) = signed_program(&store);
+        let config = json!({
+            "id": "t", "module": "vm", "run": true,
+            "artifact_revision": 9, "program": program
+        });
+        let states = RuntimeStates::default();
+        let driver = |profile| {
+            let mut driver = driver_of_t_with_profile(&states, profile);
+            driver.env.retain = Some(store.clone());
+            driver
+        };
+        let valid = driver(json!({"target_profile": TEST_TARGET}));
+        let mut signed = parsed(config.clone());
+        valid.verify_artifacts(&signed).unwrap();
+        let mut unsigned = program.clone();
+        unsigned.name = "U".into();
+        unsigned.artifact_auth = None;
+        signed.program = None;
+        signed.programs = vec![program, unsigned];
+        assert!(valid
+            .verify_artifacts(&signed)
+            .unwrap_err()
+            .to_string()
+            .contains("every program"));
+        for (profile, reason) in [
+            (Value::Null, "numeric target_profile"),
+            (
+                json!({"target_profile": u64::MAX}),
+                "numeric target_profile",
+            ),
+            (
+                json!({"target_profile": TEST_TARGET + 1}),
+                "TargetProfileMismatch",
+            ),
+        ] {
+            let err = driver(profile).describe_config(&config).await.unwrap_err();
+            assert!(err.to_string().contains(reason), "{err}");
+        }
+        let mut renamed = config;
+        renamed["program"]["name"] = json!("Q");
+        let err = valid.describe_config(&renamed).await.unwrap_err();
+        assert!(
+            err.to_string().contains("invalid artifact signature"),
+            "{err}"
+        );
     }
 
     #[test]

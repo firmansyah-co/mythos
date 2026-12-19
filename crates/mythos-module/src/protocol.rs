@@ -390,7 +390,7 @@ pub struct RuntimeProgram {
     pub created: Option<String>,
     /// What identifies this build of the program: shown as the version that runs.
     pub version: String,
-    /// Optional host-side authentication for the exact artifact and runtime binding.
+    /// Optional host-side authentication for the exact artifact, program name and build version.
     ///
     /// When omitted, the program follows the legacy unsigned-artifact policy. When one program
     /// in a runtime carries this field, the host requires every program in that runtime to carry
@@ -423,7 +423,7 @@ pub struct RuntimeProgram {
 /// Host-side authentication metadata for a compiled runtime artifact.
 ///
 /// The signature covers a canonical, domain-separated representation of the exact MLAR bytes,
-/// target profile, program identity, runtime version and artifact revision. Host tag bindings are
+/// target profile, program name, build version and optional artifact revision. Host tag bindings are
 /// validated separately and are deliberately not part of this authentication record. This
 /// metadata is kept in the runtime protocol so a builder can supply it without coupling the
 /// portable runtime core to a filesystem or cryptography implementation.
