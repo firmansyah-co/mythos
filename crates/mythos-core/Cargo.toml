@@ -17,6 +17,7 @@ mythos-plugin-sdk.workspace = true
 mythos-module.workspace = true
 mythos-update.workspace = true
 mythos-alarm-runtime-core.workspace = true
+mythos-logic-runtime-core.workspace = true
 semver = "1.0.28"
 async-trait.workspace = true
 tokio = { workspace = true, features = ["full"] }

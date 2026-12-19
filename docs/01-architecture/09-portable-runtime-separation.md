@@ -28,10 +28,19 @@ target profile, their resource metadata is verified, and their declared cycle bu
 the scheduler. A future device agent replaces that adapter with UART, CAN, Ethernet or a vendor
 HAL.
 
-`mythos-logic-runtime-core` also exposes an opt-in, no-std monotonic activation check. It uses an
-explicit numeric `ArtifactRevision` and refuses a missing, equal or lower candidate. The check is
-only a policy contract. It does not persist active or known-good slots, verify signatures, or
-change the legacy MLAR v1 wire format.
+The host runtime accepts an optional `artifact_revision` on each runtime instance. After a
+revisioned artifact starts and its outputs are claimed, a lower revision is refused before the
+next module start. Replaying the exact accepted revision is idempotent. A failed start does not
+replace the accepted revision. Legacy instances without this field retain their previous
+behavior.
+
+`mythos-logic-runtime-core` exposes an opt-in, no-std monotonic activation check. The host runtime
+instance can carry an optional numeric `artifact_revision`. Once a revisioned artifact has been
+accepted, the driver refuses a missing or lower revision before module start, permits an exact
+same-revision replay for idempotent restart, and records a newer revision only after the module
+starts and its outputs are claimed. Legacy instances omit the field and keep their previous
+behavior. Persistence of the accepted revision across process replacement, signature verification
+and rollback slots remain open. The MLAR v1 wire format is unchanged.
 
 ## HMI runtime
 
@@ -75,6 +84,9 @@ the following metadata before this separation is considered complete.
 
 Activation validates the complete envelope before changing the active slot. A failed validation,
 watchdog restart or boot failure keeps the last known-good artifact active.
+
+The current host check provides monotonic ordering only. It does not yet persist an active or
+known-good slot, verify a signature, or perform rollback. Those remain deployment milestones.
 
 ## Safety boundary
 

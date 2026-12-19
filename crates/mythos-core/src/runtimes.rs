@@ -24,6 +24,7 @@
 use crate::io::{ConnectionConfig, IoStatusHandle, WriteError};
 use crate::storage::ControllerStorage;
 use crate::tag::TagCatalog;
+use mythos_logic_runtime_core::{ActivationError, ArtifactRevision};
 use mythos_module::protocol::{
     check_data, check_tasks, implied_task, program_set_keys, same_program, same_program_set, Call,
     CarryReport, DataBlock, DataSupport, ExchangeReply, ForcedValue, NotCarried, OutputBinding,
@@ -45,6 +46,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
+
+fn artifact_revision_error(error: ActivationError) -> String {
+    match error {
+        ActivationError::MissingCandidateRevision => {
+            "runtime artifact revision is required when activation policy is enabled".into()
+        }
+        ActivationError::NotMonotonic { active, candidate } => format!(
+            "runtime artifact revision {} is not newer than the accepted revision {}",
+            candidate.0, active.0
+        ),
+    }
+}
 use tokio::sync::{oneshot, Mutex, Notify, RwLock};
 
 /// The project file that says which runtimes run, beside `io.json`.
@@ -101,6 +114,10 @@ pub struct RuntimeInstance {
     /// Whether it is put in RUN when it is loaded. Required: whether a program starts by
     /// itself is a decision, not a default.
     pub run: bool,
+    /// Optional monotonic deployment revision for the artifact loaded by this instance.
+    /// Legacy instances omit it and retain their previous activation behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_revision: Option<u64>,
     /// Its one program; or `programs`, never both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<RuntimeProgram>,
@@ -2197,6 +2214,9 @@ pub struct RuntimeDriver {
     /// The run or stop and the cold start asked of it, taken at its stop for a start again in
     /// place.
     asked: Asked,
+    /// The revision accepted by this driver. It changes only after the module starts and its
+    /// outputs are claimed, so a failed activation leaves the accepted artifact untouched.
+    accepted_revision: Option<ArtifactRevision>,
 }
 
 impl RuntimeDriver {
@@ -2229,6 +2249,7 @@ impl RuntimeDriver {
             sent: None,
             statement: None,
             asked: Asked::default(),
+            accepted_revision: None,
         }
     }
 
@@ -2861,6 +2882,32 @@ impl Drop for RuntimeDriver {
     }
 }
 
+impl RuntimeDriver {
+    fn check_artifact_revision(&self, instance: &RuntimeInstance) -> Result<(), PluginError> {
+        let Some(candidate) = instance.artifact_revision.map(ArtifactRevision) else {
+            if self.accepted_revision.is_some() {
+                return Err(PluginError::InvalidConfiguration(
+                    "runtime artifact revision is required after a revisioned artifact was accepted"
+                        .into(),
+                ));
+            }
+            return Ok(());
+        };
+        match self.accepted_revision {
+            None => Ok(()),
+            Some(active) if candidate == active => Ok(()),
+            Some(active) => {
+                if candidate.0 <= active.0 {
+                    return Err(PluginError::InvalidConfiguration(artifact_revision_error(
+                        ActivationError::NotMonotonic { active, candidate },
+                    )));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl MythosPlugin for RuntimeDriver {
     fn metadata(&self) -> PluginMetadata {
@@ -2875,6 +2922,7 @@ impl MythosPlugin for RuntimeDriver {
     async fn start(&mut self, ctx: &PluginContext, config: &Value) -> Result<(), PluginError> {
         let instance = Self::parse(config)?;
         self.check_support(&instance)?;
+        self.check_artifact_revision(&instance)?;
         // Its first start; a later one is a start again in place, of the same build.
         let first_start = self.instance.is_none();
         // The project it was made for: the retain file is of it, and an online change only
@@ -2984,6 +3032,9 @@ impl MythosPlugin for RuntimeDriver {
                 let _ = self.process.stop(ctx).await;
                 return Err(PluginError::StartFailed(why));
             }
+        }
+        if let Some(revision) = instance.artifact_revision {
+            self.accepted_revision = Some(ArtifactRevision(revision));
         }
         // Started: a retain file it did not read is moved aside now, before its first keep
         // writes in its place, so what it held is not lost and the load says where it is. One
@@ -4326,6 +4377,44 @@ mod tests {
 
     fn parsed(i: Value) -> RuntimeInstance {
         serde_json::from_value(i).unwrap()
+    }
+
+    #[test]
+    fn artifact_revision_is_optional_for_legacy_and_rejects_downgrades() {
+        let mut driver = driver_of_t(&RuntimeStates::default());
+        assert!(driver
+            .check_artifact_revision(&parsed(instance("t")))
+            .is_ok());
+
+        let mut revisioned = instance("t");
+        revisioned["artifact_revision"] = json!(7);
+        let revisioned = parsed(revisioned);
+        assert!(driver.check_artifact_revision(&revisioned).is_ok());
+        driver.accepted_revision = Some(ArtifactRevision(7));
+        assert!(driver.check_artifact_revision(&revisioned).is_ok());
+
+        let mut lower = instance("t");
+        lower["artifact_revision"] = json!(6);
+        let error = driver.check_artifact_revision(&parsed(lower)).unwrap_err();
+        assert!(error.to_string().contains("not newer"));
+
+        let legacy = parsed(instance("t"));
+        let error = driver.check_artifact_revision(&legacy).unwrap_err();
+        assert!(error.to_string().contains("revision is required"));
+    }
+
+    #[test]
+    fn artifact_revision_is_optional_for_legacy_and_serializes_when_present() {
+        let legacy = parsed(instance("tank"));
+        assert_eq!(legacy.artifact_revision, None);
+        let mut revisioned = instance("tank");
+        revisioned["artifact_revision"] = json!(7);
+        let parsed = parsed(revisioned.clone());
+        assert_eq!(parsed.artifact_revision, Some(7));
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap()["artifact_revision"],
+            json!(7)
+        );
     }
 
     #[test]
