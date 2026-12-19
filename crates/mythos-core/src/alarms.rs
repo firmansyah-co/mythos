@@ -99,6 +99,9 @@ pub struct AlarmSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AlarmEventRecord {
+    /// Monotonic sequence assigned by the host registry. This remains stable across restart.
+    #[serde(default)]
+    pub sequence: u64,
     pub id: String,
     pub event: String,
     pub at_unix_ms: u64,
@@ -143,6 +146,7 @@ impl AlarmRegistry {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Persisted>(&bytes).ok())
             .unwrap_or_default();
+        let events = normalize_events(persisted.events);
         let entries = persisted
             .definitions
             .into_iter()
@@ -163,7 +167,7 @@ impl AlarmRegistry {
             .collect();
         Self {
             state: RwLock::new(entries),
-            events: RwLock::new(persisted.events),
+            events: RwLock::new(events),
             path,
         }
     }
@@ -366,7 +370,12 @@ fn record_event(
     let name = format!("{event:?}");
     *last = Some(name.clone());
     let mut history = events.write().unwrap_or_else(|e| e.into_inner());
+    let sequence = history
+        .last()
+        .map(|record| record.sequence.saturating_add(1))
+        .unwrap_or(1);
     history.push(AlarmEventRecord {
+        sequence,
         id: id.to_string(),
         event: name,
         at_unix_ms: at_ms,
@@ -375,6 +384,17 @@ fn record_event(
         let excess = history.len() - 1024;
         history.drain(0..excess);
     }
+}
+
+fn normalize_events(mut events: Vec<AlarmEventRecord>) -> Vec<AlarmEventRecord> {
+    let mut previous = 0;
+    for event in &mut events {
+        if event.sequence <= previous {
+            event.sequence = previous.saturating_add(1);
+        }
+        previous = event.sequence;
+    }
+    events
 }
 
 fn snapshot(entry: &Entry) -> AlarmSnapshot {
@@ -456,6 +476,7 @@ mod tests {
         assert_eq!(current.state, "Active");
         assert_eq!(current.last_event.as_deref(), Some("Activated"));
         assert_eq!(registry.events().len(), 1);
+        assert_eq!(registry.events()[0].sequence, 1);
         assert!(dir.path().join("alarms.json").exists());
     }
 
@@ -476,5 +497,29 @@ mod tests {
         let restored = AlarmRegistry::new(dir.path());
         assert_eq!(restored.list().len(), 1);
         assert_eq!(restored.list()[0].tag, "external.Boiler.PT101.pressure");
+        assert_eq!(restored.events()[0].sequence, 1);
+    }
+
+    #[test]
+    fn event_sequence_survives_restart_and_continues_after_legacy_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = AlarmRegistry::new(dir.path());
+        registry.create(definition()).unwrap();
+        registry.observe(
+            "external.Boiler.PT101.pressure",
+            "GOOD",
+            Some(20.0),
+            2_000_000,
+        );
+        let first = registry.events()[0].sequence;
+        assert_eq!(first, 1);
+
+        let path = dir.path().join("alarms.json");
+        let mut persisted: Persisted = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        persisted.events[0].sequence = 0;
+        fs::write(&path, serde_json::to_vec(&persisted).unwrap()).unwrap();
+
+        let restored = AlarmRegistry::new(dir.path());
+        assert_eq!(restored.events()[0].sequence, 1);
     }
 }

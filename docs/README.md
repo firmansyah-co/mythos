@@ -17,6 +17,8 @@
   pinning and rollback.
 - [Feature reference](guides/feature-reference.md): detailed behavior reference for the features
   that run and the repository layout.
+- [HIG and UIUX guideline](hig/README.md): the active interaction, accessibility, component and
+  visual contract for the workbench, HMI and module surfaces.
 
 ## Design documents
 

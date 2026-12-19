@@ -1,0 +1,316 @@
+# MythOS HIG and UIUX guideline
+
+> Status: Active. This is the normative UI and interaction contract for MythOS engineering and
+> operator surfaces. It complements the implementation matrix in `docs/PROJECT_STATE.md`.
+
+## 1. Product character
+
+MythOS is an engineering workbench and a runtime surface for industrial automation. The product
+must feel precise, calm and inspectable. It should reward experienced engineers without making the
+first task opaque.
+
+The visual character combines four qualities.
+
+| Quality | What the user should feel | Design consequence |
+| --- | --- | --- |
+| Industrial precision | The tool knows what object is selected and what state it has | Stable regions, exact labels, predictable keyboard focus |
+| Operational calm | Normal operation does not compete with alarms | Muted process graphics, restrained motion, semantic alarm emphasis |
+| Open modularity | Modules belong to one coherent workbench while remaining replaceable | SDK contribution contracts, shared tokens, common empty and error states |
+| Runtime honesty | Every value has a known provenance | Value, quality, timestamp and source stay together |
+
+MythOS does not imitate vendor branding. It uses familiar engineering patterns while keeping its
+own dark obsidian and orange brand accent, permissive module model and portable runtime story.
+
+## 2. Mental model
+
+The workbench has two modes.
+
+### Engineering mode
+
+Engineering mode is project-oriented. The user configures the plant, writes logic, authors HMI
+screens, reviews diagnostics and prepares a runtime artifact. The project is the anchor and every
+editor is scoped to a project object.
+
+### Operator runtime
+
+Operator runtime is outcome-oriented. The user observes released screens, acknowledges alarms and
+executes authorized commands. It contains only the runtime surface, quality indicators, alarm
+context and the minimum navigation needed for safe operation.
+
+The transition between modes is explicit.
+
+```mermaid
+flowchart LR
+  P[Portal] --> E[Project view]
+  E --> D[Draft engineering]
+  D --> V[Validate and preview]
+  V --> R[Release]
+  R --> O[Operator runtime]
+  O --> A[Observe and act]
+  A --> Q[Audit and return to engineering]
+```
+
+A draft is never presented as active runtime state. A preview is never described as live control.
+
+## 3. Information architecture
+
+### 3.1 Portal view
+
+Portal view is the task-oriented entry point. It answers what the engineer wants to do next.
+
+- Open an existing project
+- Create a project
+- Open a module contribution such as Logic, HMI or Data
+- Open settings
+- See controller reachability and the active project state
+
+The portal should stay lightweight. It must not load project editors or poll runtime data before a
+project is selected.
+
+### 3.2 Project view
+
+The current MythOS shell uses five stable regions. Their names are the contract even when a
+responsive layout collapses one into a strip or drawer.
+
+| Region | Current shell surface | Responsibility |
+| --- | --- | --- |
+| Title and menu | `titlebar`, `menubar` | Product, project and global commands |
+| Project tree | `ProjectTree` | Scope, navigation and object selection |
+| Work area | `WorkArea` | Active editor or module contribution |
+| Task cards | `ModuleTaskCards`, `OnlineTools` | Contextual tools and quick actions |
+| Inspector | `Inspector` | Properties, session information and diagnostics |
+| Editor bar | `editorbar` | Open documents and active document switching |
+| Alarm banner | `AlarmBanner` | Current alarm attention and acknowledge action |
+
+The editor bar is part of the project view's lower chrome. It must preserve document identity,
+dirty state and active state when the work area changes.
+
+### 3.3 Object scope
+
+Every object shown in the tree has a scope. The scope must be visible in the work area header or
+inspector and must remain stable when the user changes tabs.
+
+- Project scope
+- Plant scope
+- Device or connection scope
+- Runtime scope
+- Program or HMI screen scope
+- Tag scope
+- Module scope
+
+A module contribution receives the project id and target from `workbench-sdk`. It must not infer
+scope from a global singleton or invent a second project selector.
+
+## 4. Layout and density
+
+### 4.1 Desktop baseline
+
+The engineering baseline is 1440 by 900 CSS pixels. The layout keeps the work area usable while
+retaining the project tree and inspector.
+
+- Title bar and menu remain one-line regions.
+- Project tree starts at 280 pixels and can be resized within its safe range.
+- Task cards remain available at the right on desktop.
+- Inspector is docked below the work area and may collapse to reclaim vertical space.
+- Splitters expose a visible hover state and a keyboard-accessible alternative where possible.
+
+### 4.2 Tablet baseline
+
+At 1024 by 768 CSS pixels the task-card pane collapses. The project tree and inspector may become
+strips or drawers. The work area never gains horizontal overflow from a hidden fixed-width pane.
+
+### 4.3 Small screens
+
+Small screens are for observation and lightweight edits. They must not expose an unsafe live write
+without a clear target and confirmation. Secondary regions become drawers. Data tables gain local
+horizontal scrolling rather than changing the document width.
+
+### 4.4 Density scale
+
+The default engineering density is compact. Controls remain readable and touch targets remain
+large enough for operator runtime.
+
+| Token family | Default | Use |
+| --- | --- | --- |
+| `--row-h` | 24px | Tree and dense data rows |
+| `--bar-h` | 26px | Title and editor chrome |
+| `--toolbar-h` | 34px | Toolbars and editor action strips |
+| `--pane-header-h` | 26px | Pane headers |
+| `--gap-1` to `--gap-6` | 4 to 24px | Consistent spacing steps |
+| `--radius` | 2px | Industrial surfaces and controls |
+
+A new component uses an existing token before introducing a new one.
+
+## 5. Visual language
+
+### 5.1 Surfaces
+
+Use three surface levels.
+
+1. Chrome frames navigation and toolbars.
+2. Surface hosts editor content and data.
+3. Sunken surface separates empty states, background workspaces and secondary content.
+
+Borders provide structure. Shadows are reserved for dialogs and floating palettes. Rounded cards,
+large gradients and decorative glass effects do not belong in the engineering shell.
+
+### 5.2 Typography
+
+- UI labels use the system UI stack.
+- Tag URIs, addresses, register identifiers, timestamps and code use the monospace stack.
+- Values use tabular numerals.
+- Labels use sentence case. Use title case only for product names and document titles.
+- A heading describes the object and state. Avoid generic headings such as `Details` when the
+  object name is available.
+
+### 5.3 Colour semantics
+
+Colour carries meaning consistently across engineering and runtime views.
+
+| Semantic | Token | Meaning |
+| --- | --- | --- |
+| Accent | `--c-accent` | Selection, focus and primary action |
+| Online | `--c-online` | Live connection or live work area |
+| Good | `--c-good` | Valid measured state |
+| Warning | `--c-warn` | Operator attention or recoverable problem |
+| Bad | `--c-bad` | Fault, invalid state or unsafe condition |
+| Neutral | `--c-neutral` | Unknown, inactive or not measured |
+| Brand | `--c-brand` | MythOS identity and non-process decoration |
+
+The orange brand colour never means process severity by itself. Alarm severity uses the alarm
+semantic palette and always includes a text label.
+
+### 5.4 Motion
+
+Motion explains state transitions. It never decorates normal process values.
+
+- Use short transitions for drawers and selection changes.
+- Do not continuously animate normal telemetry.
+- Acknowledged alarms stop attention motion.
+- Respect `prefers-reduced-motion` and provide the same information without animation.
+
+## 6. Interaction contract
+
+### 6.1 Selection
+
+Single click selects. Double click opens the default editor or action. Enter opens the selected
+object from a focused tree node. Arrow keys move between tree nodes. Right and left arrows expand
+and collapse a branch.
+
+Selection is not an action. A selected item may be inspected without changing the controller.
+
+### 6.2 Editing
+
+- Draft edits are local until the user applies or saves them.
+- Dirty state is visible in the tree, editor title and close confirmation.
+- Invalid input keeps the user's text visible and explains the correction.
+- Validation errors link back to the exact object or source location where possible.
+- A failed save does not clear dirty state.
+
+### 6.3 Live actions
+
+Every live action displays its scope and current connection state.
+
+- `Go online` is disabled when the runtime is not active.
+- `Go offline` explains that live values will stop updating.
+- Force, write, deploy, activate, rollback, delete and acknowledge actions show target and role.
+- Confirmation dialogs name the irreversible consequence in plain language.
+- A command response is shown in the same region as the command, with a durable session log entry.
+
+### 6.4 Data states
+
+A value rendering must be able to show the following states.
+
+| State | Required visible text | Example treatment |
+| --- | --- | --- |
+| Live and good | Quality and timestamp | Normal value with `GOOD` badge |
+| Stale | `STALE` | Muted value, reason and last timestamp |
+| Bad quality | Quality name | Bad badge and preserved last value when available |
+| Offline | `OFFLINE` | No believable substitute value |
+| Unknown | `UNKNOWN` | Neutral badge and explanation |
+| Not bound | `NOT BOUND` | Binding guidance |
+| Forced | `FORCED` | Explicit forced badge and release action |
+| Permission denied | `NOT AUTHORIZED` | Explain required role |
+
+The UI must not convert missing process values to zero, empty success or a normal green state.
+
+## 7. Engineering editor patterns
+
+### 7.1 Tree and document workflow
+
+The tree is the navigation spine. The work area is the document surface. The inspector is the
+object context. This relationship remains consistent across Logic, HMI, Data and I/O modules.
+
+A module should expose:
+
+- A tree section for its project objects
+- An editor for each editable object
+- A properties panel for the current selection
+- Diagnostics for validation and runtime problems
+- A task-card action only when it is useful in the current scope
+
+### 7.2 Logic editors
+
+Structured Text, Ladder, FBD and SFC editors share these behaviours.
+
+- The source or diagram is the primary surface.
+- Diagnostics appear at the source element and in the inspector.
+- Online values are clearly separated from draft source.
+- A read-only view is available for roles that can inspect but cannot edit.
+- Build and load actions disclose the target runtime and artifact state.
+
+### 7.3 HMI screen editor
+
+The HMI editor follows the CODESYS toolbox and properties pattern with MythOS contracts.
+
+- Toolbox items are grouped by semantic category.
+- Dragging an item to the canvas creates a draft element.
+- Selecting an element opens its properties and binding inspector.
+- A binding field accepts canonical tags and displays visibility and quality expectations.
+- Preview uses the same runtime state vocabulary as operator mode.
+- Release is explicit and reports the generated screen model.
+
+### 7.4 Faceplates
+
+Faceplates are reusable typed components. Their public interface is visible before placement.
+Instances show source type, version and binding status. A master change creates a reviewable
+migration plan. It does not silently mutate active runtime screens.
+
+## 8. Operator runtime patterns
+
+Operator runtime is optimized for scanning and deliberate action.
+
+- The primary process state occupies the visual hierarchy.
+- Alarm banner stays available without covering critical values.
+- Quality and connection state are visible on every process value group.
+- Writes use a dedicated control affordance and disclose current value, requested value, range,
+  unit, reason and authorization.
+- Fullscreen exit is protected by the configured credential challenge when that feature is active.
+- Runtime navigation cannot expose draft engineering state as active control state.
+
+## 9. Accessibility and safety heuristics
+
+- Every icon button has an accessible name.
+- Every selected tab exposes `aria-selected` and controls a visible panel.
+- Focus remains visible in light and dark themes.
+- Tables keep a text header and a meaningful accessible label.
+- Status never relies on colour alone.
+- Live regions announce alarm changes and command outcomes without repeatedly announcing telemetry.
+- Keyboard operation covers portal, tree, editor tabs, inspector tabs, dialogs and module controls.
+- Critical actions are reachable without a pointer and have a reversible path where the process
+  permits one.
+
+## 10. Review checklist
+
+A UI change is ready for review when the author can answer yes to all applicable questions.
+
+- Does the surface have a clear project or runtime scope?
+- Does it use existing tokens and shared shell patterns?
+- Are loading, empty, offline, stale, bad, error, dirty and denied states handled?
+- Can a keyboard user select, open, edit, cancel and recover?
+- Does the surface show quality and provenance for live values?
+- Does a live or destructive action name its target and outcome?
+- Does the module work when mounted through `workbench-sdk`?
+- Are light and dark themes legible?
+- Does the responsive layout avoid horizontal overflow at 1024 by 768?
+- Are tests or screenshots included for the changed interaction?

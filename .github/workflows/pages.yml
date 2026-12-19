@@ -1,0 +1,53 @@
+name: Publish MythOS documentation
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'docs-site/**'
+      - 'docs/**'
+      - 'README.md'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Assemble documentation site
+        run: |
+          mkdir -p docs-site/docs docs-site/roadmap
+          cp docs/PROJECT_STATE.md docs-site/docs/
+          cp docs/DECISIONS.md docs-site/docs/
+          cp docs/hig/*.md docs-site/docs/
+          cp docs/roadmap/product-complete-plan.md docs-site/roadmap/
+          cp docs/guides/getting-started.md docs-site/docs/
+          cp docs/guides/feature-reference.md docs-site/docs/
+          touch docs-site/.nojekyll
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs-site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
