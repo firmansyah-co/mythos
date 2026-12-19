@@ -74,6 +74,8 @@ pub struct IoManager<S: PlatformShm + 'static> {
     /// bus to read, its field I/O to write through, and where they report.
     runtime_env: crate::runtimes::RuntimeEnv,
     historian: crate::historian::HistorianSink,
+    alarm_sink: StdRwLock<Option<crate::alarms::AlarmSink>>,
+    alarm_status: StdRwLock<Arc<crate::alarms::AlarmRuntimeStatus>>,
     _shm: PhantomData<fn() -> S>,
 }
 
@@ -127,6 +129,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
         registry.set_runtime_env(runtime_env.clone());
         let (historian, _historian_task) =
             crate::historian::HistorianSink::spawn(storage.system_dir().join("history.bin"), 256);
+        let alarm_status = Arc::new(crate::alarms::AlarmRuntimeStatus::default());
         Arc::new(Self {
             storage,
             catalog,
@@ -137,6 +140,8 @@ impl<S: PlatformShm + 'static> IoManager<S> {
             status,
             runtime_env,
             historian,
+            alarm_sink: StdRwLock::new(None),
+            alarm_status: StdRwLock::new(alarm_status),
             running: Mutex::new(Running {
                 runtime: None,
                 config: None,
@@ -209,6 +214,21 @@ impl<S: PlatformShm + 'static> IoManager<S> {
 
     pub fn historian_status(&self) -> Arc<crate::historian::HistorianRuntimeStatus> {
         Arc::clone(&self.historian.status)
+    }
+
+    /// Attach the host alarm registry before field I/O starts. Scanner observations then remain
+    /// authoritative even when no telemetry client is connected.
+    pub fn attach_alarm_registry(&self, registry: Arc<crate::alarms::AlarmRegistry>) {
+        let (sink, _task) = crate::alarms::AlarmSink::spawn(registry, 256);
+        *self.alarm_status.write().unwrap_or_else(|e| e.into_inner()) = sink.status.clone();
+        *self.alarm_sink.write().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+    }
+
+    pub fn alarm_status(&self) -> Arc<crate::alarms::AlarmRuntimeStatus> {
+        self.alarm_status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn registry(&self) -> DriverRegistry {
@@ -673,7 +693,12 @@ impl<S: PlatformShm + 'static> IoManager<S> {
                             .await);
                     }
                 };
-                let (runtime, report) = IoRuntime::start_with_historian(
+                let alarm_sink = self
+                    .alarm_sink
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let (runtime, report) = IoRuntime::start_with_sinks(
                     config.clone(),
                     source.clone(),
                     registry,
@@ -681,6 +706,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
                     writer,
                     self.status.clone(),
                     self.historian.clone(),
+                    alarm_sink,
                 )
                 .await;
                 running.runtime = Some(runtime);

@@ -90,6 +90,7 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     ("GET", "/api/v1/tags/:uri", V),
     ("GET", "/api/v1/alarms", V),
     ("GET", "/api/v1/alarm-events", V),
+    ("GET", "/api/v1/alarm-runtime/status", V),
     ("POST", "/api/v1/alarms", E),
     ("PUT", "/api/v1/alarms/:id", E),
     ("DELETE", "/api/v1/alarms/:id", E),

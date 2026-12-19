@@ -239,16 +239,19 @@ pub(crate) async fn snapshot_batch<S: PlatformShm + 'static>(
         updates.extend(remote.updates(&devices));
     }
 
-    // Alarms consume the exact tag samples that HMI and MCP receive. A non-GOOD sample updates
-    // quality while preserving the last value in the alarm registry, so communication loss never
-    // becomes a fabricated process value. The registry itself is bounded by its event history.
+    // Physical field tags are evaluated by the scanner-owned alarm sink. Evaluating them here
+    // would replay every sample once per browser and could create duplicate transitions. Runtime
+    // text tags have no scanner slot yet, so they retain this host observation path until their
+    // publisher gains the same source-owned sink.
     for update in &updates {
-        let _ = state.alarms.observe(
-            &update.uri,
-            update.quality_name.as_ref(),
-            crate::alarms::numeric_value(&update.value),
-            update.timestamp_ns,
-        );
+        if update.slot_id.is_none() {
+            let _ = state.alarms.observe(
+                &update.uri,
+                update.quality_name.as_ref(),
+                crate::alarms::numeric_value(&update.value),
+                update.timestamp_ns,
+            );
+        }
     }
 
     let now_ms = std::time::SystemTime::now()

@@ -7,6 +7,7 @@
 //! tags change is stopped and started again; one that is gone is stopped. A new driver that
 //! cannot start leaves the one it was meant to replace running.
 
+use crate::alarms::{AlarmObservation, AlarmSink};
 use crate::io::config::{ConnectionConfig, IoConfig};
 use crate::io::registry::DriverRegistry;
 use crate::tag::{AccessMode, TagCatalog, TagMetadata};
@@ -417,6 +418,24 @@ impl SlotImage {
             Err(fault) => self.quality = quality_for(fault),
         }
     }
+
+    fn numeric_value(&self) -> Option<f32> {
+        use mythos_shm::{DecodedValue, TagDataType};
+        let data_type = TagDataType::from_code(self.type_code)?;
+        match self.value.decode_as(data_type) {
+            DecodedValue::Bool(value) => Some(if value { 1.0 } else { 0.0 }),
+            DecodedValue::U8(value) => Some(value as f32),
+            DecodedValue::U16(value) => Some(value as f32),
+            DecodedValue::U32(value) => Some(value as f32),
+            DecodedValue::U64(value) => Some(value as f32),
+            DecodedValue::I16(value) => Some(value as f32),
+            DecodedValue::I32(value) => Some(value as f32),
+            DecodedValue::I64(value) => Some(value as f32),
+            DecodedValue::F32(value) if value.is_finite() => Some(value),
+            DecodedValue::F64(value) if value.is_finite() => Some(value as f32),
+            _ => None,
+        }
+    }
 }
 
 fn encode(value: SampleValue) -> (TagDataType, TagValueRaw) {
@@ -522,7 +541,7 @@ enum ScanMsg {
     /// Slots about to be given to new tags: publish them as never read before anyone can see
     /// the tags. A slot that held an older tag's value must not show it under a new name.
     Attach {
-        slots: Vec<usize>,
+        slots: Vec<(usize, String)>,
         done: oneshot::Sender<()>,
     },
     /// Slots whose tags are going away: publish them as not connected.
@@ -536,11 +555,13 @@ async fn run_scanner<S: PlatformShm>(
     mut writer: ShmWriterHandle<S>,
     mut rx: mpsc::Receiver<ScanMsg>,
     historian: Option<crate::historian::HistorianSink>,
+    alarm_sink: Option<AlarmSink>,
 ) {
     // Every slot this runtime has ever written. A detached slot stays here, not connected,
     // and is written on every publish: the triple buffer would otherwise bring back whatever
     // an older bank held for it.
     let mut image: BTreeMap<usize, SlotImage> = BTreeMap::new();
+    let mut tag_uris: BTreeMap<usize, String> = BTreeMap::new();
 
     while let Some(message) = rx.recv().await {
         match message {
@@ -554,14 +575,31 @@ async fn run_scanner<S: PlatformShm>(
                         image.apply(reading, at_ns);
                     }
                 }
+                if let Some(alarm_sink) = &alarm_sink {
+                    let observations: Vec<AlarmObservation> = updates
+                        .iter()
+                        .filter_map(|(slot, _)| {
+                            let image = image.get(slot)?;
+                            let tag = tag_uris.get(slot)?.clone();
+                            Some(AlarmObservation {
+                                tag,
+                                quality: image.quality.as_str().to_string(),
+                                value: image.numeric_value(),
+                                timestamp_ns: image.timestamp_ns,
+                            })
+                        })
+                        .collect();
+                    alarm_sink.try_submit(observations);
+                }
                 if let Some(historian) = &historian {
                     historian.try_submit(history);
                 }
                 flush(&mut writer, &image);
             }
             ScanMsg::Attach { slots, done } => {
-                for slot in slots {
+                for (slot, uri) in slots {
                     image.insert(slot, SlotImage::unread(slot));
+                    tag_uris.insert(slot, uri);
                 }
                 flush(&mut writer, &image);
                 let _ = done.send(());
@@ -696,7 +734,7 @@ impl IoRuntime {
     ) -> (Self, ApplyReport) {
         let capacity = writer.max_tags();
         let (tx, rx) = mpsc::channel::<ScanMsg>(256);
-        let scanner_task = tokio::spawn(run_scanner(writer, rx, None));
+        let scanner_task = tokio::spawn(run_scanner(writer, rx, None, None));
         status.update(|s| *s = IoStatus::default());
         let mut runtime = Self {
             status,
@@ -720,9 +758,27 @@ impl IoRuntime {
         status: IoStatusHandle,
         historian: crate::historian::HistorianSink,
     ) -> (Self, ApplyReport) {
+        Self::start_with_sinks(
+            config, source, registry, catalog, writer, status, historian, None,
+        )
+        .await
+    }
+
+    /// Start with scanner-owned historian and alarm sinks.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_with_sinks<S: PlatformShm + 'static>(
+        config: IoConfig,
+        source: Option<String>,
+        registry: &DriverRegistry,
+        catalog: Arc<RwLock<TagCatalog>>,
+        writer: ShmWriterHandle<S>,
+        status: IoStatusHandle,
+        historian: crate::historian::HistorianSink,
+        alarm_sink: Option<AlarmSink>,
+    ) -> (Self, ApplyReport) {
         let capacity = writer.max_tags();
         let (tx, rx) = mpsc::channel::<ScanMsg>(256);
-        let scanner_task = tokio::spawn(run_scanner(writer, rx, Some(historian)));
+        let scanner_task = tokio::spawn(run_scanner(writer, rx, Some(historian), alarm_sink));
         status.update(|s| *s = IoStatus::default());
         let mut runtime = Self {
             status,
@@ -996,7 +1052,11 @@ impl IoRuntime {
         let (done, attached) = oneshot::channel();
         if scanner
             .send(ScanMsg::Attach {
-                slots: slots.clone(),
+                slots: slots
+                    .iter()
+                    .copied()
+                    .zip(prepared.bus().map(|d| d.uri.clone()))
+                    .collect(),
                 done,
             })
             .await

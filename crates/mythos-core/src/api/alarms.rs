@@ -21,6 +21,12 @@ pub async fn events<S: PlatformShm + 'static>(
     Json(state.alarms.events())
 }
 
+pub async fn runtime_status<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+) -> Json<crate::alarms::AlarmRuntimeStatusSnapshot> {
+    Json(state.alarm_runtime_status.snapshot())
+}
+
 pub async fn create<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Json(definition): Json<AlarmDefinition>,

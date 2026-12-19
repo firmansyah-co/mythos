@@ -190,6 +190,8 @@ async fn assemble<S: PlatformShm + 'static>(
         ),
     };
     io.use_module_settings(Arc::clone(&module_settings));
+    let state = ApiState::new(Arc::clone(&storage), Arc::clone(&tag_catalog), shm_reader);
+    io.attach_alarm_registry(Arc::clone(&state.alarms));
     // A node whose role (or own setting) reads no field devices starts none (ADR-012 §2.1).
     io.set_field_io_off(identity.field_io_off_reason());
     io.reload().await;
@@ -214,7 +216,8 @@ async fn assemble<S: PlatformShm + 'static>(
         );
     }
 
-    let state = ApiState::new(storage, tag_catalog, shm_reader);
+    // The state was created before reload so scanner-owned alarm evaluation is attached from
+    // the first field sample, independent of telemetry clients.
     // Service modules are found with the drivers, and follow every later reading of the module
     // directories (the watcher, or POST /api/v1/modules/rescan).
     let services = crate::services::ServiceHost::new(state.hmi_events.clone());
