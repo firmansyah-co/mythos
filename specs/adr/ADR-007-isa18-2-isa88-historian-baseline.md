@@ -1,7 +1,11 @@
 # ADR-007: Baseline Architecture for ISA-18.2 Alarms, ISA-88 Recipes, Embedded Historian, and Disaster Recovery
 
 ## Status
-**ACCEPTED**
+**DESIGN ONLY / PARTIAL**
+
+The portable alarm core and a host alarm registry implement a subset of the alarm intent. The
+historian, recipes, five-role RBAC, Merkle audit ledger and disaster-recovery package described
+below are not part of the current supported profile. See [`docs/PROJECT_STATE.md`](../../docs/PROJECT_STATE.md).
 
 ## Context
 Industrial control systems require high-reliability alarm management, deterministic batch recipe coordination, loss-minimized telemetry archiving, and instantaneous disaster recovery. Previous monolithic architectures (such as LycanEdge) suffered from several failure modes:

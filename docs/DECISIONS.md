@@ -1,0 +1,86 @@
+# MythOS decision register
+
+This register is the short operational memory for humans and agents working on MythOS. It
+records decisions that affect implementation, review, compatibility, and release work. The
+linked ADRs and source files remain the detailed authority for each decision.
+
+## How to use this file
+
+Read this file together with `CLAUDE.md` and `CONTRIBUTING.md` before editing code. Use the
+current status document and feature reference to determine whether a decision is implemented.
+An older design document can describe a rejected or superseded approach. It must not be treated
+as a live contract when the register or current code says otherwise.
+
+Each entry has one of these states.
+
+| State | Meaning |
+| --- | --- |
+| Adopted | The decision is the current product contract. |
+| Implemented | The adopted contract is present in the current code and covered by tests. |
+| Partial | The boundary is adopted, but one or more integration pieces remain. |
+| Design only | The idea is recorded for later work and must not be presented as available. |
+| Superseded | A later decision replaces it. Keep the old document for historical context. |
+
+## Current implementation invariants
+
+| Decision | State | Authority |
+| --- | --- | --- |
+| `origin/dev` is the source branch for new work. One slice uses one branch and one worktree. | Adopted | [`CLAUDE.md`](../CLAUDE.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md) |
+| Pull requests target `dev` and enter GitHub merge queue through auto-merge. Direct pushes and direct merge API calls are not the release path. | Adopted | [`CONTRIBUTING.md`](../CONTRIBUTING.md) §5 |
+| Every claim of correctness needs a current gate receipt. A missing tool or gate is a failure, never an implicit pass. | Adopted | [`CLAUDE.md`](../CLAUDE.md), [`scripts/check.sh`](../scripts/check.sh) |
+| Missing process data remains explicit as `UNKNOWN`, `NOT MEASURED`, `NO DATA`, or a quality state. The UI never substitutes zero or a believable default. | Implemented | [`CLAUDE.md`](../CLAUDE.md), tag and runtime UI tests |
+| Modules are separate supervised processes. Drivers, HMI, logic, discovery, data, and runtimes communicate through versioned module contracts. | Implemented | [ADR-010](../specs/adr/ADR-010-modules-are-processes.md), [ADR-011](../specs/adr/ADR-011-the-core-and-service-modules.md) |
+| The core owns supervision, API, storage, auth, field I/O coordination, and the tag bus. It does not compile editor sources or render widgets. | Adopted | [ADR-011](../specs/adr/ADR-011-the-core-and-service-modules.md) |
+| Logic uses the MythOS compiler and portable VM. The former STruC++ runtime bridge is not a dependency. | Implemented | [ADR-003](../specs/adr/ADR-003-openplc-v4-runtime-bridge.md), [ADR-013](../specs/adr/ADR-013-logic-compiler-and-vm.md) |
+| Runtime logic and runtime HMI are separate portable cores. Their scan and render state paths do not depend on Tokio, Axum, JSON, filesystems, React, or a heap. | Partial | [`09-portable-runtime-separation.md`](01-architecture/09-portable-runtime-separation.md), `crates/mythos-logic-runtime-core`, `crates/mythos-hmi-runtime-core` |
+| MLAR artifacts are validated before the PC runtime starts. The envelope currently has checksums and resource metadata, but signatures and complete embedded lifecycle integration remain open. Legacy MLBC remains a migration path. | Partial | [`09-portable-runtime-separation.md`](01-architecture/09-portable-runtime-separation.md), `plugins/runtime-vm` |
+| Logic runtime stops and faults require safe outputs. A host adapter owns transport, authorization, interlocks, and safe values. | Implemented | `crates/mythos-logic-runtime-core`, `plugins/runtime-vm`, runtime tests |
+| There is no shared memory area for program variables. Data blocks use per-program copies and bounded hand-over semantics inside a runtime. Cross-runtime and cross-device data blocks remain future tiers. | Implemented for tier 1, design for tiers 2 and 3 | [ADR-014](../specs/adr/ADR-014-data-blocks-and-the-data-module.md) |
+| Tags are the shared communication contract. Public inputs, outputs, and published values may cross module boundaries. Local variables stay in their owner. Protected members remain diagnostic and cannot be written through bindings. | Implemented | [`tag-namespace-rules.md`](02-data-and-addressing/tag-namespace-rules.md), `crates/mythos-module/src/namespace.rs`, `plugins/logic` |
+| External and internal tags are public communication namespaces. Kernel tags are protected diagnostics. | Implemented | `TagUri::communication_scope`, `TagMetadata::communication_scope` |
+| Alarm definitions bind to canonical tag URIs. A canonical URI may be authored before the tag is registered. Its initial quality is `UNKNOWN`. | Implemented | `crates/mythos-core/src/alarms.rs` |
+| Only `GOOD` samples drive alarm transitions. Bad, stale, simulation, and communication qualities update alarm quality and preserve the last process value. | Implemented | `crates/mythos-core/src/alarms.rs`, telemetry tests |
+| Alarm events use `/api/v1/alarm-events`. This avoids collision with `/api/v1/alarms/:id`. | Implemented | `crates/mythos-core/src/api/mod.rs`, `auth/policy.rs`, `mcp.rs` |
+| Alarm acknowledgement, shelving, unshelving, persistence, API, MCP tools, telemetry evaluation, and the operator banner are implemented. Scanner-direct evaluation, signed alarm audit history, and full HMI alarm workspace remain open. | Partial | [`10-alarm-runtime-core.md`](01-architecture/10-alarm-runtime-core.md), `crates/mythos-core`, `frontend/packages/ui-shell` |
+| Alarm core semantics are deterministic and host-independent. It does not decide quality, authorize users, persist history, or draw UI. | Implemented | [`10-alarm-runtime-core.md`](01-architecture/10-alarm-runtime-core.md), `crates/mythos-alarm-runtime-core` |
+| Discovery must not fabricate or silently commission plant equipment. A discovered device is a candidate until an authorized commissioning action records it. | Adopted in design, implementation pending | [ADR-009](../specs/adr/ADR-009-discovery-yields-candidates.md) |
+| The actual role set is `viewer`, `operator`, `engineer`, and `admin`. Older design text that names Guest, Supervisor, or five roles is not an implementation contract. | Implemented | `crates/mythos-core/src/auth`, frontend role checks |
+| HMI and runtime values carry quality and live state together. A color, icon, or alarm severity is secondary to the explicit word and quality code. | Implemented | `frontend/packages/ui-shell`, `frontend/packages/hmi-ui`, quality tests |
+
+## Deliberately unfinished product areas
+
+These items must not be described as available in a release note or agent answer.
+
+| Area | State | Next contract owner |
+| --- | --- | --- |
+| Artifact signatures, monotonic activation, dual-bank rollback, and embedded device agent | Design only or partial | M1, M5, M6 in [`product-complete-plan.md`](roadmap/product-complete-plan.md) |
+| Historian, trends, recipes, durable audit ledger, backup, and restore | Design only | M3 and M6 |
+| Full HMI graphics, faceplate runtime presentation, screen writes, and credential-protected fullscreen exit | Partial or design only | M4 |
+| Modbus RTU, OPC UA, MQTT, DCP, and general device discovery catalog | Partial or design only | M5 and the relevant ADRs |
+| Cross-runtime and cross-device data block tiers | Design only | ADR-014 tiers 2 and 3 |
+| Published installers and release feeds | Partial | M6 |
+
+## Superseded or historical decisions
+
+| Document | Current interpretation |
+| --- | --- |
+| ADR-003 | Superseded by ADR-013. It describes the removed STruC++ bridge. |
+| ADR-004 | Historical DCP design. The current discovery implementation is mDNS based. Do not claim DCP support. |
+| ADR-008 | Superseded by ADR-010. Modules are processes, not loaded libraries. |
+| ADR-007 | Broad future design for alarms, recipes, historian, RBAC, and disaster recovery. Only the implemented subset in this register is current. |
+| ADR-014 tiers 2 and 3 | Designed and intentionally not implemented. Tier 1 data-block hand-over is implemented. |
+| ADR-015 P2 and P3 | Designed and not implemented. Only the current library package slice may be claimed. |
+
+## Milestone evidence
+
+The current product-foundation branch is tracked by these semver-compatible tags.
+
+- `v0.1.0-milestone-product-foundation`
+- `v0.1.0-milestone-runtime-alarm-contracts`
+- `v0.1.0-milestone-alarm-ui`
+
+The branch is proposed through pull request [#255](https://github.com/firmansyah-co/mythos/pull/255)
+using the repository merge queue. Its auto-merge setting is enabled while required checks run.
+The exact test receipt belongs in the pull request body and in the generated check summary. A
+local test run never replaces the required GitHub checks. Update this line after the PR actually
+merges.

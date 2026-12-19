@@ -3,6 +3,13 @@
 This file is committed and applies to every session, agent or human. The engineering
 conventions behind these rules are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
+## Read the current project memory first
+
+Before making a change, read [`docs/PROJECT_STATE.md`](docs/PROJECT_STATE.md) and
+[`docs/DECISIONS.md`](docs/DECISIONS.md). They summarize the supported product surface,
+unfinished work, and decisions that must survive context compaction or a change of agent.
+The feature reference and source tests remain the detailed behavior authority.
+
 ## First run on a fresh clone
 
 Two things are **local git configuration**, not tracked files, so a fresh clone does

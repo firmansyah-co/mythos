@@ -1,5 +1,12 @@
 # MythOS documentation
 
+## Start here
+
+- [Current project state](PROJECT_STATE.md) — implementation status, verified gates, partial work
+  and unsupported product areas.
+- [Durable decisions](DECISIONS.md) — module boundaries, shared tags, portable runtimes, alarms,
+  HMI rules and the PR merge-queue workflow.
+
 ## Guides: how to use what is built
 
 - [Getting started](guides/getting-started.md): build, run, first sign-in, environment
@@ -8,34 +15,33 @@
 - [Connecting an AI agent](guides/ai-agents.md): access tokens and the MCP endpoint.
 - [Installing and updating](guides/installing-and-updating.md): release bundles, channels,
   pinning and rollback.
-- [Feature reference](guides/feature-reference.md): everything that runs, piece by piece, and
-  the repository layout. **This is the project's detailed status.**
+- [Feature reference](guides/feature-reference.md): detailed behavior reference for the features
+  that run and the repository layout.
 
 ## Design documents
 
-**The documents below are designs, not a status report.** Most were written before the code
-they describe. Each now opens with a **Status** line saying what of it is built, checked against
-the code on 2026-11-19. When a document disagrees with the code, the code is right and the
-document is stale.
+**The documents below are designs, not the current status report.** Most were written before the code
+they describe. Each must carry a **Status** line. When a document disagrees with code, tests,
+[`PROJECT_STATE.md`](PROJECT_STATE.md) or [`DECISIONS.md`](DECISIONS.md), the higher-ranked source
+is correct and the document is stale.
 
-Handbooks for subsystems that have no code in the tree (the logic engine bridge, the earlier
-MCP subsystem design, Layer 2 DCP discovery, the alarm engine, the recipe model, the historian,
-the RBAC matrix and the disaster-recovery package) were removed together with the unwired code
-they described, and so was the collaboration room (#155). They remain in git history.
+Some historical handbooks describe subsystems that were removed or have not been implemented.
+They remain useful as history, but they are never a status claim. The current status is in
+[PROJECT_STATE](PROJECT_STATE.md).
 
 ## Requirements and decisions (`specs/`)
 
 - [System specification](../specs/spec.md) — the requirements baseline. It describes the
   intended product, most of which is not built.
-- [Work breakdown](../specs/tasks.md) — the original sprint plan. It carries no completion
-  status and still names deliverables that have been removed.
+- [Work breakdown](../specs/tasks.md) — the original sprint plan. It is historical and carries no
+  completion status. Use [PROJECT_STATE](PROJECT_STATE.md) for current delivery status.
 - [Architectural decision records](../specs/adr/) — ADR-001 to ADR-015. ADR-003, ADR-004,
   ADR-005 and ADR-007 record decisions about subsystems that are not in the tree; ADR-013
   replaces ADR-003's logic engine with our own compiler and a portable VM.
-  [ADR-014](../specs/adr/ADR-014-data-blocks-and-the-data-module.md) is a design that is not
-  built: data blocks and user types shared between programs.
-  [ADR-015](../specs/adr/ADR-015-library-packages.md) is a design that is not built: library
-  packages added to and removed from a project.
+  [ADR-014](../specs/adr/ADR-014-data-blocks-and-the-data-module.md) is implemented for
+  intra-runtime data handover. Cross-runtime and cross-device tiers remain future work.
+  [ADR-015](../specs/adr/ADR-015-library-packages.md) contains the library package design and
+  must be read with its status line.
   [ADR-010](../specs/adr/ADR-010-modules-are-processes.md) is how MythOS is assembled: every
   driver is a module process.
 
@@ -60,7 +66,8 @@ they described, and so was the collaboration room (#155). They remain in git his
 - [09 Portable runtime separation](01-architecture/09-portable-runtime-separation.md)
   — the portable logic and HMI runtime boundary and its deployment contract.
 - [10 Portable alarm runtime core](01-architecture/10-alarm-runtime-core.md)
-  — bounded alarm trigger, delay, latching and shelving semantics.
+  — bounded alarm trigger, delay, latching and shelving semantics. Host persistence, telemetry
+  quality mapping and the workbench alarm banner are implemented in the current milestone.
 
 ## Data and addressing (`docs/02-data-and-addressing/`)
 
@@ -79,10 +86,11 @@ they described, and so was the collaboration room (#155). They remain in git his
 
 ## HMI (`docs/04-hmi-and-ui/`)
 
-Most of these describe the previous workbench, which has been replaced. The current one
+Some of these describe earlier workbench proposals. The current one
 (`frontend/packages/ui-shell` and the module UIs `hmi-ui` and `logic-ui`) follows a portal view /
 project view layout with task cards and an inspector, and is described by its own source and
-[ADR-011](../specs/adr/ADR-011-the-core-and-service-modules.md) §2.3.
+[ADR-011](../specs/adr/ADR-011-the-core-and-service-modules.md) §2.3. Its current status is in
+[PROJECT_STATE](PROJECT_STATE.md).
 
 - [Frontend application architecture](04-hmi-and-ui/00-frontend-application-architecture.md)
 - [Design tokens](04-hmi-and-ui/design-tokens-dtcg.json)

@@ -1,7 +1,8 @@
 # MythOS product-complete delivery plan
 
-> This is the execution plan for a reliable, portable MythOS product. It is checked against
-> `origin/dev` at commit `f6ca277` on 2026-12-17. The feature reference and the ADR evidence remain
+> This is the execution plan for a reliable, portable MythOS product. It is checked against the
+> product-foundation snapshot at commit `9644e0e` on 2026-12-19. The feature reference,
+> `docs/PROJECT_STATE.md`, `docs/DECISIONS.md`, and the ADR evidence remain
 > the source of truth for individual behavior.
 
 ## Product goal
@@ -28,7 +29,7 @@ The product promise has four parts.
 
 The latest branch has a strong core slice.
 
-- The Rust gate passes 1,577 tests across 169 binaries.
+- The Rust gate passes 1,584 tests across 171 binaries.
 - The frontend gate passes 1,105 tests across 71 files.
 - ST, LD, FBD and SFC compiler paths exist with runtime task configuration.
 - Data types, data blocks, library packages and cross-program data flow exist.
@@ -36,9 +37,11 @@ The latest branch has a strong core slice.
 - The host runtime and HMI remain service modules that the core supervises.
 - Modbus TCP, project storage, field I/O, node pairing, MCP, update and rollback paths exist.
 
-The branch still has no complete alarm and historian product, no full HMI graphics and faceplate
-workflow, no field-device discovery catalog, no embedded device agent, and no published release.
-The remaining work is tracked below.
+The snapshot has a working alarm core, host registry, quality gating, persistence, API, MCP
+actions, telemetry integration and workbench alarm banner. It still has no complete alarm audit
+workspace, historian, recipes, full HMI graphics and faceplate workflow, field-device discovery
+catalog, embedded device agent, or published release. The remaining work is tracked below and in
+`docs/PROJECT_STATE.md`.
 
 ## Delivery rules
 
@@ -103,7 +106,9 @@ directory. Any warning that affects release confidence is recorded as a tracked 
 
 ### M1 — portable runtime contracts
 
-**Status**. Core types implemented. Adapter integration remains.
+**Status**. The portable core types, bounded lifecycle state and PC-side MLAR envelope validation
+are implemented. Full lifecycle adapter integration, signature verification, monotonic activation,
+rollback and embedded conformance remain open.
 
 - `mythos-logic-runtime-core` validates a VM artifact against fixed memory, stack and call limits.
 - It exposes load, start, stop, cold restart, bounded scan, fault state, metrics, snapshot and
@@ -111,8 +116,7 @@ directory. Any warning that affects release confidence is recorded as a tracked 
 - A fault or stop engages a safe-output latch. The host adapter owns the tag map and safe values.
 - `mythos-hmi-runtime-core` stores fixed-capacity widget state, quality, forced state, screen
   selection and one pending operator intent.
-- Add a versioned binary artifact header with target profile, resource limits, cycle budget,
-  compiler version, hash, signature and rollback metadata.
+- Extend the current MLAR envelope with signature, monotonic version and rollback metadata.
 - Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
 
 **Exit gate**. `cargo build -Zbuild-std` or an equivalent target check succeeds for a supported
@@ -121,11 +125,15 @@ the PC adapter and the firmware harness.
 
 ### M2 — reliable field I/O and alarms
 
-**Status**. Field I/O and quality propagation exist. The portable alarm state machine is implemented. Host quality mapping, persistence, audit events and HMI presentation remain open.
+**Status**. Field I/O, quality propagation, the portable alarm state machine, host quality mapping,
+bounded event persistence, REST/MCP actions, telemetry evaluation and the workbench alarm banner are
+implemented. Direct scanner callback evaluation, durable event sequence audit, explicit simulation
+mode, guarded HMI writes and a full alarm history workspace remain open.
 
-- Define alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement.
-- Persist alarm events with sequence numbers and recovery behavior.
-- Add a global alarm banner to runtime HMI with explicit OFFLINE, STALE, SIMULATION and BAD states.
+- Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
+  by the runtime and host tests.
+- Add event sequence numbers and recovery behavior to the persisted alarm history.
+- Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
 - Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
   record. Disconnect never silently switches to simulation.
 - Add HMI write interlocks, range checks, reason capture and operator role checks.
@@ -197,7 +205,7 @@ The next implementation slices are intentionally small and independently verifia
 2. Adapt `plugins/runtime-vm` to use `mythos-logic-runtime-core` for lifecycle and safety state.
 3. Add an HMI compiler route that produces a compact runtime model consumed by
    `mythos-hmi-runtime-core`.
-4. Integrate the alarm core with quality mapping, event persistence and an end-to-end fault simulator.
+4. Add direct scanner callback evaluation, durable event sequence audit and an end-to-end fault simulator.
 5. Add the shell theme switch, semantic tree keyboard model and custom safety dialog.
 6. Add cross-target build checks and a deterministic PC-versus-firmware conformance fixture.
 

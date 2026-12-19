@@ -1,7 +1,8 @@
 # Portable alarm runtime core
 
-> Status: Core state machine implemented. Host persistence, quality mapping and HMI presentation
-> remain part of the M2 integration milestone.
+> Status: Core state machine, host persistence, quality mapping, REST/MCP actions, telemetry
+> observation and workbench alarm banner are implemented. Direct scanner-callback evaluation,
+> durable sequence numbers, full audit trail and richer HMI alarm views remain open.
 
 [`mythos-alarm-runtime-core`](../../crates/mythos-alarm-runtime-core) provides the deterministic
 alarm semantics shared by the PC runtime and future device agents. It is `no_std`, forbids unsafe
@@ -31,11 +32,11 @@ remain in the host service, where role checks, durable event sequence numbers an
 are available. A host must persist the event returned by `update` before exposing the new operator
 state as durable history.
 
-The intended integration sequence is
+The remaining integration sequence is
 
-1. map field samples and quality into the alarm bank;
-2. persist transition events with a monotonic sequence and wall-clock timestamp;
-3. expose active, unacknowledged and shelved states in the runtime HMI;
-4. test communication loss, recovery, force, rejected writes and safe outputs together with the
+1. move observation from telemetry snapshot construction into the scanner callback path;
+2. add durable transition sequence numbers and a complete audit trail;
+3. expose richer active, unacknowledged and shelved views in the runtime HMI;
+4. extend fault-injection coverage for communication loss, recovery, force, rejected writes and safe outputs together with the
    logic runtime adapter.
 

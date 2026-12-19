@@ -160,11 +160,15 @@ where it lives in the tree.
 - Drawing and editing a chart's actions and conditions written in LD or FBD, and a CFC mode for FBD.
   Instruction List is not planned.
 - Data blocks shared between runtimes and between devices.
-- Alarms, historian, trends and recipes. HMI graphics, faceplates on screens, and writes from a screen.
+- Historian, trends and recipes. HMI graphics, faceplates on screens, and writes from a screen.
+- Full alarm lifecycle beyond the current runtime alarm core, durable registry, quality gating and
+  workbench alarm banner. Direct scanner callbacks, audit sequence records and alarm history UI
+  remain planned.
 - A published release: `mythos update` and the one-line installers have nothing to install yet.
 
-The plan after the control logic is complete: alarms and a historian, IEC 62443 security,
-then OPC UA.
+The next product-complete slices are historian and recipes, full HMI controls, signed portable
+artifacts, an embedded device agent and IEC 62443 hardening. See [PROJECT_STATE](docs/PROJECT_STATE.md)
+and the [product-complete plan](docs/roadmap/product-complete-plan.md).
 
 ## Documentation
 
@@ -176,6 +180,8 @@ then OPC UA.
 | [Installing and updating](docs/guides/installing-and-updating.md) | Release bundles, channels, pinning and rollback |
 | [Feature reference](docs/guides/feature-reference.md) | Everything that runs, piece by piece, and the repository layout |
 | [Design documents](docs/README.md) | Architecture, data and HMI designs, each marked with what of it is built |
+| [Current project state](docs/PROJECT_STATE.md) | Verified implementation matrix and remaining gaps |
+| [Durable decisions](docs/DECISIONS.md) | Shared contracts and contributor decisions |
 
 ## Contributing
 

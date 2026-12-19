@@ -1,7 +1,11 @@
 # ADR-004: PROFINET DCP Layer 2 Discovery Architecture and Deterministic Fieldbus Timing
 
 ## Status
-**ACCEPTED**
+**PARKED / SUPERSEDED FOR CURRENT IMPLEMENTATION**
+
+The current discovery implementation uses the mDNS discovery service and presents candidates for
+explicit commissioning. The PROFINET DCP and raw Layer 2 design below is retained as future work.
+It is not an implemented route, driver or capability in the current supported profile.
 
 ## Context
 Industrial automation control architectures require deterministic commissioning, discovery, and physical maintenance workflows. When an edge IPC hosting MythOS is deployed into an operational factory, water treatment plant, or agricultural estate, it encounters heterogeneous physical networks:

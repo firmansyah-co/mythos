@@ -1,6 +1,9 @@
 # Feature reference
 
-Everything that runs today, piece by piece, with where it lives in the tree. This page is the detailed status of the project; the [README](../../README.md) has the summary. Anything under `docs/01-…` to `docs/04-…` and `specs/` is design intent and may describe things that do not exist.
+Everything that runs today, piece by piece, with where it lives in the tree. This page explains
+shipped behavior. The canonical implementation matrix is [PROJECT_STATE](../PROJECT_STATE.md),
+and durable decisions are in [DECISIONS](../DECISIONS.md). Anything under `docs/01-…` to
+`docs/04-…` and `specs/` is design intent unless its status line says otherwise.
 
 ## What runs
 
@@ -32,7 +35,7 @@ Everything that runs today, piece by piece, with where it lives in the tree. Thi
 | Device catalog | `catalog/`, `crates/mythos-core/src/catalog` | Manifest format and parser, with two reference device packages. |
 | Desktop shell | `src-tauri` | A Tauri window that embeds the same API server. |
 
-| Portable runtime cores | `crates/mythos-logic-runtime-core`, `crates/mythos-hmi-runtime-core`, `crates/mythos-alarm-runtime-core` | No-std, allocation-free lifecycle, HMI intent and alarm state foundations. Logic artifacts now have a checksummed MLAR envelope with target/resource metadata. The PC runtime still uses its existing multi-program scheduler adapter. Alarm persistence, quality mapping, signature verification and embedded device agents are planned. |
+| Portable runtime cores | `crates/mythos-logic-runtime-core`, `crates/mythos-hmi-runtime-core`, `crates/mythos-alarm-runtime-core` | No-std, allocation-free lifecycle, HMI intent and alarm state foundations. Logic artifacts use a checksummed MLAR envelope with target/resource metadata. The PC runtime still uses its existing multi-program scheduler adapter. Alarm persistence, quality mapping and the operator alarm banner are integrated. Signature verification, direct scanner callbacks and embedded device agents remain planned. |
 
 ## What does not exist yet
 
@@ -68,7 +71,9 @@ Everything that runs today, piece by piece, with where it lives in the tree. Thi
   Runtimes lists each runtime's tasks with their figures (C8d-2c).
 - **Writes to field devices from the HMI.** The API has one (`PUT /api/v1/tags/<uri>/value`,
   see the table above); no screen element writes yet.
-- **Alarms, historian, recipes, discovery of field devices, disaster recovery.** (MythOS nodes
+- **Historian, recipes, discovery of field devices, disaster recovery.** Runtime alarms, alarm
+  persistence, quality gating, REST/MCP actions and the workbench alarm banner are implemented.
+  MythOS nodes
   find each other over mDNS; field devices are not discovered.)
 - **A device catalog for every protocol.** `crates/mythos-core/src/catalog` parses Modbus RTU
   device manifests only, and nothing uses it yet.
