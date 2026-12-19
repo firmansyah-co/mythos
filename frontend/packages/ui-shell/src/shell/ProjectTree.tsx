@@ -10,6 +10,7 @@ import {
   Network,
   Settings2,
   Tags,
+  ChartNoAxesCombined,
 } from 'lucide-react';
 import { connectionLabel, currentProblems } from '../data/derive';
 import { isDirty, useIoConfig } from '../data/ioConfig';
@@ -254,6 +255,18 @@ export function ProjectTree() {
           selected={editorIs('tags') && selection === null}
           onSelect={() => select(null)}
           onOpen={open('tags')}
+        />
+      )}
+
+      {isOpen('project') && (
+        <TreeNode
+          depth={1}
+          icon={<ChartNoAxesCombined size={14} />}
+          label="Trends & alarm history"
+          testId="tree-history"
+          selected={editorIs('history') && selection === null}
+          onSelect={() => select(null)}
+          onOpen={open('history')}
         />
       )}
 

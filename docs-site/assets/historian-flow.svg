@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" role="img" aria-labelledby="title desc">
+  <title id="title">MythOS historian data path</title>
+  <desc id="desc">Scanner samples pass through a bounded non-blocking handoff into a CRC-framed historian store. REST and MCP queries feed the history workspace.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#0d1726"/><stop offset="1" stop-color="#09101b"/></linearGradient>
+    <linearGradient id="blue" x1="0" x2="1"><stop stop-color="#155e75"/><stop offset="1" stop-color="#0e7490"/></linearGradient>
+    <linearGradient id="orange" x1="0" x2="1"><stop stop-color="#9a3412"/><stop offset="1" stop-color="#c2410c"/></linearGradient>
+    <linearGradient id="green" x1="0" x2="1"><stop stop-color="#166534"/><stop offset="1" stop-color="#15803d"/></linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#67e8f9"/></marker>
+    <style>
+      .box{stroke:#2b415d;stroke-width:2}.title{font:700 23px Inter,Arial,sans-serif;fill:#f1f5f9}.copy{font:16px Inter,Arial,sans-serif;fill:#b6c7dc}.small{font:14px Inter,Arial,sans-serif;fill:#8fa5bf}.flow{fill:none;stroke:#67e8f9;stroke-width:3;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1200" height="430" rx="18" fill="url(#bg)"/>
+  <text x="54" y="52" class="title">Scanner-authoritative historian path</text>
+  <text x="54" y="80" class="small">Control scans stay independent of browser polling and storage latency</text>
+  <rect class="box" x="54" y="145" width="245" height="145" rx="14" fill="url(#blue)"/>
+  <text x="78" y="186" class="title">I/O scanner</text>
+  <text x="78" y="218" class="copy">typed value + source time</text>
+  <text x="78" y="245" class="copy">quality code + URI</text>
+  <text x="78" y="272" class="small">authoritative sample source</text>
+  <path class="flow" d="M299 217 H390"/>
+  <rect class="box" x="390" y="145" width="245" height="145" rx="14" fill="url(#orange)"/>
+  <text x="414" y="186" class="title">Bounded handoff</text>
+  <text x="414" y="218" class="copy">non-blocking admission</text>
+  <text x="414" y="245" class="copy">drop counter is visible</text>
+  <text x="414" y="272" class="small">scan path never waits for disk</text>
+  <path class="flow" d="M635 217 H726"/>
+  <rect class="box" x="726" y="145" width="245" height="145" rx="14" fill="url(#green)"/>
+  <text x="750" y="186" class="title">Historian store</text>
+  <text x="750" y="218" class="copy">CRC-framed records</text>
+  <text x="750" y="245" class="copy">bounded bytes + records</text>
+  <text x="750" y="272" class="small">partial tail recovery + lock</text>
+  <path class="flow" d="M848 290 V350 H424"/>
+  <path class="flow" d="M848 290 V350 H1048"/>
+  <rect class="box" x="270" y="350" width="310" height="55" rx="12" fill="#172235"/>
+  <text x="295" y="384" class="title" font-size="19">REST + MCP bounded queries</text>
+  <rect class="box" x="894" y="350" width="308" height="55" rx="12" fill="#172235"/>
+  <text x="915" y="384" class="title" font-size="19">History workspace + alarms</text>
+</svg>

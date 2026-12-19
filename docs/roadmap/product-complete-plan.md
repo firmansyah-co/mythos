@@ -1,7 +1,7 @@
 # MythOS product-complete delivery plan
 
 > This is the execution plan for a reliable, portable MythOS product. It is checked against the
-> product-foundation snapshot at commit `9644e0e` on 2026-12-19. The feature reference,
+> historical product-foundation snapshot at commit `9644e0e` on 2026-12-19. The feature reference,
 > `docs/PROJECT_STATE.md`, `docs/DECISIONS.md`, and the ADR evidence remain
 > the source of truth for individual behavior.
 
@@ -27,10 +27,10 @@ The product promise has four parts.
 
 ## Current baseline after synchronization
 
-The latest branch has a strong core slice.
+The historical baseline had a strong core slice. Current support status is maintained in `docs/PROJECT_STATE.md`.
 
-- The Rust gate passes 1,584 tests across 171 binaries.
-- The frontend gate passes 1,105 tests across 71 files.
+- The historical Rust receipt passed 1,584 tests across 171 binaries.
+- The historical frontend receipt passed 1,105 tests across 71 files. These are provenance totals, not a current gate.
 - ST, LD, FBD and SFC compiler paths exist with runtime task configuration.
 - Data types, data blocks, library packages and cross-program data flow exist.
 - The VM is `no_std`, allocation-free, bounded and already suitable as a firmware foundation.
@@ -38,9 +38,10 @@ The latest branch has a strong core slice.
 - Modbus TCP, project storage, field I/O, node pairing, MCP, update and rollback paths exist.
 
 The snapshot has a working alarm core, host registry, quality gating, persistence, API, MCP
-actions, telemetry integration and workbench alarm banner. It still has no complete alarm audit
-workspace, historian, recipes, full HMI graphics and faceplate workflow, field-device discovery
-catalog, embedded device agent, or published release. The remaining work is tracked below and in
+actions, telemetry integration and workbench alarm banner. It now also has bounded historian
+storage, REST/MCP history queries and an initial trend/alarm-history workspace. It still has no
+complete alarm audit workspace, recipes, full HMI graphics and faceplate workflow, field-device
+discovery catalog, embedded device agent, or published release. The remaining work is tracked below and in
 `docs/PROJECT_STATE.md`.
 
 ## Delivery rules
@@ -132,9 +133,9 @@ the PC adapter and the firmware harness.
 ### M2 — reliable field I/O and alarms
 
 **Status**. Field I/O, quality propagation, the portable alarm state machine, host quality mapping,
-bounded event persistence, REST/MCP actions, telemetry evaluation and the workbench alarm banner are
-implemented. Direct scanner callback evaluation, signed event audit trail, explicit simulation
-mode, guarded HMI writes and a full alarm history workspace remain open.
+bounded event persistence, REST/MCP actions, telemetry evaluation, the workbench alarm banner and
+an initial alarm-history workspace are implemented. Direct scanner callback evaluation, signed
+event audit trail, explicit simulation mode and guarded HMI write policy remain open.
 
 - Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
   by the runtime and host tests.
@@ -155,8 +156,9 @@ forced values, rejected writes, stale values and safe output behavior.
 - The core historian now stores timestamped typed scanner samples with quality, CRC framing,
   crash-tail recovery, cross-process locking and byte/record retention quotas.
 - `GET /api/v1/history` and MCP `read_history` expose bounded URI and time-window queries.
-- Add a data module and trend/alarm-history widgets with explicit unavailable and overflow states.
-- Add trend and alarm history widgets to the HMI.
+- The initial workbench trend/alarm-history editor is implemented with explicit unavailable,
+  degraded, empty and bad-quality states.
+- Add a data module, overflow-focused UX and richer trend/alarm-history widgets to the HMI.
 - Add recipe definitions, validation, versioning, preview and transactional apply.
 
 **Exit gate**. Power-loss and restart tests show no corrupt index, no silent sample reordering and

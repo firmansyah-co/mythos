@@ -16,9 +16,9 @@ When documents disagree, use these sources in order.
 Design documents can describe a future capability. They do not prove that the capability exists.
 Every design document must carry a status line.
 
-## Verified baseline
+## Historical baseline
 
-The current milestone branch has these verified results.
+The last recorded product-foundation receipt has these results. It is retained for provenance and is not a current gate for the historian or UI slices.
 
 | Area | Result |
 | --- | --- |
@@ -26,11 +26,10 @@ The current milestone branch has these verified results.
 | Frontend | 1,105 passed across 71 test files |
 | Browser E2E | `ALL CHECKS PASSED` |
 | Release lint | Workspace lints and unused SDK dependency cleaned |
-| Git branch | `codex/product-foundation` |
-| Pull request | [#255](https://github.com/firmansyah-co/mythos/pull/255) into `dev` |
+| Git branch | Historical `codex/product-foundation` snapshot |
+| Pull request | Historical [#255](https://github.com/firmansyah-co/mythos/pull/255) into `dev` |
 
-The last local verification was run against commit `9644e0e`. GitHub remains the authority for
-the final merge-queue result.
+The last local verification was run against commit `9644e0e`. These totals must not be used as proof for later changes. The current branch requires a fresh gate before completion.
 
 ## Implemented product slices
 
@@ -88,7 +87,12 @@ callback integration remains a future improvement.
   polling are never the historian source and cannot stall control scans.
 - `GET /api/v1/history` and MCP `read_history` provide bounded URI/time-window queries.
 - Crash-tail recovery, cross-process file locking and byte/record retention are covered by unit
-  tests. Trend widgets, historian availability status and recipe workflows remain incomplete.
+  tests.
+- The workbench exposes an initial Trends & alarm history editor with URI filtering, bounded trend
+  preview, source-ordered samples, alarm events, availability counters and explicit unavailable,
+  degraded, empty and bad-quality states.
+- Recipe workflows, power-loss integration proof, richer engineering charts and signed audit
+  context remain incomplete.
 
 ### HMI and workbench
 
@@ -115,12 +119,12 @@ callback integration remains a future improvement.
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Quality propagation exists. | Add explicit physical versus manual simulation mode and audit marker |
 | HMI controls | Runtime fields offer guarded operator writes only for active, online, GOOD, non-forced tags with `READ_WRITE` metadata. Results distinguish confirmed, unknown and refused writes. | Add server-side range/interlock policy, reason capture, audit records and portable-intent integration |
-| Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas and REST/MCP query exist. | Add trend and alarm-history widgets, availability/overflow presentation and recipe workflows |
+| Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 
 ## Not started for the supported product profile
 
-- Trends, recipes and full historian workspace
+- Recipe workflows, power-loss historian integration proof and richer historian analytics
 - Full HMI graphics and faceplate placement workflow
 - Field-device discovery and a broad device catalog
 - ESP32-class device agent and signed dual-bank firmware update

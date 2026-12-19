@@ -8,6 +8,7 @@ import { ConfigBar, DevicesAndNetworks } from '../editors/DevicesAndNetworks';
 import { PlantEditor } from '../editors/PlantEditor';
 import { ProjectOverview } from '../editors/ProjectOverview';
 import { TagTable } from '../editors/TagTable';
+import { HistoryWorkspace } from '../editors/HistoryWorkspace';
 import { ModuleMount } from '../modules/ModuleMount';
 import { moduleEditor, useModuleUi } from '../modules/registry';
 import { useEditorNames } from './useEditorNames';
@@ -58,6 +59,8 @@ function EditorBody({ editor }: { editor: EditorRef }) {
       return editor.target ? (
         <ConnectionDiagnostics connectionId={editor.target} />
       ) : null;
+    case 'history':
+      return <HistoryWorkspace />;
     default:
       return <ModuleEditorBody editor={editor} />;
   }

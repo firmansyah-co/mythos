@@ -11,18 +11,14 @@ export type CoreEditorKind =
   | 'devices'
   | 'connection'
   | 'tags'
-  | 'diagnostics';
+  | 'diagnostics'
+  | 'history';
 
 /** An editor kind: the workbench's own, or one a module registered (ADR-011 §2.3). */
 export type EditorKind = CoreEditorKind | (string & {});
 
 export const CORE_EDITOR_KINDS: readonly CoreEditorKind[] = [
-  'overview',
-  'plant',
-  'devices',
-  'connection',
-  'tags',
-  'diagnostics',
+  'overview', 'plant', 'devices', 'connection', 'tags', 'diagnostics', 'history',
 ];
 
 export interface EditorRef {

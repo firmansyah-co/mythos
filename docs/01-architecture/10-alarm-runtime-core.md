@@ -36,7 +36,7 @@ state as durable history.
 The remaining integration sequence is
 
 1. move observation from telemetry snapshot construction into the scanner callback path;
-2. add durable transition sequence numbers and a complete audit trail;
+2. add signed audit context and verify recovery behavior across an interrupted persistence write;
 3. expose richer active, unacknowledged and shelved views in the runtime HMI;
 4. extend fault-injection coverage for communication loss, recovery, force, rejected writes and safe outputs together with the
    logic runtime adapter.
