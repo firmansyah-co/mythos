@@ -52,6 +52,7 @@ mythos-logic-ir = { path = "crates/mythos-logic-ir" }
 mythos-logic-st = { path = "crates/mythos-logic-st" }
 mythos-logic-vm = { path = "crates/mythos-logic-vm" }
 mythos-logic-runtime-core = { path = "crates/mythos-logic-runtime-core" }
+mythos-hmi-runtime-core = { path = "crates/mythos-hmi-runtime-core" }
 mythos-alarm-runtime-core = { path = "crates/mythos-alarm-runtime-core" }
 mythos-logic-backend-vm = { path = "crates/mythos-logic-backend-vm" }
 mythos-logic-compiler = { path = "crates/mythos-logic-compiler" }

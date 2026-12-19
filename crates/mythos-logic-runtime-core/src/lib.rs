@@ -32,6 +32,37 @@ pub struct ResourceLimits {
     pub call_depth: usize,
 }
 
+/// Monotonic identity used by a host activation policy. This is separate from the compiler's
+/// content hash, which identifies bytes but has no ordering semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ArtifactRevision(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivationError {
+    MissingCandidateRevision,
+    NotMonotonic {
+        active: ArtifactRevision,
+        candidate: ArtifactRevision,
+    },
+}
+
+/// Check the optional host activation policy without changing legacy MLAR v1 behavior.
+/// Callers opt into this policy when they have an active revision record.
+pub const fn check_monotonic_activation(
+    active: Option<ArtifactRevision>,
+    candidate: Option<ArtifactRevision>,
+) -> Result<ArtifactRevision, ActivationError> {
+    let Some(candidate) = candidate else {
+        return Err(ActivationError::MissingCandidateRevision);
+    };
+    if let Some(active) = active {
+        if candidate.0 <= active.0 {
+            return Err(ActivationError::NotMonotonic { active, candidate });
+        }
+    }
+    Ok(candidate)
+}
+
 /// The dimensions of an artifact that passed validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArtifactInfo {
@@ -472,6 +503,50 @@ mod tests {
     use super::*;
     use std::vec;
     use std::vec::Vec;
+
+    #[test]
+    fn activation_revision_policy_is_explicit_and_monotonic() {
+        assert_eq!(
+            check_monotonic_activation(None, Some(ArtifactRevision(1))),
+            Ok(ArtifactRevision(1))
+        );
+        assert_eq!(
+            check_monotonic_activation(Some(ArtifactRevision(1)), Some(ArtifactRevision(2))),
+            Ok(ArtifactRevision(2))
+        );
+        assert_eq!(
+            check_monotonic_activation(Some(ArtifactRevision(2)), Some(ArtifactRevision(2))),
+            Err(ActivationError::NotMonotonic {
+                active: ArtifactRevision(2),
+                candidate: ArtifactRevision(2)
+            })
+        );
+        assert_eq!(
+            check_monotonic_activation(Some(ArtifactRevision(2)), Some(ArtifactRevision(1))),
+            Err(ActivationError::NotMonotonic {
+                active: ArtifactRevision(2),
+                candidate: ArtifactRevision(1)
+            })
+        );
+        assert_eq!(
+            check_monotonic_activation(None, None),
+            Err(ActivationError::MissingCandidateRevision)
+        );
+        assert_eq!(
+            check_monotonic_activation(None, Some(ArtifactRevision(u64::MAX))),
+            Ok(ArtifactRevision(u64::MAX))
+        );
+        assert_eq!(
+            check_monotonic_activation(
+                Some(ArtifactRevision(u64::MAX)),
+                Some(ArtifactRevision(u64::MAX))
+            ),
+            Err(ActivationError::NotMonotonic {
+                active: ArtifactRevision(u64::MAX),
+                candidate: ArtifactRevision(u64::MAX)
+            })
+        );
+    }
 
     #[test]
     fn invalid_artifact_is_refused_before_runtime_creation() {

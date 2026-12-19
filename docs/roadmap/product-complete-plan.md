@@ -106,9 +106,11 @@ directory. Any warning that affects release confidence is recorded as a tracked 
 
 ### M1 — portable runtime contracts
 
-**Status**. The portable core types, bounded lifecycle state and PC-side MLAR envelope validation
-are implemented. Full lifecycle adapter integration, signature verification, monotonic activation,
-rollback and embedded conformance remain open.
+**Status**. The portable core types, bounded lifecycle state, PC-side MLAR validation, opt-in
+monotonic policy contract and HMI host adapter are implemented. Persisted activation, signature
+verification, rollback and embedded conformance remain open. The HMI adapter resolves released
+tag bindings and returns guarded intents. Host authorization, actual tag writes and renderer
+integration remain separate gates.
 
 - `mythos-logic-runtime-core` validates a VM artifact against fixed memory, stack and call limits.
 - It exposes load, start, stop, cold restart, bounded scan, fault state, metrics, snapshot and
@@ -116,8 +118,10 @@ rollback and embedded conformance remain open.
 - A fault or stop engages a safe-output latch. The host adapter owns the tag map and safe values.
 - `mythos-hmi-runtime-core` stores fixed-capacity widget state, quality, forced state, screen
   selection and one pending operator intent.
-- Extend the current MLAR envelope with signature, monotonic version and rollback metadata.
+- Extend the current MLAR envelope with signature and rollback metadata. The no-std monotonic
+  revision helper is a policy contract only and still needs a persisted host activation record.
 - Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
+- Connect `plugins/hmi::runtime` to the operator renderer and host-authorized write/audit path.
 
 **Exit gate**. `cargo build -Zbuild-std` or an equivalent target check succeeds for a supported
 bare-metal target. A deterministic test proves that the same artifact has the same scan result on

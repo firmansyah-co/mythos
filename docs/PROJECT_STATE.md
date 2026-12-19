@@ -54,8 +54,12 @@ the final merge-queue result.
 
 - `crates/mythos-logic-runtime-core` provides no-std lifecycle and bounded VM state
 - `crates/mythos-hmi-runtime-core` provides fixed-capacity HMI state and operator intents
+- `plugins/hmi::runtime` binds released `io_field` models through a host tag resolver and maps
+  quality, force state and guarded write intents without performing host writes
 - `crates/mythos-alarm-runtime-core` provides deterministic alarm transitions
 - MLAR envelope validation is integrated into the PC runtime adapter
+- `check_monotonic_activation` provides an explicit no-std revision policy contract. Active slot
+  persistence, signature verification and rollback are not implemented
 - Legacy MLBC payloads remain accepted as a migration path
 
 ### Alarms
@@ -91,9 +95,9 @@ callback integration remains a future improvement.
 
 | Area | Current state | Next required slice |
 | --- | --- | --- |
-| Signed runtime artifacts | MLAR checksum and target/resource validation exist. Signatures are disabled. | Add keyring, signature verification, monotonic version and activation rollback |
+| Signed runtime artifacts | MLAR checksum and target/resource validation exist. An opt-in monotonic revision contract exists, while signatures, active-slot persistence and rollback are disabled. | Add keyring, signature verification, persisted active/known-good slots and activation rollback |
 | PC runtime adapter | Validates MLAR and uses the existing scheduler. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core` |
-| HMI portable core | Core types exist. Host renderer integration is partial. | Produce a compact HMI runtime model and connect the PC operator adapter |
+| HMI portable core | Core types and a bounded PC host binding adapter exist. The adapter returns host-authorized intents but does not perform tag writes or render screens. | Connect the adapter to the operator renderer and authorized tag-write/audit path |
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI and monotonic event sequence numbers exist. | Scanner callback path and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Quality propagation exists. | Add explicit physical versus manual simulation mode and audit marker |
