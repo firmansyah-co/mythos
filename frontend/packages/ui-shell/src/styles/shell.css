@@ -150,6 +150,19 @@
   flex: none;
 }
 
+.toolbar__responsive {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+@media (max-width: 1024px) {
+  .toolbar__responsive {
+    display: inline-flex;
+  }
+}
+
 .toolbar__sep {
   width: 1px;
   height: 18px;

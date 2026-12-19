@@ -177,6 +177,35 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
         <span className={`badge badge--${words.tone}`} data-testid="toolbar-stream">
           {words.label}
         </span>
+        <span className="toolbar__responsive" aria-label="Pane visibility">
+          <button
+            type="button"
+            className="btn btn--flat"
+            aria-pressed={panes.tree}
+            aria-label={`${panes.tree ? 'Hide' : 'Show'} project tree`}
+            onClick={() => togglePane('tree')}
+          >
+            Tree
+          </button>
+          <button
+            type="button"
+            className="btn btn--flat"
+            aria-pressed={panes.inspector}
+            aria-label={`${panes.inspector ? 'Hide' : 'Show'} inspector`}
+            onClick={() => togglePane('inspector')}
+          >
+            Inspector
+          </button>
+          <button
+            type="button"
+            className="btn btn--flat"
+            aria-pressed={panes.taskCards}
+            aria-label={`${panes.taskCards ? 'Hide' : 'Show'} task cards`}
+            onClick={() => togglePane('taskCards')}
+          >
+            Tasks
+          </button>
+        </span>
       </div>
 
       <AlarmBanner />

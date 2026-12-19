@@ -117,7 +117,8 @@ retaining the project tree and inspector.
 ### 4.2 Tablet baseline
 
 At 1024 by 768 CSS pixels the task-card and inspector panes collapse and the work area takes the
-remaining width. At 720 pixels the project tree also collapses. The work area never gains
+remaining width. The responsive toolbar exposes Tree, Inspector and Tasks controls so the user can
+reopen any hidden pane. At 720 pixels the project tree also collapses. The work area never gains
 horizontal overflow from a hidden fixed-width pane.
 
 ### 4.3 Small screens
