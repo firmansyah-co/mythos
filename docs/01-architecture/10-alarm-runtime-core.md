@@ -26,6 +26,36 @@ The core does not decide whether a value is `GOOD`, `STALE`, `BAD` or `SIMULATIO
 adapter maps quality into alarm policy and records that decision in the host audit/event stream.
 An HMI must render the state and quality word together. A colour is a secondary cue.
 
+## Reading alarms and acknowledging a condition
+
+Open a project or start its full-window runtime. The workbench owns the controller-wide banner
+above the project or module content. The alarm feed polls `GET /api/v1/alarms` and
+`GET /api/v1/alarm-runtime/status` every two seconds, independently of the tag display stream.
+When no alarms are configured and there is no warning, the banner stays hidden.
+
+1. Read the alarm feed status and the active, unacknowledged and shelved counts. An alarm
+   that cleared but still needs acknowledgement contributes to the unacknowledged count.
+2. Choose **Show alarms** with the pointer or Tab and Enter. Inspect the alarm ID, severity,
+   state, tag and quality. A bad reading stays visible even when the alarm was normal.
+3. As an operator, engineer or administrator, choose **Acknowledge** on the matching active
+   or cleared alarm. Shelved alarms cannot be acknowledged. A successful request refreshes the
+   report. An unconfirmed action shows a warning. Check the next report before retrying.
+
+| Indicator | What to do |
+| --- | --- |
+| LIVE | Both alarm endpoints answered. Read each tag's quality separately. |
+| OFFLINE | No complete report has arrived. The current count is unknown. |
+| STALE | The last complete response and its local receipt time are retained. Wait for both endpoints to recover. |
+| BAD quality | Expand the list for the reported quality. Check the source before acting. |
+| SIMULATION | The named I/O connection explicitly reports `manual_simulation`. Check its configuration before treating a sample as physical. |
+| Alarm runtime degraded | Check scanner delivery counters at `/api/v1/alarm-runtime/status`. The controller has reported observation loss or failure. |
+
+Each poll has a two-second response deadline. A failed, incomplete or overdue read disables
+acknowledgement. The workbench also checks the report age again on click, blocking reports
+four seconds old or older. An unknown I/O status or degraded alarm observer blocks every
+acknowledgement. A simulated source or a quality other than `GOOD` blocks the affected row.
+These are workbench controls. The controller enforces the operator role and alarm state.
+
 ## Safety and integration boundary
 
 The state machine does not authorise writes, acknowledge users or persist history. Those operations

@@ -86,7 +86,10 @@ A later reliability slice was verified locally at commit `4f3dec9`. Rust passed 
 - Acknowledge, shelve and unshelve actions
 - REST routes under `/api/v1/alarms` and `/api/v1/alarm-events`
 - MCP tools for alarm definitions, events and operator actions
-- Workbench alarm banner with operator acknowledge
+- The controller alarm banner is visible in the project and full-window module views. Failed
+  or incomplete reads show `OFFLINE` or `STALE` with last-known records. Acknowledgement is
+  disabled when the report is stale or degraded, I/O status is unknown, the tag is simulated
+  or quality is not `GOOD`. See [alarm operation](01-architecture/10-alarm-runtime-core.md).
 
 Physical field-tag observation is now owned by the scanner after `SlotImage::apply`, so alarm
 transitions do not depend on an SSE stream or a `GET /api/v1/tags/values` caller. The handoff preserves
