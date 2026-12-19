@@ -61,6 +61,7 @@ CLAUDE.local.md
 .claude/
 .claude/worktrees/
 AGENTS.local.md
+.openrig/
 
 # Runtime state that must never reach a commit
 *.pid
