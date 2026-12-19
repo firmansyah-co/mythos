@@ -157,13 +157,11 @@ TEXT tags also need a source-owned observation path.
   range checks, reason capture, audit records and portable-intent integration before this gate is
   complete.
 - Operator write attempts and outcomes now use a durable hash-chain ledger exposed through REST,
-  MCP and the Audit ledger editor. The ledger still needs external signing, retention bounds and
-  broader lifecycle coverage for login, configuration, force, simulation, deployment,
-  acknowledgement, update and rollback actions.
-
-  The current host ledger is bounded to 16 MiB or 100,000 records. It fails closed when either
-  limit is reached so a write is never reported as audited after silent pruning. Archive and
-  rotation workflow remain open.
+  MCP and the Audit ledger editor. The active file fails closed at 16 MiB or 100,000 records.
+  Engineers can rotate a reviewed segment through these interfaces. Rotation stores the validated
+  bytes in a local archive and links the new segment to the previous terminal hash. Archive
+  retention and backup require operator management. Add external signing and broader lifecycle
+  coverage for login, configuration, force, deployment, acknowledgement, update and rollback.
 
 **Exit gate**. A simulator test covers communication loss, recovery and alarm acknowledgement with
 no SSE or tag-values client, then forced values, rejected writes, stale values and safe output

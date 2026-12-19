@@ -322,6 +322,18 @@ fn shelve_alarm_body() -> Value {
     })
 }
 
+fn audit_rotate_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["reason", "expected_hash"],
+        "additionalProperties": false,
+        "properties": {
+            "reason": { "type": "string", "minLength": 1, "maxLength": 240, "description": "Why the ledger is being archived and rotated" },
+            "expected_hash": { "type": "string", "description": "Full hash of the newest record reviewed with read_audit. A change returns 409." }
+        }
+    })
+}
+
 fn write_tag_body() -> Value {
     json!({
         "type": "object",
@@ -1165,6 +1177,17 @@ pub const TOOLS: &[Tool] = &[
         body: None,
         read_only: true,
         destructive: false,
+    },
+    Tool {
+        name: "rotate_audit",
+        title: "Archive and rotate audit ledger",
+        description: "Engineer or admin. Archive the validated ledger on this controller. The next segment begins with audit_rotate linking to that archive. Refresh and compare the newest record before retrying an uncertain result.",
+        method: "POST",
+        path: "/api/v1/system/audit/rotate",
+        query: &[],
+        body: Some(audit_rotate_body),
+        read_only: false,
+        destructive: true,
     },
     Tool {
         name: "read_audit",

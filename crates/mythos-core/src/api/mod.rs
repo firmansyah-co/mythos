@@ -53,21 +53,63 @@ pub struct AuditQuery {
     pub limit: Option<usize>,
 }
 
-/// `GET /api/v1/system/audit` — newest durable host audit records.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditRotateRequest {
+    reason: String,
+    expected_hash: String,
+}
+
+type AuditFailure = (StatusCode, Json<serde_json::Value>);
+
+async fn audit_operation<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, crate::audit::AuditError> + Send + 'static,
+) -> Result<T, AuditFailure> {
+    use crate::audit::AuditError;
+    let failure = |status, message: String| (status, Json(json!({"error": message})));
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|err| failure(StatusCode::SERVICE_UNAVAILABLE, err.to_string()))?
+        .map_err(|error| {
+            let status = match error {
+                AuditError::InvalidReason => StatusCode::UNPROCESSABLE_ENTITY,
+                AuditError::Changed | AuditError::NoRecords => StatusCode::CONFLICT,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            failure(status, error.to_string())
+        })
+}
+
+/// Archive the reviewed ledger and begin a linked segment on the controller.
+async fn audit_rotate_handler<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    identity: Option<axum::Extension<crate::auth::Identity>>,
+    Json(request): Json<AuditRotateRequest>,
+) -> Result<Json<serde_json::Value>, AuditFailure> {
+    let Some(axum::Extension(identity)) = identity else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "sign in to rotate the audit ledger"})),
+        ));
+    };
+    let actor = format!("{} ({})", identity.username, identity.via);
+    let archive = audit_operation(move || {
+        state
+            .audit
+            .rotate(actor, &request.reason, &request.expected_hash)
+    })
+    .await?;
+    Ok(Json(json!({"archive": archive})))
+}
+
+/// GET /api/v1/system/audit returns the newest active records.
 pub async fn audit_handler<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     axum::extract::Query(query): axum::extract::Query<AuditQuery>,
-) -> Result<axum::Json<Vec<crate::audit::AuditRecord>>, (StatusCode, Json<serde_json::Value>)> {
-    state
-        .audit
-        .read(query.limit.unwrap_or(100))
-        .map(axum::Json)
-        .map_err(|error| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": error.to_string() })),
-            )
-        })
+) -> Result<Json<Vec<crate::audit::AuditRecord>>, AuditFailure> {
+    audit_operation(move || state.audit.read(query.limit.unwrap_or(100)))
+        .await
+        .map(Json)
 }
 
 /// Project creation schema for POST /api/v1/projects
@@ -111,6 +153,10 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         // Health
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/system/audit", get(audit_handler::<S>))
+        .route(
+            "/api/v1/system/audit/rotate",
+            post(audit_rotate_handler::<S>),
+        )
         // Signing in, and one's own account
         .route("/api/v1/auth/status", get(auth::status::<S>))
         .route("/api/v1/auth/setup", post(auth::setup::<S>))

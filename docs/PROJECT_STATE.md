@@ -97,8 +97,12 @@ TEXT tags remain a separate host boundary until they have an equivalent source-o
 The core also persists a tamper-evident hash-chain ledger for tag write attempts and outcomes,
 exposes read-only records at `GET /api/v1/system/audit`, and provides an operator-facing Audit ledger
 editor. The ledger is explicitly unsigned and does not cover every lifecycle action. It has a
-16 MiB or 100,000-record retention quota and fails closed when the quota is reached. Operators
-must archive or rotate the ledger before audited actions can continue.
+16 MiB or 100,000-record retention quota and fails closed when the quota is reached. Engineers
+can archive and rotate the validated ledger through `POST /api/v1/system/audit/rotate`. The
+archive preserves the prior bytes. The new ledger starts with the archive name, terminal
+sequence/hash and an explicit reason. The workbench and MCP `rotate_audit` both require a
+reviewed terminal hash. Archives remain on the controller and need separate backup and
+retention management.
 
 ### Historian
 
@@ -140,7 +144,7 @@ must archive or rotate the ledger before audited actions can continue.
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Each I/O connection explicitly declares `physical_hardware` (default) or `manual_simulation`. Engineer-only typed sample injection writes `UNCERTAIN_SUBSTITUTE` with `SIMULATION_ACTIVE`, blocks physical writes, and records an audit attempt/result. Disconnect and driver failure never switch modes. | Add HMI controls and scenario persistence. Simulation remains host-side until an embedded device agent supports the same contract |
 | HMI controls | Runtime fields offer guarded operator writes only for active, online, GOOD, non-forced tags with `READ_WRITE` metadata. Results distinguish confirmed, unknown and refused writes. | Add server-side range/interlock policy, reason capture, audit records and portable-intent integration |
-| Write audit integrity | Operator write attempts and outcomes are persisted in a durable SHA-256 hash chain and exposed through REST, MCP and the read-only Audit ledger editor. The chain is tamper-evident but unsigned, bounded to 16 MiB or 100,000 records, and has incomplete lifecycle coverage. New audited actions fail closed at the quota. | Add external signature or trust anchor, operator archive/rotation workflow and lifecycle coverage |
+| Write audit integrity | Operator write attempts and outcomes are persisted in a durable SHA-256 hash chain and exposed through REST, MCP and the Audit ledger editor. The chain is tamper-evident but unsigned, bounded to 16 MiB or 100,000 records, and has incomplete lifecycle coverage. New audited actions fail closed at the quota. Engineers can archive and rotate the validated ledger through `POST /api/v1/system/audit/rotate`, which preserves a byte-for-byte archive and starts a continuity record. | Add external signature or trust anchor and lifecycle coverage |
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 

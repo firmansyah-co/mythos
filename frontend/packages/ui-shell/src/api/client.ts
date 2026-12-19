@@ -199,7 +199,7 @@ export interface AuditRecord {
   actor: string;
   action: string;
   target: string;
-  value: number | boolean | string | null;
+  value: unknown;
   outcome: string;
   previous_hash: string;
   hash: string;
@@ -751,6 +751,9 @@ export const api = {
   listAlarmEvents: () => request<AlarmEventRecord[]>('/api/v1/alarm-events'),
   alarmRuntimeStatus: () => request<AlarmRuntimeStatus>('/api/v1/alarm-runtime/status'),
   listAuditRecords: (limit = 200) => request<AuditRecord[]>(`/api/v1/system/audit?limit=${encodeURIComponent(String(limit))}`),
+  rotateAudit: (reason: string, expectedHash: string) =>
+    request<{ archive: string }>('/api/v1/system/audit/rotate',
+      json('POST', { reason, expected_hash: expectedHash })),
   queryHistory: (params: { uri?: string; fromNs?: number; toNs?: number; limit?: number } = {}) => {
     const query = new URLSearchParams();
     if (params.uri) query.set('uri', params.uri);

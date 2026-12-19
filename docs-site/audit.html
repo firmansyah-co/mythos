@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Archive an audit ledger | MythOS Docs</title><link rel="stylesheet" href="styles.css"></head><body><header class="topbar"><div class="shell topbar-inner"><a class="brand" href="index.html"><span class="brand-mark">M</span> MythOS Docs</a><nav aria-label="Primary"><a href="guide.html">Use MythOS</a><a href="architecture.html">Architecture</a><a href="history.html">History</a><a href="evidence.html">Proof &amp; evidence</a><a href="reference.html">Reference library</a><a href="https://github.com/firmansyah-co/mythos">GitHub</a></nav></div></header>
+<main class="shell">
+  <p class="eyebrow">Diagnostics · Audit ledger</p>
+  <h1>Archive an audit ledger</h1>
+  <p class="lead">Keep a copy of every active record on the controller and start a new ledger segment. The first record in the new segment identifies the archive and its last record.</p>
+  <p class="callout warning"><strong>All projects share one ledger.</strong> Each segment holds up to 16 MiB or 100,000 records. At either limit the server refuses new audited actions. Rotation requires room on disk for a copy of the active file and a new segment.</p>
+  <section>
+    <h2>Review and confirm</h2>
+    <ol>
+      <li>Sign in and open a project. Double-click <strong>Audit ledger</strong> in the project tree. Choose <strong>Refresh</strong> and check the actor, target and outcome of recent writes. The table shows up to 200 active records, newest first.</li>
+      <li>As an engineer or administrator, enter a <strong>Rotation reason</strong> of 1–240 characters. The reason becomes part of the audit record. Omit secrets. Viewers and operators can only read records.</li>
+      <li>Choose <strong>Archive and rotate…</strong> and check the total record count, last sequence, hash prefix and reason. The total includes rows beyond the visible 200. Choose <strong>Cancel</strong> if unexpected, or <strong>Archive and rotate</strong> to proceed.</li>
+      <li>Expand the archive name under <strong>Target</strong> in the new <code>audit_rotate</code> row. Confirm the reason, previous sequence and full hash. Sequence numbers restart at zero for each segment.</li>
+    </ol>
+    <div class="gallery">
+      <figure><a href="assets/screenshots/audit-confirm.png"><img src="assets/screenshots/audit-confirm.png" alt="Confirmation of two records across all projects, showing the reviewed record and rotation reason"></a><figcaption>Check the total count and the last record before confirming.</figcaption></figure>
+      <figure><a href="assets/screenshots/audit-continuity.png"><img src="assets/screenshots/audit-continuity.png" alt="Expanded audit_rotate row linking the fresh segment to the last archived sequence and full hash"></a><figcaption>Compare the expanded link with the last line in the archive.</figcaption></figure>
+    </div>
+    <p>These Chromium captures show a local training project with a refused write to an absent tag. No field hardware was connected. A byte comparison with <code>cmp</code> matched the archive to the original two-record file.</p>
+  </section>
+  <section>
+    <h2>Keep the evidence</h2>
+    <p>Find the file under <code>.mythos-system/audit-archives/</code> in the controller storage root. Compare the final JSON line’s <code>seq</code> and <code>hash</code> with <code>value.previous_seq</code> and <code>value.previous_hash</code> on the new segment’s first row. The <code>target</code> field names the archive.</p>
+    <p>Retain a protected copy outside the controller. Archives remain on disk, outside the active quota. Manage their backups, access and retention separately. The chain is unsigned and cannot independently establish who created a file. The workbench reads the active segment only.</p>
+    <p>During an upgrade, stop older processes that share this storage root before starting a server that supports rotation. Every writer needs the same <code>audit.lock</code> protocol.</p>
+  </section>
+  <section>
+    <h2>Use REST or MCP</h2>
+    <p>Read with <code>GET /api/v1/system/audit?limit=1</code> or <code>read_audit</code>. Check the newest record first. Use its full <code>hash</code> as <code>expected_hash</code> and supply <code>reason</code> to <code>POST /api/v1/system/audit/rotate</code> or <code>rotate_audit</code>. Both require engineering access. A successful result contains the filename in <code>archive</code>.</p>
+    <p>For a local API session, set <code>MYTHOS_URL</code> to the controller origin and <code>MYTHOS_TOKEN</code> to your own engineer token. Run the first block and review its output. Continue only when the latest action and outcome are understood.</p>
+    <pre><code>head_record=$(curl -fsS -H "Authorization: Bearer $MYTHOS_TOKEN" \
+  "$MYTHOS_URL/api/v1/system/audit?limit=1" | jq -ce '.[0] // empty')
+printf '%s\n' "$head_record" | jq</code></pre>
+    <pre><code>read -r -p "Rotation reason: " reason
+printf '%s\n' "$head_record" | jq -ce --arg reason "$reason" \
+  'select(.hash) | {expected_hash: .hash, reason: $reason}' | \
+  curl --fail-with-body -H "Authorization: Bearer $MYTHOS_TOKEN" \
+  -H "Content-Type: application/json" --data-binary @- \
+  "$MYTHOS_URL/api/v1/system/audit/rotate"</code></pre>
+  </section>
+  <section>
+    <h2>When rotation stops</h2>
+    <div class="table-wrap"><table><thead><tr><th>Signal</th><th>Next action</th></tr></thead><tbody>
+      <tr><td>No rotation form</td><td>Check your role and refresh. Empty ledgers and segments containing only the rotation link cannot rotate.</td></tr>
+      <tr><td>409 conflict</td><td>Another action may have changed the latest record. Refresh and inspect the new records before confirming a fresh request.</td></tr>
+      <tr><td>422 invalid input</td><td>Check that the reason has non-space text and fits the limit, and that the body contains only the two required fields.</td></tr>
+      <tr><td>503, network loss or unconfirmed result</td><td>Refresh before retrying. An archive may already exist. Inspect the active ledger and local archive together. Preserve both files if they disagree. Ask the controller administrator to investigate storage, permissions and chain integrity.</td></tr>
+    </tbody></table></div>
+    <p><a href="guide.html#audit">Back to the operator guide</a> · <a href="https://github.com/firmansyah-co/mythos/blob/dev/crates/mythos-core/src/audit.rs">Ledger and failure tests</a> · <a href="https://github.com/firmansyah-co/mythos/blob/dev/crates/mythos-core/tests/auth_tests.rs">Role and API tests</a></p>
+  </section>
+</main>
+</body></html>
