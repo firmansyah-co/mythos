@@ -1160,6 +1160,17 @@ pub const TOOLS: &[Tool] = &[
         destructive: false,
     },
     Tool {
+        name: "history_status",
+        title: "Historian status",
+        description: "Report historian availability, accepted samples, dropped scanner batches and persistence errors.",
+        method: "GET",
+        path: "/api/v1/history/status",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
         name: "read_tag_values",
         title: "Read tag values",
         description: "Each tag's current value, type and quality, read from the tag bus now. Only a quality_name of GOOD means the value is current; anything else is stale or was never read. A STRING a program publishes is answered here too, with type TEXT and its text as the value: it is kept beside the tag bus, has no slot, and is not in list_tags.",
@@ -1515,7 +1526,6 @@ pub const ANSWERS: &[Answer] = &[
     Answer::of("get_health", health_answer),
     Answer::of("list_tags", tags_answer),
     Answer::of("read_tag_values", tag_values_answer),
-    Answer::of("read_history", history_answer),
     Answer::of("get_tag", tag_answer),
     Answer::of("list_projects", projects_answer),
     Answer::of("get_active_project", active_project_answer),
@@ -1628,24 +1638,6 @@ fn tag_values_answer() -> Value {
             }
         },
         "required": ["timestamp_ms", "batch_window_ms", "updates"]
-    })
-}
-
-fn history_answer() -> Value {
-    json!({
-        "type": "array",
-        "items": {
-            "type": "object",
-            "properties": {
-                "seq": { "type": "integer" },
-                "timestamp_ns": { "type": "integer" },
-                "uri": { "type": "string" },
-                "type_name": { "type": "string" },
-                "quality_code": { "type": "integer" },
-                "value": { "description": "The typed value, or null when the sample had no usable reading" }
-            },
-            "required": ["seq", "timestamp_ns", "uri", "type_name", "quality_code", "value"]
-        }
     })
 }
 
