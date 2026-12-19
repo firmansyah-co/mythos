@@ -1067,6 +1067,17 @@ pub const TOOLS: &[Tool] = &[
         destructive: false,
     },
     Tool {
+        name: "alarm_runtime_status",
+        title: "Alarm runtime status",
+        description: "Scanner-owned alarm admission counters and whether the runtime is degraded.",
+        method: "GET",
+        path: "/api/v1/alarm-runtime/status",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
         name: "create_alarm",
         title: "Create alarm",
         description: "Create a durable alarm bound to a shared canonical tag URI. The tag quality is exposed with the alarm and only GOOD samples drive the trigger state.",

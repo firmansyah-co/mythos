@@ -1,23 +1,28 @@
 import { create } from 'zustand';
-import { api, type AlarmSnapshot } from '../api/client';
+import { api, type AlarmRuntimeStatus, type AlarmSnapshot } from '../api/client';
 
 const POLL_INTERVAL_MS = 2000;
 
 export interface AlarmState {
   alarms: AlarmSnapshot[];
   error: string | null;
+  runtimeStatus: AlarmRuntimeStatus | null;
   refresh: () => Promise<void>;
 }
 
 export const useAlarms = create<AlarmState>((set) => ({
   alarms: [],
   error: null,
+  runtimeStatus: null,
   refresh: async () => {
     try {
-      set({ alarms: await api.listAlarms(), error: null });
+      const [alarms, runtimeStatus] = await Promise.all([
+        api.listAlarms(),
+        api.alarmRuntimeStatus(),
+      ]);
+      set({ alarms, runtimeStatus, error: null });
     } catch (cause) {
       set({
-        alarms: [],
         error: cause instanceof Error ? cause.message : String(cause),
       });
     }
@@ -36,5 +41,5 @@ export function stopAlarmPolling(): void {
   if (timer === null) return;
   clearInterval(timer);
   timer = null;
-  useAlarms.setState({ alarms: [], error: null });
+  useAlarms.setState({ alarms: [], error: null, runtimeStatus: null });
 }

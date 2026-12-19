@@ -76,8 +76,11 @@ The last local verification was run against commit `9644e0e`. These totals must 
 - MCP tools for alarm definitions, events and operator actions
 - Workbench alarm banner with operator acknowledge
 
-Alarm observation currently happens while the core creates telemetry snapshots. Direct scanner
-callback integration remains a future improvement.
+Physical field-tag observation is now owned by the scanner after `SlotImage::apply`, so alarm
+transitions do not depend on an SSE stream or a `GET /api/v1/tags/values` caller. The handoff preserves
+the last GOOD value and source timestamp when quality becomes BAD. `/api/v1/alarm-runtime/status`
+reports accepted observations, queue drops, observer errors, task failures and degraded state. Runtime
+TEXT tags remain a separate host boundary until they have an equivalent source-owned observation path.
 
 ### Historian
 
@@ -115,7 +118,7 @@ callback integration remains a future improvement.
 | Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances can opt into monotonic revisions, while cross-process persistence, signatures, active-slot persistence and rollback are disabled. | Add keyring, signature verification, persisted active/known-good slots and activation rollback |
 | PC runtime adapter | Validates MLAR, uses the existing scheduler, and rejects lower artifact revisions before module start. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core` and persist accepted revisions across replacement |
 | HMI portable core | Core types and a bounded PC host binding adapter exist. The adapter returns host-authorized intents but does not perform tag writes or render screens. | Connect the adapter to the operator renderer and authorized tag-write/audit path |
-| Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI and monotonic event sequence numbers exist. | Scanner callback path and full signed audit trail |
+| Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI and monotonic event sequence numbers exist. Physical-tag evaluation still depends on telemetry snapshots. | Scanner-owned observation with explicit degraded overflow/error status, then full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Quality propagation exists. | Add explicit physical versus manual simulation mode and audit marker |
 | HMI controls | Runtime fields offer guarded operator writes only for active, online, GOOD, non-forced tags with `READ_WRITE` metadata. Results distinguish confirmed, unknown and refused writes. | Add server-side range/interlock policy, reason capture, audit records and portable-intent integration |

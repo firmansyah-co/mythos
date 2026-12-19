@@ -190,6 +190,10 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         )
         .route("/api/v1/alarm-events", get(alarms::events::<S>))
         .route(
+            "/api/v1/alarm-runtime/status",
+            get(alarms::runtime_status::<S>),
+        )
+        .route(
             "/api/v1/alarms/:id",
             put(alarms::update::<S>).delete(alarms::delete::<S>),
         )

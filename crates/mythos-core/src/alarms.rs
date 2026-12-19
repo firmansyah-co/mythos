@@ -10,8 +10,116 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// One field sample admitted by the scanner for alarm evaluation.
+///
+/// The scanner creates this after applying the sample to its slot image. That preserves the
+/// last GOOD process value and source timestamp when a later read has a BAD quality.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlarmObservation {
+    pub tag: String,
+    pub quality: String,
+    pub value: Option<f32>,
+    pub timestamp_ns: u64,
+}
+
+/// Counters for the non-blocking scanner-to-alarm handoff.
+#[derive(Debug, Default)]
+pub struct AlarmRuntimeStatus {
+    pub accepted: AtomicU64,
+    pub dropped: AtomicU64,
+    pub observe_errors: AtomicU64,
+    pub task_failures: AtomicU64,
+    pub degraded: std::sync::atomic::AtomicBool,
+}
+
+impl Serialize for AlarmRuntimeStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let snapshot = self.snapshot();
+        snapshot.serialize(serializer)
+    }
+}
+
+impl AlarmRuntimeStatus {
+    pub fn snapshot(&self) -> AlarmRuntimeStatusSnapshot {
+        AlarmRuntimeStatusSnapshot {
+            accepted: self.accepted.load(Ordering::Relaxed),
+            dropped: self.dropped.load(Ordering::Relaxed),
+            observe_errors: self.observe_errors.load(Ordering::Relaxed),
+            task_failures: self.task_failures.load(Ordering::Relaxed),
+            degraded: self.degraded.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct AlarmRuntimeStatusSnapshot {
+    pub accepted: u64,
+    pub dropped: u64,
+    pub observe_errors: u64,
+    pub task_failures: u64,
+    pub degraded: bool,
+}
+
+/// Bounded, ordered handoff from the scanner to the host alarm registry.
+#[derive(Clone, Debug)]
+pub struct AlarmSink {
+    tx: tokio::sync::mpsc::Sender<Vec<AlarmObservation>>,
+    pub status: Arc<AlarmRuntimeStatus>,
+}
+
+impl AlarmSink {
+    pub fn spawn(
+        registry: Arc<AlarmRegistry>,
+        capacity: usize,
+    ) -> (Self, tokio::task::JoinHandle<()>) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<AlarmObservation>>(capacity.max(1));
+        let status = Arc::new(AlarmRuntimeStatus::default());
+        let task_status = Arc::clone(&status);
+        let worker = tokio::spawn(async move {
+            while let Some(batch) = rx.recv().await {
+                for observation in batch {
+                    match registry.observe(
+                        &observation.tag,
+                        &observation.quality,
+                        observation.value,
+                        observation.timestamp_ns,
+                    ) {
+                        Ok(()) => {
+                            task_status.accepted.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            task_status.observe_errors.fetch_add(1, Ordering::Relaxed);
+                            task_status.degraded.store(true, Ordering::Relaxed);
+                            tracing::error!(target: "mythos::alarms", "alarm observation failed: {error}");
+                        }
+                    }
+                }
+            }
+        });
+        let monitor_status = Arc::clone(&status);
+        let task = tokio::spawn(async move {
+            if worker.await.is_err() {
+                monitor_status.task_failures.fetch_add(1, Ordering::Relaxed);
+                monitor_status.degraded.store(true, Ordering::Relaxed);
+            }
+        });
+        (Self { tx, status }, task)
+    }
+
+    /// Admit a source-ordered scanner batch without ever waiting on filesystem persistence.
+    pub fn try_submit(&self, batch: Vec<AlarmObservation>) {
+        if batch.is_empty() {
+            return;
+        }
+        if self.tx.try_send(batch).is_err() {
+            self.status.dropped.fetch_add(1, Ordering::Relaxed);
+            self.status.degraded.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 static PERSIST_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -559,6 +667,72 @@ mod tests {
         assert_eq!(registry.events().len(), 1);
         assert_eq!(registry.events()[0].sequence, 1);
         assert!(dir.path().join("alarms.json").exists());
+    }
+
+    #[tokio::test]
+    async fn scanner_sink_evaluates_in_order_and_preserves_last_value_on_bad_quality() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(AlarmRegistry::new(dir.path()));
+        registry.create(definition()).unwrap();
+        let (sink, task) = AlarmSink::spawn(Arc::clone(&registry), 8);
+        sink.try_submit(vec![AlarmObservation {
+            tag: definition().tag,
+            quality: "GOOD".into(),
+            value: Some(20.0),
+            timestamp_ns: 2_000_000,
+        }]);
+        sink.try_submit(vec![AlarmObservation {
+            tag: "external.Boiler.PT101.pressure".into(),
+            quality: "BAD_COMM_FAILURE".into(),
+            value: Some(20.0),
+            timestamp_ns: 2_000_000,
+        }]);
+        for _ in 0..50 {
+            if registry.list()[0].quality == "BAD_COMM_FAILURE" {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let alarm = registry.list().pop().unwrap();
+        assert_eq!(alarm.state, "Active");
+        assert_eq!(alarm.quality, "BAD_COMM_FAILURE");
+        assert_eq!(alarm.value, Some(20.0));
+        assert_eq!(registry.events().len(), 1);
+        drop(sink);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scanner_sink_makes_overflow_and_observe_errors_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(AlarmRegistry::new(dir.path()));
+        registry.create(definition()).unwrap();
+        let (sink, task) = AlarmSink::spawn(Arc::clone(&registry), 1);
+        for _ in 0..128 {
+            sink.try_submit(vec![AlarmObservation {
+                tag: "external.Boiler.PT101.pressure".into(),
+                quality: "GOOD".into(),
+                value: Some(20.0),
+                timestamp_ns: 2_000_000,
+            }]);
+        }
+        sink.try_submit(vec![AlarmObservation {
+            tag: "external.Boiler.PT101.pressure".into(),
+            quality: "GOOD".into(),
+            value: Some(f32::NAN),
+            timestamp_ns: 2_000_000,
+        }]);
+        for _ in 0..50 {
+            if sink.status.snapshot().degraded {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let status = sink.status.snapshot();
+        assert!(status.dropped > 0 || status.observe_errors > 0);
+        assert!(status.degraded);
+        drop(sink);
+        task.await.unwrap();
     }
 
     #[test]

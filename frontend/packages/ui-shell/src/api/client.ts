@@ -184,6 +184,14 @@ export interface AlarmEventRecord {
   at_unix_ms: number;
 }
 
+export interface AlarmRuntimeStatus {
+  accepted: number;
+  dropped: number;
+  observe_errors: number;
+  task_failures: number;
+  degraded: boolean;
+}
+
 export interface HistorianSample {
   seq: number;
   timestamp_ns: number;
@@ -728,6 +736,7 @@ export const api = {
   listTags: () => request<TagMetadata[]>('/api/v1/tags'),
   listAlarms: () => request<AlarmSnapshot[]>('/api/v1/alarms'),
   listAlarmEvents: () => request<AlarmEventRecord[]>('/api/v1/alarm-events'),
+  alarmRuntimeStatus: () => request<AlarmRuntimeStatus>('/api/v1/alarm-runtime/status'),
   queryHistory: (params: { uri?: string; fromNs?: number; toNs?: number; limit?: number } = {}) => {
     const query = new URLSearchParams();
     if (params.uri) query.set('uri', params.uri);

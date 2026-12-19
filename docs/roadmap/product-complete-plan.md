@@ -134,12 +134,16 @@ the PC adapter and the firmware harness.
 
 **Status**. Field I/O, quality propagation, the portable alarm state machine, host quality mapping,
 bounded event persistence, REST/MCP actions, telemetry evaluation, the workbench alarm banner and
-an initial alarm-history workspace are implemented. Direct scanner callback evaluation, signed
-event audit trail, explicit simulation mode and guarded HMI write policy remain open.
+an initial alarm-history workspace and scanner-owned physical-tag alarm evaluation are implemented.
+The scanner handoff preserves post-apply values and exposes explicit degraded state for overflow and
+observer failure. The signed event audit trail, monotonic delay clock, explicit simulation mode and
+guarded HMI write policy remain open. Runtime TEXT tags also need a source-owned observation path.
 
 - Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
-  by the runtime and host tests.
-- Add atomic durability failure reporting, signed event audit context and recovery behavior to the persisted alarm history.
+  by the runtime and host tests. Scanner tests prove transitions occur with no telemetry client,
+  source order is preserved, and BAD samples retain the last GOOD process value. Add a monotonic
+  delay clock, atomic durability failure reporting, signed event audit context and recovery behavior
+  to the persisted alarm history.
 - Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
 - Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
   record. Disconnect never silently switches to simulation.
@@ -148,8 +152,10 @@ event audit trail, explicit simulation mode and guarded HMI write policy remain 
   range checks, reason capture, audit records and portable-intent integration before this gate is
   complete.
 
-**Exit gate**. A simulator test covers communication loss, recovery, alarm acknowledgement,
-forced values, rejected writes, stale values and safe output behavior.
+**Exit gate**. A simulator test covers communication loss, recovery and alarm acknowledgement with
+no SSE or tag-values client, then forced values, rejected writes, stale values and safe output
+behavior. The receipt includes scanner sink ordering, BAD-value preservation and explicit degraded
+behavior for overflow or observer failure.
 
 ### M3 — historian, trends and recipes
 

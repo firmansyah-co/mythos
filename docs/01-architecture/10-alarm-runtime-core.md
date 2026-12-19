@@ -1,9 +1,10 @@
 # Portable alarm runtime core
 
 > Status: Core state machine, host persistence, quality mapping, REST/MCP actions, telemetry
-> observation, monotonic event sequence numbers and workbench alarm banner are implemented.
-> Direct scanner-callback evaluation, atomic durability failure reporting, signed audit trail and
-> richer HMI alarm views remain open.
+> observation, scanner-owned physical-tag evaluation, monotonic event sequence numbers and
+> workbench alarm banner are implemented. Atomic durability failure reporting is implemented in
+> the registry, while the monotonic delay clock, signed audit trail and richer HMI alarm views
+> remain open.
 
 [`mythos-alarm-runtime-core`](../../crates/mythos-alarm-runtime-core) provides the deterministic
 alarm semantics shared by the PC runtime and future device agents. It is `no_std`, forbids unsafe
@@ -35,9 +36,10 @@ state as durable history.
 
 The remaining integration sequence is
 
-1. move observation from telemetry snapshot construction into the scanner callback path;
-2. add signed audit context and verify recovery behavior across an interrupted persistence write;
-3. expose richer active, unacknowledged and shelved views in the runtime HMI;
-4. extend fault-injection coverage for communication loss, recovery, force, rejected writes and safe outputs together with the
-   logic runtime adapter.
+1. add a monotonic host clock for delay evaluation while retaining the source timestamp for API
+   display and audit context.
+2. add signed audit context and verify recovery behavior across an interrupted persistence write.
+3. expose richer active, unacknowledged and shelved views in the runtime HMI.
+4. extend fault-injection coverage for communication loss, recovery, force, rejected writes and safe
+   outputs together with the logic runtime adapter.
 

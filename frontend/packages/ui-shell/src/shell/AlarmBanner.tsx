@@ -16,6 +16,7 @@ function tone(severity: string): 'bad' | 'warn' | 'neutral' {
 export function AlarmBanner() {
   const alarms = useAlarms((state) => state.alarms);
   const error = useAlarms((state) => state.error);
+  const runtimeStatus = useAlarms((state) => state.runtimeStatus);
   const user = useSession((state) => state.user);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -23,7 +24,7 @@ export function AlarmBanner() {
   const unacknowledged = active.filter((alarm) => !alarm.acknowledged);
   const mayOperate = !user || hasRole(user.role, 'operator');
 
-  if (error || active.length === 0) return null;
+  if (error || (active.length === 0 && !runtimeStatus?.degraded)) return null;
 
   return (
     <section
@@ -31,6 +32,11 @@ export function AlarmBanner() {
       aria-label="Runtime alarms"
       data-testid="alarm-banner"
     >
+      {runtimeStatus?.degraded && (
+        <div className="alarm-banner__degraded" role="status">
+          Alarm runtime degraded. Some scanner observations were not accepted.
+        </div>
+      )}
       <div className="alarm-banner__summary">
         <Bell size={15} aria-hidden />
         <strong>{active.length} active alarm{active.length === 1 ? '' : 's'}</strong>

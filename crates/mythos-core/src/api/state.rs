@@ -66,6 +66,7 @@ pub struct ApiState<S: PlatformShm + 'static = mythos_pal::DefaultShm> {
     pub alarms: Arc<crate::alarms::AlarmRegistry>,
     pub historian: Arc<crate::historian::HistorianStore>,
     pub historian_status: Arc<crate::historian::HistorianRuntimeStatus>,
+    pub alarm_runtime_status: Arc<crate::alarms::AlarmRuntimeStatus>,
 }
 
 impl<S: PlatformShm + 'static> Clone for ApiState<S> {
@@ -89,6 +90,7 @@ impl<S: PlatformShm + 'static> Clone for ApiState<S> {
             alarms: self.alarms.clone(),
             historian: self.historian.clone(),
             historian_status: self.historian_status.clone(),
+            alarm_runtime_status: self.alarm_runtime_status.clone(),
         }
     }
 }
@@ -130,6 +132,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
             alarms,
             historian,
             historian_status,
+            alarm_runtime_status: Arc::new(crate::alarms::AlarmRuntimeStatus::default()),
         }
     }
 
@@ -146,6 +149,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
     pub fn with_io_manager(mut self, manager: Arc<IoManager<S>>) -> Self {
         self.io_status = manager.status();
         self.historian_status = manager.historian_status();
+        self.alarm_runtime_status = manager.alarm_status();
         self.io_manager = Some(manager);
         self
     }
