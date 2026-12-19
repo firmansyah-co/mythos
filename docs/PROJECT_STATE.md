@@ -33,7 +33,7 @@ The last local verification was run against commit `9644e0e`. These totals must 
 
 ### Current gate receipt
 
-The current reliability slice was verified locally at commit `1e148ab`. Rust passed with `1,614 passed, 0 failed, 6 ignored` across 169 test binaries. Frontend passed with 73 test files and 1,113 tests, plus typecheck and production builds. These receipts cover this branch only. Browser E2E, accessibility, visual regression, power-loss recovery and embedded-board gates remain unmeasured.
+The current reliability slice was verified locally at commit `4f3dec9`. Rust passed with `1,616 passed, 0 failed, 6 ignored` across 169 test binaries. Frontend passed with 73 test files and 1,113 tests, plus typecheck and production builds. These receipts cover this branch only. Browser E2E, accessibility, visual regression, power-loss recovery and embedded-board gates remain unmeasured.
 
 ## Implemented product slices
 
