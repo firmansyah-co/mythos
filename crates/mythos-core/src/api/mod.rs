@@ -405,24 +405,17 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
             Json(json!({ "uri": uri, "written": written, "error": error })),
         )
     };
-    // A tag of another device of the plant is read here over the pairing; this node has no
-    // driver for it, and commanding another controller's outputs from here is not built.
-    if uri.contains(':') {
-        return refuse(
-            StatusCode::CONFLICT,
-            json!(false),
-            "this is another device's tag, read here over the pairing; write it on the device that owns it".to_string(),
-        );
-    }
-    // Which of them a tag takes is told where the tag is found: a text tag takes a text, a tag
-    // of the bus a number or a boolean.
-    if !(request.value.is_number() || request.value.is_boolean() || request.value.is_string()) {
-        return refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!(false),
-            "nothing was written: the value must be a number, a boolean or a text".to_string(),
-        );
-    }
+    let audit_result = |outcome: &str| {
+        state.audit.append(
+            &who,
+            "tag_write_result",
+            &uri,
+            Some(request.value.clone()),
+            outcome,
+        )
+    };
+    // Record every request before validating its target or value. That keeps rejected remote,
+    // malformed and unsupported writes visible in the same durable ledger as device outcomes.
     if let Err(error) = state.audit.append(
         &who,
         "tag_write_attempt",
@@ -436,15 +429,38 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
             format!("nothing was written: audit ledger unavailable: {error}"),
         );
     }
+    let refuse_after_audit =
+        |status: StatusCode, written: serde_json::Value, error: String| match audit_result(
+            "refused",
+        ) {
+            Ok(_) => refuse(status, written, error),
+            Err(audit_error) => refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                written,
+                format!("{error}; audit result unavailable: {audit_error}"),
+            ),
+        };
+    // A tag of another device of the plant is read here over the pairing; this node has no
+    // driver for it, and commanding another controller's outputs from here is not built.
+    if uri.contains(':') {
+        return refuse_after_audit(
+            StatusCode::CONFLICT,
+            json!(false),
+            "this is another device's tag, read here over the pairing; write it on the device that owns it".to_string(),
+        );
+    }
+    // Which of them a tag takes is told where the tag is found: a text tag takes a text, a tag
+    // of the bus a number or a boolean.
+    if !(request.value.is_number() || request.value.is_boolean() || request.value.is_string()) {
+        return refuse_after_audit(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!(false),
+            "nothing was written: the value must be a number, a boolean or a text".to_string(),
+        );
+    }
     match state.io_status.write_tag(&uri, request.value.clone()).await {
         Ok(()) => {
-            if let Err(error) = state.audit.append(
-                &who,
-                "tag_write_result",
-                &uri,
-                Some(request.value.clone()),
-                "confirmed",
-            ) {
+            if let Err(error) = audit_result("confirmed") {
                 tracing::error!(target: "mythos::audit", "tag write to '{uri}' was confirmed but its result could not be recorded: {error}");
                 return refuse(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -471,13 +487,7 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
                 WriteError::NotConfirmed(_) => (StatusCode::BAD_GATEWAY, json!("unknown")),
             };
             let reason = e.to_string();
-            if let Err(audit_error) = state.audit.append(
-                &who,
-                "tag_write_result",
-                &uri,
-                Some(request.value.clone()),
-                outcome,
-            ) {
+            if let Err(audit_error) = audit_result(outcome) {
                 return refuse(
                     StatusCode::SERVICE_UNAVAILABLE,
                     written,
