@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { ChevronLeft, ChevronRight, LayoutGrid, MonitorPlay, Moon, Plug, Sun, Unplug, X } from 'lucide-react';
 import { editorTitle } from '../data/derive';
 import { isDirty, useIoConfig } from '../data/ioConfig';
@@ -46,11 +47,52 @@ function CollapsedPane({
 }
 
 export function ProjectView({ onAbout }: { onAbout: () => void }) {
+  const shell = useRef<HTMLDivElement>(null);
+  const setPaneLayout = useWorkbench((state) => state.setPaneLayout);
+  const layout = useWorkbench((state) => state.paneLayout);
+  useLayoutEffect(() => {
+    const compact = window.matchMedia('(max-width: 720px)');
+    const tablet = window.matchMedia('(max-width: 1024px)');
+    const sync = () => setPaneLayout(compact.matches ? 'compact' : tablet.matches ? 'tablet' : 'desktop');
+    sync();
+    compact.addEventListener('change', sync);
+    tablet.addEventListener('change', sync);
+    return () => {
+      compact.removeEventListener('change', sync);
+      tablet.removeEventListener('change', sync);
+    };
+  }, [setPaneLayout]);
+
   const project = useWorkbench((state) => state.project);
   const panes = useWorkbench((state) => state.panes);
   const editors = useWorkbench((state) => state.editors);
   const activeEditorId = useWorkbench((state) => state.activeEditorId);
   const togglePane = useWorkbench((state) => state.togglePane);
+  // A side strip and its pane replace each other. Keep keyboard focus on a
+  // reachable control when the element that handled the activation disappears.
+  const focusAfterToggle = useRef<string | null>(null);
+  const toggleSide = (side: 'tree' | 'taskCards') => {
+    const targets = {
+      tree: panes.tree ? '.pane-strip--left' : '.pane--tree [role="treeitem"]',
+      taskCards: panes.taskCards ? '.pane-strip--right' : '.pane--cards .icon-btn',
+    };
+    focusAfterToggle.current = targets[side];
+    togglePane(side);
+  };
+  useLayoutEffect(() => {
+    if (focusAfterToggle.current) {
+      shell.current?.querySelector<HTMLElement>(focusAfterToggle.current)?.focus();
+      focusAfterToggle.current = null;
+    }
+  }, [panes]);
+
+  useLayoutEffect(() => {
+    if (layout !== 'desktop') {
+      shell.current?.querySelector('.editorbar [aria-selected="true"]')
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [activeEditorId, layout]);
+
   const focusEditor = useWorkbench((state) => state.focusEditor);
   const closeEditor = useWorkbench((state) => state.closeEditor);
   const closeProject = useWorkbench((state) => state.closeProject);
@@ -125,7 +167,22 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const words = STREAM_WORDS[stream];
 
   return (
-    <div className="pv" data-testid="project-view">
+    <div
+      className="pv"
+      data-testid="project-view"
+      ref={shell}
+      data-side-open={panes.tree || panes.taskCards}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || layout === 'desktop' || !(event.target instanceof HTMLElement)) return;
+        if (event.key === 'Enter' && layout === 'compact' && event.target.matches('.tree__node')
+          && !useWorkbench.getState().panes.tree) {
+          focusAfterToggle.current = '.editorbar [aria-selected="true"]';
+        }
+        if (event.key !== 'Escape' || event.target.closest('dialog, [role="menu"]')) return;
+        if (panes.tree && event.target.closest('.pane--tree')) toggleSide('tree');
+        if (panes.taskCards && event.target.closest('.pane--cards')) toggleSide('taskCards');
+      }}
+    >
       <header className="titlebar">
         <img className="titlebar__logo" src="/favicon.svg" alt="" />
         <span className="titlebar__product">MythOS Workbench</span>
@@ -177,7 +234,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
         <span className={`badge badge--${words.tone}`} data-testid="toolbar-stream">
           {words.label}
         </span>
-        <span className="toolbar__responsive" aria-label="Pane visibility">
+        <span className="toolbar__responsive" role="group" aria-label="Pane visibility">
           <button
             type="button"
             className="btn btn--flat"
@@ -213,14 +270,14 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
       <div className="pv__body">
         {panes.tree ? (
           <>
-            <aside className="pane pane--tree" style={{ width: tree.size }}>
+            <aside className="pane pane--tree" aria-label="Project tree" style={{ width: tree.size }}>
               <header className="pane__header">
                 <span className="pane__title">Project tree</span>
                 <button
                   type="button"
                   className="icon-btn"
                   aria-label="Collapse project tree"
-                  onClick={() => togglePane('tree')}
+                  onClick={() => toggleSide('tree')}
                 >
                   <ChevronLeft size={14} />
                 </button>
@@ -232,7 +289,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
             <div className="splitter splitter--v" role="separator" aria-orientation="vertical" {...tree.handle} />
           </>
         ) : (
-          <CollapsedPane label="Project tree" side="left" onExpand={() => togglePane('tree')} />
+          <CollapsedPane label="Project tree" side="left" onExpand={() => toggleSide('tree')} />
         )}
 
         <div className="pv__center">
@@ -251,14 +308,14 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
         {panes.taskCards ? (
           <>
             <div className="splitter splitter--v" role="separator" aria-orientation="vertical" {...cards.handle} />
-            <aside className="pane pane--cards" style={{ width: cards.size }}>
+            <aside className="pane pane--cards" aria-label="Task cards" style={{ width: cards.size }}>
               <header className="pane__header">
                 <span className="pane__title">Task cards</span>
                 <button
                   type="button"
                   className="icon-btn"
                   aria-label="Collapse task cards"
-                  onClick={() => togglePane('taskCards')}
+                  onClick={() => toggleSide('taskCards')}
                 >
                   <ChevronRight size={14} />
                 </button>
@@ -270,7 +327,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
             </aside>
           </>
         ) : (
-          <CollapsedPane label="Task cards" side="right" onExpand={() => togglePane('taskCards')} />
+          <CollapsedPane label="Task cards" side="right" onExpand={() => toggleSide('taskCards')} />
         )}
       </div>
 

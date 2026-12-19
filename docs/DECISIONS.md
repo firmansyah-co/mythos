@@ -51,6 +51,7 @@ Each entry has one of these states.
 | Discovery must not fabricate or silently commission plant equipment. A discovered device is a candidate until an authorized commissioning action records it. | Adopted in design, implementation pending | [ADR-009](../specs/adr/ADR-009-discovery-yields-candidates.md) |
 | The actual role set is `viewer`, `operator`, `engineer`, and `admin`. Older design text that names Guest, Supervisor, or five roles is not an implementation contract. | Implemented | `crates/mythos-core/src/auth`, frontend role checks |
 | HMI and runtime values carry quality and live state together. A color, icon, or alarm severity is secondary to the explicit word and quality code. | Implemented | `frontend/packages/ui-shell`, `frontend/packages/hmi-ui`, quality tests |
+| Pane visibility belongs to workbench state. Toolbar, View menu, strips and module diagnostics reflect the same state. Narrow layouts preserve desktop choices and keep a keyboard path to each pane. | Implemented | `frontend/packages/ui-shell/src/data/workbench.ts`, [HIG](hig/mythos-hig.md) |
 | Human-facing documentation is published from `docs-site/`, while repository Markdown remains the canonical source for agents and code review. The Pages site may summarize evidence but cannot upgrade a partial feature to implemented. | Adopted | `.github/workflows/pages.yml`, `docs-site/README.md`, `AGENTS.md` |
 
 ## Deliberately unfinished product areas

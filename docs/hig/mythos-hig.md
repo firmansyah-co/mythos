@@ -118,14 +118,19 @@ retaining the project tree and inspector.
 
 At 1024 by 768 CSS pixels the task-card and inspector panes collapse and the work area takes the
 remaining width. The responsive toolbar exposes Tree, Inspector and Tasks controls so the user can
-reopen any hidden pane. At 720 pixels the project tree also collapses. The work area never gains
-horizontal overflow from a hidden fixed-width pane.
+reopen any hidden pane. One side pane can be open at a time at this width. Widening past 1024
+pixels restores the desktop pane choices. The work area must never gain horizontal overflow
+from a collapsed pane.
 
 ### 4.3 Small screens
 
 Small screens are for observation and lightweight edits. They must not expose an unsafe live write
-without a clear target and confirmation. Secondary regions use labeled strips with an explicit reopen control. A module-owned drawer may be added only with its own focus and escape contract. Data tables gain local
-horizontal scrolling rather than changing the document width.
+without a clear target and confirmation. At 720 pixels wide and below, the project tree also
+collapses. Open one pane at a time. At 600 pixels wide and below, an open side pane uses the
+editor space temporarily. Choosing an editor restores that space. The editor stays mounted.
+Keep a labeled reopen control for each collapsed region. Enter on the Project tree strip focuses
+the first item, while Escape inside a side pane returns focus to its strip. A module-owned drawer
+requires its own focus and escape contract. Data tables scroll locally within the available width.
 
 ### 4.4 Density scale
 

@@ -1,0 +1,46 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Workbench panes | MythOS Docs</title><link rel="stylesheet" href="styles.css"></head><body><header class="topbar"><div class="shell topbar-inner"><a class="brand" href="index.html"><span class="brand-mark">M</span> MythOS Docs</a><nav aria-label="Primary"><a href="guide.html">Use MythOS</a><a href="architecture.html">Architecture</a><a href="history.html">History</a><a href="evidence.html">Proof &amp; evidence</a><a href="reference.html">Reference library</a><a href="https://github.com/firmansyah-co/mythos">GitHub</a></nav></div></header>
+<main class="shell">
+  <p class="eyebrow">Workbench · Keyboard and layout</p>
+  <h1>Find a collapsed pane</h1>
+  <p class="lead">In project view, use the <strong>View</strong> menu to toggle the project tree, inspector or task cards. At 1024 CSS pixels wide and below, the toolbar also offers <strong>Tree</strong>, <strong>Inspector</strong> and <strong>Tasks</strong>.</p>
+  <section>
+    <h2>Open an editor with the keyboard</h2>
+    <ol>
+      <li>When the project tree is collapsed, press <kbd>Tab</kbd> until the <strong>Project tree</strong> strip has focus. Press <kbd>Enter</kbd> to focus the first item.</li>
+      <li>Press <kbd>↓</kbd> to reach <strong>Audit ledger</strong>. Press <kbd>Enter</kbd> to open it. At 720 pixels wide and below the tree collapses and focus moves to the selected editor tab.</li>
+      <li>To inspect the current selection, choose <strong>Inspector</strong> or one of its tabs. Use the same toolbar button again to collapse the pane.</li>
+      <li>To check the controller connection, open <strong>Task cards</strong>. On narrow screens, press <kbd>Escape</kbd> while focused inside the task cards or tree to return to its strip.</li>
+    </ol>
+    <p class="callout">The connection badge identifies the session state. Opening a pane leaves the project and device state unchanged. Wide data tables can scroll horizontally inside their own area.</p>
+  </section>
+  <section>
+    <h2>What changes with width</h2>
+    <div class="table-wrap"><table><thead><tr><th>Window width</th><th>When entering the layout</th><th>How to recover space</th></tr></thead><tbody>
+      <tr><td>Above 1024 px</td><td>The desktop pane choices return.</td><td>Use the header arrows or the View menu.</td></tr>
+      <tr><td>721–1024 px</td><td>Inspector and task cards collapse. A previously hidden tree stays hidden.</td><td>Open one side at a time. The inspector can stay open.</td></tr>
+      <tr><td>601–720 px</td><td>All three panes collapse.</td><td>Open one pane at a time using its strip or toolbar button.</td></tr>
+      <tr><td>600 px or less</td><td>The same compact controls remain. An open side pane occupies the editor space.</td><td>Close the side pane, choose an editor in the tree or select an editor tab. The editor stays mounted.</td></tr>
+    </tbody></table></div>
+  </section>
+  <section>
+    <h2>Browser evidence</h2>
+    <p>Chromium 159 on Linux, local production UI build based on <a href="https://github.com/firmansyah-co/mythos/pull/269">#269</a> with the responsive pane changes. A training controller served two audit rows for a refused write to a missing tag. The project was offline. Open a capture for the original size.</p>
+    <div class="gallery">
+      <figure><a href="assets/screenshots/panes-desktop-light.png"><img src="assets/screenshots/panes-desktop-light.png" loading="lazy" alt="1440 × 900, light. The tree, task cards and inspector are open."></a><figcaption>1440 × 900, light. The tree, task cards and inspector are open.</figcaption></figure>
+      <figure><a href="assets/screenshots/panes-tablet-light.png"><img src="assets/screenshots/panes-tablet-light.png" loading="lazy" alt="1024 × 768, light. Task cards move to the right strip and the inspector collapses."></a><figcaption>1024 × 768, light. Task cards move to the right strip and the inspector collapses.</figcaption></figure>
+      <figure><a href="assets/screenshots/panes-compact-light.png"><img src="assets/screenshots/panes-compact-light.png" loading="lazy" alt="720 × 800, light. Both side strips and the inspector header remain reachable."></a><figcaption>720 × 800, light. Both side strips and the inspector header remain reachable.</figcaption></figure>
+      <figure><a href="assets/screenshots/panes-inspector-dark.png"><img src="assets/screenshots/panes-inspector-dark.png" loading="lazy" alt="720 × 800, dark. Inspector reopens beneath the active editor."></a><figcaption>720 × 800, dark. Inspector reopens beneath the active editor.</figcaption></figure>
+      <figure><a href="assets/screenshots/panes-tree-dark.png"><img src="assets/screenshots/panes-tree-dark.png" loading="lazy" alt="360 × 740, dark. The project tree has focus after Enter on the left strip."></a><figcaption>360 × 740, dark. The project tree has focus after Enter on the left strip.</figcaption></figure>
+      <figure><a href="assets/screenshots/panes-tasks-dark.png"><img src="assets/screenshots/panes-tasks-dark.png" loading="lazy" alt="360 × 740, dark. Task cards use the editor space until dismissed."></a><figcaption>360 × 740, dark. Task cards use the editor space until dismissed.</figcaption></figure>
+      <figure><a href="assets/screenshots/panes-smallest-dark.png"><img src="assets/screenshots/panes-smallest-dark.png" loading="lazy" alt="320 × 680, dark. The toolbar wraps. The table scrolls inside the editor."></a><figcaption>320 × 680, dark. The toolbar wraps. The table scrolls inside the editor.</figcaption></figure>
+      <figure><a href="assets/screenshots/panes-desktop-dark.png"><img src="assets/screenshots/panes-desktop-dark.png" loading="lazy" alt="1440 × 900, dark. Widening the window restores the desktop panes."></a><figcaption>1440 × 900, dark. Widening the window restores the desktop panes.</figcaption></figure>
+
+    </div>
+    <h3>Checks and scope</h3>
+    <p>The document and body widths matched the viewport in all eight captures. Toolbar buttons and visible pane controls stayed within the viewport. Keyboard checks covered entering a strip, moving through the tree, opening an editor and returning focus with Escape. Switching back to desktop restored all three panes.</p>
+    <p>These captures cover the Audit ledger editor. Module-specific editors, automated axe scans, screen readers and physical touch panels were outside this check.</p>
+    <p>Run the component checks from <code>frontend/</code>.</p>
+    <pre><code>pnpm exec vitest run packages/ui-shell/src/__tests__/scope.test.tsx</code></pre>
+    <p><a href="index.html#hig">Back to the HIG</a> · <a href="guide.html">Operator guide</a> · <a href="https://github.com/firmansyah-co/mythos/blob/dev/frontend/packages/ui-shell/src/__tests__/scope.test.tsx">Pane state and keyboard tests</a></p>
+  </section>
+</main></body></html>

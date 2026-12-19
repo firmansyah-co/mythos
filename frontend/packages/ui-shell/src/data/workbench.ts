@@ -46,6 +46,10 @@ export type InspectorTab = 'properties' | 'info' | 'diagnostics';
 
 export type Theme = 'light' | 'dark';
 
+type PaneLayout = 'desktop' | 'tablet' | 'compact';
+type Panes = { tree: boolean; inspector: boolean; taskCards: boolean };
+const collapsed: Panes = { tree: false, inspector: false, taskCards: false };
+
 export function editorId(kind: EditorKind, target?: string): string {
   return target ? `${kind}:${target}` : kind;
 }
@@ -73,7 +77,10 @@ export interface WorkbenchState {
   selection: Selection;
   inspectorTab: InspectorTab;
   theme: Theme;
-  panes: { tree: boolean; inspector: boolean; taskCards: boolean };
+  panes: Panes;
+  paneLayout: PaneLayout;
+  desktopPanes: Panes | null;
+  setPaneLayout: (layout: PaneLayout) => void;
 
   openProject: (project: ProjectConfig) => void;
   closeProject: () => void;
@@ -104,6 +111,17 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
   inspectorTab: 'properties',
   theme: savedTheme(),
   panes: { tree: true, inspector: true, taskCards: true },
+  paneLayout: 'desktop',
+  desktopPanes: null,
+  setPaneLayout: (layout) => set((state) => {
+    if (layout === state.paneLayout) return state;
+    const desktop = state.desktopPanes ?? state.panes;
+    return {
+      paneLayout: layout,
+      desktopPanes: layout === 'desktop' ? null : desktop,
+      panes: layout === 'desktop' ? desktop : { ...collapsed, tree: layout === 'tablet' && desktop.tree },
+    };
+  }),
 
   openProject: (project) =>
     set({
@@ -156,6 +174,9 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
       return {
         editors: exists ? state.editors : [...state.editors, { id, kind, target }],
         activeEditorId: id,
+        // Return the available width to the editor after a compact tree selection.
+        panes: state.paneLayout === 'compact' && (state.panes.tree || state.panes.taskCards)
+          ? collapsed : state.panes,
       };
     }),
 
@@ -171,7 +192,11 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
       return { editors, activeEditorId };
     }),
 
-  focusEditor: (id) => set({ activeEditorId: id }),
+  focusEditor: (id) => set((state) => ({
+    activeEditorId: id,
+    panes: state.paneLayout === 'compact' && (state.panes.tree || state.panes.taskCards)
+      ? collapsed : state.panes,
+  })),
   select: (selection) => set({ selection }),
   setInspectorTab: (inspectorTab) => set({ inspectorTab }),
   setTheme: (theme) => {
@@ -183,5 +208,13 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     }
     set({ theme });
   },
-  togglePane: (pane) => set((state) => ({ panes: { ...state.panes, [pane]: !state.panes[pane] } })),
+  togglePane: (pane) => set(({ paneLayout, panes }) => {
+    const open = !panes[pane];
+    // The store supplies the same visibility to menus, module diagnostics and the shell.
+    if (open && paneLayout === 'compact') return { panes: { ...collapsed, [pane]: true } };
+    if (open && paneLayout === 'tablet' && pane !== 'inspector') {
+      return { panes: { ...panes, tree: pane === 'tree', taskCards: pane === 'taskCards' } };
+    }
+    return { panes: { ...panes, [pane]: open } };
+  }),
 }));
