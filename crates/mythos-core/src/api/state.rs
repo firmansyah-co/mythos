@@ -64,6 +64,8 @@ pub struct ApiState<S: PlatformShm + 'static = mythos_pal::DefaultShm> {
     pub call_home: Option<Arc<crate::callhome::CallHome>>,
     /// Alarm definitions and state bound to canonical tag URIs.
     pub alarms: Arc<crate::alarms::AlarmRegistry>,
+    /// Durable integrity ledger for operator and lifecycle actions.
+    pub audit: Arc<crate::audit::AuditLedger>,
     pub historian: Arc<crate::historian::HistorianStore>,
     pub historian_status: Arc<crate::historian::HistorianRuntimeStatus>,
 }
@@ -87,6 +89,7 @@ impl<S: PlatformShm + 'static> Clone for ApiState<S> {
             remote: self.remote.clone(),
             call_home: self.call_home.clone(),
             alarms: self.alarms.clone(),
+            audit: self.audit.clone(),
             historian: self.historian.clone(),
             historian_status: self.historian_status.clone(),
         }
@@ -105,6 +108,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
             .map(PathBuf::from);
 
         let alarms = Arc::new(crate::alarms::AlarmRegistry::new(storage.system_dir()));
+        let audit = Arc::new(crate::audit::AuditLedger::new(storage.system_dir()));
         let historian = Arc::new(crate::historian::HistorianStore::new(
             storage.system_dir().join("history.bin"),
         ));
@@ -128,6 +132,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
             remote: None,
             call_home: None,
             alarms,
+            audit,
             historian,
             historian_status,
         }
