@@ -1,8 +1,9 @@
 # Portable runtime separation
 
-> Status: MLAR validation is integrated into the PC runtime adapter. The envelope remains
-> unsigned. Signature verification and embedded adapter lifecycle integration remain follow-up
-> milestones.
+> Status: MLAR validation is integrated into the PC runtime adapter. Revisioned PC activations
+> persist active and known-good revision metadata atomically after successful start and output
+> claim. The envelope remains unsigned. Signature verification, keyring trust and embedded adapter
+> lifecycle integration remain follow-up milestones.
 
 ## Decision
 
@@ -29,10 +30,11 @@ the scheduler. A future device agent replaces that adapter with UART, CAN, Ether
 HAL.
 
 The host runtime accepts an optional `artifact_revision` on each runtime instance. After a
-revisioned artifact starts and its outputs are claimed, a lower revision is refused before the
-next module start. Replaying the exact accepted revision is idempotent. A failed start does not
-replace the accepted revision. Legacy instances without this field retain their previous
-behavior.
+revisioned artifact starts and its outputs are claimed, the PC adapter atomically persists the
+active and known-good revision under the controller system directory. A lower revision is refused
+before the next module start, including after process replacement. Replaying the exact accepted
+revision is idempotent. A failed start does not replace the persisted active revision. Legacy
+instances without this field retain their previous behavior.
 
 `mythos-logic-runtime-core` exposes an opt-in, no-std monotonic activation check. The host runtime
 instance can carry an optional numeric `artifact_revision`. Once a revisioned artifact has been
@@ -85,8 +87,9 @@ the following metadata before this separation is considered complete.
 Activation validates the complete envelope before changing the active slot. A failed validation,
 watchdog restart or boot failure keeps the last known-good artifact active.
 
-The current host check provides monotonic ordering only. It does not yet persist an active or
-known-good slot, verify a signature, or perform rollback. Those remain deployment milestones.
+The current host check provides monotonic ordering and persists PC revision metadata. It does not
+yet verify a signature, maintain a trusted keyring, provide an embedded active slot, or perform
+rollback. Those remain deployment milestones.
 
 ## Safety boundary
 

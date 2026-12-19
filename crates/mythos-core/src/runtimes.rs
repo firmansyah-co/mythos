@@ -1691,6 +1691,12 @@ pub struct RetainStore {
     storage: Arc<ControllerStorage>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct ActivationRecord {
+    active_revision: u64,
+    known_good_revision: u64,
+}
+
 impl RetainStore {
     pub fn new(storage: Arc<ControllerStorage>) -> Self {
         Self { storage }
@@ -1705,6 +1711,87 @@ impl RetainStore {
             .join("retain")
             .join(project)
             .join(format!("{id}.json"))
+    }
+
+    fn activation_file_in(&self, project: &str, id: &str) -> Result<PathBuf, String> {
+        validate_storage_segment(project, "project")?;
+        validate_storage_segment(id, "runtime")?;
+        Ok(self
+            .storage
+            .system_dir()
+            .join("activation")
+            .join(project)
+            .join(format!("{id}.json")))
+    }
+
+    /// Read the persisted active artifact revision for a runtime instance. A malformed record is
+    /// an activation error, never an implicit legacy fallback.
+    fn activation_revision(
+        &self,
+        project: &str,
+        id: &str,
+    ) -> Result<Option<ArtifactRevision>, String> {
+        let path = self.activation_file_in(project, id)?;
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let record: ActivationRecord = serde_json::from_str(&text)
+                    .map_err(|e| format!("activation record {} is invalid: {e}", path.display()))?;
+                Ok(Some(ArtifactRevision(record.active_revision)))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!(
+                "activation record {} cannot be read: {e}",
+                path.display()
+            )),
+        }
+    }
+
+    /// Commit a revision only after the runtime has started and claimed its outputs. The active
+    /// revision advances atomically, while the previous known-good revision remains available as
+    /// rollback metadata until a later policy explicitly promotes the new one.
+    fn commit_activation(
+        &self,
+        project: &str,
+        id: &str,
+        revision: ArtifactRevision,
+    ) -> Result<(), String> {
+        let path = self.activation_file_in(project, id)?;
+        let existing = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(
+                serde_json::from_str::<ActivationRecord>(&text)
+                    .map_err(|e| format!("activation record {} is invalid: {e}", path.display()))?,
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(format!(
+                    "activation record {} cannot be read: {e}",
+                    path.display()
+                ))
+            }
+        };
+        if existing
+            .as_ref()
+            .is_some_and(|record| revision.0 < record.active_revision)
+        {
+            return Err(format!(
+                "artifact revision {} is lower than persisted active revision {}",
+                revision.0,
+                existing.expect("checked above").active_revision
+            ));
+        }
+        let record = ActivationRecord {
+            active_revision: revision.0,
+            known_good_revision: existing
+                .map(|record| record.known_good_revision)
+                .unwrap_or(revision.0),
+        };
+        let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+        self.storage.atomic_write_file(&path, &bytes).map_err(|e| {
+            format!(
+                "activation record {} could not be committed: {e}",
+                path.display()
+            )
+        })
     }
 
     /// What is kept in `path`: nothing when there is no such file. A file that cannot be read,
@@ -1882,6 +1969,18 @@ impl RetainStore {
             }
         }
     }
+}
+
+fn validate_storage_segment(value: &str, kind: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+    {
+        return Err(format!("{kind} name is not a safe activation path segment"));
+    }
+    Ok(())
 }
 
 /// How many names [`RetainStore::set_aside`] tries for one time of a move.
@@ -2884,8 +2983,18 @@ impl Drop for RuntimeDriver {
 
 impl RuntimeDriver {
     fn check_artifact_revision(&self, instance: &RuntimeInstance) -> Result<(), PluginError> {
+        let persisted = match (&self.env.retain, self.project.as_deref()) {
+            (Some(store), Some(project)) => store
+                .activation_revision(project, &instance.id)
+                .map_err(|error| {
+                    PluginError::InvalidConfiguration(format!(
+                        "runtime activation policy could not be read: {error}"
+                    ))
+                })?,
+            _ => None,
+        };
         let Some(candidate) = instance.artifact_revision.map(ArtifactRevision) else {
-            if self.accepted_revision.is_some() {
+            if self.accepted_revision.is_some() || persisted.is_some() {
                 return Err(PluginError::InvalidConfiguration(
                     "runtime artifact revision is required after a revisioned artifact was accepted"
                         .into(),
@@ -2893,17 +3002,33 @@ impl RuntimeDriver {
             }
             return Ok(());
         };
-        match self.accepted_revision {
+        let active = match (self.accepted_revision, persisted) {
+            (Some(memory), Some(durable)) => Some(memory.max(durable)),
+            (memory, durable) => memory.or(durable),
+        };
+        match active {
             None => Ok(()),
-            Some(active) if candidate == active => Ok(()),
+            Some(active) if candidate.0 >= active.0 => Ok(()),
             Some(active) => {
-                if candidate.0 <= active.0 {
+                if candidate.0 < active.0 {
                     return Err(PluginError::InvalidConfiguration(artifact_revision_error(
                         ActivationError::NotMonotonic { active, candidate },
                     )));
                 }
                 Ok(())
             }
+        }
+    }
+
+    fn commit_artifact_revision(&self, instance: &RuntimeInstance) -> Result<(), String> {
+        let Some(revision) = instance.artifact_revision.map(ArtifactRevision) else {
+            return Ok(());
+        };
+        match (&self.env.retain, self.project.as_deref()) {
+            (Some(store), Some(project)) => {
+                store.commit_activation(project, &instance.id, revision)
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -3034,6 +3159,15 @@ impl MythosPlugin for RuntimeDriver {
             }
         }
         if let Some(revision) = instance.artifact_revision {
+            if let Err(error) = self.commit_artifact_revision(&instance) {
+                if let Some(claim) = self.claim.take() {
+                    self.env.io.release(claim);
+                }
+                let _ = self.process.stop(ctx).await;
+                return Err(PluginError::StartFailed(format!(
+                    "runtime artifact activation was not committed: {error}"
+                )));
+            }
             self.accepted_revision = Some(ArtifactRevision(revision));
         }
         // Started: a retain file it did not read is moved aside now, before its first keep
@@ -5791,6 +5925,44 @@ mod tests {
         let path = store.file_in("plant", "t");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         (root, store, path)
+    }
+
+    #[test]
+    fn activation_revision_is_persisted_atomically_and_reloaded() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
+        let store = RetainStore::new(storage);
+        assert_eq!(
+            store.activation_revision("plant_a", "runtime_1").unwrap(),
+            None
+        );
+        store
+            .commit_activation("plant_a", "runtime_1", ArtifactRevision(7))
+            .unwrap();
+        assert_eq!(
+            store.activation_revision("plant_a", "runtime_1").unwrap(),
+            Some(ArtifactRevision(7))
+        );
+        store
+            .commit_activation("plant_a", "runtime_1", ArtifactRevision(8))
+            .unwrap();
+        assert_eq!(
+            store.activation_revision("plant_a", "runtime_1").unwrap(),
+            Some(ArtifactRevision(8))
+        );
+        assert!(store
+            .commit_activation("plant_a", "runtime_1", ArtifactRevision(6))
+            .unwrap_err()
+            .contains("lower than persisted active revision"));
+    }
+
+    #[test]
+    fn activation_revision_rejects_path_traversal_segments() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = Arc::new(ControllerStorage::new(root.path().join("projects")).unwrap());
+        let store = RetainStore::new(storage);
+        assert!(store.activation_revision("../escape", "runtime_1").is_err());
+        assert!(store.activation_revision("plant_a", "../escape").is_err());
     }
 
     fn unread_words(path: &Path) -> String {
