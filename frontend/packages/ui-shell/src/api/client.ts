@@ -41,6 +41,8 @@ export interface TagFault {
 
 export interface ConnectionStatus {
   id: string;
+  /** Source of samples. Controllers predating manual simulation omit this field. */
+  mode?: 'physical_hardware' | 'manual_simulation';
   driver: string;
   state: ConnectionState;
   detail: string | null;
@@ -747,9 +749,9 @@ export const api = {
     throw new ApiError(message, response.status);
   },
   listTags: () => request<TagMetadata[]>('/api/v1/tags'),
-  listAlarms: () => request<AlarmSnapshot[]>('/api/v1/alarms'),
+  listAlarms: (signal?: AbortSignal) => request<AlarmSnapshot[]>('/api/v1/alarms', { signal }),
   listAlarmEvents: () => request<AlarmEventRecord[]>('/api/v1/alarm-events'),
-  alarmRuntimeStatus: () => request<AlarmRuntimeStatus>('/api/v1/alarm-runtime/status'),
+  alarmRuntimeStatus: (signal?: AbortSignal) => request<AlarmRuntimeStatus>('/api/v1/alarm-runtime/status', { signal }),
   listAuditRecords: (limit = 200) => request<AuditRecord[]>(`/api/v1/system/audit?limit=${encodeURIComponent(String(limit))}`),
   queryHistory: (params: { uri?: string; fromNs?: number; toNs?: number; limit?: number } = {}) => {
     const query = new URLSearchParams();

@@ -144,7 +144,8 @@ TEXT tags also need a source-owned observation path.
   source order is preserved, and BAD samples retain the last GOOD process value. Atomic durability
   failure reporting is covered. Add signed event audit context and recovery behavior to the persisted
   alarm history.
-- Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
+- The host banner now reports OFFLINE, STALE, SIMULATION and BAD quality in both the
+  engineering shell and full-window module views. See the [operator guide](../01-architecture/10-alarm-runtime-core.md).
 - Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
   record. The host now enforces this per connection. `manual_simulation` is engineer-only, accepts
   explicit typed tag samples through `POST /api/v1/io/simulation/:connection`, marks them

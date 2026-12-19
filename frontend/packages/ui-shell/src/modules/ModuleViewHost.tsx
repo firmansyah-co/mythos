@@ -1,4 +1,5 @@
 import { useWorkbench } from '../data/workbench';
+import { AlarmBanner } from '../shell/AlarmBanner';
 import { ModuleMount } from './ModuleMount';
 import { moduleView, useModuleUi } from './registry';
 
@@ -25,12 +26,15 @@ export function ModuleViewHost() {
     );
   }
   return (
-    <ModuleMount
-      mount={entry.item.mount}
-      context={{ project: { id: project.id, name: project.name }, target: shown.target }}
-      deps={[project.id, shown.id, shown.target]}
-      className="module-view"
-      testId={`module-view-${shown.id}`}
-    />
+    <div className="module-view">
+      <AlarmBanner />
+      <ModuleMount
+        mount={entry.item.mount}
+        context={{ project: { id: project.id, name: project.name }, target: shown.target }}
+        deps={[project.id, shown.id, shown.target]}
+        className="module-view__content"
+        testId={`module-view-${shown.id}`}
+      />
+    </div>
   );
 }
