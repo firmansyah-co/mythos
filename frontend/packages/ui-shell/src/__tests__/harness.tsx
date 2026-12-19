@@ -86,6 +86,8 @@ export function resetStores(): void {
     selection: null,
     inspectorTab: 'properties',
     panes: { tree: true, inspector: true, taskCards: true },
+    paneLayout: 'desktop',
+    desktopPanes: null,
   });
 }
 

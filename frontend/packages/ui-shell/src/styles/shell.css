@@ -4,40 +4,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  min-width: 900px;
-}
-
-@media (max-width: 1024px) {
-  .pv {
-    min-width: 0;
-  }
-
-  .pv__body {
-    min-width: 0;
-  }
-
-  .pane--cards,
-  .pv__inspector {
-    display: none;
-  }
-
-  .pv__center {
-    min-width: 0;
-  }
-}
-
-@media (max-width: 720px) {
-  .pv {
-    min-width: 0;
-  }
-
-  .pane--tree {
-    display: none;
-  }
-
-  .editorbar__status {
-    display: none;
-  }
+  min-width: 0;
 }
 
 .titlebar {
@@ -158,9 +125,39 @@
 }
 
 @media (max-width: 1024px) {
-  .toolbar__responsive {
-    display: inline-flex;
-  }
+  .toolbar__responsive { display: inline-flex; }
+  .pv .toolbar { height: auto; min-height: var(--toolbar-h); flex-wrap: wrap; }
+  .pv .toolbar__group { display: inline-flex; align-items: center; max-width: 100%; }
+  .pv .toolbar__group .btn { overflow: hidden; text-overflow: ellipsis; }
+  .pv .pane { max-width: 42vw; }
+  .pv .pv__inspector { max-height: 45%; }
+  .pv .editorbar__tabs { overflow-x: auto; scrollbar-width: thin; }
+  .pv .editorbar__portal { flex-shrink: 0; }
+}
+
+@media (max-width: 720px) {
+  .editorbar__status { display: none; }
+  .inspector .pane__header { padding-inline: 4px; gap: 4px; }
+  .inspector .inspector__tab { padding-inline: 5px; }
+  .pv .menubar__list { max-width: calc(100vw - 8px); }
+}
+
+@media (max-width: 600px) {
+  /* A side pane temporarily uses the center space. Its opposite strip and
+     all toolbar toggles stay available. The editor remains mounted. */
+  .pv[data-side-open="true"] .pv__center, .pv .splitter--v { display: none; }
+  .pv .pv__body > .pane { flex: 1; min-width: 0; max-width: none; }
+  .pv .inspector .pane__title { display: none; }
+  .pv .inspector__tabs { justify-content: flex-start; min-width: 0; overflow-x: auto; }
+  .pv .toolbar .btn { padding-inline: 6px; }
+  .pv .toolbar__sep { margin-inline: 4px; }
+  .pv .toolbar__responsive { flex-basis: 100%; justify-content: flex-end; }
+  .pv .audit-workspace { padding: 10px; }
+  .pv .audit-workspace__header { flex-wrap: wrap; gap: 6px; }
+  .pv .menubar__menu { position: static; }
+  .pv .menubar { position: relative; }
+  .pv .menubar__list { left: 4px; }
+  .pv .menubar__menu:nth-last-child(-n + 2) .menubar__list { left: auto; right: 4px; }
 }
 
 .toolbar__sep {
@@ -1006,6 +1003,8 @@
 }
 
 .dialog--confirm {
+  min-width: min(360px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
   max-width: min(520px, calc(100vw - 32px));
 }
 

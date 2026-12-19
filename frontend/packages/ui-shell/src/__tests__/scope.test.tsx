@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useController } from '../data/controller';
 import { runtimeScope } from '../data/scope';
 import { useTelemetry } from '../data/telemetry';
@@ -163,6 +163,89 @@ describe('a project the controller is not running', () => {
     expect(tasks).not.toBeNull();
     act(() => tree?.click());
     expect(useWorkbench.getState().panes.tree).toBe(true);
+  });
+});
+
+describe('responsive project panes', () => {
+  const layouts = new Map<string, MediaQueryList>();
+  let width = 1440;
+
+  beforeEach(() => {
+    width = 1440;
+    layouts.clear();
+    vi.stubGlobal('matchMedia', (query: string) => {
+      const max = Number(query.match(/(\d+)px/)?.[1]);
+      const list = Object.assign(new EventTarget(), { media: query }) as MediaQueryList;
+      Object.defineProperty(list, 'matches', { get: () => width <= max });
+      layouts.set(query, list);
+      return list;
+    });
+    controllerRunsBoilerHouse();
+    open('water_intake');
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  function resize(next: number) {
+    act(() => {
+      width = next;
+      layouts.forEach((list) => list.dispatchEvent(new Event('change')));
+    });
+  }
+
+  it('uses the real toolbar state for breakpoints, manual reopening and desktop restoration', () => {
+    act(() => useWorkbench.getState().togglePane('inspector'));
+    const container = render(<ProjectView onAbout={() => {}} />);
+    const toolbar = (name: string) => container.querySelector<HTMLButtonElement>(`.toolbar [aria-label="${name}"]`)!;
+    resize(1024);
+    expect(container.querySelector('.pane--tree')).not.toBeNull();
+    expect(container.querySelectorAll('.splitter')).toHaveLength(1);
+    expect(toolbar('Show task cards').getAttribute('aria-pressed')).toBe('false');
+    act(() => toolbar('Show task cards').click());
+    expect(container.querySelector('.pane--cards')).not.toBeNull();
+    expect(container.querySelector('.pane--tree')).toBeNull();
+    act(() => toolbar('Show inspector').click());
+    expect(container.querySelector('.inspector__body')).not.toBeNull();
+    resize(900);
+    expect(toolbar('Hide task cards').getAttribute('aria-pressed')).toBe('true');
+    resize(720);
+    expect(container.querySelectorAll('.pane-strip')).toHaveLength(2);
+    expect(container.querySelectorAll('.splitter')).toHaveLength(0);
+    expect(container.querySelector('.inspector__body')).toBeNull();
+    act(() => toolbar('Show inspector').click());
+    act(() => toolbar('Show project tree').click());
+    expect(container.querySelector('.inspector__body')).toBeNull();
+    resize(1025);
+    expect(useWorkbench.getState().panes).toEqual({ tree: true, taskCards: true, inspector: false });
+  });
+
+  it('focuses the opened pane, returns focus on Escape and frees the compact editor after Enter', () => {
+    width = 360;
+    const container = render(<ProjectView onAbout={() => {}} />);
+    const click = (selector: string) => act(() => container.querySelector<HTMLButtonElement>(selector)!.click());
+    const key = (key: string) => act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    });
+    click('.pane-strip--right');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Collapse task cards');
+    key('Escape');
+    expect(document.activeElement).toBe(container.querySelector('.pane-strip--right'));
+    click('.pane-strip--left');
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('tree-project');
+    key('Escape');
+    expect(document.activeElement).toBe(container.querySelector('.pane-strip--left'));
+    click('.pane-strip--left');
+    key('ArrowDown');
+    key('Enter');
+    expect(useWorkbench.getState().activeEditorId).toBe('audit');
+    expect(document.activeElement?.id).toBe('editor-tab-audit');
+    expect(container.querySelectorAll('.pane-strip')).toHaveLength(2);
+    click('.pane-strip--right');
+    click('#editor-tab-overview');
+    expect(container.querySelectorAll('.pane-strip')).toHaveLength(2);
+    expect(useWorkbench.getState().activeEditorId).toBe('overview');
+    unmountAll();
+    resize(1440);
+    expect(useWorkbench.getState().paneLayout).toBe('compact');
   });
 });
 

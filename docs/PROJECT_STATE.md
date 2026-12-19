@@ -114,7 +114,10 @@ must archive or rotate the ledger before audited actions can continue.
 
 - Portal, project view, project tree, inspector and task cards
 - Light and dark themes
-- Responsive pane behavior
+- Responsive pane state with named strips. At 1024 pixels or less, task cards and the inspector
+  start collapsed. At 720 pixels or less, the tree also collapses. Desktop visibility is restored
+  on return to a wide viewport. [Chromium evidence](../docs-site/panes.html) covers the Audit
+  ledger fixture in light and dark themes.
 - Keyboard project-tree navigation
 - HMI screen authoring and release
 - Operator runtime with live values and quality state
