@@ -70,7 +70,7 @@ project is selected.
 ### 3.2 Project view
 
 The current MythOS shell uses five stable regions. Their names are the contract even when a
-responsive layout collapses one into a strip or drawer.
+responsive layout collapses one into a labeled strip. A module-owned drawer requires its own documented focus and escape behavior.
 
 | Region | Current shell surface | Responsibility |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ horizontal overflow from a hidden fixed-width pane.
 ### 4.3 Small screens
 
 Small screens are for observation and lightweight edits. They must not expose an unsafe live write
-without a clear target and confirmation. Secondary regions become drawers. Data tables gain local
+without a clear target and confirmation. Secondary regions use labeled strips with an explicit reopen control. A module-owned drawer may be added only with its own focus and escape contract. Data tables gain local
 horizontal scrolling rather than changing the document width.
 
 ### 4.4 Density scale
