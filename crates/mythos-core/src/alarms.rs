@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// One field sample admitted by the scanner for alarm evaluation.
 ///
@@ -240,6 +240,9 @@ pub struct AlarmRegistry {
     events: RwLock<Vec<AlarmEventRecord>>,
     operation_lock: Mutex<()>,
     path: PathBuf,
+    /// Monotonic host epoch used exclusively by the alarm state machine for delays and shelving.
+    /// Source and operator timestamps remain Unix milliseconds in the public history.
+    clock: Instant,
 }
 
 impl std::fmt::Debug for AlarmRegistry {
@@ -283,6 +286,7 @@ impl AlarmRegistry {
             events: RwLock::new(events),
             operation_lock: Mutex::new(()),
             path,
+            clock: Instant::now(),
         }
     }
 
@@ -385,15 +389,17 @@ impl AlarmRegistry {
     }
 
     pub fn acknowledge(&self, id: &str) -> Result<AlarmSnapshot, String> {
-        self.action(id, |alarm| alarm.acknowledge())
+        self.action(id, |alarm, _| alarm.acknowledge())
     }
 
     pub fn shelve(&self, id: &str, duration_ms: u64) -> Result<AlarmSnapshot, String> {
-        self.action(id, |alarm| alarm.shelve(duration_ms, now_ms()))
+        self.action(id, |alarm, monotonic_ms| {
+            alarm.shelve(duration_ms, monotonic_ms)
+        })
     }
 
     pub fn unshelve(&self, id: &str) -> Result<AlarmSnapshot, String> {
-        self.action(id, |alarm| alarm.unshelve())
+        self.action(id, |alarm, _| alarm.unshelve())
     }
 
     /// Feed one canonical tag sample into every alarm bound to that tag.
@@ -411,11 +417,12 @@ impl AlarmRegistry {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         let before = state.clone();
         let events_before = self.events();
-        let at_ms = if timestamp_ns == 0 {
+        let at_unix_ms = if timestamp_ns == 0 {
             now_ms()
         } else {
             timestamp_ns / 1_000_000
         };
+        let monotonic_ms = self.monotonic_ms();
         let mut changed = false;
         for entry in state
             .values_mut()
@@ -423,18 +430,18 @@ impl AlarmRegistry {
         {
             entry.quality = quality.to_string();
             entry.value = value;
-            entry.updated_unix_ms = at_ms;
+            entry.updated_unix_ms = at_unix_ms;
             if quality != "GOOD" {
                 continue;
             }
             let Some(value) = value else { continue };
-            let event = entry.alarm.update(value, at_ms);
+            let event = entry.alarm.update(value, monotonic_ms);
             if event != Event::None {
                 if let Err(error) = record_event(
                     &mut entry.last_event,
                     &entry.definition.id,
                     event,
-                    at_ms,
+                    at_unix_ms,
                     &self.events,
                 ) {
                     *state = before;
@@ -457,9 +464,10 @@ impl AlarmRegistry {
 
     fn action<F>(&self, id: &str, action: F) -> Result<AlarmSnapshot, String>
     where
-        F: FnOnce(&mut Alarm) -> Event,
+        F: FnOnce(&mut Alarm, u64) -> Event,
     {
-        let at_ms = now_ms();
+        let at_unix_ms = now_ms();
+        let monotonic_ms = self.monotonic_ms();
         let _operation = self
             .operation_lock
             .lock()
@@ -470,19 +478,20 @@ impl AlarmRegistry {
             .ok_or_else(|| format!("there is no alarm '{id}'"))?;
         let before = entry.clone();
         let events_before = self.events();
-        let event = action(&mut entry.alarm);
+        let event = action(&mut entry.alarm, monotonic_ms);
         if event == Event::None {
             return Err(format!(
                 "alarm '{id}' cannot perform that action in state {:?}",
                 entry.alarm.state()
             ));
         }
-        if let Err(error) = record_event(&mut entry.last_event, id, event, at_ms, &self.events) {
+        if let Err(error) = record_event(&mut entry.last_event, id, event, at_unix_ms, &self.events)
+        {
             entry.alarm = before.alarm;
             entry.last_event = before.last_event;
             return Err(error);
         }
-        entry.updated_unix_ms = at_ms;
+        entry.updated_unix_ms = at_unix_ms;
         let answer = snapshot(entry);
         drop(state);
         if let Err(error) = self.persist() {
@@ -494,6 +503,14 @@ impl AlarmRegistry {
             return Err(error);
         }
         Ok(answer)
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        self.clock
+            .elapsed()
+            .as_millis()
+            .try_into()
+            .unwrap_or(u64::MAX)
     }
 
     fn persist(&self) -> Result<(), String> {
@@ -667,6 +684,40 @@ mod tests {
         assert_eq!(registry.events().len(), 1);
         assert_eq!(registry.events()[0].sequence, 1);
         assert!(dir.path().join("alarms.json").exists());
+    }
+
+    #[tokio::test]
+    async fn alarm_delay_uses_monotonic_host_time_when_source_timestamp_goes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = AlarmRegistry::new(dir.path());
+        let mut delayed = definition();
+        delayed.id = "delayed-pressure".into();
+        delayed.on_delay_ms = 1;
+        delayed.latching = false;
+        registry.create(delayed).unwrap();
+
+        // Deliberately use an old, fixed source timestamp for both observations. A host that
+        // uses source Unix time for the delay would leave this pending forever. The registry's
+        // monotonic clock advances while the test sleeps and activates deterministically.
+        registry
+            .observe(
+                "external.Boiler.PT101.pressure",
+                "GOOD",
+                Some(20.0),
+                1_000_000_000_000,
+            )
+            .unwrap();
+        assert_eq!(registry.list()[0].state, "Pending");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        registry
+            .observe(
+                "external.Boiler.PT101.pressure",
+                "GOOD",
+                Some(20.0),
+                1_000_000_000_000,
+            )
+            .unwrap();
+        assert_eq!(registry.list()[0].state, "Active");
     }
 
     #[tokio::test]
