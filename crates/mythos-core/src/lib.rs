@@ -10,6 +10,7 @@ pub mod auth;
 pub mod callhome;
 pub mod catalog;
 pub mod datatype;
+pub mod historian;
 pub mod io;
 pub mod mcp;
 pub mod modules;
@@ -35,6 +36,7 @@ pub use catalog::{
     PhysicalInterface, PinoutEntry, ProtocolConfig, RegisterDefinition, ScalingConfig,
     SupplyVoltage, UiConfig,
 };
+pub use historian::{HistorianError, HistorianQuery, HistorianSample, HistorianStore};
 pub use namespace::{
     TagCommunicationScope, TagDomain, TagNamespaceError, TagUri, VariableVisibility,
 };
