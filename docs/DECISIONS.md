@@ -78,6 +78,7 @@ The current product-foundation branch is tracked by these semver-compatible tags
 - `v0.1.0-milestone-product-foundation`
 - `v0.1.0-milestone-runtime-alarm-contracts`
 - `v0.1.0-milestone-alarm-ui`
+- `v0.1.0-milestone-project-memory`
 
 The branch is proposed through pull request [#255](https://github.com/firmansyah-co/mythos/pull/255)
 using the repository merge queue. Its auto-merge setting is enabled while required checks run.
