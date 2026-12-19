@@ -243,7 +243,7 @@ pub(crate) async fn snapshot_batch<S: PlatformShm + 'static>(
     // quality while preserving the last value in the alarm registry, so communication loss never
     // becomes a fabricated process value. The registry itself is bounded by its event history.
     for update in &updates {
-        state.alarms.observe(
+        let _ = state.alarms.observe(
             &update.uri,
             update.quality_name.as_ref(),
             crate::alarms::numeric_value(&update.value),

@@ -179,9 +179,14 @@ and the [product-complete plan](docs/roadmap/product-complete-plan.md).
 | [Connecting an AI agent](docs/guides/ai-agents.md) | Access tokens and the MCP endpoint |
 | [Installing and updating](docs/guides/installing-and-updating.md) | Release bundles, channels, pinning and rollback |
 | [Feature reference](docs/guides/feature-reference.md) | Everything that runs, piece by piece, and the repository layout |
+| [HIG and UIUX guideline](docs/hig/README.md) | Workbench, HMI, module and accessibility design contract |
 | [Design documents](docs/README.md) | Architecture, data and HMI designs, each marked with what of it is built |
 | [Current project state](docs/PROJECT_STATE.md) | Verified implementation matrix and remaining gaps |
 | [Durable decisions](docs/DECISIONS.md) | Shared contracts and contributor decisions |
+
+The human-facing documentation site is assembled from `docs-site/` by
+`.github/workflows/pages.yml` after changes land on `dev`. Repository Markdown remains the
+canonical source for agents and code review.
 
 ## Contributing
 

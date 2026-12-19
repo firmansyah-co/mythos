@@ -42,10 +42,13 @@ Each entry has one of these states.
 | Only `GOOD` samples drive alarm transitions. Bad, stale, simulation, and communication qualities update alarm quality and preserve the last process value. | Implemented | `crates/mythos-core/src/alarms.rs`, telemetry tests |
 | Alarm events use `/api/v1/alarm-events`. This avoids collision with `/api/v1/alarms/:id`. | Implemented | `crates/mythos-core/src/api/mod.rs`, `auth/policy.rs`, `mcp.rs` |
 | Alarm acknowledgement, shelving, unshelving, persistence, API, MCP tools, telemetry evaluation, and the operator banner are implemented. Scanner-direct evaluation, signed alarm audit history, and full HMI alarm workspace remain open. | Partial | [`10-alarm-runtime-core.md`](01-architecture/10-alarm-runtime-core.md), `crates/mythos-core`, `frontend/packages/ui-shell` |
+| Persisted alarm transition records carry a monotonic sequence. Legacy records without a sequence are normalized on load, and the bounded history continues from the highest retained sequence. | Implemented | `crates/mythos-core/src/alarms.rs`, alarm registry tests |
+| Alarm state changes are exposed only after their bounded JSON persistence succeeds. Storage failures roll back the in-memory alarm and event mutation, and sequence exhaustion is rejected explicitly. | Implemented | `crates/mythos-core/src/alarms.rs`, alarm registry tests |
 | Alarm core semantics are deterministic and host-independent. It does not decide quality, authorize users, persist history, or draw UI. | Implemented | [`10-alarm-runtime-core.md`](01-architecture/10-alarm-runtime-core.md), `crates/mythos-alarm-runtime-core` |
 | Discovery must not fabricate or silently commission plant equipment. A discovered device is a candidate until an authorized commissioning action records it. | Adopted in design, implementation pending | [ADR-009](../specs/adr/ADR-009-discovery-yields-candidates.md) |
 | The actual role set is `viewer`, `operator`, `engineer`, and `admin`. Older design text that names Guest, Supervisor, or five roles is not an implementation contract. | Implemented | `crates/mythos-core/src/auth`, frontend role checks |
 | HMI and runtime values carry quality and live state together. A color, icon, or alarm severity is secondary to the explicit word and quality code. | Implemented | `frontend/packages/ui-shell`, `frontend/packages/hmi-ui`, quality tests |
+| Human-facing documentation is published from `docs-site/`, while repository Markdown remains the canonical source for agents and code review. The Pages site may summarize evidence but cannot upgrade a partial feature to implemented. | Adopted | `.github/workflows/pages.yml`, `docs-site/README.md`, `AGENTS.md` |
 
 ## Deliberately unfinished product areas
 

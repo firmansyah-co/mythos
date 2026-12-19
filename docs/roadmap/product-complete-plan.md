@@ -127,12 +127,12 @@ the PC adapter and the firmware harness.
 
 **Status**. Field I/O, quality propagation, the portable alarm state machine, host quality mapping,
 bounded event persistence, REST/MCP actions, telemetry evaluation and the workbench alarm banner are
-implemented. Direct scanner callback evaluation, durable event sequence audit, explicit simulation
+implemented. Direct scanner callback evaluation, signed event audit trail, explicit simulation
 mode, guarded HMI writes and a full alarm history workspace remain open.
 
 - Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
   by the runtime and host tests.
-- Add event sequence numbers and recovery behavior to the persisted alarm history.
+- Add atomic durability failure reporting, signed event audit context and recovery behavior to the persisted alarm history.
 - Extend the global alarm banner with explicit OFFLINE, STALE, SIMULATION and BAD states.
 - Add a `PhysicalHardware` versus `ManualSimulation` mode with an amber status marker and audit
   record. Disconnect never silently switches to simulation.
@@ -205,7 +205,7 @@ The next implementation slices are intentionally small and independently verifia
 2. Adapt `plugins/runtime-vm` to use `mythos-logic-runtime-core` for lifecycle and safety state.
 3. Add an HMI compiler route that produces a compact runtime model consumed by
    `mythos-hmi-runtime-core`.
-4. Add direct scanner callback evaluation, durable event sequence audit and an end-to-end fault simulator.
+4. Add direct scanner callback evaluation, signed event audit context and an end-to-end fault simulator.
 5. Add the shell theme switch, semantic tree keyboard model and custom safety dialog.
 6. Add cross-target build checks and a deterministic PC-versus-firmware conformance fixture.
 
