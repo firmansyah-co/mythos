@@ -198,7 +198,10 @@ clear UI behavior when history is unavailable.
   supports select, multi-select, move, resize, duplicate, delete, undo, redo, clipboard,
   alignment, distribution and grid snapping. A non-actuating preview shows the drafts as the
   runtime draws them.
-- Add faceplate library and instances with explicit bindings and version propagation.
+- Add faceplate library and instances with explicit bindings and version propagation. The
+  workbench edits faceplate types and their views, releases them to the instances that follow
+  them, and binds each instance's keys to tags. Placing instances on screens and drawing them in
+  the runtime remain.
 - Add runtime fullscreen, `fullscreenchange` fallback and credential-protected exit. The runtime
   fills the screen, offers it again after the browser leaves it, and holds its session to operator
   actions until an engineer or an administrator signs in to leave.

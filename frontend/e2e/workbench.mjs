@@ -540,6 +540,73 @@ try {
   check('the workbench then runs as the account that signed in, unlocked',
     unlockedAs.username === user && unlockedAs.role === 'admin' && unlockedAs.locked === false, JSON.stringify(unlockedAs));
 
+  // 8m. The faceplate library (M4), here after the operator runtime: a type built in the
+  // workbench, released, and an instance of it bound to a tag the simulated device provides. The
+  // controller's answers are read back. Both editors are closed at its end, so the sections after
+  // it see the tabs they saw before.
+  const STEAM_TAG = 'external.BoilerHouse.Unit1.steam_temp';
+  const faceplates = `${base}/api/v1/projects/plant_a/hmi/faceplates`;
+  await evaluate(`__t.clickTestId('tree-add-faceplate-type')`); await sleep(200);
+  await evaluate(`__t.type('Faceplate type name', 'Steam line')`);
+  await evaluate(`__t.press('Faceplate type name', 'Enter')`);
+  check('Add faceplate type opens the editor of the new type',
+    await until(`__t.has('[data-testid="faceplate-type-editor"]')`, 5000) &&
+    (await evaluate(`__t.text('[data-testid="faceplate-type-state"]')[0]`)) === 'NOT RELEASED');
+  await evaluate(`__t.clickTestId('faceplate-add-member')`); await sleep(150);
+  await evaluate(`__t.type('Name of member 1', 'Temperature')`);
+  await evaluate(`__t.type('Data type of member 1', 'REAL')`);
+  await evaluate(`document.querySelector('section[aria-label="Summary card"] [data-testid="faceplate-add-binding"]').click()`);
+  await sleep(150);
+  await evaluate(`__t.type('Key of binding 1 of the Summary card', 'temperature')`);
+  await evaluate(`__t.type('UDT member of binding 1 of the Summary card', 'Temperature')`);
+  await evaluate(`__t.type('Unit of binding 1 of the Summary card', '°C')`);
+  await evaluate(`__t.clickTestId('faceplate-type-save')`);
+  check('the type is saved as a draft, not released',
+    await until(`!__t.has('[data-testid="faceplate-type-unsaved"]')`, 5000) &&
+    (await evaluate(`__t.text('[data-testid="faceplate-type-state"]')[0]`)) === 'NOT RELEASED');
+  await evaluate(`__t.clickTestId('faceplate-type-release')`);
+  check('Release gives the saved draft version 1, which no instance follows yet',
+    (await until(`__t.text('[data-testid="faceplate-type-released"]')[0]`, 5000)) === 'Released v1. No instance follows this type.' &&
+    (await evaluate(`__t.text('[data-testid="faceplate-type-state"]')[0]`)) === 'v1 RELEASED');
+  const steamType = (await (await api(`${faceplates}/types`)).json()).types.find((t) => t.name === 'Steam line');
+  check('the controller lists it as released, with nothing unreleased', steamType?.activeVersion === 1 && steamType?.hasDraft === false,
+    JSON.stringify(steamType));
+  const releasedType = await (await api(`${faceplates}/types/${steamType?.id}?view=active`)).json();
+  // Field by field: the controller answers with its keys in its own order.
+  const releasedMembers = releasedType.udt?.members ?? [];
+  const releasedCard = releasedType.views?.find((v) => v.kind === 'SUMMARY_CARD')?.bindings ?? [];
+  check('and its released version is what was built in the editor',
+    releasedType.udt?.name === 'Steam_line' && releasedMembers.length === 1 &&
+    releasedMembers[0].name === 'Temperature' && releasedMembers[0].dataType === 'REAL' && releasedCard.length === 1 &&
+    releasedCard[0].faceplateKey === 'temperature' && releasedCard[0].udtProperty === 'Temperature' &&
+    releasedCard[0].access === 'READ_ONLY' && releasedCard[0].unit === '°C',
+    JSON.stringify(releasedType));
+  await shot('e2e_8m_faceplate_type');
+
+  await evaluate(`__t.clickTestId('tree-add-faceplate-instance')`); await sleep(200);
+  await evaluate(`__t.type('Name of the Steam line instance', 'Steam line 1')`);
+  await evaluate(`__t.press('Name of the Steam line instance', 'Enter')`);
+  check('Add instance opens the editor of the new instance, which follows v1',
+    await until(`__t.has('[data-testid="faceplate-instance-editor"]')`, 5000) &&
+    (await evaluate(`__t.text('[data-testid="faceplate-instance-version"]')[0]`)) === 'Follows the released version, v1.');
+  const offeredTags = await evaluate(`[...document.querySelector('select[aria-label="Tag bound to temperature"]').options].map((o) => o.value)`);
+  check('the key is offered the tags the project configures', offeredTags.includes(STEAM_TAG), JSON.stringify(offeredTags));
+  await evaluate(`__t.type('Tag bound to temperature', ${JSON.stringify(STEAM_TAG)})`);
+  check('the binding is unsaved until it is saved', await until(`__t.has('[data-testid="faceplate-instance-unsaved"]')`, 2000));
+  await evaluate(`__t.clickTestId('faceplate-instance-save')`);
+  await until(`!__t.has('[data-testid="faceplate-instance-unsaved"]')`, 5000);
+  const steamLine = (await (await api(`${faceplates}/instances?stage=active`)).json()).instances.find((i) => i.name === 'Steam line 1');
+  check('the controller keeps the instance bound to the device tag, drawn with v1',
+    steamLine?.resolvedVersion === 1 && steamLine?.typeVersion === null && steamLine?.bindings?.length === 1 &&
+    steamLine.bindings[0].faceplateKey === 'temperature' && steamLine.bindings[0].tagUri === STEAM_TAG, JSON.stringify(steamLine));
+  await shot('e2e_8m_faceplate_instance');
+  for (const title of ['Faceplates / Steam line 1', 'Faceplates / Steam line']) {
+    await evaluate(`document.querySelector(${JSON.stringify(`[aria-label="Close ${title}"]`)}).click(); true`); await sleep(400);
+  }
+  check('closing both editors returns to the screen',
+    !(await evaluate(`__t.has('[data-testid="faceplate-type-editor"]') || __t.has('[data-testid="faceplate-instance-editor"]')`)) &&
+    await evaluate(`__t.has('[data-testid="io-field"]')`));
+
   // 8a. The plant (ADR-012 §2.4): this project is one device, this controller, on this node,
   // which runs it: the comparison says so.
   await evaluate(`__t.dblclick('tree-plant')`); await sleep(1500);

@@ -458,6 +458,50 @@ async fn binding_to_an_undeclared_udt_member_is_rejected_with_the_offender_named
     );
 }
 
+/// A STRUCT member is what a binding presents. A member without a name, or two with one name,
+/// is refused rather than stored, as the workbench marks them before it asks.
+#[tokio::test]
+async fn a_member_without_a_name_or_with_another_members_name_is_rejected() {
+    let (_dir, storage) = seeded();
+    let app = build_app(&storage).await;
+    let draft = format!("{}/fp_motor/draft", types_base());
+
+    let mut unnamed = type_body("fp_motor", &["running"]);
+    unnamed["udt"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "  ", "dataType": "BOOL"}));
+    let (status, error) = call(&app, "PUT", &draft, unnamed).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let message = error["error"].as_str().unwrap();
+    assert!(
+        message.contains("member without a name"),
+        "error must say what is wrong: {message}"
+    );
+
+    let mut repeated = type_body("fp_motor", &["running"]);
+    repeated["udt"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": " bRunning", "dataType": "INT"}));
+    let (status, error) = call(&app, "PUT", &draft, repeated).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let message = error["error"].as_str().unwrap();
+    assert!(
+        message.contains("'bRunning' more than once"),
+        "error must name the repeated member: {message}"
+    );
+
+    assert!(
+        !storage
+            .project_dir(PROJECT)
+            .unwrap()
+            .join("hmi/faceplates/draft/types.json")
+            .exists(),
+        "a rejected definition must not be persisted"
+    );
+}
+
 /// An instance binding to a key its master does not declare, or to an invalid tag URI, is
 /// rejected rather than stored and silently ignored.
 #[tokio::test]
@@ -712,6 +756,62 @@ async fn created_type_starts_as_draft_only_with_no_invented_bindings() {
     assert_eq!(summary["hasDraft"], true);
     assert_eq!(summary["instanceCount"], 0);
     assert_eq!(summary["udtName"], "FB_Motor_VFD");
+}
+
+/// A released type has nothing unreleased until its draft is saved again, the first release
+/// included: the list says so, so a workbench offers no release of what is already released.
+#[tokio::test]
+async fn a_released_type_reads_as_released_until_its_draft_is_saved_again() {
+    let (_dir, storage) = seeded();
+    let app = build_app(&storage).await;
+    let summary = |list: &Value| {
+        list["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "fp_motor")
+            .cloned()
+            .unwrap()
+    };
+    let list = || async { call(&app, "GET", &types_base(), Value::Null).await.1 };
+
+    save_draft(&app, "fp_motor", type_body("fp_motor", &["running"])).await;
+    let before = summary(&list().await);
+    assert_eq!(before["activeVersion"], Value::Null);
+    assert_eq!(before["hasDraft"], true);
+
+    let (status, first) = release(&app, "fp_motor").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let released = summary(&list().await);
+    assert_eq!(released["activeVersion"], 1);
+    assert_eq!(
+        released["hasDraft"], false,
+        "the first release left the type reading as changed: {released}"
+    );
+
+    save_draft(
+        &app,
+        "fp_motor",
+        type_body("fp_motor", &["running", "actualSpeed"]),
+    )
+    .await;
+    assert_eq!(summary(&list().await)["hasDraft"], true);
+
+    let (_, second) = release(&app, "fp_motor").await;
+    assert_eq!(second["version"], 2);
+    let again = summary(&list().await);
+    assert_eq!(again["activeVersion"], 2);
+    assert_eq!(again["hasDraft"], false, "{again}");
+
+    // The draft read back carries the version it was released as.
+    let (_, draft) = call(
+        &app,
+        "GET",
+        &format!("{}/fp_motor?view=draft", types_base()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(draft["version"], 2);
 }
 
 // ---------------------------------------------------------------------------

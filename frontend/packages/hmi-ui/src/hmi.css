@@ -502,3 +502,84 @@
 .hmi-root {
   display: contents;
 }
+
+/* Faceplate library: the tree's quiet marks and the editors of types and instances. */
+.tree__mark--quiet {
+  min-width: 0;
+  background: none;
+  color: var(--c-text-muted);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.tree__mark--quiet.is-warn {
+  color: var(--c-warn);
+  font-weight: 600;
+}
+
+.tree__note--quiet {
+  border-left-color: var(--c-chrome-border);
+  background: none;
+  color: var(--c-text-muted);
+}
+
+.fp-editor {
+  padding-bottom: 24px;
+}
+
+.fp-editor .editor__section {
+  margin: 18px 10px 6px;
+}
+
+.fp-view__purpose {
+  font-weight: 400;
+  font-size: var(--fs-xs);
+}
+
+.fp-table {
+  margin: 0 10px;
+  width: calc(100% - 20px);
+  max-width: 1000px;
+}
+
+.fp-table td {
+  vertical-align: top;
+}
+
+.fp-table .field__error {
+  white-space: normal;
+}
+
+.fp-unit {
+  width: 84px;
+}
+
+.fp-actions {
+  margin: 6px 10px;
+}
+
+.fp-add-view {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fp-version {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 10px;
+}
+
+.fp-instances {
+  margin: 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.fp-instances li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

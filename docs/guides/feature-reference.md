@@ -46,13 +46,14 @@ and durable decisions are in [DECISIONS](../DECISIONS.md). Anything under `docs/
 
 - **Any driver other than Modbus TCP.** A Modbus RTU configuration is rejected; there is no
   MQTT driver.
-- **Screen elements beyond a text field and an I/O field.** No faceplates, graphics, trends or
-  alarm displays.
+- **Screen elements beyond a text field and an I/O field.** No graphics, trends or alarm
+  displays, and no faceplates: the workbench edits faceplate types and instances, but no screen
+  places an instance, and the runtime draws none.
 - **Library blocks in the LD and FBD palette: what is left.** No front end supports VAR_IN_OUT
   pins, so none is offered; no action takes a changed declaration's pins; a favourite of a block
   not offered now disappears without a word; the source file of a block is not named.
-- **Editors.** The Data module provides type and data block editors. A faceplate type editor and
-  graphical network topology editor remain open.
+- **Editors.** The Data module provides type and data block editors, and the HMI module the
+  editors of faceplate types and instances. A graphical network topology editor remains open.
 - **Drawing and editing a chart's LD and FBD bodies, and a CFC mode for FBD.** SFC programs are
   edited, checked, built, loaded, run and drawn live (steps, transitions, every action qualifier of Table 59: N,
   R, S, L, D, P, SD, DS, SL, P1, P0; actions and conditions in ST, LD or FBD, a condition also as a network

@@ -147,8 +147,8 @@ retention management.
   a controller with accounts, the browser session is locked to operator actions while the runtime
   is shown (`POST /api/v1/auth/lock`), and it cannot change its account's password or tokens.
   **Exit runtime** asks for an engineer's or an administrator's sign-in. The workbench then runs as
-  that account, and the locked session ends. A second tab or a reload of a locked session shows
-  only a locked screen. The lock is the controller's, not a browser lockdown: a site that wants no
+  that account, and the locked session ends. A second tab of a locked session, or an address other
+  than the runtime's, shows only a locked screen. The lock is the controller's, not a browser lockdown: a site that wants no
   browser chrome at all also runs the browser in its own kiosk mode. A session still ends 12 hours
   after sign-in, in the runtime or not.
 - Released I/O fields use a keyboard-accessible confirmation dialog with a reason. The PC host
@@ -156,6 +156,15 @@ retention management.
   The module (0.1.3) runs the portable intent check for up to 128 bound fields per screen.
   The controller records attempts and results and waits for driver confirmation. The next
   telemetry sample supplies readback. See [operator instructions](../docs-site/hmi-writes.html).
+- Faceplate library. The **Faceplates** section of the project tree lists the open project's
+  faceplate types with their release state, and the instances placed from each. The type editor
+  edits a type's draft: its name, the members of its STRUCT UDT, and what each view (P&ID symbol,
+  summary card, diagnostic popup, alarm) presents, as a key, a UDT member, read-only or read-write
+  access, and a unit. **Release** gives the saved draft a new version. The instances that follow the
+  type draw it from then on, and the release names the frozen instances it left on their versions.
+  The instance editor follows the released version or freezes the instance to one, and binds to
+  each key the version presents a tag that a connection or a program of the project provides. No
+  screen places a faceplate yet, and the runtime draws none.
 - Custom confirmation dialog for the critical project and plant actions
 - Active HIG and UIUX contract in `docs/hig/` covering shell regions, module contributions,
   quality states, accessibility and proof receipts
@@ -181,7 +190,7 @@ retention management.
 ## Not started for the supported product profile
 
 - Recipe workflows, power-loss historian integration proof and richer historian analytics
-- Full HMI graphics and faceplate placement workflow
+- Full HMI graphics, placing faceplate instances on screens and drawing them in the runtime
 - Field-device discovery and a broad device catalog
 - ESP32-class device agent and signed dual-bank firmware update
 - Encrypted backup, restore and schema migration workflow

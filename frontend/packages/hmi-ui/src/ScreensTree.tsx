@@ -6,7 +6,7 @@ import { ChevronDown, ChevronRight, Monitor, MonitorSmartphone, Plus } from 'luc
 import { useWorkbench } from './bridge';
 import { anyScreenDirty, useScreens } from './screens';
 
-interface NodeProps {
+export interface NodeProps {
   depth: number;
   icon: ReactNode;
   label: string;
@@ -20,7 +20,7 @@ interface NodeProps {
   testId?: string;
 }
 
-function TreeNode({
+export function TreeNode({
   depth,
   icon,
   label,
