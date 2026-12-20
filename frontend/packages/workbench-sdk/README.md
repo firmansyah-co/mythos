@@ -37,7 +37,9 @@ export default {
   (`tree__node`, `btn`, `card`, …) to look like it.
 - **Data.** `host.api` calls the controller as the signed-in user, and a refusal it throws is
   an `ApiRefusal`: the message as before, with the answer's `status` and its JSON `body` (a
-  module's `{ error, diagnostics }`, `null` when not JSON); `host.telemetry` gives the
+  module's `{ error, diagnostics }`, `null` when not JSON), and `refusalText(cause)` is what a
+  person is told of it: the module's own `error`, without the status line, which is shown only
+  when the answer gave no words (HIG §6.4); `host.telemetry` gives the
   live values the workbench already holds (never a value while the stream is closed);
   `host.events.subscribe(name)` hears events a service module sends.
 - **Names.** Editor kinds, view ids and tree-section ids are global; registering one that is

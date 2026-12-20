@@ -3,6 +3,7 @@
 // keeps them (`/api/v1/projects/<id>/hmi/faceplates/…`). A type is edited as a draft and released
 // as a numbered version; an instance follows the released version or is frozen to one.
 
+import { refusalText } from '@mythos/workbench-sdk';
 import { create } from 'zustand';
 import { faceplateApi } from './bridge';
 
@@ -137,8 +138,6 @@ export function declaredKeys(views: FaceplateView[]): { key: string; binding: Fa
 export function bindingViews(active: ResolvedInstance | undefined, draft: ResolvedInstance | undefined): FaceplateView[] | null {
   return active?.views ?? draft?.views ?? null;
 }
-
-const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
 /** Equal JSON, field order aside: what tells an edited copy from the stored one. */
 export function sameJson(a: unknown, b: unknown): boolean {
@@ -278,7 +277,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         set({ ...library, phase: 'ready', error: null });
       } catch (cause) {
         if (get().projectId !== projectId) return;
-        set({ phase: 'unreadable', error: message(cause) });
+        set({ phase: 'unreadable', error: refusalText(cause) });
       }
     },
 
@@ -291,7 +290,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         set({ ...library, phase: 'ready', error: null });
       } catch (cause) {
         if (get().projectId !== projectId) return;
-        set({ error: message(cause) });
+        set({ error: refusalText(cause) });
       }
     },
 
@@ -316,7 +315,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         await get().refresh();
         return created.id;
       } catch (cause) {
-        set({ creating: false, createError: message(cause) });
+        set({ creating: false, createError: refusalText(cause) });
         return null;
       }
     },
@@ -331,7 +330,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         await get().refresh();
         return created.id;
       } catch (cause) {
-        set({ creating: false, createError: message(cause) });
+        set({ creating: false, createError: refusalText(cause) });
         return null;
       }
     },
@@ -350,7 +349,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
           if (get().projectId !== projectId || !now || isTypeDirty(now)) return;
           setDoc(typeId, { stored, edited: stored, readError: null });
         } catch (cause) {
-          setDoc(typeId, { readError: message(cause) });
+          setDoc(typeId, { readError: refusalText(cause) });
         }
         return;
       }
@@ -374,7 +373,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         setDoc(typeId, { phase: 'ready', stored, edited: stored });
       } catch (cause) {
         if (get().projectId !== projectId) return;
-        setDoc(typeId, { phase: 'unreadable', readError: message(cause) });
+        setDoc(typeId, { phase: 'unreadable', readError: refusalText(cause) });
       }
     },
 
@@ -399,7 +398,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         await get().refresh();
         return true;
       } catch (cause) {
-        setDoc(typeId, { busy: null, refusal: message(cause) });
+        setDoc(typeId, { busy: null, refusal: refusalText(cause) });
         return false;
       }
     },
@@ -416,7 +415,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         await get().refresh();
         return released;
       } catch (cause) {
-        setDoc(typeId, { busy: null, refusal: message(cause) });
+        setDoc(typeId, { busy: null, refusal: refusalText(cause) });
         return null;
       }
     },
@@ -457,7 +456,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         });
         return true;
       } catch (cause) {
-        setEdit({ busy: false, refusal: message(cause) });
+        setEdit({ busy: false, refusal: refusalText(cause) });
         return false;
       }
     },
@@ -470,7 +469,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         await get().refresh();
         return null;
       } catch (cause) {
-        return message(cause);
+        return refusalText(cause);
       }
     },
 
