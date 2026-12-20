@@ -29,6 +29,8 @@ pub const PROVIDES: &str = "hmi";
 pub const SCREENS_RELEASED_EVENT: &str = "SCREENS_RELEASED";
 /// Sent when a faceplate type is released and its instances follow.
 pub const FACEPLATE_PROPAGATED_EVENT: &str = "FACEPLATE_PROPAGATED";
+/// Sent when a faceplate instance is created or saved: its bindings or its version changed.
+pub const FACEPLATE_INSTANCE_SAVED_EVENT: &str = "FACEPLATE_INSTANCE_SAVED";
 
 const VIEW: (&str, &str) = (
     "view",
@@ -75,13 +77,13 @@ fn canvas_schema() -> Value {
             "title": { "type": "string" },
             "components": {
                 "type": "array",
-                "description": "What the workbench draws. It knows two kinds; any other is kept as it is and not drawn.",
+                "description": "What the workbench draws. It knows three kinds; any other is kept as it is and not drawn.",
                 "items": {
                     "type": "object",
                     "required": ["id", "type", "x", "y", "width", "height"],
                     "properties": {
                         "id": { "type": "string" },
-                        "type": { "type": "string", "enum": ["text", "io_field"] },
+                        "type": { "type": "string", "enum": ["text", "io_field", "faceplate"] },
                         "x": { "type": "number" },
                         "y": { "type": "number" },
                         "width": { "type": "number" },
@@ -89,7 +91,13 @@ fn canvas_schema() -> Value {
                         "text": { "type": "string", "description": "text: what it shows" },
                         "tag": { "type": "string", "description": "io_field: the tag URI it shows, \"\" for none" },
                         "label": { "type": "string", "description": "io_field" },
-                        "unit": { "type": "string", "description": "io_field" }
+                        "unit": { "type": "string", "description": "io_field" },
+                        "instance": { "type": "string", "description": "faceplate: the id of the faceplate instance it draws, \"\" for none" },
+                        "view": {
+                            "type": "string",
+                            "enum": ["SUMMARY_CARD", "PID_SYMBOL"],
+                            "description": "faceplate: the view of the instance it draws, read only"
+                        }
                     }
                 }
             }
@@ -245,7 +253,7 @@ pub fn manifest() -> ModuleManifest {
                     }
                 })), &[])),
             needing_tags(route("PUT", "/faceplates/instances/:instance", "engineer", "update_faceplate_instance",
-                "Change an instance's pinned type version or its bindings.",
+                "Change an instance's pinned type version or its bindings. An instance has no draft: the released screens that place it draw the change at once.",
                 Some(json!({
                     "type": "object",
                     "properties": {
@@ -339,6 +347,27 @@ fn copy_into(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Every open station is told that an instance was created or saved, so an operator's runtime
+/// does not go on drawing its previous bindings or version until a reload.
+fn instance_saved(events: &Events, call: &HttpCall, instance_id: &str) {
+    events.send(
+        FACEPLATE_INSTANCE_SAVED_EVENT,
+        json!({
+            "project_id": call.project.clone().unwrap_or_default(),
+            "instanceId": instance_id,
+            "atMs": now_ms(),
+        }),
+    );
+}
+
+/// When an event happened, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 fn reply(result: Result<Value, (u16, Value)>, status: u16) -> HttpReply {
@@ -591,13 +620,9 @@ impl Hmi {
             ("POST", "/faceplates/types/:type/release") => match store.release(param(call, "type"))
             {
                 Ok(result) => {
-                    let at_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
                     events.send(
                         FACEPLATE_PROPAGATED_EVENT,
-                        release_event_payload(&result, at_ms),
+                        release_event_payload(&result, now_ms()),
                     );
                     HttpReply::json(200, json!(result))
                 }
@@ -625,28 +650,32 @@ impl Hmi {
                     200,
                 )
             }
-            ("POST", "/faceplates/instances") => reply(
-                body::<CreateInstance>(call).and_then(|b| {
+            ("POST", "/faceplates/instances") => {
+                let created = body::<CreateInstance>(call).and_then(|b| {
                     require_registered_tags(call, &b.bindings)?;
                     store
                         .create_instance(b.name, b.type_id, b.type_version, b.bindings)
-                        .map(|i| json!(i))
                         .map_err(faceplate_error)
-                }),
-                201,
-            ),
-            ("PUT", "/faceplates/instances/:instance") => reply(
-                body::<UpdateInstance>(call).and_then(|b| {
+                });
+                if let Ok(instance) = &created {
+                    instance_saved(events, call, &instance.id);
+                }
+                reply(created.map(|i| json!(i)), 201)
+            }
+            ("PUT", "/faceplates/instances/:instance") => {
+                let saved = body::<UpdateInstance>(call).and_then(|b| {
                     if let Some(bindings) = &b.bindings {
                         require_registered_tags(call, bindings)?;
                     }
                     store
                         .update_instance(param(call, "instance"), b.type_version, b.bindings)
-                        .map(|i| json!(i))
                         .map_err(faceplate_error)
-                }),
-                200,
-            ),
+                });
+                if let Ok(instance) = &saved {
+                    instance_saved(events, call, &instance.id);
+                }
+                reply(saved.map(|i| json!(i)), 200)
+            }
             _ => HttpReply::error(404, "not a route of the HMI module"),
         }
     }

@@ -3,6 +3,7 @@
 
 import { create } from 'zustand';
 import { api } from './bridge';
+import { useFaceplates } from './faceplates';
 import { parseCanvas, type ScreenCanvas } from './screenModel';
 
 export interface RuntimeScreen {
@@ -31,6 +32,8 @@ export const useRuntime = create<RuntimeState>((set, get) => ({
   load: async (projectId) => {
     const refreshing = get().projectId === projectId && get().phase === 'ready';
     if (!refreshing) set({ projectId, phase: 'loading', loadError: null, screens: [] });
+    // The faceplates the screens place are drawn from the library as it is now: read with them.
+    void useFaceplates.getState().readAgain(projectId);
     try {
       const released = await api.listScreens(projectId, 'active');
       if (get().projectId !== projectId) return;

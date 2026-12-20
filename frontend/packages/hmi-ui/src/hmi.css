@@ -583,3 +583,98 @@
   align-items: center;
   gap: 8px;
 }
+
+/* A faceplate on a screen: an instance's view, one row a key. It reads only. */
+.faceplate {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--c-chrome-border);
+  background: var(--c-surface-alt);
+  overflow: hidden;
+}
+
+.faceplate__name {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--c-chrome-border);
+  background: var(--c-chrome);
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.faceplate__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 8px 2px 6px;
+  border-left: 3px solid var(--c-neutral);
+}
+
+.faceplate__row--good {
+  border-left-color: var(--c-good);
+}
+
+.faceplate__row--bad {
+  border-left-color: var(--c-bad);
+  background: var(--c-bad-soft);
+}
+
+.faceplate__row--warn {
+  border-left-color: var(--c-warn);
+  background: var(--c-warn-soft);
+}
+
+.faceplate__label {
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The value leads the row, as it does an I/O field: an operator scans for it. */
+.faceplate__value {
+  font-size: var(--fs-lg);
+  white-space: nowrap;
+}
+
+.faceplate__unit {
+  margin-left: 4px;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.faceplate__state {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--c-text-muted);
+  white-space: nowrap;
+}
+
+.faceplate__why {
+  padding: 3px 8px;
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.faceplate--unshown {
+  border-style: dashed;
+}
+
+.faceplate--unshown > .faceplate__state {
+  padding: 3px 8px 0;
+}
+
+/* A P&ID symbol is the compact view. */
+.faceplate--symbol .faceplate__row {
+  padding-block: 1px;
+}
+
+.faceplate--symbol .faceplate__value {
+  font-size: var(--fs-md);
+}

@@ -607,6 +607,45 @@ try {
     !(await evaluate(`__t.has('[data-testid="faceplate-type-editor"]') || __t.has('[data-testid="faceplate-instance-editor"]')`)) &&
     await evaluate(`__t.has('[data-testid="io-field"]')`));
 
+  // The instance placed on that screen draws the device's live value, in the editor and in the
+  // preview, which draws it as the operator runtime does. It is deleted again, so the screen is
+  // left as it was.
+  const screenBefore = await evaluate(`({ elements: document.querySelectorAll('[data-testid="screen-editor"] [data-testid="screen-element"]').length,
+    unsaved: !!document.querySelector('[data-testid="screen-unsaved"]') })`);
+  await evaluate(`[...document.querySelectorAll('[data-testid="toolbox"] .toolbox__item')].find((b) => b.querySelector('strong')?.textContent === 'Faceplate').click(); true`);
+  await sleep(300);
+  check('a faceplate placed on a screen draws nothing until an instance is chosen',
+    (await evaluate(`document.querySelector('[data-testid="screen-editor"] [data-testid="faceplate"]')?.getAttribute('data-state')`)) === 'not-bound');
+  const offeredInstances = await evaluate(`[...document.querySelector('select[aria-label="Faceplate instance"]').options].map((o) => o.textContent)`);
+  check('the inspector offers the instances of the project', offeredInstances.includes('Steam line 1 — Steam line'), JSON.stringify(offeredInstances));
+  await evaluate(`__t.type('Faceplate instance', ${JSON.stringify(steamLine?.id ?? '')})`);
+  const faceplateIn = (scope) => `(() => { const f = document.querySelector('${scope} [data-testid="faceplate"]'); if (!f) return null;
+    const row = f.querySelector('[data-testid="faceplate-reading"]');
+    return { state: f.getAttribute('data-state'), name: f.querySelector('.faceplate__name')?.textContent, row: row?.getAttribute('data-state'),
+      value: row?.querySelector('[data-testid="tag-value"]')?.textContent ?? null, text: row?.textContent ?? '' }; })()`;
+  const liveIn = async (scope) => (await until(`(() => { const f = ${faceplateIn(scope)}; return f?.row === 'live' ? f : null; })()`, 5000)) ??
+    (await evaluate(faceplateIn(scope)));
+  const inEditor = await liveIn('[data-testid="screen-editor"]');
+  check('with Steam line 1 chosen it draws the live steam temperature on its summary card, with the unit',
+    inEditor?.state === 'drawn' && inEditor.name === 'Steam line 1' && inEditor.row === 'live' && Number(inEditor.value) >= 20 &&
+    Number(inEditor.value) <= 80 && inEditor.text.startsWith('Temperature') && inEditor.text.includes('°C'), JSON.stringify(inEditor));
+  await shot('e2e_8m_faceplate_on_screen');
+  await evaluate(`document.querySelector('[data-testid="preview-screens"]').click()`); await sleep(1200);
+  const inPreview = await liveIn('[data-testid="preview-view"]');
+  check('the preview draws it as the operator runtime does, from the same live tag',
+    inPreview?.state === 'drawn' && inPreview.name === 'Steam line 1' && inPreview.row === 'live' && Number(inPreview.value) >= 20 &&
+    Number(inPreview.value) <= 80, JSON.stringify(inPreview));
+  await chord('Escape', 'Escape', 27, 0);
+  const placedBox = await evaluate(`__t.rect('[data-testid="screen-editor"] [data-element-type="faceplate"]')`);
+  await mouseAt(placedBox.x + placedBox.width / 2, placedBox.y + placedBox.height / 2);
+  await evaluate(`document.querySelector('[data-testid="arrange-tools"] [data-action="delete"]').click(); true`); await sleep(300);
+  const screenAfter = await evaluate(`({ elements: document.querySelectorAll('[data-testid="screen-editor"] [data-testid="screen-element"]').length,
+    unsaved: !!document.querySelector('[data-testid="screen-unsaved"]') })`);
+  check('deleting the faceplate leaves the screen as it was',
+    JSON.stringify(screenAfter) === JSON.stringify(screenBefore) &&
+    !(await evaluate(`__t.has('[data-testid="screen-editor"] [data-testid="faceplate"]')`)),
+    `${JSON.stringify(screenBefore)} -> ${JSON.stringify(screenAfter)}`);
+
   // 8a. The plant (ADR-012 §2.4): this project is one device, this controller, on this node,
   // which runs it: the comparison says so.
   await evaluate(`__t.dblclick('tree-plant')`); await sleep(1500);

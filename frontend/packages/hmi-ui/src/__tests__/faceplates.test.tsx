@@ -567,6 +567,10 @@ describe('the faceplate instance editor', () => {
     await settle();
 
     expect(testId(view, 'faceplate-instance-version')?.textContent).toBe('Follows the released version, v1.');
+    // Unlike a screen, an instance has no draft: what is saved is drawn at once.
+    expect(testId(view, 'faceplate-instance-live')?.textContent).toBe(
+      'A saved binding or version is not held for a release: the released screens that place this instance draw it at once.'
+    );
     expect(texts(view, 'faceplate-instance-binding')).toEqual(['runningRunningRead only(not bound)' + `${TAG}${SPEED_TAG}`]);
     choose(view.querySelector('select[aria-label="Tag bound to running"]'), TAG);
     expect(testId(view, 'faceplate-instance-unsaved')).not.toBeNull();

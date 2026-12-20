@@ -32,6 +32,17 @@ export interface IoFieldElement extends Box {
   unit: string;
 }
 
+/** The views of a faceplate that a screen places. */
+export type PlacedView = 'SUMMARY_CARD' | 'PID_SYMBOL';
+
+/** An instance from the faceplate library, drawn as one view of the version it draws. */
+export interface FaceplateElement extends Box {
+  type: 'faceplate';
+  /** The instance's id. Empty until the engineer chooses one. */
+  instance: string;
+  view: PlacedView;
+}
+
 /** A stored component this workbench cannot draw. `raw` is exactly what was stored. */
 export interface UnknownElement {
   type: 'unknown';
@@ -41,7 +52,7 @@ export interface UnknownElement {
   declaredType: string;
 }
 
-export type KnownElement = TextElement | IoFieldElement;
+export type KnownElement = TextElement | IoFieldElement | FaceplateElement;
 export type ScreenElement = KnownElement | UnknownElement;
 
 export interface ScreenCanvas {

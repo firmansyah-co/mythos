@@ -6,7 +6,7 @@
 // checker refuses a kind without them). Adding a kind is adding an entry here and its views
 // there; nothing else changes.
 
-import type { Box, IoFieldElement, KnownElement, TextElement } from './screenModel';
+import type { Box, FaceplateElement, IoFieldElement, KnownElement, PlacedView, TextElement } from './screenModel';
 
 export interface ElementKind<E extends KnownElement = KnownElement> {
   type: E['type'];
@@ -47,7 +47,24 @@ const ioField: ElementKind<IoFieldElement> = {
       : null,
 };
 
-export const ELEMENT_KINDS: readonly ElementKind[] = [text, ioField] as readonly ElementKind[];
+/** The views of a faceplate that a screen places. A diagnostic popup and an alarm view are not drawn yet. */
+export const PLACED_VIEWS: readonly PlacedView[] = ['SUMMARY_CARD', 'PID_SYMBOL'];
+
+const faceplate: ElementKind<FaceplateElement> = {
+  type: 'faceplate',
+  label: 'Faceplate',
+  summary: 'An instance from the faceplate library',
+  width: 240,
+  height: 144,
+  // No instance until the engineer chooses one: a new faceplate shows NOT BOUND, never a value.
+  create: (box) => ({ ...box, type: 'faceplate', instance: '', view: 'SUMMARY_CARD' }),
+  parse: (raw, box) => {
+    const view = PLACED_VIEWS.find((kind) => kind === raw.view);
+    return typeof raw.instance === 'string' && view ? { ...box, type: 'faceplate', instance: raw.instance, view } : null;
+  },
+};
+
+export const ELEMENT_KINDS: readonly ElementKind[] = [text, ioField, faceplate] as readonly ElementKind[];
 
 export function elementKind(type: unknown): ElementKind | undefined {
   return ELEMENT_KINDS.find((kind) => kind.type === type);

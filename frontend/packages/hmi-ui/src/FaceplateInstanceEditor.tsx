@@ -144,6 +144,12 @@ export function FaceplateInstanceEditor({
         </div>
       )}
       <div className="editor__scroll fp-editor">
+        {may && (
+          <p className="muted editor__footnote" data-testid="faceplate-instance-live">
+            A saved binding or version is not held for a release: the released screens that place this instance draw it
+            at once.
+          </p>
+        )}
         <div className="form-grid">
           <div className="field">
             <span className="field__label">Faceplate type</span>

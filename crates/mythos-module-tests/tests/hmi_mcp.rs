@@ -101,8 +101,27 @@ async fn an_agent_can_publish_a_screen() {
         .await;
     assert!(!error, "{screen}");
     let screen_id = screen["id"].as_str().unwrap().to_string();
+    // A faceplate is placed by the instance it draws and the view it draws, as the schema says.
+    let schema = rig.body_schema("save_screen_draft").await;
+    let component = &schema["properties"]["components"]["items"]["properties"];
+    assert!(
+        component["type"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("faceplate")),
+        "{schema}"
+    );
+    assert_eq!(component["instance"]["type"], "string", "{schema}");
+    assert_eq!(
+        component["view"]["enum"],
+        json!(["SUMMARY_CARD", "PID_SYMBOL"]),
+        "{schema}"
+    );
+    let faceplate = json!({"id": "e2", "type": "faceplate", "x": 0, "y": 48, "width": 240,
+        "height": 144, "instance": "inst_1", "view": "SUMMARY_CARD"});
     let canvas = json!({"title": "Overview", "components": [{"id": "e1", "type": "io_field",
-        "x": 0, "y": 0, "width": 160, "height": 32, "tag": PRESSURE, "label": "Pressure", "unit": "bar"}]});
+        "x": 0, "y": 0, "width": 160, "height": 32, "tag": PRESSURE, "label": "Pressure", "unit": "bar"},
+        faceplate]});
     let (error, saved) = rig
         .tool(
             "save_screen_draft",
@@ -130,6 +149,10 @@ async fn an_agent_can_publish_a_screen() {
         .await;
     assert_eq!(
         screens[0]["canvasData"]["components"][0]["tag"], PRESSURE,
+        "{screens}"
+    );
+    assert_eq!(
+        screens[0]["canvasData"]["components"][1], faceplate,
         "{screens}"
     );
     assert_eq!(screens[0]["subscreens"][0]["name"], "Detail", "{screens}");
