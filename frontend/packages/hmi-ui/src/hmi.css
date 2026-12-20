@@ -672,6 +672,13 @@
   white-space: nowrap;
 }
 
+/* The value keeps one width as it updates, as in a table (HIG §6.4): 74.2705, then 74.27051,
+   never moves the label beside it. */
+.faceplate__value .tagvalue {
+  display: inline-block;
+  min-width: 10ch;
+}
+
 .faceplate__unit {
   margin-left: 4px;
   color: var(--c-text-muted);

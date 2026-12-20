@@ -125,7 +125,8 @@ At 1024 by 768 CSS pixels the task-card and inspector panes collapse and the wor
 remaining width. The responsive toolbar exposes Tree, Inspector and Tasks controls so the user can
 reopen any hidden pane. One side pane can be open at a time at this width. Widening past 1024
 pixels restores the desktop pane choices. The work area must never gain horizontal overflow
-from a collapsed pane.
+from a collapsed pane. The browser e2e draws the visual regression set's screens at this size
+too (§9), and checks each for a control past an edge.
 
 ### 4.3 Small screens
 
@@ -263,6 +264,10 @@ A value rendering must be able to show the following states.
 
 The UI must not convert missing process values to zero, empty success or a normal green state.
 
+In a table, and in a faceplate's row, a value keeps one width, at least ten characters, so a value
+whose length changes as it updates never moves what is beside it: the columns of a table, the
+label of a faceplate's row. A value longer than that widens its place.
+
 A refusal from the controller is shown in the controller's own words, which are written for a
 person: a sign-in shows "unknown user or wrong password", not "401 Unauthorized: unknown user or
 wrong password". The HTTP status line is shown only when the controller gave no words (a proxy's
@@ -398,6 +403,9 @@ Operator runtime is optimized for scanning and deliberate action.
   scrolls it.
 - A field is drawn on the theme's surface. Each theme sets the colour scheme of the browser's own
   widgets.
+- The browser e2e keeps a picture of twelve screens, the shell's and the HMI's, at 1440×900 and
+  1024×768 in each theme, and compares every run with them (`frontend/e2e/visual/`). A change
+  that moves a picture redraws it on purpose and says why (CONTRIBUTING §6).
 - Critical actions are reachable without a pointer and have a reversible path where the process
   permits one.
 

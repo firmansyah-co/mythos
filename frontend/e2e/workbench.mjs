@@ -14,43 +14,18 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { inflateSync } from 'node:zlib';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { busyFollowsRun, stepMs, taskHasRun } from './judge.mjs';
+import {
+  ALLOWED, DELTA, FRAMES, MASK_OFF, MASK_ON, SCALE, SIZES, STILL_OFF, STILL_ON, VISUAL_SET,
+  compare, diffPicture, pictureName, pngOf, pngPixels, shrink,
+} from './visual.mjs';
 
 // axe-core, put into each tab the first time it is needed: every screenshot is also checked
 // against the WCAG 2.1 A and AA rules (the M4 exit gate).
 const AXE_SOURCE = createRequire(import.meta.url)('axe-core').source;
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
-
-/** The pixels of a PNG as Chromium writes one (8 bits a channel, RGB or RGBA, not interlaced). */
-function pngPixels(png) {
-  let width = 0, height = 0, channels = 4;
-  const idat = [];
-  for (let at = 8; at < png.length; ) {
-    const length = png.readUInt32BE(at);
-    const type = png.toString('ascii', at + 4, at + 8);
-    const data = png.subarray(at + 8, at + 8 + length);
-    if (type === 'IHDR') { width = data.readUInt32BE(0); height = data.readUInt32BE(4); channels = data[9] === 6 ? 4 : 3; }
-    if (type === 'IDAT') idat.push(data);
-    at += 12 + length;
-  }
-  const raw = inflateSync(Buffer.concat(idat));
-  const stride = width * channels;
-  const out = Buffer.alloc(height * stride);
-  for (let y = 0; y < height; y++) {
-    const filter = raw[y * (stride + 1)];
-    for (let i = 0; i < stride; i++) {
-      const a = i >= channels ? out[y * stride + i - channels] : 0;
-      const b = y > 0 ? out[(y - 1) * stride + i] : 0;
-      const c = y > 0 && i >= channels ? out[(y - 1) * stride + i - channels] : 0;
-      const p = a + b - c;
-      const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
-      out[y * stride + i] = (raw[y * (stride + 1) + 1 + i] + [0, a, b, (a + b) >> 1, paeth][filter]) & 255;
-    }
-  }
-  return { width, pixel: (x, y) => [...out.subarray(y * stride + x * channels, y * stride + x * channels + 3)] };
-}
 
 const [outDir, base, simPort, chromium = 'chromium'] = process.argv.slice(2);
 if (!outDir || !base || !simPort) {
@@ -110,9 +85,15 @@ async function http(path, init) {
 }
 let failures = 0;
 const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`); if (!ok) failures++; };
+// The visual regression set (visual.mjs) is compared with the pictures kept in e2e/visual/.
+// MYTHOS_E2E_VISUALS=write draws them anew instead, and such a run verifies none of them.
+const visualDir = join(dirname(fileURLToPath(import.meta.url)), 'visual');
+const writingVisuals = process.env.MYTHOS_E2E_VISUALS === 'write';
+const visualsDrawn = new Set();
+let visualsWritten = 0;
 
 try {
-  await http('/json/version');
+  const browserVersion = (await (await http('/json/version')).json()).Browser;
   // A tab of the browser, opened at `url` and driven over its own connection.
   const open = async (url) => {
     const target = await (await http(`/json/new?${encodeURIComponent(url)}`, { method: 'PUT' })).json();
@@ -130,20 +111,92 @@ try {
   };
   const mainTab = await open(base + '/#/project/plant_a/devices');
   const { socket: ws, send, evaluate } = mainTab;
-  // A screenshot of a tab, named `name`.
-  const shotOf = async ({ send, evaluate }, name) => { const m = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(outDir, `${name}.png`), Buffer.from(m.result.data, 'base64'));
-    // A control pushed past an edge is invisible to a DOM test: every screenshot measures them all.
-    const survey = await evaluate(`(() => { const out = [];
+  // A control pushed past an edge is invisible to a DOM test: every screenshot measures them all.
+  const OVERFLOW = `(() => { const out = [];
       for (const c of document.querySelectorAll('button, input, select, textarea, a, [role="tab"]')) {
         const r = c.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue;
         if (getComputedStyle(c).visibility === 'hidden') continue;
+        // A row of tabs that scrolls keeps its selected tab in view and reaches the others by
+        // scrolling (HIG §3.2): those, and their close buttons, may lie past its edge.
+        const row = c.closest('[role="tablist"]');
+        if (row && /auto|scroll/.test(getComputedStyle(row).overflowX) && c.getAttribute('aria-selected') !== 'true') continue;
         let worst = 0, kind = '';
         const test = (b, k) => { const dx = Math.max(r.right - b.right, b.left - r.left); if (dx > worst) { worst = dx; kind = k; } };
         test({ left: 0, right: innerWidth }, 'viewport');
         for (let p = c.parentElement; p; p = p.parentElement) { const st = getComputedStyle(p);
           if (st.overflowX !== 'visible') test(p.getBoundingClientRect(), ((p.className && String(p.className).split(' ')[0]) || p.tagName) + '/' + st.overflowX); }
         if (worst > 0.5) out.push((c.getAttribute('data-testid') || c.getAttribute('aria-label') || c.textContent.trim().slice(0, 30)) + ' @' + kind + ' ' + Math.round(worst) + 'px');
-      } return out; })()`);
+      } return out; })()`;
+  // The screens of the visual set (visual.mjs) are drawn again at both target sizes and in each
+  // theme, at rest and with what changes from run to run covered, and compared with the picture
+  // kept of each. At the tablet size their controls are measured against the edges too.
+  const visualOf = async ({ send, evaluate }, name, drawn) => {
+    const themes = drawn === null ? ['light'] : [drawn, drawn === 'dark' ? 'light' : 'dark'];
+    await evaluate(`window.__e2eFocus = document.activeElement; ${STILL_ON}`);
+    try {
+      for (const size of SIZES) {
+        const desktop = size.width === 1440 && size.height === 900;
+        await send('Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: 1, mobile: false });
+        await sleep(desktop ? 100 : 700);
+        if (!desktop) {
+          const survey = await evaluate(OVERFLOW);
+          check(`${name} at ${size.width}×${size.height}: no control is past the edge of the window or of a box that cuts it off`, survey.length === 0, JSON.stringify(survey));
+        }
+        // Taken right after the window changed size, a picture drew a table's headers a pixel
+        // lower in some runs and not in others. A picture taken after a change of theme never
+        // did, so the first theme is set after a round trip through the other.
+        if (drawn !== null) {
+          await evaluate(`document.documentElement.dataset.theme = '${themes[1]}'; true`);
+          await evaluate(FRAMES);
+        }
+        for (const theme of themes) {
+          if (drawn !== null) await evaluate(`document.documentElement.dataset.theme = '${theme}'; true`);
+          // The picture is of a screen at rest: taken again until two in a row are alike, as a
+          // layout still settling after the window changed size draws each one apart.
+          let m = null, covered = 0, takes = 0, rested = false;
+          for (let previous = null; takes < 8 && !rested; takes++) {
+            if (previous !== null) await sleep(150);
+            await evaluate(FRAMES);
+            covered = await evaluate(MASK_ON);
+            m = await send('Page.captureScreenshot', { format: 'png' });
+            await evaluate(MASK_OFF);
+            rested = previous === m.result.data;
+            previous = m.result.data;
+          }
+          const small = shrink(pngPixels(Buffer.from(m.result.data, 'base64')), SCALE);
+          const file = pictureName(name, size, theme);
+          if (writingVisuals) {
+            mkdirSync(visualDir, { recursive: true });
+            writeFileSync(join(visualDir, file), pngOf(small));
+            visualsWritten++;
+            console.log(`WROTE ${file} (${covered} covered, ${rested ? `at rest after ${takes} pictures` : 'NOT AT REST after 8 pictures'})`);
+            continue;
+          }
+          let kept = null;
+          try { kept = pngPixels(readFileSync(join(visualDir, file))); } catch { kept = null; }
+          const result = kept && compare(kept, small, DELTA);
+          const same = Boolean(result?.sameSize && result.differing <= ALLOWED);
+          check(`${name} at ${size.width}×${size.height} in the ${theme} theme looks as its picture in e2e/visual/ shows`, same,
+            result ? JSON.stringify({ ...result, covered, takes, rested, browser: browserVersion }) : `there is no picture ${file}: MYTHOS_E2E_VISUALS=write draws one`);
+          if (!same) {
+            writeFileSync(join(outDir, `visual-${file}`), pngOf(small));
+            writeFileSync(join(outDir, `visual-full-${file}`), Buffer.from(m.result.data, 'base64'));
+            if (result?.sameSize) writeFileSync(join(outDir, `visual-diff-${file}`), pngOf(diffPicture(kept, small, DELTA)));
+          }
+        }
+        if (drawn !== null) await evaluate(`document.documentElement.dataset.theme = '${drawn}'; true`);
+      }
+    } finally {
+      await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await sleep(700);
+      await evaluate(`${STILL_OFF}; (() => { const was = window.__e2eFocus; delete window.__e2eFocus;
+        if (was && was.isConnected && document.activeElement !== was) was.focus({ preventScroll: true }); return true; })()`);
+    }
+    visualsDrawn.add(name);
+  };
+  // A screenshot of a tab, named `name`.
+  const shotOf = async (tab, name) => { const { send, evaluate } = tab; const m = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(outDir, `${name}.png`), Buffer.from(m.result.data, 'base64'));
+    const survey = await evaluate(OVERFLOW);
     check(`${name}: no control is past the edge of the window or of a box that cuts it off`, survey.length === 0, JSON.stringify(survey));
     // What the screenshot shows meets WCAG 2.1 A and AA as axe-core checks it, in the theme it is
     // drawn in and, where the workbench sets one, in the other: the title bar switches them. The
@@ -162,6 +215,7 @@ try {
       await evaluate(`document.documentElement.dataset.theme = '${drawn}'; true`);
       check(`${name}: axe-core finds no WCAG 2.1 A or AA violation in the ${other} theme`, swapped.length === 0, JSON.stringify(swapped));
     }
+    if (VISUAL_SET.includes(name)) await visualOf(tab, name, drawn);
   };
   const shot = (name) => shotOf(mainTab, name);
 
@@ -298,6 +352,22 @@ try {
   const later = await evaluate(`document.querySelector('[data-uri="external.BoilerHouse.Unit1.runtime_s"] [data-testid="tag-value"]').textContent`);
   check('the value on screen follows the device', later !== first, `${first} -> ${later}`);
   await shot('e2e_4_live_tags_after_save');
+  // A live value's length never moves the columns beside it: the value that updates from 74.2705
+  // to 74.27051 would make every column right of it jitter. Its own text is set short, then long,
+  // and put back, and the headers must not move.
+  const columns = await evaluate(`(() => {
+    const text = document.querySelector('[data-testid="tag-row"] [data-testid="tag-value"][data-state="live"]')?.firstChild;
+    if (!text || text.nodeType !== 3) return null;
+    const lefts = () => [...document.querySelectorAll('.grid thead th')].map((th) => Math.round(th.getBoundingClientRect().left));
+    const was = text.nodeValue, shown = lefts();
+    text.nodeValue = '7.1'; const short = lefts();
+    text.nodeValue = '-1234.567'; const long = lefts();
+    text.nodeValue = was;
+    return { shown, short, long };
+  })()`);
+  check('a live value’s length does not move the tag table’s columns, short or long',
+    columns !== null && columns.shown.length > 3 && JSON.stringify(columns.short) === JSON.stringify(columns.shown)
+      && JSON.stringify(columns.long) === JSON.stringify(columns.shown), JSON.stringify(columns));
 
   // 6. Select a tag: its properties appear in the inspector.
   await evaluate(`document.querySelector('[data-uri="external.BoilerHouse.Unit1.steam_temp"]').click()`); await sleep(300);
@@ -707,6 +777,23 @@ try {
   check('the preview draws it as the operator runtime does, from the same live tag',
     inPreview?.state === 'drawn' && inPreview.name === 'Steam line 1' && inPreview.row === 'live' && Number(inPreview.value) >= 20 &&
     Number(inPreview.value) <= 80, JSON.stringify(inPreview));
+  // Its value keeps its place as its length changes, as a table's does: set short, then long, and
+  // put back, neither the value nor the label beside it moves.
+  const cardRow = await evaluate(`(() => {
+    const row = document.querySelector('[data-testid="preview-view"] [data-testid="faceplate-reading"][data-state="live"]');
+    const text = row?.querySelector('[data-testid="tag-value"]')?.firstChild;
+    if (!text || text.nodeType !== 3) return null;
+    const at = () => ['.faceplate__label', '.faceplate__value'].map((s) => { const r = row.querySelector(s).getBoundingClientRect();
+      return [Math.round(r.left), Math.round(r.right)]; });
+    const was = text.nodeValue, shown = at();
+    text.nodeValue = '7.1'; const short = at();
+    text.nodeValue = '-1234.567'; const long = at();
+    text.nodeValue = was;
+    return { shown, short, long };
+  })()`);
+  check('a live value’s length moves neither a faceplate’s value nor the label beside it, short or long',
+    cardRow !== null && JSON.stringify(cardRow.short) === JSON.stringify(cardRow.shown) &&
+    JSON.stringify(cardRow.long) === JSON.stringify(cardRow.shown), JSON.stringify(cardRow));
   // Its details: pressed with the mouse where the scaled canvas draws it, the diagnostic popup opens
   // over the preview as a modal that fits the window, reads the same live tag and offers no control
   // but Close. Escape closes it alone: the preview stays open, and focus is back on Details.
@@ -3036,6 +3123,14 @@ END_FUNCTION_BLOCK
   check('Settings → Modules lists the Modbus driver module the server runs', modules.some((m) => m.includes('org.mythos.driver.modbus') && m.includes('built in')), modules.join(' | '));
   check('and the notes service module', modules.some((m) => m.includes('org.mythos.test.notes')), modules.join(' | '));
   await shot('e2e_10_settings_modules');
+  // A screen of the visual set the run never photographs is never compared: it must not pass by
+  // being missed.
+  const undrawn = VISUAL_SET.filter((name) => !visualsDrawn.has(name));
+  check('every screen of the visual set was drawn at both target sizes, in each theme it has', undrawn.length === 0, JSON.stringify(undrawn));
+  if (writingVisuals) {
+    check('the visual set was compared with its pictures', false,
+      `MYTHOS_E2E_VISUALS=write drew ${visualsWritten} pictures into frontend/e2e/visual/ instead: look at them, then run without it`);
+  }
   await evaluate(`__t.click('Sign out')`); await sleep(600);
   check('signing out returns to the sign-in page', await evaluate(`__t.has('[data-testid="sign-in"]')`));
   ws.close();

@@ -213,7 +213,10 @@ clear UI behavior when history is unavailable.
   The browser e2e checks every screen it photographs with axe-core (WCAG 2.1 A and AA), the
   shell's and the HMI's among them, in each theme the screen can be drawn in, and all pass. It
   also goes from the Portal through the tree and an editor to the inspector with the keyboard
-  alone, and every step passes. The visual regression set remains.
+  alone, and every step passes. A visual regression set of twelve screens, the shell's and the
+  HMI's, is drawn at both target sizes in each theme the screen has. Each drawing is compared
+  with the 46 pictures kept of them, and every comparison passes. The three checks of the exit
+  gate pass. Of M4's scope, a faceplate's alarm view and its writes remain.
 
 ### M5 — protocols, discovery and device agent
 
