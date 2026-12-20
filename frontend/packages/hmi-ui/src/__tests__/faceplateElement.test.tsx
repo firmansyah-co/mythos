@@ -567,9 +567,28 @@ describe("a faceplate's diagnostic popup", () => {
     });
   });
 
+  it('dates only a value it shows: with the stream closed a key is OFFLINE and has no time', async () => {
+    const { container } = await runtimeWithPopup();
+    act(() => details(container)!.click());
+    expect(popup(container)!.rows[0]!.cells[3]).toBe(formatTimestampNs(1_700_000_000_000_000_000));
+
+    act(() => useTelemetry.setState({ stream: 'CLOSED' }));
+    expect(popup(container)!.rows[0]).toEqual({
+      key: 'temperature',
+      state: 'offline',
+      cells: ['Temperature', '—', 'OFFLINE', '', TAG, 'Read only'],
+    });
+  });
+
   it('says when the version it draws presents no popup, and the faceplate then offers none', async () => {
     const { container } = await runtimeWithPopup();
     act(() => details(container)!.click());
+
+    // Frozen to the version it draws: the popup says so.
+    library.instances = [{ ...PUMP_1_POPUP, typeVersion: 1, frozen: true }, VALVE_1];
+    instanceSaved();
+    await settle();
+    expect(popup(container)!.version).toBe('Diagnostic popup of Pump v1, to which this instance is frozen.');
 
     // The instance is frozen to a version without the popup view.
     library.instances = [{ ...PUMP_1, typeVersion: 1, frozen: true }, VALVE_1];
