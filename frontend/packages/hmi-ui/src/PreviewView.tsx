@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { LogOut } from 'lucide-react';
 import { formatClock } from '@mythos/workbench-sdk/quality';
 import { goOnline, useTelemetry, useWorkbench } from './bridge';
+import { FaceplatePopups } from './FaceplatePopup';
 import { IncompleteAlert, ScaledCanvas, ScopeAlerts, STREAM_WORDS, useFitScale } from './RuntimeStage';
 import { useRuntimeScope } from './scope';
 import { isScreenDirty, RELEASE_WORDS, releaseState, useScreens } from './screens';
@@ -107,23 +108,25 @@ export function PreviewView({ screenId }: { screenId: string | null }) {
       <ScopeAlerts />
       <IncompleteAlert canvas={screen?.canvas} />
 
-      <main className="rt__stage" ref={stage}>
-        {phase === 'unreadable' ? (
-          <div className="rt__message rt__message--bad" role="alert" data-testid="preview-unreadable">
-            <h2>The draft screens could not be read</h2>
-            <p>{loadError}</p>
-          </div>
-        ) : phase !== 'ready' || !ours ? (
-          <div className="rt__message">Reading the draft screens…</div>
-        ) : !screen ? (
-          <div className="rt__message" data-testid="preview-no-screens">
-            <h2>This project has no screens</h2>
-            <p>Add a screen in the project tree, then preview it.</p>
-          </div>
-        ) : (
-          <ScaledCanvas screenId={screen.id} canvas={screen.canvas} scale={scale} />
-        )}
-      </main>
+      <FaceplatePopups>
+        <main className="rt__stage" ref={stage}>
+          {phase === 'unreadable' ? (
+            <div className="rt__message rt__message--bad" role="alert" data-testid="preview-unreadable">
+              <h2>The draft screens could not be read</h2>
+              <p>{loadError}</p>
+            </div>
+          ) : phase !== 'ready' || !ours ? (
+            <div className="rt__message">Reading the draft screens…</div>
+          ) : !screen ? (
+            <div className="rt__message" data-testid="preview-no-screens">
+              <h2>This project has no screens</h2>
+              <p>Add a screen in the project tree, then preview it.</p>
+            </div>
+          ) : (
+            <ScaledCanvas screenId={screen.id} canvas={screen.canvas} scale={scale} />
+          )}
+        </main>
+      </FaceplatePopups>
     </div>
   );
 }

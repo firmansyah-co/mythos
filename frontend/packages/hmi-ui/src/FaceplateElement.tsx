@@ -1,23 +1,50 @@
 // A faceplate on a screen: one instance from the faceplate library, drawn as one view of the
 // version it draws, in the editor and the operator runtime alike. It only reads: a faceplate on a
-// screen writes nothing.
+// screen writes nothing. In the runtime and the preview it opens its diagnostic popup.
 
+import { createContext, useContext } from 'react';
 import { viewTag } from '@mythos/workbench-sdk/quality';
 import { ForcedMark, TagValue } from '@mythos/workbench-sdk/react';
 import { useController, useTelemetry } from './bridge';
 import { PLACED_VIEWS } from './elementKinds';
 import type { PropertiesProps } from './elementViews';
-import { useFaceplates, VIEW_WORDS, type ResolvedInstance } from './faceplates';
+import {
+  useFaceplates,
+  VIEW_WORDS,
+  type FaceplatesState,
+  type FaceplateView,
+  type ResolvedInstance,
+  type ViewKind,
+} from './faceplates';
 import { readingOf } from './IoField';
 import { useProjectIo } from './scope';
 import type { FaceplateElement } from './screenModel';
 
-/** One key of the faceplate: the member it presents and the value of the tag bound to it. */
-function FaceplateReading({ label, tag, unit }: { label: string; tag: string; unit: string }) {
+/** Opens the popup of an instance, from the control that asked: where focus returns. */
+export interface FaceplatePopupOpener {
+  open: (instanceId: string, trigger: HTMLElement) => void;
+}
+
+/** Present where a faceplate may be opened: the runtime and the preview, never the editor. */
+export const FaceplatePopupContext = createContext<FaceplatePopupOpener | null>(null);
+
+/**
+ * The value of the tag bound to a key as the screen shows it: values exist only for the project the
+ * controller runs, as for an I/O field.
+ */
+export function useReading(tag: string) {
   const io = useProjectIo();
   const sample = useTelemetry((state) => (tag ? state.tags.get(tag) : undefined));
   const stream = useTelemetry((state) => state.stream);
   const forcedTags = useController((state) => state.forcedTags);
+  const shown = io ? stream : 'IDLE';
+  const view = viewTag(sample, shown);
+  return { io, sample, shown, view, forcedTags, ...readingOf(view) };
+}
+
+/** One key of the faceplate: the member it presents and the value of the tag bound to it. */
+function FaceplateReading({ label, tag, unit }: { label: string; tag: string; unit: string }) {
+  const { io, sample, shown, view, tone, word, forcedTags } = useReading(tag);
 
   if (tag === '') {
     return (
@@ -28,10 +55,6 @@ function FaceplateReading({ label, tag, unit }: { label: string; tag: string; un
     );
   }
 
-  // As for an I/O field: values exist only for the project the controller runs.
-  const shown = io ? stream : 'IDLE';
-  const view = viewTag(sample, shown);
-  const { tone, word } = readingOf(view);
   return (
     <div className={`faceplate__row faceplate__row--${tone}`} data-testid="faceplate-reading" data-state={view.kind}>
       <span className="faceplate__label" title={tag}>
@@ -60,54 +83,76 @@ function Unshown({ state, name, word, why }: { state: string; name: string; word
   );
 }
 
-export function FaceplateBody({ element }: { element: FaceplateElement }) {
-  const phase = useFaceplates((state) => state.phase);
-  const unreadable = useFaceplates((state) => state.error !== null);
-  const instance = useFaceplates((state) => state.instances.find((candidate) => candidate.id === element.instance));
-  const viewName = VIEW_WORDS[element.view].label;
+/** What an instance draws as its view of one kind, or why it draws nothing, in the words a faceplate shows. */
+export type FaceplateDrawing =
+  | { drawn: true; instance: ResolvedInstance; view: FaceplateView }
+  | { drawn: false; state: string; name: string; word: string; why: string };
 
-  if (element.instance === '') {
-    return <Unshown state="not-bound" name="Faceplate" word="NOT BOUND" why="No faceplate instance is chosen." />;
+export function drawingOf(
+  instanceId: string,
+  phase: FaceplatesState['phase'],
+  unreadable: boolean,
+  instance: ResolvedInstance | undefined,
+  kind: ViewKind
+): FaceplateDrawing {
+  if (instanceId === '') {
+    return { drawn: false, state: 'not-bound', name: 'Faceplate', word: 'NOT BOUND', why: 'No faceplate instance is chosen.' };
   }
   // A library whose last reading failed may be out of date: an instance saved since could bind
   // other tags to the same keys. Nothing is drawn from it.
   if (unreadable) {
-    return <Unshown state="unreadable" name="Faceplate" word="UNKNOWN" why="The faceplate library could not be read." />;
+    return { drawn: false, state: 'unreadable', name: 'Faceplate', word: 'UNKNOWN', why: 'The faceplate library could not be read.' };
   }
   if (!instance) {
     if (phase !== 'ready') {
-      return <Unshown state="reading" name="Faceplate" word="UNKNOWN" why="The faceplate library is being read." />;
+      return { drawn: false, state: 'reading', name: 'Faceplate', word: 'UNKNOWN', why: 'The faceplate library is being read.' };
     }
-    return (
-      <Unshown
-        state="missing"
-        name="Faceplate"
-        word="UNKNOWN"
-        why={`This project has no faceplate instance ${element.instance}.`}
-      />
-    );
+    return {
+      drawn: false,
+      state: 'missing',
+      name: 'Faceplate',
+      word: 'UNKNOWN',
+      why: `This project has no faceplate instance ${instanceId}.`,
+    };
   }
   if (instance.views === null) {
-    return (
-      <Unshown
-        state="not-released"
-        name={instance.name}
-        word="NOT RELEASED"
-        why={instance.warnings[0] ?? 'Its type has no released version, so there is nothing to draw.'}
-      />
-    );
+    return {
+      drawn: false,
+      state: 'not-released',
+      name: instance.name,
+      word: 'NOT RELEASED',
+      why: instance.warnings[0] ?? 'Its type has no released version, so there is nothing to draw.',
+    };
   }
-  const view = instance.views.find((candidate) => candidate.kind === element.view);
+  const view = instance.views.find((candidate) => candidate.kind === kind);
   if (!view) {
-    return (
-      <Unshown
-        state="no-view"
-        name={instance.name}
-        word="NOT PRESENTED"
-        why={`v${instance.resolvedVersion} of its type has no ${viewName} view.`}
-      />
-    );
+    return {
+      drawn: false,
+      state: 'no-view',
+      name: instance.name,
+      word: 'NOT PRESENTED',
+      why: `v${instance.resolvedVersion} of its type has no ${VIEW_WORDS[kind].label} view.`,
+    };
   }
+  return { drawn: true, instance, view };
+}
+
+export function FaceplateBody({ element }: { element: FaceplateElement }) {
+  const phase = useFaceplates((state) => state.phase);
+  const unreadable = useFaceplates((state) => state.error !== null);
+  const found = useFaceplates((state) => state.instances.find((candidate) => candidate.id === element.instance));
+  const popups = useContext(FaceplatePopupContext);
+  const viewName = VIEW_WORDS[element.view].label;
+
+  const drawing = drawingOf(element.instance, phase, unreadable, found, element.view);
+  if (!drawing.drawn) {
+    return <Unshown state={drawing.state} name={drawing.name} word={drawing.word} why={drawing.why} />;
+  }
+  const { instance, view } = drawing;
+  // Its details open where a click on the canvas chooses nothing: the runtime and the preview. A
+  // popup that presents nothing, as every new type's does until its author fills it, is not offered.
+  const offersDetails =
+    instance.views?.some((candidate) => candidate.kind === 'DIAGNOSTIC_POPUP' && candidate.bindings.length > 0) === true;
   return (
     <div
       className={`faceplate faceplate--${element.view === 'PID_SYMBOL' ? 'symbol' : 'card'}`}
@@ -115,8 +160,22 @@ export function FaceplateBody({ element }: { element: FaceplateElement }) {
       data-state="drawn"
       data-view={element.view}
     >
-      <div className="faceplate__name" title={`${viewName} of ${instance.name}, v${instance.resolvedVersion}`}>
-        {instance.name}
+      <div className="faceplate__head">
+        <div className="faceplate__name" title={`${viewName} of ${instance.name}, v${instance.resolvedVersion}`}>
+          {instance.name}
+        </div>
+        {popups && offersDetails && (
+          <button
+            type="button"
+            className="faceplate__details"
+            aria-haspopup="dialog"
+            aria-label={`Details of ${instance.name}`}
+            data-testid="faceplate-details"
+            onClick={(event) => popups.open(instance.id, event.currentTarget)}
+          >
+            Details
+          </button>
+        )}
       </div>
       {view.bindings.length === 0 && <div className="faceplate__why">This view presents nothing.</div>}
       {view.bindings.map((binding) => (

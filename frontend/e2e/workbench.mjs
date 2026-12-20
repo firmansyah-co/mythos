@@ -563,6 +563,13 @@ try {
   await evaluate(`__t.type('Key of binding 1 of the Summary card', 'temperature')`);
   await evaluate(`__t.type('UDT member of binding 1 of the Summary card', 'Temperature')`);
   await evaluate(`__t.type('Unit of binding 1 of the Summary card', '°C')`);
+  // Its diagnostic popup, which the controller starts empty, presents the same key: the faceplate
+  // then offers it as its details.
+  await evaluate(`document.querySelector('section[aria-label="Diagnostic popup"] [data-testid="faceplate-add-binding"]').click()`);
+  await sleep(150);
+  await evaluate(`__t.type('Key of binding 1 of the Diagnostic popup', 'temperature')`);
+  await evaluate(`__t.type('UDT member of binding 1 of the Diagnostic popup', 'Temperature')`);
+  await evaluate(`__t.type('Unit of binding 1 of the Diagnostic popup', '°C')`);
   await evaluate(`__t.clickTestId('faceplate-type-save')`);
   check('the type is saved as a draft, not released',
     await until(`!__t.has('[data-testid="faceplate-type-unsaved"]')`, 5000) &&
@@ -578,11 +585,13 @@ try {
   // Field by field: the controller answers with its keys in its own order.
   const releasedMembers = releasedType.udt?.members ?? [];
   const releasedCard = releasedType.views?.find((v) => v.kind === 'SUMMARY_CARD')?.bindings ?? [];
+  const releasedPopup = releasedType.views?.find((v) => v.kind === 'DIAGNOSTIC_POPUP')?.bindings ?? [];
+  const presentsTemperature = (bindings) => bindings.length === 1 && bindings[0].faceplateKey === 'temperature' &&
+    bindings[0].udtProperty === 'Temperature' && bindings[0].access === 'READ_ONLY' && bindings[0].unit === '°C';
   check('and its released version is what was built in the editor',
     releasedType.udt?.name === 'Steam_line' && releasedMembers.length === 1 &&
-    releasedMembers[0].name === 'Temperature' && releasedMembers[0].dataType === 'REAL' && releasedCard.length === 1 &&
-    releasedCard[0].faceplateKey === 'temperature' && releasedCard[0].udtProperty === 'Temperature' &&
-    releasedCard[0].access === 'READ_ONLY' && releasedCard[0].unit === '°C',
+    releasedMembers[0].name === 'Temperature' && releasedMembers[0].dataType === 'REAL' &&
+    presentsTemperature(releasedCard) && presentsTemperature(releasedPopup),
     JSON.stringify(releasedType));
   await shot('e2e_8m_faceplate_type');
 
@@ -638,6 +647,38 @@ try {
   check('the preview draws it as the operator runtime does, from the same live tag',
     inPreview?.state === 'drawn' && inPreview.name === 'Steam line 1' && inPreview.row === 'live' && Number(inPreview.value) >= 20 &&
     Number(inPreview.value) <= 80, JSON.stringify(inPreview));
+  // Its details: pressed with the mouse where the scaled canvas draws it, the diagnostic popup opens
+  // over the preview as a modal that fits the window, reads the same live tag and offers no control
+  // but Close. Escape closes it alone: the preview stays open, and focus is back on Details.
+  const detailsBox = await evaluate(`__t.rect('[data-testid="preview-view"] [data-testid="faceplate-details"]')`);
+  await mouseAt(detailsBox.x + detailsBox.width / 2, detailsBox.y + detailsBox.height / 2);
+  const popupIn = `(() => { const d = document.querySelector('[data-testid="faceplate-popup"]'); if (!d) return null;
+    const r = d.getBoundingClientRect();
+    return { open: d.open, modal: d.matches(':modal'), state: d.getAttribute('data-state'), title: d.querySelector('h2')?.textContent,
+      focused: document.activeElement?.getAttribute('data-testid') ?? null,
+      fits: r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+      controls: [...d.querySelectorAll('button, input, select, textarea')].map((c) => c.getAttribute('data-testid') ?? c.tagName),
+      rows: [...d.querySelectorAll('[data-testid="faceplate-popup-row"]')].map((row) => ({ key: row.getAttribute('data-key'),
+        state: row.getAttribute('data-state'), cells: [...row.children].map((c) => c.textContent.trim()) })) }; })()`;
+  const opened = (await until(`(() => { const p = ${popupIn}; return p?.rows?.[0]?.state === 'live' ? p : null; })()`, 5000)) ??
+    (await evaluate(popupIn));
+  check('Details opens the diagnostic popup over the preview, a modal that fits the window, with focus on Close',
+    opened?.open === true && opened.modal === true && opened.state === 'drawn' && opened.title === 'Steam line 1' &&
+    opened.focused === 'faceplate-popup-close' && opened.fits === true &&
+    JSON.stringify(opened.controls) === '["faceplate-popup-close"]', JSON.stringify(opened));
+  const popupRow = opened?.rows?.[0];
+  check('it lists the key its popup presents, from the same live tag, with its quality, time and access',
+    opened?.rows?.length === 1 && popupRow.key === 'temperature' && popupRow.state === 'live' && popupRow.cells.length === 6 &&
+    popupRow.cells[0] === 'Temperature' && Number.parseFloat(popupRow.cells[1]) >= 20 && Number.parseFloat(popupRow.cells[1]) <= 80 &&
+    popupRow.cells[1].endsWith('°C') && popupRow.cells[2] === 'GOOD' && popupRow.cells[3] !== '' &&
+    popupRow.cells[3] !== 'Time unknown' && popupRow.cells[4] === STEAM_TAG && popupRow.cells[5] === 'Read only',
+    JSON.stringify(opened));
+  await shot('e2e_8m_faceplate_popup');
+  await chord('Escape', 'Escape', 27, 0);
+  const afterPopup = await evaluate(`({ popup: __t.has('[data-testid="faceplate-popup"]'), preview: __t.has('[data-testid="preview-view"]'),
+    focused: document.activeElement?.getAttribute('data-testid') ?? null })`);
+  check('Escape closes the popup alone: the preview stays open, with focus back on Details',
+    afterPopup.popup === false && afterPopup.preview === true && afterPopup.focused === 'faceplate-details', JSON.stringify(afterPopup));
   await chord('Escape', 'Escape', 27, 0);
   const placedBox = await evaluate(`__t.rect('[data-testid="screen-editor"] [data-element-type="faceplate"]')`);
   await mouseAt(placedBox.x + placedBox.width / 2, placedBox.y + placedBox.height / 2);

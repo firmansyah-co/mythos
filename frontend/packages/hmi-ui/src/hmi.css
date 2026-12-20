@@ -605,6 +605,36 @@
   text-overflow: ellipsis;
 }
 
+/* The name, and in the runtime and the preview the control that opens the diagnostic popup. */
+.faceplate__head {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--c-chrome-border);
+  background: var(--c-chrome);
+}
+
+.faceplate__head > .faceplate__name {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+
+.faceplate__details {
+  flex: none;
+  padding: 0 8px;
+  border: 0;
+  border-left: 1px solid var(--c-chrome-border);
+  background: transparent;
+  color: var(--c-accent);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.faceplate__details:focus-visible {
+  outline: 2px solid var(--c-focus);
+  outline-offset: -2px;
+}
+
 .faceplate__row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -677,4 +707,75 @@
 
 .faceplate--symbol .faceplate__value {
   font-size: var(--fs-md);
+}
+
+/* A faceplate's diagnostic popup: one native modal outside the scaled canvas. It reads only. */
+.dialog.rt__faceplate-popup {
+  min-width: 0;
+  width: min(760px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+
+.faceplate-popup__body {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+
+.faceplate-popup__body p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.faceplate-popup__warning {
+  padding: 6px 8px;
+  border-left: 3px solid var(--c-warn);
+  background: var(--c-warn-soft);
+}
+
+.faceplate-popup__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.faceplate-popup__table th,
+.faceplate-popup__table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--c-chrome-border);
+  text-align: left;
+  vertical-align: baseline;
+}
+
+.faceplate-popup__table thead th {
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.faceplate-popup__row > th {
+  border-left: 3px solid var(--c-neutral);
+  font-weight: 600;
+}
+
+.faceplate-popup__row--good > th {
+  border-left-color: var(--c-good);
+}
+
+.faceplate-popup__row--bad > th {
+  border-left-color: var(--c-bad);
+}
+
+.faceplate-popup__row--warn > th {
+  border-left-color: var(--c-warn);
+}
+
+.faceplate-popup__value {
+  white-space: nowrap;
+}
+
+/* A tag URI is long and has no spaces: it breaks anywhere rather than widen the popup. */
+.faceplate-popup__tag {
+  overflow-wrap: anywhere;
 }
