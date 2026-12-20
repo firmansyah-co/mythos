@@ -127,8 +127,9 @@ retention management.
 - Portal, project view, project tree, inspector and task cards
 - Light and dark themes. Every text colour meets WCAG 2.1 AA in both: `tokens.test.ts` checks the
   token pairs drawn as text. The browser e2e checks each screen it photographs with axe-core
-  (WCAG 2.1 A and AA), in both themes, and every check passes. Fields are drawn on the theme's
-  surface: the dark theme no longer puts its light text on the browser's white.
+  (WCAG 2.1 A and AA), in each theme the screen can be drawn in (the sign-in page has only the
+  light one), and every check passes. Fields are drawn on the theme's surface: the dark theme no
+  longer puts its light text on the browser's white.
 - Responsive pane state with named strips. At 1024 pixels or less, task cards and the inspector
   start collapsed. At 720 pixels or less, the tree also collapses. Desktop visibility is restored
   on return to a wide viewport. [Chromium evidence](../docs-site/panes.html) covers the Audit

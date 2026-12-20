@@ -197,6 +197,8 @@ try {
   const signInRefusal = await evaluate(`__t.text('[role="alert"]')`);
   check('a wrong password is refused, in the controller’s words and without an HTTP status line',
     JSON.stringify(signInRefusal) === '["unknown user or wrong password"]', JSON.stringify(signInRefusal));
+  // The page every session starts on, with its refusal shown.
+  await shot('e2e_0_sign_in_refused');
   await evaluate(`(() => {
     const el = document.querySelector('input[type="password"]');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(password)});

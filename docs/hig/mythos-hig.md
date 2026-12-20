@@ -196,7 +196,7 @@ Every colour drawn as text meets WCAG 2.1 AA, 4.5:1, on the surface it is drawn 
 `--c-text-faint` is for disabled controls only, which WCAG exempts, and the brand colour is never a
 background under text. `tokens.test.ts` checks each pair of tokens drawn as text, in both themes.
 The browser e2e checks each screen it photographs with axe-core, against WCAG 2.1 A and AA, in
-both themes.
+each theme the screen can be drawn in: both for the workbench, the light one for the sign-in page.
 
 ### 5.4 Motion
 
