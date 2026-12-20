@@ -276,6 +276,20 @@ The HMI editor follows the CODESYS toolbox and properties pattern with MythOS co
 - A binding field accepts canonical tags and displays visibility and quality expectations.
 - Preview uses the same runtime state vocabulary as operator mode.
 - Release is explicit and reports the generated screen model.
+- Every change of a draft is one step of an undo history. A pointer gesture such as a drag or a
+  resize is a single step. A change that alters nothing, such as a nudge against the canvas
+  edge, creates no step. Discard can be undone.
+- Shift-click or Ctrl/Cmd-click adds an element to the selection or removes it. The first
+  selected element is the one the inspector shows, and it is outlined differently. A press on a
+  selected element without movement selects that element alone.
+- A selection moves as a group. At a canvas edge the group stops as a whole and keeps its
+  spacing, and it is never squeezed. Resizing keeps the top left corner fixed and stops at the
+  canvas edge rather than moving the element.
+- Icon tools in the arrange toolbar have accessible names and shortcut hints, and they are at
+  least 24 pixels square. A tool pressed with the pointer leaves keyboard focus on the canvas,
+  so shortcuts keep working. Keyboard users still reach every tool with Tab.
+- Elements the workbench cannot draw are kept as stored. They are never selected, copied,
+  aligned or removed by these tools.
 
 ### 7.4 Faceplates
 

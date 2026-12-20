@@ -194,8 +194,9 @@ clear UI behavior when history is unavailable.
   semantic meaning in both themes.
 - Support 1440x900 desktop and 1024x768 tablet layouts without horizontal overflow. Small screens
   collapse secondary panes into drawers.
-- Add HMI edit, preview and release lifecycle. The editor supports select, move, resize,
-  duplicate, delete, undo, redo, clipboard, alignment and grid snapping.
+- Add HMI edit, preview and release lifecycle. Draft, save and release exist. The screen editor
+  supports select, multi-select, move, resize, duplicate, delete, undo, redo, clipboard,
+  alignment, distribution and grid snapping. Previewing a draft in operator mode remains open.
 - Add faceplate library and instances with explicit bindings and version propagation.
 - Add runtime fullscreen, `fullscreenchange` fallback and credential-protected exit.
 

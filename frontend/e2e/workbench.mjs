@@ -45,7 +45,11 @@ const chromeTmp = join(profile, 'tmp');
 mkdirSync(chromeTmp, { recursive: true });
 const chrome = spawn(chromium, ['--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
   `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
-  '--window-size=1440,900', 'about:blank'], { stdio: 'ignore', env: { ...process.env, TMPDIR: chromeTmp } });
+  '--window-size=1440,900', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TMPDIR: chromeTmp } });
+// The end of what Chromium printed, which says why it did not start. A TMPDIR so deep that its
+// singleton socket's path passes 107 bytes stops it at once ("Socket path too long").
+let chromeSaid = '';
+chrome.stderr.on('data', (chunk) => { chromeSaid = (chromeSaid + chunk).slice(-4000); });
 const chromeGone = new Promise((r) => chrome.once('exit', r));
 // Chromium is stopped, and the profile this script made removed, however the run ends.
 const removeOwnProfile = () => {
@@ -64,7 +68,9 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function http(path, init) {
   for (let i = 0; i < 50; i++) { try { return await fetch(`http://127.0.0.1:${port}${path}`, init); } catch { await sleep(200); } }
-  throw new Error('chromium did not start');
+  const lines = chromeSaid.split('\n').map((line) => line.trim()).filter(Boolean);
+  const why = lines.find((line) => line.includes('FATAL')) ?? lines.at(-1);
+  throw new Error(`chromium did not start${why ? ` — it said: ${why}` : ''}`);
 }
 let failures = 0;
 const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`); if (!ok) failures++; };
@@ -269,6 +275,65 @@ try {
   check('dragging an element with the mouse moves it', moved.x - box.x > 150 && moved.y - box.y > 70, `${Math.round(box.x)},${Math.round(box.y)} -> ${Math.round(moved.x)},${Math.round(moved.y)}`);
   check('and it lands on the grid', Number(position[0]) % 8 === 0 && Number(position[1]) % 8 === 0, position.join(','));
   check('the screen is marked unsaved', await evaluate(`__t.has('[data-testid="screen-unsaved"]')`));
+
+  // 7a. The editing tools with real input: the resize handle, Shift-click, a tool pressed with the
+  // mouse, Ctrl+D and Ctrl+Z. Each is taken back, so the screen is saved as it was dragged.
+  const CTRL = 2, SHIFT = 8;
+  const mouseAt = async (x, y, modifiers = 0) => {
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1, modifiers });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, modifiers });
+  };
+  const chord = async (key, code, keyCode, modifiers) => {
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: keyCode, modifiers });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, modifiers });
+    await sleep(300);
+  };
+  const elementRects = () => evaluate(`[...document.querySelectorAll('[data-testid="screen-element"]')].map((el) => {
+    const r = el.getBoundingClientRect(); return { type: el.getAttribute('data-element-type'), x: r.x, y: r.y, width: r.width, height: r.height }; })`);
+  const near = (a, b) => Math.abs(a - b) < 1;
+
+  const dragged = await evaluate(`__t.rect('[data-element-type="text"]')`);
+  const handle = await evaluate(`__t.rect('[data-testid="resize-handle"]')`);
+  const grip = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: grip.x, y: grip.y, button: 'left', clickCount: 1 });
+  for (let step = 1; step <= 4; step++) {
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: grip.x + step * 20, y: grip.y + step * 10, button: 'left', buttons: 1 });
+  }
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: grip.x + 80, y: grip.y + 40, button: 'left', clickCount: 1 });
+  await sleep(300);
+  const grown = await evaluate(`__t.rect('[data-element-type="text"]')`);
+  const size = await evaluate(`[document.querySelector('[aria-label="Width"]').value, document.querySelector('[aria-label="Height"]').value]`);
+  check('the resize handle makes the element larger and keeps its top left corner',
+    grown.width - dragged.width > 40 && grown.height - dragged.height > 16 && near(grown.x, dragged.x) && near(grown.y, dragged.y),
+    `${JSON.stringify(dragged)} -> ${JSON.stringify(grown)}`);
+  check('and the new size is on the grid', Number(size[0]) % 8 === 0 && Number(size[1]) % 8 === 0, size.join(','));
+  await chord('z', 'KeyZ', 90, CTRL);
+  const unresized = await evaluate(`__t.rect('[data-element-type="text"]')`);
+  check('Ctrl+Z takes the resize back', near(unresized.width, dragged.width) && near(unresized.height, dragged.height),
+    JSON.stringify(unresized));
+
+  const ioBox = await evaluate(`__t.rect('[data-element-type="io_field"]')`);
+  await mouseAt(ioBox.x + ioBox.width / 2, ioBox.y + ioBox.height / 2, SHIFT); await sleep(300);
+  check('Shift-click adds the I/O field to the selection', (await evaluate(`__t.text('[data-testid="selection-count"]')[0]`)) === '2 selected');
+  const topTool = await evaluate(`__t.rect('[data-action="top"]')`);
+  await mouseAt(topTool.x + topTool.width / 2, topTool.y + topTool.height / 2); await sleep(300);
+  const aligned = await elementRects();
+  check('Align top edges, pressed with the mouse, lines both up', aligned.length === 2 && near(aligned[0].y, aligned[1].y), JSON.stringify(aligned));
+  await shot('e2e_5a_hmi_arrange');
+  await chord('z', 'KeyZ', 90, CTRL);
+  const unaligned = await elementRects();
+  check('the canvas kept the keyboard focus, so Ctrl+Z after the tool takes the alignment back',
+    near(unaligned.find((r) => r.type === 'text').y, dragged.y) && near(unaligned.find((r) => r.type === 'io_field').y, ioBox.y),
+    JSON.stringify(unaligned));
+
+  await chord('d', 'KeyD', 68, CTRL);
+  check('Ctrl+D duplicates both selected elements', (await elementRects()).length === 4);
+  await chord('z', 'KeyZ', 90, CTRL);
+  check('and Ctrl+Z removes the copies again', (await elementRects()).length === 2);
+  const restored = await evaluate(`__t.rect('[data-element-type="text"]')`);
+  check('every edit is taken back: the text is where and as large as it was dragged',
+    near(restored.x, dragged.x) && near(restored.y, dragged.y) && near(restored.width, dragged.width) && near(restored.height, dragged.height),
+    `${JSON.stringify(dragged)} vs ${JSON.stringify(restored)}`);
 
   await evaluate(`__t.click('Save screen')`); await sleep(900);
   check('after saving it is no longer unsaved', !(await evaluate(`__t.has('[data-testid="screen-unsaved"]')`)));
