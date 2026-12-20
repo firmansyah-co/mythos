@@ -1,9 +1,10 @@
 // How each kind of screen element looks, and how it is edited. The kinds themselves are listed
 // in `data/elementKinds`; the mapped type below makes a kind without a view a type error.
 
-import { Gauge, Type, type LucideIcon } from 'lucide-react';
+import { Box, Gauge, Type, type LucideIcon } from 'lucide-react';
 import type { ComponentType } from 'react';
 import type { IoFieldElement, KnownElement, TextElement } from './screenModel';
+import { FaceplateBody, FaceplateProperties } from './FaceplateElement';
 import { IoField } from './IoField';
 
 export interface PropertiesProps<E extends KnownElement> {
@@ -95,6 +96,7 @@ export const ELEMENT_VIEWS: Views = {
     Properties: TextProperties,
   },
   io_field: { icon: Gauge, Body: IoField, Properties: IoFieldProperties },
+  faceplate: { icon: Box, Body: FaceplateBody, Properties: FaceplateProperties },
 };
 
 /** The view of `element`'s kind. */

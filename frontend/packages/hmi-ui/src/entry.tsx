@@ -83,6 +83,8 @@ export function activate(host: WorkbenchHost): Dispose {
   // A faceplate type released elsewhere (another workbench, an MCP agent) changes what its
   // instances draw: the library is read again.
   stops.push(host.events.subscribe('FACEPLATE_PROPAGATED', () => void useFaceplates.getState().refresh()));
+  // An instance saved elsewhere changes what the faceplates placed from it draw.
+  stops.push(host.events.subscribe('FACEPLATE_INSTANCE_SAVED', () => void useFaceplates.getState().refresh()));
 
   // An element selected on a screen shows its properties in the inspector.
   whenSelected((selection) =>

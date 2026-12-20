@@ -690,6 +690,126 @@ async fn release_emits_faceplate_propagated_on_the_telemetry_stream() {
     );
 }
 
+/// A saved instance changes what every screen that places it draws, so the save is announced
+/// on the stream an operator station already holds open, as a release is. A refused save
+/// changes nothing and is not announced.
+#[tokio::test]
+async fn an_instance_save_is_announced_on_the_telemetry_stream_and_a_refused_one_is_not() {
+    let (_dir, storage) = seeded();
+    let catalog = Arc::new(RwLock::new(TagCatalog::new()));
+    let app = build_app_with_catalog(&storage, catalog.clone()).await;
+    save_draft(&app, "fp_motor", type_body("fp_motor", &["running"])).await;
+    release(&app, "fp_motor").await;
+    register_tag(&catalog, "external.boiler.p101.b_running").await;
+
+    // The stream must be open (and therefore subscribed) before the saves.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/telemetry/stream")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+
+    let created = place_instance(&app, "P101", "fp_motor").await;
+    let id = created["id"].as_str().unwrap().to_string();
+    let path = format!("{}/{id}", instances_base());
+
+    // Refused: a key the type does not declare, and a tag nobody registered.
+    let (status, _) = call(
+        &app,
+        "POST",
+        &instances_base(),
+        json!({
+            "name": "P102",
+            "typeId": "fp_motor",
+            "bindings": [{"faceplateKey": "notDeclared", "tagUri": ""}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &app,
+        "PUT",
+        &path,
+        json!({"bindings": [{"faceplateKey": "running", "tagUri": "external.boiler.p999.b_running"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, saved) = call(
+        &app,
+        "PUT",
+        &path,
+        json!({"bindings": [{"faceplateKey": "running", "tagUri": "external.boiler.p101.b_running"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "a valid save was refused: {saved}");
+
+    // A module sends its events in order: once a later release is on the stream, every save
+    // before it is too, and a refused save would have been among them.
+    save_draft(&app, "fp_marker", type_body("fp_marker", &["running"])).await;
+    release(&app, "fp_marker").await;
+    let events = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut text = String::new();
+        loop {
+            let chunk = stream.next().await.expect("stream ended").unwrap();
+            text.push_str(&String::from_utf8_lossy(&chunk));
+            let events = stream_events(&text);
+            if events
+                .iter()
+                .any(|(name, data)| name == "FACEPLATE_PROPAGATED" && data["typeId"] == "fp_marker")
+            {
+                return events;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for the later release on the telemetry stream");
+
+    let saves: Vec<&Value> = events
+        .iter()
+        .filter(|(name, _)| name == "FACEPLATE_INSTANCE_SAVED")
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(
+        saves.len(),
+        2,
+        "the create and the accepted save, and nothing for the two refused: {saves:?}"
+    );
+    for data in saves {
+        assert_eq!(
+            data["project_id"], PROJECT,
+            "the project it was saved in: {data}"
+        );
+        assert_eq!(
+            data["instanceId"],
+            id.as_str(),
+            "the instance saved: {data}"
+        );
+        assert!(
+            data["atMs"].as_u64().is_some_and(|at| at > 0),
+            "when it was saved: {data}"
+        );
+    }
+}
+
+/// The complete events in a telemetry stream's text, as (name, data) pairs.
+fn stream_events(text: &str) -> Vec<(String, Value)> {
+    text.split("\n\n")
+        .filter_map(|block| {
+            let name = block.lines().find_map(|l| l.strip_prefix("event: "))?;
+            let data = block.lines().find_map(|l| l.strip_prefix("data: "))?;
+            Some((name.to_string(), serde_json::from_str(data).ok()?))
+        })
+        .collect()
+}
+
 /// Unknown projects and types are errors, never a plausible empty success.
 #[tokio::test]
 async fn missing_project_or_type_returns_an_error() {

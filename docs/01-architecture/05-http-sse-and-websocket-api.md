@@ -322,6 +322,7 @@ data: {"timestamp":1729005000350,"type_id":"fp_vfd_motor_v2","from_version":"1.2
 - **`DRAFT_DISCARDED`**: Broadcast when an engineer cancels pending draft changes and rolls back the staging buffer to active state.
 - **`HMI_LAYOUT_UPDATED`**: Broadcast to all running operator stations and wallboards. Triggers live React/SVG DOM reconciliation without browser reload or operational disruption.
 - **`FACEPLATE_PROPAGATED`**: Broadcast when a master faceplate type is updated and propagated across dependent screen instances.
+- **`FACEPLATE_INSTANCE_SAVED`** (built, hmi 0.1.4): Broadcast by the HMI module when a faceplate instance is created or saved, as `{"project_id", "instanceId", "atMs"}`. A refused save is not announced. A workbench reads the faceplate library again, so an operator runtime draws the instance's new bindings without a reload.
 
 ---
 

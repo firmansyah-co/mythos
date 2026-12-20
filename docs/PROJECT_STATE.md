@@ -163,8 +163,14 @@ retention management.
   access, and a unit. **Release** gives the saved draft a new version. The instances that follow the
   type draw it from then on, and the release names the frozen instances it left on their versions.
   The instance editor follows the released version or freezes the instance to one, and binds to
-  each key the version presents a tag that a connection or a program of the project provides. No
-  screen places a faceplate yet, and the runtime draws none.
+  each key the version presents a tag that a connection or a program of the project provides. A
+  screen places an instance as a **Faceplate** element, drawn as its summary card or its P&ID
+  symbol. The editor, the preview and the operator runtime draw the version the instance draws,
+  with the live value of the tag bound to each key, and say why when they draw nothing: no
+  instance chosen, one the project does not have, a type never released, a view that version does
+  not present, or a library whose last reading failed. A faceplate only reads. An instance has no
+  draft: its save is announced on the telemetry stream (`FACEPLATE_INSTANCE_SAVED`), and an open
+  runtime draws it at once. The diagnostic popup and alarm views are edited but not drawn.
 - Custom confirmation dialog for the critical project and plant actions
 - Active HIG and UIUX contract in `docs/hig/` covering shell regions, module contributions,
   quality states, accessibility and proof receipts
@@ -190,7 +196,7 @@ retention management.
 ## Not started for the supported product profile
 
 - Recipe workflows, power-loss historian integration proof and richer historian analytics
-- Full HMI graphics, placing faceplate instances on screens and drawing them in the runtime
+- Full HMI graphics, and a faceplate's diagnostic popup and alarm views and its writes
 - Field-device discovery and a broad device catalog
 - ESP32-class device agent and signed dual-bank firmware update
 - Encrypted backup, restore and schema migration workflow

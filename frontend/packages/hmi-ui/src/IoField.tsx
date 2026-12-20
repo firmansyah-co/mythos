@@ -9,6 +9,28 @@ import { useContext } from 'react';
 import { RuntimeWriteContext, canWrite } from './RuntimeWrites';
 
 /**
+ * How a reading is worded: its tone, and the word that says why a value is not current. A value
+ * is current only when GOOD and online.
+ */
+export function readingOf(view: ReturnType<typeof viewTag>): { tone: QualityTone | 'offline'; word: string | null } {
+  const tone: QualityTone | 'offline' =
+    view.kind === 'live'
+      ? 'good'
+      : view.kind === 'stale' || view.kind === 'never-read'
+        ? view.tone
+        : 'offline';
+  const word =
+    view.kind === 'stale' || view.kind === 'never-read'
+      ? view.qualityLabel
+      : view.kind === 'no-data'
+        ? 'NO DATA'
+        : view.kind === 'offline'
+          ? 'OFFLINE'
+          : null;
+  return { tone, word };
+}
+
+/**
  * An I/O field as it is drawn. The value obeys the same rule as everywhere else: shown as
  * current only when GOOD and online. What the field is bound to is always legible, so a field
  * with no value still says which tag it is waiting for.
@@ -33,20 +55,7 @@ export function IoField({ element }: { element: IoFieldElement }) {
   // Values exist only for the project the controller runs. For any other project the field is
   // offline whatever the stream holds, because the stream is another project's.
   const view = viewTag(sample, io ? stream : 'IDLE');
-  const tone: QualityTone | 'offline' =
-    view.kind === 'live'
-      ? 'good'
-      : view.kind === 'stale' || view.kind === 'never-read'
-        ? view.tone
-        : 'offline';
-  const word =
-    view.kind === 'stale' || view.kind === 'never-read'
-      ? view.qualityLabel
-      : view.kind === 'no-data'
-        ? 'NO DATA'
-        : view.kind === 'offline'
-          ? 'OFFLINE'
-          : null;
+  const { tone, word } = readingOf(view);
 
   return (
     <div className={`iofield iofield--${tone}`} data-testid="io-field" data-state={view.kind}>

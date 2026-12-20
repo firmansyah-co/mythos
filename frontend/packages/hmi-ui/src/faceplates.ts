@@ -201,6 +201,8 @@ export interface FaceplatesState {
 
   load: (projectId: string) => Promise<void>;
   refresh: () => Promise<void>;
+  /** Read the library of `projectId` again, as the operator runtime does with its screens: loaded if it is not the one held. */
+  readAgain: (projectId: string) => Promise<void>;
   reset: () => void;
   createType: (name: string) => Promise<string | null>;
   createInstance: (typeId: string, name: string) => Promise<string | null>;
@@ -292,6 +294,9 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         set({ error: message(cause) });
       }
     },
+
+    readAgain: (projectId) =>
+      get().projectId !== projectId || get().phase === 'idle' ? get().load(projectId) : get().refresh(),
 
     reset: () => set(idle),
 
