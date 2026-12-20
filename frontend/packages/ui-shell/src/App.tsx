@@ -8,6 +8,7 @@ import {
 } from './data/controller';
 import { useProgramTags } from './data/programTags';
 import { useIoConfig } from './data/ioConfig';
+import { useHeld } from './data/kiosk';
 import { formatLocation, parseLocation } from './data/location';
 import { log } from './data/log';
 import { useSession } from './data/session';
@@ -17,6 +18,7 @@ import { CORE_EDITOR_KINDS, useWorkbench } from './data/workbench';
 import { loadModuleUis, unloadModuleUis } from './modules/loader';
 import { ModuleViewHost } from './modules/ModuleViewHost';
 import { AboutDialog } from './shell/AboutDialog';
+import { LockedScreen } from './shell/LeaveRuntime';
 import { PortalView } from './shell/PortalView';
 import { ProjectView } from './shell/ProjectView';
 import { SettingsView } from './shell/SettingsView';
@@ -62,6 +64,8 @@ function Workbench() {
   const projectId = useWorkbench((state) => state.project?.id ?? null);
   const activeProjectId = useController((state) => state.activeProjectId);
   const [about, setAbout] = useState(false);
+  // A session held to the operator runtime sees nothing of the workbench outside it.
+  const held = useHeld();
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme ?? 'light';
@@ -207,12 +211,14 @@ function Workbench() {
 
   return (
     <>
-      {view === 'portal' ? (
+      {view === 'module' ? (
+        <ModuleViewHost />
+      ) : held ? (
+        <LockedScreen />
+      ) : view === 'portal' ? (
         <PortalView />
       ) : view === 'settings' ? (
         <SettingsView />
-      ) : view === 'module' ? (
-        <ModuleViewHost />
       ) : (
         <ProjectView onAbout={() => setAbout(true)} />
       )}

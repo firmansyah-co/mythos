@@ -77,18 +77,25 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
 
 try {
   await http('/json/version');
-  const tab = await (await http(`/json/new?${encodeURIComponent(base + '/#/project/plant_a/devices')}`, { method: 'PUT' })).json();
-  const ws = new WebSocket(tab.webSocketDebuggerUrl);
-  let id = 0; const pending = new Map();
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
-  await new Promise((r) => { ws.onopen = r; });
-  const send = (method, params = {}) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
-  const evaluate = async (expression) => {
-    const m = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description ?? 'page error');
-    return m.result?.result?.value;
+  // A tab of the browser, opened at `url` and driven over its own connection.
+  const open = async (url) => {
+    const target = await (await http(`/json/new?${encodeURIComponent(url)}`, { method: 'PUT' })).json();
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    let id = 0; const pending = new Map();
+    socket.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
+    await new Promise((r) => { socket.onopen = r; });
+    const send = (method, params = {}) => new Promise((r) => { const n = ++id; pending.set(n, r); socket.send(JSON.stringify({ id: n, method, params })); });
+    const evaluate = async (expression) => {
+      const m = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description ?? 'page error');
+      return m.result?.result?.value;
+    };
+    return { target, socket, send, evaluate };
   };
-  const shot = async (name) => { const m = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(outDir, `${name}.png`), Buffer.from(m.result.data, 'base64'));
+  const mainTab = await open(base + '/#/project/plant_a/devices');
+  const { socket: ws, send, evaluate } = mainTab;
+  // A screenshot of a tab, named `name`.
+  const shotOf = async ({ send, evaluate }, name) => { const m = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(outDir, `${name}.png`), Buffer.from(m.result.data, 'base64'));
     // A control pushed past an edge is invisible to a DOM test: every screenshot measures them all.
     const survey = await evaluate(`(() => { const out = [];
       for (const c of document.querySelectorAll('button, input, select, textarea, a, [role="tab"]')) {
@@ -103,6 +110,7 @@ try {
       } return out; })()`);
     check(`${name}: no control is past the edge of the window or of a box that cuts it off`, survey.length === 0, JSON.stringify(survey));
   };
+  const shot = (name) => shotOf(mainTab, name);
 
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send('Page.enable');
@@ -379,10 +387,22 @@ try {
   check('the editor canvas exposes no operator writes', !(await evaluate(`__t.has('[data-testid="io-field-write"]')`)));
   await shot('e2e_5_hmi_screen');
 
-  // 8. The operator runtime: the released screen, full window, with live values.
-  await evaluate(`__t.click('Start runtime')`); await sleep(1800);
+  // 8. The operator runtime: the released screen, full screen, with live values. It is opened with
+  // a real click, since a browser fills the screen only on a user's gesture (SYS-REQ-085).
+  const buttonRect = (text) => evaluate(`(() => { const b = [...document.querySelectorAll('button')]
+    .find((el) => el.textContent.trim().includes(${JSON.stringify(text)})); if (!b) return null;
+    const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  const me = () => evaluate(`fetch('/api/v1/auth/me').then((r) => r.json())`);
+  const start = await buttonRect('Start runtime');
+  check('the project toolbar offers Start runtime', start !== null);
+  if (start) await mouseAt(start.x, start.y);
+  await sleep(1800);
   check('Start runtime opens the operator runtime', await evaluate(`__t.has('[data-testid="runtime-view"]')`));
   check('the engineering workbench is no longer on screen', !(await evaluate(`__t.has('[data-testid="project-view"]')`)));
+  check('the runtime fills the screen', await evaluate(`document.fullscreenElement === document.documentElement`));
+  const lockedAs = await me();
+  check('the session is locked to operator actions while the runtime is shown',
+    lockedAs.role === 'operator' && lockedAs.locked === true, JSON.stringify(lockedAs));
   const rtField = await evaluate(`(() => { const el = document.querySelector('[data-testid="runtime-view"] [data-testid="io-field"]'); return el && {
     state: el.getAttribute('data-state'), value: el.querySelector('[data-testid="tag-value"]').textContent }; })()`);
   check('the runtime shows the live value on the released screen', rtField?.state === 'live' && Number(rtField.value) >= 20 && Number(rtField.value) <= 80, JSON.stringify(rtField));
@@ -465,8 +485,60 @@ try {
     (await evaluate(`__t.text('[data-testid="runtime-view"] .textfield')[0]`)) === 'Boiler 1 — revised');
   await shot('e2e_6_operator_runtime');
 
-  await evaluate(`__t.click('Exit runtime')`); await sleep(500);
-  check('Exit runtime returns to the workbench', await evaluate(`__t.has('[data-testid="project-view"]')`));
+  // A second tab shares the session's cookie, so that is where the lock would be got round: it
+  // finds the locked screen, never the workbench, and the controller refuses it an engineer's change.
+  const lockedTab = await open(base + '/#/project/plant_a/devices');
+  await lockedTab.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  const inLockedTab = (testId) => lockedTab.evaluate(`!!document.querySelector('[data-testid="${testId}"]')`);
+  let lockedScreenShown = false;
+  for (const end = Date.now() + 10000; !lockedScreenShown && Date.now() < end;) { await sleep(250); lockedScreenShown = await inLockedTab('locked-screen'); }
+  check('a second tab of the locked session finds the locked screen, not the workbench',
+    lockedScreenShown && !(await inLockedTab('project-view')) && !(await inLockedTab('runtime-view')));
+  const lockedTabCreate = await lockedTab.evaluate(`fetch('/api/v1/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'locked_tab', name: 'locked_tab', description: '', author: 'e2e' }) }).then((r) => r.status)`);
+  check('and the controller refuses it an engineer\'s change', lockedTabCreate === 403, String(lockedTabCreate));
+  await shotOf(lockedTab, 'e2e_6b_locked_tab');
+  lockedTab.socket.close();
+  await http(`/json/close/${lockedTab.target.id}`);
+  await http(`/json/activate/${mainTab.target.id}`); await sleep(500);
+  const fullAfterLockedTab = await evaluate(`document.fullscreenElement === document.documentElement`);
+
+  // The browser leaves the full screen whenever its user asks (Escape, here as the page's own
+  // call): the runtime stays, and offers the full screen again, on a real click.
+  await evaluate(`(document.fullscreenElement ? document.exitFullscreen() : Promise.resolve()).then(() => true)`); await sleep(300);
+  check('leaving the full screen leaves the runtime shown and offers the full screen again',
+    await evaluate(`!document.fullscreenElement && __t.has('[data-testid="runtime-view"]') && __t.has('[data-testid="runtime-fullscreen"]')`),
+    `full screen still taken after the second tab: ${fullAfterLockedTab}`);
+  const again = await buttonRect('Full screen');
+  if (again) await mouseAt(again.x, again.y);
+  check('Full screen fills the screen again', await until(`document.fullscreenElement === document.documentElement`, 3000));
+
+  // Leaving takes an engineer's or an administrator's sign-in. A wrong one leaves nothing.
+  const leaveWith = (secret) => evaluate(`(() => {
+    const set = (id, value) => {
+      const el = document.querySelector('[data-testid="' + id + '"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('leave-runtime-username', ${JSON.stringify(user)});
+    set('leave-runtime-password', ${JSON.stringify(secret)});
+    return true; })()`);
+  await evaluate(`__t.click('Exit runtime')`); await sleep(400);
+  check('Exit runtime asks who leaves, and the runtime stays meanwhile',
+    await evaluate(`__t.has('[data-testid="leave-runtime"]') && __t.has('[data-testid="runtime-view"]')`));
+  await leaveWith('not the password');
+  await evaluate(`__t.click('Sign in and leave')`); await sleep(800);
+  check('a wrong password is refused and the runtime stays',
+    (await evaluate(`__t.text('[data-testid="leave-runtime-error"]')`)).join(' ').includes('wrong password') &&
+    await evaluate(`__t.has('[data-testid="runtime-view"]')`));
+  await shot('e2e_6b_leave_runtime');
+  await leaveWith(password);
+  await evaluate(`__t.click('Sign in and leave')`); await sleep(1200);
+  check('the sign-in returns to the workbench, out of the full screen',
+    await evaluate(`__t.has('[data-testid="project-view"]') && !document.fullscreenElement`));
+  const unlockedAs = await me();
+  check('the workbench then runs as the account that signed in, unlocked',
+    unlockedAs.username === user && unlockedAs.role === 'admin' && unlockedAs.locked === false, JSON.stringify(unlockedAs));
 
   // 8a. The plant (ADR-012 §2.4): this project is one device, this controller, on this node,
   // which runs it: the comparison says so.

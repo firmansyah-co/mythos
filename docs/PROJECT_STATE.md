@@ -142,6 +142,15 @@ retention management.
   for the link and the controller, and live values. A blue banner says it is a non-actuating
   preview of the draft and gives the screen's save and release state. No field offers a write.
   Escape or **Exit preview** returns to the editor.
+- The operator runtime is a kiosk (SYS-REQ-085). **Start runtime** fills the screen. When the
+  browser leaves the full screen (Escape), the runtime stays and offers **Full screen** again. On
+  a controller with accounts, the browser session is locked to operator actions while the runtime
+  is shown (`POST /api/v1/auth/lock`), and it cannot change its account's password or tokens.
+  **Exit runtime** asks for an engineer's or an administrator's sign-in. The workbench then runs as
+  that account, and the locked session ends. A second tab or a reload of a locked session shows
+  only a locked screen. The lock is the controller's, not a browser lockdown: a site that wants no
+  browser chrome at all also runs the browser in its own kiosk mode. A session still ends 12 hours
+  after sign-in, in the runtime or not.
 - Released I/O fields use a keyboard-accessible confirmation dialog with a reason. The PC host
   checks the active project, field binding, public read/write access, poll health and force state.
   The module (0.1.3) runs the portable intent check for up to 128 bound fields per screen.
@@ -178,7 +187,6 @@ retention management.
 - Encrypted backup, restore and schema migration workflow
 - Complete IEC 62443 security hardening
 - Published release feed and installers for the supported matrix
-- Full-screen operator exit credential challenge
 
 These are tracked in [the product-complete plan](roadmap/product-complete-plan.md). Do not describe
 the product as product complete until every required milestone exit gate passes.

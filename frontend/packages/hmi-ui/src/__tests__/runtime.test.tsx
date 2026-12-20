@@ -1,6 +1,8 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatLocation, parseLocation } from '../../../ui-shell/src/data/location';
+import { useKiosk } from '../../../ui-shell/src/data/kiosk';
+import { moduleView, useModuleUi } from '../../../ui-shell/src/modules/registry';
 import { screenToShow, useRuntime } from '../runtime';
 import { IoField } from '../IoField';
 import { RuntimeView } from '../RuntimeView';
@@ -654,5 +656,94 @@ describe('addresses and choosing a screen', () => {
     expect(screenToShow([a!, b!], 'gone')?.id).toBe('b');
     expect(screenToShow([a!], 'gone')?.id).toBe('a');
     expect(screenToShow([], 'gone')).toBeUndefined();
+  });
+});
+
+describe('the runtime as a kiosk (SYS-REQ-085)', () => {
+  // happy-dom has no full screen: the browser's is stood in for, and says each change with
+  // `fullscreenchange` as a browser does.
+  let full: Element | null = null;
+  const request = vi.fn(async () => {
+    full = document.documentElement;
+    document.dispatchEvent(new Event('fullscreenchange'));
+  });
+  const leave = async () => {
+    full = null;
+    document.dispatchEvent(new Event('fullscreenchange'));
+  };
+  const stub = (enabled: boolean) => {
+    Object.defineProperty(document.documentElement, 'requestFullscreen', { configurable: true, value: request });
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => full });
+    Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, get: () => enabled });
+  };
+  const released = () =>
+    server({ active: [screenOf('s1', 'Overview', [text('t', 'overview')], true)], draft: [] });
+
+  beforeEach(() => {
+    full = null;
+    request.mockClear();
+  });
+
+  afterEach(() => {
+    delete (document.documentElement as unknown as Record<string, unknown>).requestFullscreen;
+    delete (document as unknown as Record<string, unknown>).fullscreenElement;
+    delete (document as unknown as Record<string, unknown>).fullscreenEnabled;
+  });
+
+  it('is declared a kiosk to the workbench, and the preview is not', () => {
+    expect(moduleView(useModuleUi.getState(), 'runtime')?.item.kiosk).toBe(true);
+    expect(moduleView(useModuleUi.getState(), 'preview')?.item.kiosk).not.toBe(true);
+  });
+
+  it('offers the full screen again after the browser left it, and not while it fills the screen', async () => {
+    stub(true);
+    released();
+    const container = await openRuntime();
+    const offer = () => container.querySelector<HTMLButtonElement>('[data-testid="runtime-fullscreen"]');
+
+    expect(offer()).not.toBeNull();
+    act(() => offer()!.click());
+    await flush();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(offer()).toBeNull();
+
+    // The browser leaves it (its user pressed Escape): the runtime stays, and offers it again.
+    await act(leave);
+    expect(offer()).not.toBeNull();
+    expect(texts(container)).toEqual(['overview']);
+  });
+
+  it('offers no full screen where the browser cannot give one', async () => {
+    stub(false);
+    released();
+    const container = await openRuntime();
+    expect(container.querySelector('[data-testid="runtime-fullscreen"]')).toBeNull();
+  });
+
+  it('is left through the workbench, which asks who leaves a session held to it', async () => {
+    released();
+    useSession.setState({
+      phase: 'signed-in',
+      user: { username: 'erin', display_name: 'Erin', role: 'operator', via: 'session', locked: true },
+    });
+    const container = await openRuntime();
+    const exit = container.querySelector<HTMLButtonElement>('[data-testid="runtime-exit"]')!;
+    expect(exit.title).toContain("engineer's or an administrator's sign-in");
+
+    act(() => exit.click());
+    expect(useKiosk.getState().asking).toBe(true);
+    expect(useShell.getState().view).toBe('module');
+  });
+
+  it('is left at once on a controller without accounts', async () => {
+    released();
+    useSession.setState({ phase: 'open', user: null });
+    const container = await openRuntime();
+    const exit = container.querySelector<HTMLButtonElement>('[data-testid="runtime-exit"]')!;
+    expect(exit.title).toBe('Back to the workbench');
+
+    act(() => exit.click());
+    expect(useKiosk.getState().asking).toBe(false);
+    expect(useShell.getState().view).toBe('project');
   });
 });

@@ -101,6 +101,12 @@ pub enum AuthError {
     LastAdmin,
     #[error("an access token needs a name")]
     BadTokenName,
+    #[error("the account '{username}' has the {role} role; this needs {needed} or higher")]
+    RoleTooLow {
+        username: String,
+        role: Role,
+        needed: Role,
+    },
     #[error("the account store could not be written: {0}")]
     Store(String),
 }
@@ -110,9 +116,13 @@ pub enum AuthError {
 pub struct Identity {
     pub username: String,
     pub display_name: String,
+    /// The role the request acts with: the account's, or at most operator when `locked`.
     pub role: Role,
     /// `session`, or `token:<name>` for an access token.
     pub via: String,
+    /// The browser session is locked to the operator runtime ([`Auth::lock_session`]): it acts
+    /// as an operator at most, whatever the account's role, until someone signs in again.
+    pub locked: bool,
 }
 
 /// An account as shown: never its password hash.
@@ -178,6 +188,8 @@ impl Store {
 struct Session {
     username: String,
     expires: Instant,
+    /// Locked to the operator runtime ([`Auth::lock_session`]). Nothing unlocks a session.
+    locked: bool,
 }
 
 #[derive(Default)]
@@ -473,6 +485,18 @@ impl Auth {
 
     /// Check a username and password and start a session. Returns the session cookie value.
     pub fn sign_in(&self, username: &str, password: &str) -> Result<(Identity, String), AuthError> {
+        self.sign_in_as(username, password, Role::Viewer)
+    }
+
+    /// Sign in an account of at least the role `needed`, as leaving the operator runtime asks
+    /// ([`Auth::lock_session`]). A lower account is refused with its right password too, and no
+    /// session is started for it; a wrong password counts towards the lock as at any sign-in.
+    pub fn sign_in_as(
+        &self,
+        username: &str,
+        password: &str,
+        needed: Role,
+    ) -> Result<(Identity, String), AuthError> {
         let username = username.trim().to_ascii_lowercase();
         {
             let failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
@@ -505,6 +529,13 @@ impl Auth {
         let identity = self
             .identity_of(&username, "session".into())
             .ok_or(AuthError::BadCredentials)?;
+        if identity.role < needed {
+            return Err(AuthError::RoleTooLow {
+                username,
+                role: identity.role,
+                needed,
+            });
+        }
         Ok((identity, self.new_session(&username)))
     }
 
@@ -518,9 +549,25 @@ impl Auth {
                 Session {
                     username: username.to_string(),
                     expires: Instant::now() + SESSION_LIFETIME,
+                    locked: false,
                 },
             );
         cookie
+    }
+
+    /// Lock the browser session behind `cookie` to the operator runtime. From now on it acts as
+    /// an operator at most, whatever its account's role, and nothing unlocks it: leaving the
+    /// runtime is signing in again ([`Auth::sign_in_as`]), which starts another session.
+    /// `None` when there is no such session.
+    pub fn lock_session(&self, cookie: &str) -> Option<Identity> {
+        {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let session = sessions
+                .get_mut(&sha256_hex(cookie))
+                .filter(|s| s.expires > Instant::now())?;
+            session.locked = true;
+        }
+        self.from_session(cookie)
     }
 
     pub fn sign_out(&self, cookie: &str) {
@@ -539,17 +586,18 @@ impl Auth {
                 display_name: u.display_name.clone(),
                 role: u.role,
                 via,
+                locked: false,
             })
         })
     }
 
-    /// Who a session cookie belongs to.
+    /// Who a session cookie belongs to, with the role a locked session is held to.
     pub fn from_session(&self, cookie: &str) -> Option<Identity> {
         let key = sha256_hex(cookie);
-        let username = {
+        let (username, locked) = {
             let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             match sessions.get(&key) {
-                Some(s) if s.expires > Instant::now() => s.username.clone(),
+                Some(s) if s.expires > Instant::now() => (s.username.clone(), s.locked),
                 Some(_) => {
                     sessions.remove(&key);
                     return None;
@@ -557,7 +605,12 @@ impl Auth {
                 None => return None,
             }
         };
-        self.identity_of(&username, "session".into())
+        let mut identity = self.identity_of(&username, "session".into())?;
+        if locked {
+            identity.role = identity.role.min(Role::Operator);
+            identity.locked = true;
+        }
+        Some(identity)
     }
 
     /// Recognise paired nodes' tokens with `lookup` (`crate::pairing`).
@@ -1068,6 +1121,83 @@ mod tests {
         }
         assert!(matches!(
             auth.sign_in("root", "a long password"),
+            Err(AuthError::Locked(_))
+        ));
+    }
+
+    /// A session locked to the operator runtime acts as an operator at most, says so, and stays
+    /// locked: only signing in again starts a session with the account's own role.
+    #[test]
+    fn a_locked_session_acts_as_an_operator_until_someone_signs_in_again() {
+        let (_d, auth) = auth();
+        let code = auth.setup_code().unwrap().to_string();
+        auth.set_up(&code, "root", "", "a long password").unwrap();
+        auth.create_user("vera", "Vera", Role::Viewer, "another password")
+            .unwrap();
+        let (_, cookie) = auth.sign_in("root", "a long password").unwrap();
+        assert!(!auth.from_session(&cookie).unwrap().locked);
+
+        let locked = auth.lock_session(&cookie).unwrap();
+        assert_eq!((locked.role, locked.locked), (Role::Operator, true));
+        let again = auth.from_session(&cookie).unwrap();
+        assert_eq!(
+            (again.username.as_str(), again.role, again.locked),
+            ("root", Role::Operator, true)
+        );
+        assert_eq!(
+            auth.lock_session(&cookie).unwrap().role,
+            Role::Operator,
+            "locking again changes nothing"
+        );
+
+        // A lock never raises a role: a viewer's locked session stays a viewer's.
+        let (_, low) = auth.sign_in("vera", "another password").unwrap();
+        assert_eq!(auth.lock_session(&low).unwrap().role, Role::Viewer);
+
+        // Signing in again starts a session of its own, with the account's role.
+        let (me, fresh) = auth
+            .sign_in_as("root", "a long password", Role::Engineer)
+            .unwrap();
+        assert_eq!((me.role, me.locked), (Role::Admin, false));
+        assert_eq!(auth.from_session(&fresh).unwrap().role, Role::Admin);
+        assert!(auth.from_session(&cookie).unwrap().locked);
+
+        assert!(auth.lock_session("no such session").is_none());
+    }
+
+    /// Leaving the runtime asks for an engineer: a lower account is refused with its right
+    /// password too and gets no session, and wrong passwords still lock the account.
+    #[test]
+    fn signing_in_as_at_least_a_role_refuses_a_lower_account() {
+        let (_d, auth) = auth();
+        let code = auth.setup_code().unwrap().to_string();
+        auth.set_up(&code, "root", "", "a long password").unwrap();
+        auth.create_user("otto", "Otto", Role::Operator, "another password")
+            .unwrap();
+        let sessions = || auth.sessions.lock().unwrap().len();
+        let before = sessions();
+        assert_eq!(
+            auth.sign_in_as("otto", "another password", Role::Engineer)
+                .unwrap_err(),
+            AuthError::RoleTooLow {
+                username: "otto".into(),
+                role: Role::Operator,
+                needed: Role::Engineer
+            }
+        );
+        assert_eq!(sessions(), before, "no session is started for it");
+        assert!(auth
+            .sign_in_as("otto", "another password", Role::Operator)
+            .is_ok());
+
+        for _ in 0..LOCK_AFTER_FAILURES {
+            assert_eq!(
+                auth.sign_in_as("root", "nope", Role::Engineer).unwrap_err(),
+                AuthError::BadCredentials
+            );
+        }
+        assert!(matches!(
+            auth.sign_in_as("root", "a long password", Role::Engineer),
             Err(AuthError::Locked(_))
         ));
     }

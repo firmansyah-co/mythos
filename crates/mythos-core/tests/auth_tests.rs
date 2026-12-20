@@ -380,6 +380,152 @@ async fn signing_out_ends_the_session() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
+/// The operator runtime locks its browser session. An engineer's session then acts as an
+/// operator, cannot make itself a token that would act as an engineer, and stays locked until
+/// someone signs in again as an engineer or higher, which ends it.
+#[tokio::test]
+async fn a_session_locked_to_the_runtime_acts_as_an_operator_until_an_engineer_signs_in() {
+    let rig = rig();
+    let admin = rig.admin().await;
+    let engineer = rig.user(&admin, "erin", "engineer").await;
+    rig.user(&admin, "otto", "operator").await;
+
+    let (status, me, _) = rig.send(&engineer, "POST", "/api/v1/auth/lock", None).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!(
+        (me["role"].as_str(), me["locked"].as_bool()),
+        (Some("operator"), Some(true))
+    );
+    let (_, said, _) = rig
+        .send(&engineer, "GET", "/api/v1/auth/status", None)
+        .await;
+    assert_eq!(
+        (
+            said["user"]["role"].as_str(),
+            said["user"]["locked"].as_bool()
+        ),
+        (Some("operator"), Some(true)),
+        "{said}"
+    );
+
+    // Engineering is refused. What an operator may do is not: a command reaches the handler,
+    // which finds no such tag in this rig.
+    let (status, body, _) = rig
+        .send(
+            &engineer,
+            "POST",
+            "/api/v1/projects",
+            Some(new_project("plant")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body, _) = rig
+        .send(
+            &engineer,
+            "PUT",
+            "/api/v1/tags/external.A.B.c/value",
+            Some(json!({"value": 1})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // Nor may the locked session manage the account it belongs to.
+    for (method, uri, body) in [
+        (
+            "POST",
+            "/api/v1/auth/me/tokens",
+            Some(json!({"name": "escape"})),
+        ),
+        ("GET", "/api/v1/auth/me/tokens", None),
+        ("DELETE", "/api/v1/auth/me/tokens/any", None),
+        (
+            "PUT",
+            "/api/v1/auth/me/password",
+            Some(
+                json!({"current_password": "a good password", "new_password": "another good one"}),
+            ),
+        ),
+    ] {
+        let (status, said, _) = rig.send(&engineer, method, uri, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {said}");
+        assert!(said["error"].as_str().unwrap().contains("locked"), "{said}");
+    }
+
+    // An operator's account does not leave the runtime, and a wrong password does not either.
+    // Neither starts a session, and the locked one is kept.
+    let leave = |username: &str, password: &str| {
+        Some(json!({"username": username, "password": password, "at_least": "engineer"}))
+    };
+    let (status, said, cookie) = rig
+        .send(
+            &engineer,
+            "POST",
+            "/api/v1/auth/login",
+            leave("otto", "a good password"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{said}");
+    assert!(
+        said["error"].as_str().unwrap().contains("operator"),
+        "{said}"
+    );
+    assert_eq!(cookie, None);
+    let (status, _, cookie) = rig
+        .send(
+            &engineer,
+            "POST",
+            "/api/v1/auth/login",
+            leave("erin", "not it"),
+        )
+        .await;
+    assert_eq!((status, cookie), (StatusCode::UNAUTHORIZED, None));
+    let (status, me, _) = rig.send(&engineer, "GET", "/api/v1/auth/me", None).await;
+    assert_eq!(
+        (status, me["locked"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+
+    // An engineer's does. The new session acts with the account's role; the locked one is over.
+    let (status, me, cookie) = rig
+        .send(
+            &engineer,
+            "POST",
+            "/api/v1/auth/login",
+            leave("erin", "a good password"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!(
+        (me["role"].as_str(), me["locked"].as_bool()),
+        (Some("engineer"), Some(false))
+    );
+    let unlocked = As::Cookie(cookie.expect("a session of its own"));
+    let (status, _, _) = rig.send(&engineer, "GET", "/api/v1/auth/me", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the locked session ended");
+    let (status, body, _) = rig
+        .send(
+            &unlocked,
+            "POST",
+            "/api/v1/projects",
+            Some(new_project("plant")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // An access token has no session to lock: it always acts with its account's role.
+    let (_, made, _) = rig
+        .send(
+            &admin,
+            "POST",
+            "/api/v1/auth/me/tokens",
+            Some(json!({"name": "agent"})),
+        )
+        .await;
+    let token = As::Bearer(made["secret"].as_str().unwrap().to_string());
+    let (status, said, _) = rig.send(&token, "POST", "/api/v1/auth/lock", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+}
+
 #[tokio::test]
 async fn an_access_token_acts_with_its_owners_role_until_revoked() {
     let rig = rig();

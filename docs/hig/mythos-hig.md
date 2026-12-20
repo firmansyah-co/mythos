@@ -310,7 +310,10 @@ Operator runtime is optimized for scanning and deliberate action.
 - Quality and connection state are visible on every process value group.
 - Writes use a dedicated control affordance and disclose current value, requested value, range,
   unit, reason and authorization.
-- Fullscreen exit is protected by the configured credential challenge when that feature is active.
+- The runtime fills the screen. When the browser leaves the full screen, the runtime stays and
+  offers **Full screen** again. Leaving the runtime asks for an engineer's or an administrator's
+  sign-in on a controller with accounts. A refused or cancelled sign-in leaves the runtime and its
+  live values on screen, and says why.
 - Runtime navigation cannot expose draft engineering state as active control state.
 
 ### 8.1 Changing one released I/O field

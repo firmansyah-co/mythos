@@ -124,10 +124,13 @@ export function activate(host: WorkbenchHost): Dispose {
     })
   );
 
+  // The operator runtime is a kiosk (SYS-REQ-085): it takes the full screen, and the workbench
+  // holds the session to it until an engineer or an administrator signs in to leave.
   stops.push(
     host.register.view({
       id: 'runtime',
       launch: 'Start runtime',
+      kiosk: true,
       mount: (container, { target }) => {
         useWorkbench.setState({ runtimeScreenId: target ?? null });
         return draw(container, <RuntimeView />);
