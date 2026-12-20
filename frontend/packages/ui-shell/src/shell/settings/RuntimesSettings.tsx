@@ -239,7 +239,13 @@ function Tasks({ runtime, stale, age }: { runtime: RuntimeStatus; stale: boolean
         )}
         {/* Eleven columns that do not wrap: they scroll sideways here, and never widen the
             runtimes table so that its commands leave the panel. */}
-        <div className="settings__tasks" data-testid="runtime-tasks-scroll">
+        <div
+          className="settings__tasks"
+          data-testid="runtime-tasks-scroll"
+          role="region"
+          aria-label={`Tasks of ${id}, scrolled sideways`}
+          tabIndex={0}
+        >
           <table className="grid" aria-label={`Tasks of ${id}`}>
             <thead>
               <tr>

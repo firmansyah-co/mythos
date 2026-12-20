@@ -12,9 +12,15 @@
 // MYTHOS_E2E_KEEP=1, when it says where it is.
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { busyFollowsRun, stepMs, taskHasRun } from './judge.mjs';
+
+// axe-core, put into each tab the first time it is needed: every screenshot is also checked
+// against the WCAG 2.1 A and AA rules (the M4 exit gate).
+const AXE_SOURCE = createRequire(import.meta.url)('axe-core').source;
+const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
 
 const [outDir, base, simPort, chromium = 'chromium'] = process.argv.slice(2);
 if (!outDir || !base || !simPort) {
@@ -109,6 +115,23 @@ try {
         if (worst > 0.5) out.push((c.getAttribute('data-testid') || c.getAttribute('aria-label') || c.textContent.trim().slice(0, 30)) + ' @' + kind + ' ' + Math.round(worst) + 'px');
       } return out; })()`);
     check(`${name}: no control is past the edge of the window or of a box that cuts it off`, survey.length === 0, JSON.stringify(survey));
+    // What the screenshot shows meets WCAG 2.1 A and AA as axe-core checks it, in the theme it is
+    // drawn in and, where the workbench sets one, in the other: the title bar switches them. The
+    // sign-in page sets none and is drawn light only.
+    if (!(await evaluate(`typeof window.axe === 'object'`))) await evaluate(`${AXE_SOURCE}\n;true`);
+    const audit = () => evaluate(`axe.run(document, { runOnly: { type: 'tag', values: ${JSON.stringify(AXE_TAGS)} }, resultTypes: ['violations'] })
+      .then((r) => r.violations.map((v) => ({ rule: v.id, impact: v.impact, help: v.help, count: v.nodes.length,
+        nodes: v.nodes.slice(0, 4).map((n) => ({ target: n.target.join(' '), html: n.html.slice(0, 160), why: (n.failureSummary || '').slice(0, 300) })) })))`);
+    const drawn = await evaluate(`document.documentElement.dataset.theme ?? null`);
+    const shown = await audit();
+    check(`${name}: axe-core finds no WCAG 2.1 A or AA violation in the ${drawn ?? 'light'} theme`, shown.length === 0, JSON.stringify(shown));
+    if (drawn !== null) {
+      const other = drawn === 'dark' ? 'light' : 'dark';
+      await evaluate(`document.documentElement.dataset.theme = '${other}'; true`);
+      const swapped = await audit();
+      await evaluate(`document.documentElement.dataset.theme = '${drawn}'; true`);
+      check(`${name}: axe-core finds no WCAG 2.1 A or AA violation in the ${other} theme`, swapped.length === 0, JSON.stringify(swapped));
+    }
   };
   const shot = (name) => shotOf(mainTab, name);
 
@@ -612,12 +635,17 @@ try {
     steamLine?.resolvedVersion === 1 && steamLine?.typeVersion === null && steamLine?.bindings?.length === 1 &&
     steamLine.bindings[0].faceplateKey === 'temperature' && steamLine.bindings[0].tagUri === STEAM_TAG, JSON.stringify(steamLine));
   await shot('e2e_8m_faceplate_instance');
+  // A tab closes with Delete (WAI-ARIA tabs): its X is the mouse's alone.
   for (const title of ['Faceplates / Steam line 1', 'Faceplates / Steam line']) {
-    await evaluate(`document.querySelector(${JSON.stringify(`[aria-label="Close ${title}"]`)}).click(); true`); await sleep(400);
+    await evaluate(`[...document.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent === ${JSON.stringify(title)}).focus(); true`);
+    await chord('Delete', 'Delete', 46, 0);
   }
-  check('closing both editors returns to the screen',
+  const focusAfterClose = await evaluate(`({ role: document.activeElement?.getAttribute('role') ?? null,
+    selected: document.activeElement?.getAttribute('aria-selected') ?? null })`);
+  check('closing both editors with Delete returns to the screen, with focus on the tab of the editor shown',
     !(await evaluate(`__t.has('[data-testid="faceplate-type-editor"]') || __t.has('[data-testid="faceplate-instance-editor"]')`)) &&
-    await evaluate(`__t.has('[data-testid="io-field"]')`));
+    await evaluate(`__t.has('[data-testid="io-field"]')`) && focusAfterClose.role === 'tab' && focusAfterClose.selected === 'true',
+    JSON.stringify(focusAfterClose));
 
   // The instance placed on that screen draws the device's live value, in the editor and in the
   // preview, which draws it as the operator runtime does. It is deleted again, so the screen is

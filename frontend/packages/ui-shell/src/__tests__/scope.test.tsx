@@ -288,6 +288,44 @@ describe('responsive project panes', () => {
       else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     }
   });
+
+  it('closes a tab with Delete, keeps focus in the bar, and leaves the X to the mouse', async () => {
+    const container = render(<ProjectView onAbout={() => {}} />);
+    act(() => useWorkbench.getState().openEditor('audit'));
+    const ids = () => useWorkbench.getState().editors.map((editor) => editor.id);
+    expect(ids()).toEqual(['overview', 'audit']);
+    // The tab list holds tabs only: each X is hidden from a screen reader and out of the tab order.
+    const closers = [...container.querySelectorAll<HTMLButtonElement>('[role="tablist"] [data-testid="editor-tab-close"]')];
+    expect(closers.map((x) => [x.getAttribute('aria-hidden'), x.tabIndex, x.title])).toEqual([
+      ['true', -1, 'Close Project overview (Delete)'],
+      ['true', -1, 'Close Audit ledger (Delete)'],
+    ]);
+    const press = async (id: string, key: string) => {
+      const tab = container.querySelector<HTMLButtonElement>(`#editor-tab-${id}`)!;
+      expect(tab.getAttribute('aria-keyshortcuts')).toBe('Delete');
+      tab.focus();
+      act(() => {
+        tab.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+
+    await press('audit', 'Backspace');
+    expect(ids()).toEqual(['overview', 'audit']);
+    await press('audit', 'Delete');
+    expect(ids()).toEqual(['overview']);
+    expect(document.activeElement?.id).toBe('editor-tab-overview');
+    await press('overview', 'Delete');
+    expect(ids()).toEqual([]);
+    expect(document.activeElement?.classList.contains('editorbar__portal')).toBe(true);
+
+    // The X still closes a tab with the mouse.
+    act(() => useWorkbench.getState().openEditor('audit'));
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="editor-tab-close"]')!.click());
+    expect(ids()).toEqual([]);
+  });
 });
 
 describe('the project the controller is running', () => {

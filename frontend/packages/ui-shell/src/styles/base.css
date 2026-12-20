@@ -31,6 +31,14 @@ textarea {
   color: inherit;
 }
 
+/* A field is drawn on the theme's surface. Left to the browser it is white, and in the dark theme
+   it would carry the theme's light text, unreadable (1.04:1). */
+input,
+select,
+textarea {
+  background-color: var(--c-surface);
+}
+
 button {
   cursor: pointer;
 }
