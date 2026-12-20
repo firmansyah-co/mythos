@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, type WheelEvent as ReactWheelEvent } from 'react';
 import { ChevronLeft, ChevronRight, LayoutGrid, MonitorPlay, Moon, Plug, Sun, Unplug, X } from 'lucide-react';
 import { editorTitle } from '../data/derive';
 import { isDirty, useIoConfig } from '../data/ioConfig';
@@ -46,6 +46,14 @@ function CollapsedPane({
   );
 }
 
+/** A mouse wheel scrolls the editor tabs sideways: the bar has no other direction to scroll. */
+function scrollTabs(event: ReactWheelEvent<HTMLDivElement>) {
+  if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+  // A wheel that counts in lines or pages, as Firefox's does, moves as far as one counting pixels.
+  const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? event.currentTarget.clientWidth : 1;
+  event.currentTarget.scrollLeft += event.deltaY * step;
+}
+
 export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const shell = useRef<HTMLDivElement>(null);
   const setPaneLayout = useWorkbench((state) => state.setPaneLayout);
@@ -86,11 +94,15 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
     }
   }, [panes]);
 
+  // More editors than the editor bar holds scroll, on every layout. The active one is kept in
+  // view when it changes, and when a narrower window pushes it past the edge.
   useLayoutEffect(() => {
-    if (layout !== 'desktop') {
+    const showActive = () =>
       shell.current?.querySelector('.editorbar [aria-selected="true"]')
         ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    }
+    showActive();
+    window.addEventListener('resize', showActive);
+    return () => window.removeEventListener('resize', showActive);
   }, [activeEditorId, layout]);
 
   const focusEditor = useWorkbench((state) => state.focusEditor);
@@ -335,7 +347,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
         <button type="button" className="editorbar__portal" onClick={showPortal}>
           <LayoutGrid size={13} aria-hidden /> Portal view
         </button>
-        <div className="editorbar__tabs" role="tablist" aria-label="Open editors">
+        <div className="editorbar__tabs" role="tablist" aria-label="Open editors" onWheel={scrollTabs}>
           {editors.map((editor) => (
             <div
               key={editor.id}

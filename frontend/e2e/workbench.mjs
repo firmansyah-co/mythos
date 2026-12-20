@@ -753,6 +753,30 @@ try {
   check('the form is complete: the task runs Counter, nothing is said to be missing, Save and Load are offered',
     JSON.stringify(formNow.programs) === '["Counter"]' && formNow.missing.length === 0 && formNow.save && formNow.load, JSON.stringify(formNow));
   await shot('e2e_11a_runtime_editor');
+  // The editor bar on a desktop narrower than its open editors: the tabs scroll sideways, the
+  // active one is scrolled into view, the wheel reaches the others, and Portal view keeps its one
+  // line. No screenshot is taken meanwhile, and the window is put back.
+  await send('Emulation.setDeviceMetricsOverride', { width: 1040, height: 900, deviceScaleFactor: 1, mobile: false });
+  await sleep(600);
+  const inStrip = (tab) => evaluate(`(() => { const s = document.querySelector('.editorbar__tabs').getBoundingClientRect();
+    const t = document.querySelector('.editorbar__tabs').querySelector(${JSON.stringify(tab)}).getBoundingClientRect();
+    return t.left >= s.left - 0.5 && t.right <= s.right + 0.5; })()`);
+  const narrowBar = await evaluate(`(() => { const s = document.querySelector('.editorbar__tabs');
+    const text = [...document.querySelector('.editorbar__portal').childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+    const words = document.createRange(); words.selectNodeContents(text);
+    return { overflows: s.scrollWidth > s.clientWidth + 1, scrolls: getComputedStyle(s).overflowX,
+      portalLines: new Set([...words.getClientRects()].map((line) => Math.round(line.top))).size }; })()`);
+  check('on a desktop narrower than its editors the tabs scroll, and Portal view keeps one line',
+    narrowBar.overflows && narrowBar.scrolls === 'auto' && narrowBar.portalLines === 1, JSON.stringify(narrowBar));
+  check('the active editor’s tab is scrolled into view', await inStrip('[aria-selected="true"]'));
+  const firstShownBefore = await inStrip('[role="tab"]');
+  const strip = await evaluate(`(() => { const r = document.querySelector('.editorbar__tabs').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: strip.x, y: strip.y, deltaX: 0, deltaY: -2000 });
+  await sleep(300);
+  check('the wheel brings back the first editor’s tab, past the edge until then',
+    !firstShownBefore && await inStrip('[role="tab"]'), JSON.stringify({ firstShownBefore }));
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await sleep(600);
   await evaluate(`__e2e.click('[data-testid="runtime-save"]')`);
   const savedWords = await until(`__t.text('[data-testid="runtime-saved"]')[0] || __t.text('[data-testid="save-refused"]')[0]`);
   const stored = await (await api(`${base}/api/v1/projects/plant_a/logic/runtimes/line1`)).json().catch(() => null);
