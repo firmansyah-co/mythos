@@ -3688,7 +3688,31 @@ async fn the_form_list_runtimes_says_is_the_one_a_runtime_is_listed_in() {
         v > 3 && got > 0
     })
     .await;
-    let shared = listed_in_its_form(&rig, &form, &mut seen).await;
+    // The programs' values move before the list says the tasks ran: a list answers the status
+    // its runtime last reported, and a slow machine lists the tasks with no run yet. Each task
+    // states when it last ran and how long it took only once the list is asked again.
+    let integer = |value: &Value| value.is_i64() || value.is_u64();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let shared = loop {
+        let listed = listed_in_its_form(&rig, &form, &mut seen).await;
+        let tasks = listed["runtimes"][0]["tasks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let timed = |task: &Value| {
+            ["last_run_us", "longest_run_us", "run_age_us"]
+                .iter()
+                .all(|figure| integer(&task[*figure]))
+        };
+        if !tasks.is_empty() && tasks.iter().all(timed) {
+            break listed;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "never: every task of shared says when it ran; {listed}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     let runtime = &shared["runtimes"][0];
     assert_eq!(runtime["id"], "shared", "{shared}");
     for member in ["programs", "tasks", "data"] {
