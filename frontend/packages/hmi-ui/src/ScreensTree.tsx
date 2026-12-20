@@ -35,6 +35,7 @@ export function TreeNode({
   return (
     <div
       role="treeitem"
+      aria-level={depth + 1}
       aria-selected={selected ?? false}
       aria-expanded={expanded}
       tabIndex={0}
@@ -91,6 +92,7 @@ function AddScreen({ openEditor }: { openEditor: (kind: string, id: string) => v
     return (
       <div
         role="treeitem"
+        aria-level={3}
         aria-selected={false}
         tabIndex={0}
         data-testid="tree-add-screen"

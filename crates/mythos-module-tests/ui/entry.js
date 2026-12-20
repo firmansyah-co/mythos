@@ -30,6 +30,8 @@ export default {
             {
               className: 'tree__node',
               role: 'treeitem',
+              // The level it is drawn at, as every node of the project tree states (HIG §7.1).
+              ariaLevel: '2',
               tabIndex: 0,
               dataset: { testid: 'tree-notes' },
               style: 'padding-left: 22px',
@@ -53,6 +55,7 @@ export default {
                       {
                         className: 'tree__node',
                         role: 'treeitem',
+                        ariaLevel: '3',
                         tabIndex: 0,
                         dataset: { testid: 'tree-note' },
                         style: 'padding-left: 38px',

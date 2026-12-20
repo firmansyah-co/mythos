@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Plus, RotateCcw, Save } from 'lucide-react';
 import type { ConnectionStatus } from '../api/client';
 import { connectionLabel } from '../data/derive';
@@ -5,6 +6,7 @@ import { isDirty, useIoConfig } from '../data/ioConfig';
 import { connectionTags, connectionTarget } from '../data/ioForm';
 import { useProjectIo, useRuntimeScope } from '../data/scope';
 import { useWorkbench } from '../data/workbench';
+import { useListKeyboard } from '../shell/keyboard';
 import { ConnectionStateBadge } from './ConnectionStateBadge';
 
 /** The save bar shared by the configuration editors: what is pending, and what went wrong. */
@@ -100,6 +102,9 @@ export function DevicesAndNetworks() {
   const selection = useWorkbench((state) => state.selection);
   const select = useWorkbench((state) => state.select);
   const openEditor = useWorkbench((state) => state.openEditor);
+  // Rows a click selects: Tab enters them once, the arrows move, Space selects, Enter opens.
+  const [rows, setRows] = useState<HTMLTableSectionElement | null>(null);
+  useListKeyboard(rows, { item: 'tbody > tr' });
 
   if (phase === 'idle' || phase === 'loading') {
     return <p className="editor__loading muted">Reading the project's I/O configuration…</p>;
@@ -156,7 +161,7 @@ export function DevicesAndNetworks() {
                 <th>Detail</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody ref={setRows}>
               {draft.map((connection) => {
                 const status = runtime.get(connection.id.trim());
                 return (

@@ -211,8 +211,9 @@ clear UI behavior when history is unavailable.
   shell and HMI. A visual regression set covers both themes and both target sizes.
 
   The browser e2e checks every screen it photographs with axe-core (WCAG 2.1 A and AA), the
-  shell's and the HMI's among them, in each theme the screen can be drawn in, and all pass. The
-  keyboard-only run and the visual regression set remain.
+  shell's and the HMI's among them, in each theme the screen can be drawn in, and all pass. It
+  also goes from the Portal through the tree and an editor to the inspector with the keyboard
+  alone, and every step passes. The visual regression set remains.
 
 ### M5 — protocols, discovery and device agent
 

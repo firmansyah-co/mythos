@@ -211,9 +211,20 @@ Motion explains state transitions. It never decorates normal process values.
 
 ### 6.1 Selection
 
-Single click selects. Double click opens the default editor or action. Enter opens the selected
-object from a focused tree node. Arrow keys move between tree nodes. Right and left arrows expand
-and collapse a branch.
+Single click selects. Double click opens the default editor or action. The keyboard does the same
+in every list a click selects in: the project tree, the Portal's projects, the tag table, Devices
+& networks, a connection's tags not read and the inspector's problems.
+
+- Tab enters the list once, on the item selected, else the one last focused, else the first. The
+  next Tab leaves it.
+- The up and down arrows move. Home and End go to the first item and the last.
+- Space selects, as a click does. Enter opens, as a double click does.
+- In the tree, the right arrow opens a closed node and goes from an open one to the first node
+  under it. The left arrow closes an open node and goes from any other to the node it is under.
+
+A row of tabs is one stop too, on the tab shown. The left and right arrows move round it, and Home
+and End go to its ends. An inspector tab shows its panel as the arrows reach it. An editor tab is
+shown with Enter or Space, because an editor takes longer to draw than a panel.
 
 Selection is not an action. A selected item may be inspected without changing the controller.
 
@@ -271,6 +282,11 @@ A module should expose:
 - A properties panel for the current selection
 - Diagnostics for validation and runtime problems
 - A task-card action only when it is useful in the current scope
+
+A module's tree nodes are part of the one project tree. Each is a `treeitem` with its
+`aria-level`, the module's section at level 2. A node opens its editor on Enter, and opens and
+closes itself on the right and left arrows. The workbench gives it the rest of the tree's keyboard
+(§6.1).
 
 ### 7.2 Logic editors
 
@@ -373,6 +389,8 @@ Operator runtime is optimized for scanning and deliberate action.
 - Status never relies on colour alone.
 - Live regions announce alarm changes and command outcomes without repeatedly announcing telemetry.
 - Keyboard operation covers portal, tree, editor tabs, inspector tabs, dialogs and module controls.
+  A list a click selects in, and a row of tabs, is one stop in the Tab order (§6.1). The browser
+  e2e goes from the Portal through the tree and an editor to the inspector with the keyboard alone.
 - A tab list holds tabs only. A tab closes with Delete.
 - A control's visible text is part of its accessible name (WCAG 2.5.3). A symbol that pictures a
   control is drawn by the style sheet, like an icon.

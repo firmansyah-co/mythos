@@ -68,6 +68,7 @@ function AddSource({ onName }: { onName: (name: string) => void }) {
     return (
       <div
         role="treeitem"
+        aria-level={3}
         aria-selected={false}
         tabIndex={0}
         data-testid="tree-add-library"

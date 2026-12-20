@@ -34,6 +34,7 @@ export function TreeNode({ depth, icon, label, mark, expanded, onToggle, onOpen,
   return (
     <div
       role="treeitem"
+      aria-level={depth + 1}
       aria-selected={false}
       aria-expanded={expanded}
       tabIndex={0}
@@ -87,6 +88,7 @@ function AddProgram({ openEditor }: { openEditor: (name: string) => void }) {
     return (
       <div
         role="treeitem"
+        aria-level={3}
         aria-selected={false}
         tabIndex={0}
         data-testid="tree-add-program"

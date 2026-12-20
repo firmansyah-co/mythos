@@ -6,6 +6,7 @@ import { allTagUris, connectionOfTag } from '../data/derive';
 import { formatTimestampNs, viewTag } from '../data/quality';
 import { useTelemetry } from '../data/telemetry';
 import { useWorkbench } from '../data/workbench';
+import { useListKeyboard } from '../shell/keyboard';
 import { ForcedMark, QualityBadge, TagValue } from '../shell/QualityBadge';
 import { RuntimeGate } from '../shell/RuntimeGate';
 
@@ -27,6 +28,9 @@ function Rows({ io, connectionId }: { io: IoStatus; connectionId?: string }) {
   const selection = useWorkbench((state) => state.selection);
   const select = useWorkbench((state) => state.select);
   const [filter, setFilter] = useState('');
+  // Rows a click selects: Tab enters them once, the arrows move, Space selects, Enter opens.
+  const [rows, setRows] = useState<HTMLTableSectionElement | null>(null);
+  useListKeyboard(rows, { item: 'tbody > tr' });
 
   const uris = useMemo(() => allTagUris(io, connectionId), [io, connectionId]);
   const needle = filter.trim().toLowerCase();
@@ -80,7 +84,7 @@ function Rows({ io, connectionId }: { io: IoStatus; connectionId?: string }) {
                 <th>Source</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody ref={setRows}>
               {shown.map((uri) => {
                 const sample = tags.get(uri);
                 const view = viewTag(sample, stream);

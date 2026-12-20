@@ -94,6 +94,14 @@ describe('the Runtimes section of the project tree', () => {
     expect(byTestId(tree, 'tree-runtimes-error')).toBeNull();
     expect(byTestId(tree, 'tree-runtimes-problems')).toBeNull();
     expect(calls.map((c) => `${c.method} ${c.path}`)).toContain('GET /api/v1/projects/plant/logic/runtimes');
+    // Each node states the level it is drawn at (HIG §7.1): the module's section at 2, under it 3.
+    const nodes = [...tree.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+    expect(nodes.length).toBeGreaterThan(2);
+    expect(
+      nodes
+        .filter((node) => node.getAttribute('aria-level') !== String((parseFloat(node.style.paddingLeft) - 6) / 16 + 1))
+        .map((node) => `${node.textContent} @${node.getAttribute('aria-level')}`)
+    ).toEqual([]);
 
     // Opened on the editor of its kind, by its id.
     act(() => {

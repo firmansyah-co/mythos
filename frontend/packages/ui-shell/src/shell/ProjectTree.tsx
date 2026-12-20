@@ -19,6 +19,7 @@ import { useRuntimeScope } from '../data/scope';
 import { useWorkbench, type EditorKind } from '../data/workbench';
 import { ModuleMount } from '../modules/ModuleMount';
 import { orderedTreeSections, useModuleUi } from '../modules/registry';
+import { useListKeyboard } from './keyboard';
 
 interface NodeProps {
   depth: number;
@@ -49,6 +50,7 @@ function TreeNode({
   return (
     <div
       role="treeitem"
+      aria-level={depth + 1}
       aria-selected={selected ?? false}
       aria-expanded={expanded}
       tabIndex={0}
@@ -57,21 +59,12 @@ function TreeNode({
       style={{ paddingLeft: 6 + depth * 16 }}
       onClick={onSelect}
       onDoubleClick={onOpen}
+      // The tree moves between nodes (useListKeyboard); a node opens itself, and opens and
+      // closes the nodes under it.
       onKeyDown={(event) => {
         if (event.key === 'Enter') onOpen?.();
         if (event.key === 'ArrowRight' && expanded === false) onToggle?.();
         if (event.key === 'ArrowLeft' && expanded === true) onToggle?.();
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          const nodes = Array.from(
-            event.currentTarget.closest('[role="tree"]')?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []
-          );
-          const index = nodes.indexOf(event.currentTarget);
-          const next = event.key === 'ArrowDown' ? nodes[index + 1] : nodes[index - 1];
-          if (next) {
-            event.preventDefault();
-            next.focus();
-          }
-        }
       }}
     >
       <span
@@ -117,6 +110,10 @@ export function ProjectTree() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const registered = useModuleUi((state) => state.treeSections);
   const sections = useMemo(() => orderedTreeSections(registered), [registered]);
+  // The modules' sections are trees of their own nodes, drawn into this one: the keyboard
+  // goes through them all as one tree.
+  const [tree, setTree] = useState<HTMLDivElement | null>(null);
+  useListKeyboard(tree, { item: '[role="treeitem"]', tree: true });
 
   if (!project) return null;
 
@@ -135,7 +132,7 @@ export function ProjectTree() {
   const editorIs = (id: string) => activeEditorId === id;
 
   return (
-    <div className="tree" role="tree" aria-label="Project tree">
+    <div className="tree" role="tree" aria-label="Project tree" ref={setTree}>
       <TreeNode
         depth={0}
         icon={<FolderOpen size={14} />}

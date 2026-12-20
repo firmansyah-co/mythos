@@ -271,6 +271,14 @@ describe('the faceplate library in the project tree', () => {
     ]);
     expect(texts(tree, 'tree-faceplate-type-state')).toEqual(['v1, changed', 'not released']);
     expect(texts(tree, 'tree-faceplate-instance')).toEqual(['Feed pump 1', 'Feed pump 2frozen v1']);
+    // Each node states the level it is drawn at (HIG §7.1): the module's section at 2, under it 3.
+    const nodes = [...tree.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+    expect(nodes.length).toBeGreaterThan(2);
+    expect(
+      nodes
+        .filter((node) => node.getAttribute('aria-level') !== String((parseFloat(node.style.paddingLeft) - 6) / 16 + 1))
+        .map((node) => `${node.textContent} @${node.getAttribute('aria-level')}`)
+    ).toEqual([]);
 
     act(() => tree.querySelectorAll('[data-testid="tree-faceplate-type"]')[1]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
     act(() => tree.querySelectorAll('[data-testid="tree-faceplate-instance"]')[1]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
