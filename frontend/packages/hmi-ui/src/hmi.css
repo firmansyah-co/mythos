@@ -51,6 +51,54 @@
   outline-offset: 1px;
 }
 
+/* In a selection of several, the element the inspector shows is drawn with a double line. */
+.screen__element.is-primary {
+  outline-style: double;
+  outline-width: 4px;
+}
+
+/* Drag the bottom right corner of a single selected element to resize it. */
+.screen__resize {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--c-surface);
+  border-radius: 2px;
+  background: var(--c-accent);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.editor__tools--arrange {
+  gap: 2px;
+  flex-wrap: wrap;
+  height: auto;
+  min-height: var(--toolbar-h);
+}
+
+/* 24 px is the smallest pointer target WCAG 2.2 accepts. */
+.editor__tools--arrange .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+
+.editor__tools--arrange .icon-btn:focus-visible {
+  outline: 2px solid var(--c-focus);
+  outline-offset: 1px;
+}
+
+.editor__tools--arrange .icon-btn:disabled {
+  opacity: 0.4;
+  background: transparent;
+}
+
+.editor__selection {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+}
+
 .textfield {
   display: flex;
   align-items: center;

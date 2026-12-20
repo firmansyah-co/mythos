@@ -34,8 +34,12 @@ export const useTelemetry = create<TelemetrySnapshot>(() => EMPTY_TELEMETRY);
 /** The controller, as the workbench polls it. */
 export const useController = create<ControllerView>(() => EMPTY_CONTROLLER);
 
-/** What is selected on a screen being edited. */
-export type Selection = { kind: 'element'; screenId: string; elementId: string } | null;
+/**
+ * What is selected on a screen being edited. `elementId` is the element the inspector shows.
+ * `others` are further elements selected with it (Shift-click, Ctrl+A): moves, alignment,
+ * copies and removal apply to all of them.
+ */
+export type Selection = { kind: 'element'; screenId: string; elementId: string; others?: string[] } | null;
 
 export interface WorkbenchState {
   project: Project | null;

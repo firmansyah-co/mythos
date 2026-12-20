@@ -131,7 +131,13 @@ retention management.
   on return to a wide viewport. [Chromium evidence](../docs-site/panes.html) covers the Audit
   ledger fixture in light and dark themes.
 - Keyboard project-tree navigation
-- HMI screen authoring and release
+- HMI screen authoring and release. The screen editor keeps a 100-step undo and redo history per
+  screen for the session, in which a drag or a resize is one step. It selects several elements
+  with Shift-click or Ctrl+A, moves a selection as a group that stops whole at the canvas edge,
+  resizes with a corner handle or Shift+arrow keys, and duplicates, cuts, copies and pastes
+  elements between the open project's screens. Align and distribute tools are available. Every
+  position and size stays on the 8-unit grid, and elements that the workbench cannot draw are
+  never selected, moved or dropped. Previewing a draft in operator mode remains open.
 - Released I/O fields use a keyboard-accessible confirmation dialog with a reason. The PC host
   checks the active project, field binding, public read/write access, poll health and force state.
   The module (0.1.3) runs the portable intent check for up to 128 bound fields per screen.
@@ -141,7 +147,8 @@ retention management.
 - Active HIG and UIUX contract in `docs/hig/` covering shell regions, module contributions,
   quality states, accessibility and proof receipts
 - Dependency-free GitHub Pages documentation site source in `docs-site/`, with checked-in
-  screenshots and a verification chart. Deployment waits for the Pages workflow on `dev`.
+  screenshots and a verification chart. The Pages workflow publishes it from `dev` to
+  <https://firmansyah-co.github.io/mythos/>.
 
 ## Partial or intentionally incomplete
 
