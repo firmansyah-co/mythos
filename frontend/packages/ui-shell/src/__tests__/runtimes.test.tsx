@@ -885,6 +885,12 @@ describe('Settings → Runtimes: each task of a runtime', () => {
     expect(scroll.className).toBe('settings__tasks');
     expect(scroll.parentElement).toBe(tasks.querySelector('td'));
     expect(table.parentElement).toBe(scroll);
+    // A region of its own that the keyboard reaches, so it scrolls without a mouse (WCAG 2.1.1).
+    expect([scroll.getAttribute('role'), scroll.getAttribute('aria-label'), scroll.tabIndex]).toEqual([
+      'region',
+      'Tasks of line1, scrolled sideways',
+      0,
+    ]);
     // Each task's name heads its row.
     for (const row of all(tasks, 'runtime-task')) {
       const header = row.firstElementChild!;
