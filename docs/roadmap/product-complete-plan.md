@@ -199,7 +199,9 @@ clear UI behavior when history is unavailable.
   alignment, distribution and grid snapping. A non-actuating preview shows the drafts as the
   runtime draws them.
 - Add faceplate library and instances with explicit bindings and version propagation.
-- Add runtime fullscreen, `fullscreenchange` fallback and credential-protected exit.
+- Add runtime fullscreen, `fullscreenchange` fallback and credential-protected exit. The runtime
+  fills the screen, offers it again after the browser leaves it, and holds its session to operator
+  actions until an engineer or an administrator signs in to leave.
 
 **Exit gate**. Keyboard-only Portal to tree to editor to inspector works. Axe checks pass for the
   shell and HMI. A visual regression set covers both themes and both target sizes.

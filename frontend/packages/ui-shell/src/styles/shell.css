@@ -1016,6 +1016,7 @@
 .dialog__actions {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
   padding: 10px 14px;
 }
 
@@ -1029,6 +1030,22 @@
   margin: 0;
   padding: 16px 14px 4px;
   line-height: 1.45;
+}
+
+/* The sign-in that leaves the operator runtime (SYS-REQ-085). */
+.dialog--leave {
+  width: min(420px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+}
+
+.dialog--leave .form {
+  max-width: none;
+  padding: 12px 14px 0;
+  border: 0;
+}
+
+.dialog--leave .dialog__actions {
+  padding: 4px 0 12px;
 }
 
 /* Where a module draws (ADR-011 §2.3). A module uses the workbench's own classes inside. */
@@ -1059,4 +1076,12 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
+}
+
+/* The controller has not locked the operator runtime's session yet: said across the view. */
+.module-view__unlocked {
+  flex: none;
+  margin: 0;
+  max-width: none;
+  border-left-width: 4px;
 }

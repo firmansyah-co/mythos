@@ -246,6 +246,11 @@ export interface Identity {
   role: Role;
   /** `session`, or `token:<name>`. */
   via: string;
+  /**
+   * The browser session is locked to the operator runtime: `role` is at most operator, whatever
+   * the account's, until someone signs in again (`api.signIn(…, 'engineer')` to leave it).
+   */
+  locked?: boolean;
 }
 
 export interface AuthStatus {
@@ -887,9 +892,15 @@ export const api = {
       '/api/v1/auth/setup',
       json('POST', { setup_code: setupCode, username, display_name: displayName, password })
     ),
-  signIn: (username: string, password: string) =>
-    request<Identity>('/api/v1/auth/login', json('POST', { username, password })),
+  /** Sign in; with `atLeast`, only an account of that role or higher (403 for a lower one). */
+  signIn: (username: string, password: string, atLeast?: Role) =>
+    request<Identity>(
+      '/api/v1/auth/login',
+      json('POST', atLeast ? { username, password, at_least: atLeast } : { username, password })
+    ),
   signOut: () => send('/api/v1/auth/logout', { method: 'POST' }),
+  /** Lock this browser session to the operator runtime: it acts as an operator at most. */
+  lockSession: () => request<Identity>('/api/v1/auth/lock', { method: 'POST' }),
   changePassword: (currentPassword: string, newPassword: string) =>
     send(
       '/api/v1/auth/me/password',

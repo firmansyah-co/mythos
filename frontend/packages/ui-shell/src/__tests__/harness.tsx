@@ -22,6 +22,7 @@ import type { JsonSchema } from '../data/schemaForm';
 import modbusManifest from './fixtures/modbus-manifest.json';
 import { useLog } from '../data/log';
 import type { TagSample } from '../data/quality';
+import { resetKiosk } from '../data/kiosk';
 import { useSession } from '../data/session';
 import { goOffline, useTelemetry } from '../data/telemetry';
 import { useWorkbench } from '../data/workbench';
@@ -75,6 +76,7 @@ export function resetStores(): void {
   useProgramTags.getState().reset();
   useIoConfig.setState({ drivers: [], driverInfo: [], schemas: {} });
   useSession.setState({ phase: 'loading', user: null, error: null, notice: null });
+  resetKiosk();
   useWorkbench.setState({
     view: 'portal',
     settingsSection: 'account',

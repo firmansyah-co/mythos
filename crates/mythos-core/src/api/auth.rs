@@ -25,6 +25,7 @@ fn auth_error(e: AuthError) -> Response {
         AuthError::AlreadySetUp | AuthError::UserExists(_) | AuthError::LastAdmin => {
             StatusCode::CONFLICT
         }
+        AuthError::RoleTooLow { .. } => StatusCode::FORBIDDEN,
         AuthError::NoSuchUser(_) | AuthError::NoSuchToken(_) => StatusCode::NOT_FOUND,
         AuthError::BadUsername | AuthError::WeakPassword | AuthError::BadTokenName => {
             StatusCode::UNPROCESSABLE_ENTITY
@@ -79,6 +80,13 @@ pub async fn enforce(
             return response;
         }
         (Access::SignedIn, Some(_)) => {}
+        (Access::OwnAccount, Some(who)) if who.locked => {
+            return error(
+                StatusCode::FORBIDDEN,
+                "this session is locked to the operator runtime; sign in again to manage the account",
+            );
+        }
+        (Access::OwnAccount, Some(_)) => {}
         (Access::Role(needed), Some(who)) if who.role < needed => {
             return error(
                 StatusCode::FORBIDDEN,
@@ -173,20 +181,55 @@ pub async fn setup<S: PlatformShm + 'static>(
 pub struct LoginRequest {
     username: String,
     password: String,
+    /// Sign in only an account of at least this role (leaving the operator runtime asks for
+    /// an engineer): a lower one is refused, and the session the browser has is kept.
+    #[serde(default)]
+    at_least: Option<Role>,
 }
 
-/// `POST /api/v1/auth/login`
+/// `POST /api/v1/auth/login`. The session the browser had before ends once the new one starts:
+/// a session that was locked to the operator runtime does not outlive the sign-in that left it.
 pub async fn login<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
+    headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
     let auth = match auth_of(&state) {
         Ok(a) => a,
         Err(r) => return r,
     };
-    match auth.sign_in(&body.username, &body.password) {
-        Ok((me, cookie)) => with_session(json!(me), StatusCode::OK, &cookie),
+    let needed = body.at_least.unwrap_or(Role::Viewer);
+    match auth.sign_in_as(&body.username, &body.password, needed) {
+        Ok((me, cookie)) => {
+            if let Some(before) = session_cookie(&headers) {
+                auth.sign_out(&before);
+            }
+            with_session(json!(me), StatusCode::OK, &cookie)
+        }
         Err(e) => auth_error(e),
+    }
+}
+
+/// `POST /api/v1/auth/lock`: lock this browser session to the operator runtime. It then acts as
+/// an operator at most, and only signing in again (as an engineer, to leave the runtime) ends
+/// that. An access token has no session to lock.
+pub async fn lock<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match auth_of(&state) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(cookie) = session_cookie(&headers) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "only a browser session can be locked; an access token keeps its account's role",
+        );
+    };
+    match auth.lock_session(&cookie) {
+        Some(me) => Json(me).into_response(),
+        None => error(StatusCode::UNAUTHORIZED, "sign in first"),
     }
 }
 

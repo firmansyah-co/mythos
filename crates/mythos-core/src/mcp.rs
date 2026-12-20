@@ -117,6 +117,12 @@ pub const NOT_TOOLS: &[NotATool] = &[
         reason: "ends a browser session; an MCP connection has none (revoke_my_token ends a token)",
     },
     NotATool {
+        method: "POST",
+        path: "/api/v1/auth/lock",
+        reason: "locks a browser session to the operator runtime; an MCP connection has no session, \
+                 and its token always acts with its account's role",
+    },
+    NotATool {
         method: "GET",
         path: "/api/v1/projects/:id/:module/*rest",
         reason: MODULE_ROUTES,

@@ -90,7 +90,14 @@ export interface TagMetadata {
 export interface Identity {
   username: string;
   display_name: string;
+  /** The role requests act with: at most `operator` while the session is `locked`. */
   role: 'viewer' | 'operator' | 'engineer' | 'admin';
+  /**
+   * The browser session is locked to the operator runtime (a `kiosk` view): it acts as an
+   * operator at most, whatever the account's role, until an engineer or an administrator signs
+   * in to leave the runtime.
+   */
+  locked?: boolean;
 }
 
 export interface EditorContext {
@@ -144,6 +151,13 @@ export interface View {
   id: string;
   /** When set, the project toolbar has a button with this label that shows the view. */
   launch?: string;
+  /**
+   * An operator runtime. Shown, it asks the browser for the full screen, and on a controller
+   * with accounts the session is locked to operator actions. Leaving it with `host.exitView()`
+   * then asks for an engineer's or an administrator's sign-in, which the workbench runs as
+   * afterwards. A view that only previews (nothing it shows is released) is not a kiosk.
+   */
+  kiosk?: boolean;
   mount: Mount<ViewContext>;
 }
 
@@ -233,6 +247,11 @@ export interface WorkbenchHost {
   /** The module's editor titles changed (something was renamed); the workbench redraws them. */
   titlesChanged(): void;
   showView(id: string, target?: string): void;
+  /**
+   * Go back from the full-window view to the project. From a `kiosk` view on a controller with
+   * accounts the workbench first asks for an engineer's or an administrator's sign-in, and
+   * stays in the view while that is cancelled or refused.
+   */
   exitView(): void;
 
   /**

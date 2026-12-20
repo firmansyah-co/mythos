@@ -1,12 +1,38 @@
-import { useEffect, useRef } from 'react';
-import { LogOut } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Lock, LogOut, Maximize } from 'lucide-react';
 import { formatClock } from '@mythos/workbench-sdk/quality';
 import { screenToShow, useRuntime } from './runtime';
 import { useRuntimeScope } from './scope';
-import { goOnline, onStreamEvent, useTelemetry } from './bridge';
+import { goOnline, host, onStreamEvent, useTelemetry } from './bridge';
 import { useWorkbench } from './bridge';
 import { RuntimeWrites } from './RuntimeWrites';
 import { IncompleteAlert, ScaledCanvas, ScopeAlerts, STREAM_WORDS, useFitScale } from './RuntimeStage';
+
+/**
+ * Whether the page fills the screen now, as the browser says after every change
+ * (`fullscreenchange`), and whether this browser can be asked to.
+ */
+function useFullscreen(): { full: boolean; possible: boolean } {
+  const [full, setFull] = useState(() => document.fullscreenElement != null);
+  useEffect(() => {
+    const changed = () => setFull(document.fullscreenElement != null);
+    changed();
+    document.addEventListener('fullscreenchange', changed);
+    return () => document.removeEventListener('fullscreenchange', changed);
+  }, []);
+  const possible =
+    document.fullscreenEnabled === true && typeof document.documentElement.requestFullscreen === 'function';
+  return { full, possible };
+}
+
+function askForFullscreen() {
+  try {
+    // A refusal leaves the page as it is, and this button where it is.
+    void Promise.resolve(document.documentElement.requestFullscreen()).catch(() => undefined);
+  } catch {
+    // An older browser throws instead of rejecting.
+  }
+}
 
 /**
  * The operator runtime: the released screens of the open project, full window.
@@ -14,6 +40,11 @@ import { IncompleteAlert, ScaledCanvas, ScopeAlerts, STREAM_WORDS, useFitScale }
  * It shows what was released and nothing else. Whatever stands between the operator and a
  * current value is stated across the top: the link is down, the controller is running another
  * project, the controller cannot be reached, or part of the screen cannot be drawn.
+ *
+ * It is a kiosk (SYS-REQ-085). The workbench asks for the full screen when it opens; the browser
+ * always lets its user leave the full screen, and the runtime then offers it again. Leaving the
+ * runtime itself goes through the workbench, which asks for an engineer's or an administrator's
+ * sign-in on a controller with accounts.
  */
 export function RuntimeView() {
   const project = useWorkbench((state) => state.project);
@@ -28,6 +59,9 @@ export function RuntimeView() {
   const scope = useRuntimeScope();
   const stream = useTelemetry((state) => state.stream);
   const lastBatchAtMs = useTelemetry((state) => state.lastBatchAtMs);
+  const fullscreen = useFullscreen();
+  // Only a controller with accounts asks who leaves.
+  const asksToLeave = host().user() !== null;
 
   const projectId = project?.id ?? null;
   const running = scope.kind === 'active';
@@ -77,8 +111,29 @@ export function RuntimeView() {
         <span className="rt__updated mono" data-testid="runtime-updated">
           {stream === 'OPEN' && lastBatchAtMs !== null ? `updated ${formatClock(lastBatchAtMs)}` : ''}
         </span>
-        <button type="button" className="rt__exit" onClick={exitRuntime}>
-          <LogOut size={14} aria-hidden /> Exit runtime
+        {fullscreen.possible && !fullscreen.full && (
+          <button
+            type="button"
+            className="rt__exit"
+            onClick={askForFullscreen}
+            title="Fill the screen with the runtime again. The browser leaves the full screen with Escape."
+            data-testid="runtime-fullscreen"
+          >
+            <Maximize size={14} aria-hidden /> Full screen
+          </button>
+        )}
+        <button
+          type="button"
+          className="rt__exit"
+          onClick={exitRuntime}
+          title={
+            asksToLeave
+              ? "Back to the workbench. It takes an engineer's or an administrator's sign-in."
+              : 'Back to the workbench'
+          }
+          data-testid="runtime-exit"
+        >
+          {asksToLeave ? <Lock size={14} aria-hidden /> : <LogOut size={14} aria-hidden />} Exit runtime
         </button>
       </header>
 

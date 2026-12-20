@@ -6,7 +6,7 @@
 // user is; when a request is answered 401 the session has ended and the sign-in page returns.
 
 import { create } from 'zustand';
-import { api, ApiError, whenUnauthorized, type Identity } from '../api/client';
+import { api, ApiError, whenUnauthorized, type Identity, type Role } from '../api/client';
 
 export type SessionPhase =
   /** Asking the controller. */
@@ -27,7 +27,13 @@ interface SessionState {
   /** Why the user was signed out, when it was not their own doing. */
   notice: string | null;
   refresh: () => Promise<void>;
-  signIn: (username: string, password: string) => Promise<void>;
+  /**
+   * Sign in, replacing the session the browser had. With `atLeast`, a lower account is refused
+   * (it throws), and the session the browser had stays as it was.
+   */
+  signIn: (username: string, password: string, atLeast?: Role) => Promise<void>;
+  /** Lock this session to the operator runtime (`data/kiosk`). Throws when the controller did not. */
+  lock: () => Promise<void>;
   setUp: (code: string, username: string, displayName: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   /** The controller answered 401: the session is over. */
@@ -54,9 +60,16 @@ export const useSession = create<SessionState>((set, get) => ({
     }
   },
 
-  signIn: async (username, password) => {
-    const user = await api.signIn(username, password);
+  signIn: async (username, password, atLeast) => {
+    const user = await api.signIn(username, password, atLeast);
     set({ phase: 'signed-in', user, error: null, notice: null });
+  },
+
+  lock: async () => {
+    const before = get().user;
+    const user = await api.lockSession();
+    // Someone who signed in meanwhile has a session of their own, which this lock was not.
+    if (get().phase === 'signed-in' && get().user === before) set({ user });
   },
 
   setUp: async (code, username, displayName, password) => {

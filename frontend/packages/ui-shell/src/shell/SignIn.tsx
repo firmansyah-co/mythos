@@ -5,9 +5,10 @@ import { useSession } from '../data/session';
 
 const MIN_PASSWORD_LENGTH = 10;
 
-function Frame({ children }: { children: ReactNode }) {
+/** The page around signing in: the product on the side, one panel in the middle. */
+export function Frame({ children, testId = 'sign-in' }: { children: ReactNode; testId?: string }) {
   return (
-    <div className="portal" data-testid="sign-in">
+    <div className="portal" data-testid={testId}>
       <aside className="portal__side">
         <div className="portal__brand">
           <img src="/favicon.svg" alt="" />

@@ -163,6 +163,7 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         .route("/api/v1/auth/setup", post(auth::setup::<S>))
         .route("/api/v1/auth/login", post(auth::login::<S>))
         .route("/api/v1/auth/logout", post(auth::logout::<S>))
+        .route("/api/v1/auth/lock", post(auth::lock::<S>))
         .route("/api/v1/auth/me", get(auth::me))
         .route("/api/v1/auth/me/password", put(auth::change_password::<S>))
         .route(

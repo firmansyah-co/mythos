@@ -11,8 +11,12 @@ use super::Role;
 pub enum Access {
     /// Anyone, signed in or not: signing in itself, and the health check.
     Public,
-    /// Any signed-in account, whatever its role: its own account and session.
+    /// Any signed-in account, whatever its role: its own session.
     SignedIn,
+    /// Any signed-in account acting on the account itself (its password, its access tokens),
+    /// unless its browser session is locked to the operator runtime: an access token made there
+    /// would act with the account's whole role, which is what the lock holds back.
+    OwnAccount,
     /// An account with at least this role.
     Role(Role),
 }
@@ -34,11 +38,16 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     ("POST", "/api/v1/auth/setup", Access::Public),
     ("POST", "/api/v1/auth/login", Access::Public),
     ("POST", "/api/v1/auth/logout", Access::SignedIn),
+    ("POST", "/api/v1/auth/lock", Access::SignedIn),
     ("GET", "/api/v1/auth/me", Access::SignedIn),
-    ("PUT", "/api/v1/auth/me/password", Access::SignedIn),
-    ("GET", "/api/v1/auth/me/tokens", Access::SignedIn),
-    ("POST", "/api/v1/auth/me/tokens", Access::SignedIn),
-    ("DELETE", "/api/v1/auth/me/tokens/:token", Access::SignedIn),
+    ("PUT", "/api/v1/auth/me/password", Access::OwnAccount),
+    ("GET", "/api/v1/auth/me/tokens", Access::OwnAccount),
+    ("POST", "/api/v1/auth/me/tokens", Access::OwnAccount),
+    (
+        "DELETE",
+        "/api/v1/auth/me/tokens/:token",
+        Access::OwnAccount,
+    ),
     // Accounts
     ("GET", "/api/v1/users", A),
     ("POST", "/api/v1/users", A),

@@ -15,6 +15,7 @@ import type {
 import { ApiError, apiRequest, type ProjectConfig } from '../api/client';
 import { useController } from '../data/controller';
 import { useIoConfig } from '../data/ioConfig';
+import { leaveView } from '../data/kiosk';
 import { connectionTags } from '../data/ioForm';
 import { log } from '../data/log';
 import { useProgramTags } from '../data/programTags';
@@ -182,7 +183,8 @@ export function createHost(module: string): WorkbenchHost {
     closeEditor: (kind, target) => useWorkbench.getState().closeEditor(editorId(kind, target)),
     titlesChanged: () => useModuleUi.setState((state) => ({ titles: state.titles + 1 })),
     showView: (id, target) => useWorkbench.getState().showModuleView(id, target),
-    exitView: () => useWorkbench.getState().exitModuleView(),
+    // Through the sign-in that leaves an operator runtime, when the session is held to one.
+    exitView: () => leaveView(),
 
     setInspector: (owner, panel) => {
       useModuleUi.setState((state) => {

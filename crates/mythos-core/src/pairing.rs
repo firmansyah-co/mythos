@@ -314,6 +314,7 @@ impl Pairings {
             display_name: peer.name.clone(),
             role: peer.granted,
             via: format!("pairing:{}", peer.id),
+            locked: false,
         })
     }
 }
