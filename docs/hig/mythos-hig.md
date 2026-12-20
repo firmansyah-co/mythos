@@ -340,9 +340,10 @@ Operator runtime is optimized for scanning and deliberate action.
 
 ### 8.2 Opening a faceplate's diagnostic popup
 
-- A faceplate whose version presents a diagnostic popup offers **Details** in the runtime and the
-  preview, named with the instance. The screen editor offers none: a click there chooses the
-  element.
+- A faceplate whose version's diagnostic popup presents at least one key offers **Details** in the
+  runtime and the preview, named with the instance. A popup that presents nothing is not offered:
+  the controller starts every type with an empty one. The screen editor offers none: a click there
+  chooses the element.
 - Open one native modal outside the scaled canvas, focus on **Close**. List each key of the popup
   view: its UDT member, value and unit, quality, the time of the reading, the bound tag and the
   key's access. An unbound key says **NOT BOUND**. A time is shown only beside a value.

@@ -626,6 +626,17 @@ describe("a faceplate's diagnostic popup", () => {
     expect(details(editor)).toBeNull();
   });
 
+  it('is not offered by a version whose popup presents nothing, as a new type’s does', async () => {
+    server([placed('fp1', 'inst_p1')]);
+    // The controller starts every type with a diagnostic popup that presents nothing.
+    library.instances = [{ ...PUMP_1, views: [CARD, { kind: 'DIAGNOSTIC_POPUP', bindings: [] }] }, VALVE_1];
+    runningProject('module');
+    const runtime = render(<RuntimeView />);
+    await settle();
+    expect(faceplates(runtime)[0]).toMatchObject({ state: 'drawn', name: 'Feed pump 1' });
+    expect(details(runtime)).toBeNull();
+  });
+
   it('opens in the draft preview too, where Escape closes it and leaves the preview open', async () => {
     const calls = server([placed('fp1', 'inst_p1')]);
     library.instances = [PUMP_1_POPUP, VALVE_1];

@@ -149,8 +149,10 @@ export function FaceplateBody({ element }: { element: FaceplateElement }) {
     return <Unshown state={drawing.state} name={drawing.name} word={drawing.word} why={drawing.why} />;
   }
   const { instance, view } = drawing;
-  // Its details open where a click on the canvas chooses nothing: the runtime and the preview.
-  const offersDetails = instance.views?.some((candidate) => candidate.kind === 'DIAGNOSTIC_POPUP') === true;
+  // Its details open where a click on the canvas chooses nothing: the runtime and the preview. A
+  // popup that presents nothing, as every new type's does until its author fills it, is not offered.
+  const offersDetails =
+    instance.views?.some((candidate) => candidate.kind === 'DIAGNOSTIC_POPUP' && candidate.bindings.length > 0) === true;
   return (
     <div
       className={`faceplate faceplate--${element.view === 'PID_SYMBOL' ? 'symbol' : 'card'}`}
