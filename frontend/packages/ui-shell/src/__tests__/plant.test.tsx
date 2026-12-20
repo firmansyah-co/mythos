@@ -209,12 +209,12 @@ describe('the plant', () => {
     controller({ this: 'same', edge1: 'differs' }, [], { oneStatus: 502, one: { state: 'refused', error: 'x' } });
     view = render(<PlantEditor />);
     expect(await downloadEdge(view)).toBeNull();
-    expect(view.querySelector('.form__error')?.textContent).toBe('Boiler edge 1: 502 : x');
+    expect(view.querySelector('.form__error')?.textContent).toBe('Boiler edge 1: x');
     unmountAll();
     controller({ this: 'same', edge1: 'differs' }, [], { oneStatus: 502, one: { error: 'the plant could not be read' } });
     view = render(<PlantEditor />);
     expect(await downloadEdge(view)).toBeNull();
-    expect(view.querySelector('.form__error')?.textContent).toBe('Boiler edge 1: 502 : the plant could not be read');
+    expect(view.querySelector('.form__error')?.textContent).toBe('Boiler edge 1: the plant could not be read');
     unmountAll();
     // A 200 that reports no device is not worded as anything the node said.
     controller({ this: 'same', edge1: 'differs' }, [], { one: { ok: true } });

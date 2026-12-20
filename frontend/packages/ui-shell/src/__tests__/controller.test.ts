@@ -70,7 +70,8 @@ describe('reading the controller', () => {
       // /api/v1/io/status is missing: 404
     });
     await useController.getState().refresh();
-    expect(useController.getState().error).toContain('404');
+    // The controller's words for the missing route, not its status line.
+    expect(useController.getState().error).toBe('no such route');
     expect(useController.getState().activeProjectId).toBeUndefined();
   });
 });

@@ -93,7 +93,7 @@ export function AuditWorkspace() {
       {dialog}
       {archive && <p className="audit-workspace__notice" role="status">Archived on this controller in .mythos-system/audit-archives/{archive}</p>}
       {rotationError && <p className="audit-workspace__notice audit-workspace__notice--bad" role="alert">
-        Rotation unconfirmed. {rotationError} Refresh and review the newest record before retrying.
+        Rotation unconfirmed: {rotationError}. Refresh and review the newest record before retrying.
       </p>}
       {error && <div className="audit-workspace__notice audit-workspace__notice--bad" role="alert"><AlertTriangle size={16} /> Audit unavailable: {error}</div>}
       {!error && (
