@@ -40,6 +40,14 @@ export const HISTORY_LIMIT = 100;
 export type ScreensPhase = 'idle' | 'loading' | 'ready' | 'unreadable';
 export type ReleaseState = 'never' | 'current' | 'differs' | 'unknown';
 
+/** What the editor and the preview call each release state, and its tone. */
+export const RELEASE_WORDS: Record<ReleaseState, { label: string; tone: string }> = {
+  never: { label: 'NOT RELEASED', tone: 'neutral' },
+  current: { label: 'RELEASED', tone: 'good' },
+  differs: { label: 'RELEASED VERSION DIFFERS', tone: 'warn' },
+  unknown: { label: 'RELEASE STATE UNKNOWN', tone: 'neutral' },
+};
+
 export interface ScreensState {
   projectId: string | null;
   phase: ScreensPhase;

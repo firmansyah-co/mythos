@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import type { Dispose, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
 import { bind, useWorkbench, whenSelected } from './bridge';
 import { ElementProperties } from './ElementProperties';
+import { PreviewView } from './PreviewView';
 import { RuntimeView } from './RuntimeView';
 import { ScreenEditor } from './ScreenEditor';
 import { ScreensTree } from './ScreensTree';
@@ -131,6 +132,15 @@ export function activate(host: WorkbenchHost): Dispose {
         useWorkbench.setState({ runtimeScreenId: target ?? null });
         return draw(container, <RuntimeView />);
       },
+    })
+  );
+
+  // The draft as the runtime draws it, opened from a screen's editor. It has no toolbar button:
+  // a preview is of the screen being edited, and it is never an operator's view.
+  stops.push(
+    host.register.view({
+      id: 'preview',
+      mount: (container, { target }) => draw(container, <PreviewView screenId={target ?? null} />),
     })
   );
 

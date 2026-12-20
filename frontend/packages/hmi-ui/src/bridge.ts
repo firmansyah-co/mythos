@@ -50,6 +50,9 @@ export interface WorkbenchState {
   runtimeScreenId: string | null;
   startRuntime: (screenId?: string) => void;
   exitRuntime: () => void;
+  /** Show the open project's drafts as the runtime draws them, starting on `screenId`. */
+  startPreview: (screenId: string) => void;
+  exitPreview: () => void;
 }
 
 /** Set by `entry.tsx`: what the inspector shows for a selected element. */
@@ -75,6 +78,8 @@ export const useWorkbench = create<WorkbenchState>((set) => ({
     host().showView('runtime', screenId);
   },
   exitRuntime: () => host().exitView(),
+  startPreview: (screenId) => host().showView('preview', screenId),
+  exitPreview: () => host().exitView(),
 }));
 
 /** The id the workbench gives an editor of `kind` on `target`. */
