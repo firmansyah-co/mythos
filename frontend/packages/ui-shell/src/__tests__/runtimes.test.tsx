@@ -586,7 +586,7 @@ describe('Settings → Runtimes: run and stop', () => {
     await settle();
     const error = one(view, 'runtime-command-error');
     expect(error.getAttribute('role')).toBe('alert');
-    expect(error.textContent).toBe("Stop was not taken for tank: 404 Not Found: no runtime 'tank' is loaded on this node");
+    expect(error.textContent).toBe("Stop was not taken for tank: no runtime 'tank' is loaded on this node");
     expect(all(view, 'runtime-command-answer')).toHaveLength(0);
     expect(server.reads()).toBe(before + 1);
     // The command did not change what the page says the runtime does.
@@ -661,7 +661,7 @@ describe("Settings → Runtimes: each runtime's project", () => {
     server.command = () => answer({ error: words }, 409);
     act(() => button(view, 'Stop tank').click());
     await settle();
-    expect(text(view, 'runtime-command-error')).toBe(`Stop was not taken for tank: 409 Error: ${words}`);
+    expect(text(view, 'runtime-command-error')).toBe(`Stop was not taken for tank: ${words}`);
   });
 });
 

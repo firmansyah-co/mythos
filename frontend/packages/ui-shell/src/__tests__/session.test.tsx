@@ -35,7 +35,8 @@ function controller(state: { setup: boolean; user: Identity | null; users?: User
         return json(state.user);
       }
       if (path === '/api/v1/auth/setup') {
-        const { username } = body as { username: string };
+        const { username, setup_code } = body as { username: string; setup_code: string };
+        if (setup_code !== 'a1b2c3d4') return json({ error: 'wrong setup code' }, 401);
         state.setup = false;
         state.user = { username, display_name: username, role: 'admin', via: 'session' };
         return json(state.user, 201);
@@ -106,7 +107,8 @@ describe('signing in', () => {
     typeInto(view.querySelector('input[type="password"]'), 'wrong');
     click(button(view, 'Sign in'));
     await settle();
-    expect(view.querySelector('[role="alert"]')?.textContent).toContain('wrong password');
+    // In the controller's words, which are written for a person: no HTTP status line.
+    expect(view.querySelector('[role="alert"]')?.textContent).toBe('unknown user or wrong password');
 
     typeInto(view.querySelector('input[type="password"]'), 'right password');
     click(button(view, 'Sign in'));
@@ -121,16 +123,22 @@ describe('signing in', () => {
     await settle();
     expect(view.textContent).toContain('Create the first administrator');
     const inputs = view.querySelectorAll('input');
-    typeInto(inputs[0]!, 'a1b2c3d4');
+    typeInto(inputs[0]!, 'a1b2c3d5');
     typeInto(inputs[1]!, 'root');
     typeInto(inputs[3]!, 'a long password');
     typeInto(inputs[4]!, 'a long password');
     click(button(view, 'Create administrator'));
     await settle();
-    expect(calls.find((c) => c.path === '/api/v1/auth/setup')?.body).toMatchObject({
-      setup_code: 'a1b2c3d4',
-      username: 'root',
-    });
+    expect(view.querySelector('[role="alert"]')?.textContent).toBe('wrong setup code');
+
+    typeInto(inputs[0]!, 'a1b2c3d4');
+    click(button(view, 'Create administrator'));
+    await settle();
+    const setups = calls.filter((c) => c.path === '/api/v1/auth/setup').map((c) => c.body);
+    expect(setups).toMatchObject([
+      { setup_code: 'a1b2c3d5', username: 'root' },
+      { setup_code: 'a1b2c3d4', username: 'root' },
+    ]);
     expect(view.querySelector('[data-testid="portal-view"]')).not.toBeNull();
   });
 

@@ -243,6 +243,11 @@ A value rendering must be able to show the following states.
 
 The UI must not convert missing process values to zero, empty success or a normal green state.
 
+A refusal from the controller is shown in the controller's own words, which are written for a
+person: a sign-in shows "unknown user or wrong password", not "401 Unauthorized: unknown user or
+wrong password". The HTTP status line is shown only when the controller gave no words (a proxy's
+page, an answer that is not JSON), and a request nothing answered says so.
+
 ## 7. Engineering editor patterns
 
 ### 7.1 Tree and document workflow

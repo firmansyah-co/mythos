@@ -228,11 +228,23 @@ export class ApiError extends Error {
     message: string,
     readonly status: number | null,
     /** The refusal's body as JSON, when it was JSON and the request was a module UI's (`apiRequest`); otherwise `null`. */
-    readonly body: unknown = null
+    readonly body: unknown = null,
+    /** What the controller said, in its own words, when it said anything; `null` when it did not or nothing answered. */
+    readonly reason: string | null = null
   ) {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+/**
+ * What a person is told of a request that failed: the controller's own words when it gave any,
+ * which are written for a person, without the HTTP status line; otherwise the whole message, the
+ * status line or why nothing answered.
+ */
+export function refusalText(cause: unknown): string {
+  if (cause instanceof ApiError && cause.reason) return cause.reason;
+  return cause instanceof Error ? cause.message : String(cause);
 }
 
 /** Accounts are ordered: each role may do everything the one before it may. */
@@ -602,18 +614,18 @@ const projectQuery = (project: string | null) => (project === null ? '' : `?proj
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await call(path, init);
   if (!response.ok) {
-    let detail = '';
+    let reason: string | null = null;
     try {
       const body: unknown = await response.json();
       if (body && typeof body === 'object') {
         const record = body as Record<string, unknown>;
         const text = record.error ?? record.message;
-        if (typeof text === 'string') detail = `: ${text}`;
+        if (typeof text === 'string') reason = text;
       }
     } catch {
       // The body was not JSON; the status line is all there is to report.
     }
-    throw new ApiError(`${response.status} ${response.statusText}${detail}`, response.status);
+    throw refused(response, reason);
   }
 
   return (await response.json()) as T;
@@ -626,7 +638,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await call(path, init);
   if (!response.ok) {
-    let detail = '';
+    let reason: string | null = null;
     // Kept whole for the module UI: its own module's refusal says more than `error`.
     let refusal: unknown = null;
     try {
@@ -634,12 +646,12 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
       refusal = body;
       if (body && typeof body === 'object') {
         const text = (body as Record<string, unknown>).error;
-        if (typeof text === 'string') detail = `: ${text}`;
+        if (typeof text === 'string') reason = text;
       }
     } catch {
       // The body was not JSON; the status line is all there is to report.
     }
-    throw new ApiError(`${response.status} ${response.statusText}${detail}`, response.status, refusal);
+    throw refused(response, reason, refusal);
   }
   // An answer that cannot be read, or is not JSON (a proxy's page), is thrown as an `ApiError`
   // like a refusal, with its status: a module UI is promised an `ApiRefusal` for anything thrown.
@@ -662,17 +674,23 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
 async function send(path: string, init: RequestInit): Promise<void> {
   const response = await call(path, init);
   if (response.ok) return;
-  let detail = '';
+  let reason: string | null = null;
   try {
     const body: unknown = await response.json();
     if (body && typeof body === 'object') {
       const text = (body as Record<string, unknown>).error;
-      if (typeof text === 'string') detail = `: ${text}`;
+      if (typeof text === 'string') reason = text;
     }
   } catch {
     // The body was not JSON; the status line is all there is to report.
   }
-  throw new ApiError(`${response.status} ${response.statusText}${detail}`, response.status);
+  throw refused(response, reason);
+}
+
+/** A refusal: its status line, followed by the controller's words when it gave any. */
+function refused(response: Response, reason: string | null, body: unknown = null): ApiError {
+  const words = reason === null ? '' : `: ${reason}`;
+  return new ApiError(`${response.status} ${response.statusText}${words}`, response.status, body, reason);
 }
 
 function json(method: string, body: unknown): RequestInit {
@@ -751,7 +769,7 @@ export const api = {
     if (Array.isArray(record.problems)) {
       throw new ConfigRejected(message, record.problems as ConfigProblem[]);
     }
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, null, typeof record.error === 'string' ? record.error : null);
   },
   listTags: () => request<TagMetadata[]>('/api/v1/tags'),
   listAlarms: (signal?: AbortSignal) => request<AlarmSnapshot[]>('/api/v1/alarms', { signal }),
