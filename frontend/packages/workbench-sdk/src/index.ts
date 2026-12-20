@@ -190,6 +190,18 @@ export interface ApiRefusal extends Error {
   body: unknown;
 }
 
+/**
+ * What a person is told of a request that failed: the module's own words (the answer's `error`),
+ * which are written for a person, without the HTTP status line; the whole message when it gave
+ * none (a proxy's page, an answer that is not JSON) or nothing answered.
+ */
+export function refusalText(cause: unknown): string {
+  const body = (cause as Partial<ApiRefusal> | null | undefined)?.body;
+  const words = body !== null && typeof body === 'object' ? (body as Record<string, unknown>).error : undefined;
+  if (typeof words === 'string' && words !== '') return words;
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
 export interface WorkbenchHost {
   /** The version of this contract the workbench speaks. */
   readonly sdk: 1;

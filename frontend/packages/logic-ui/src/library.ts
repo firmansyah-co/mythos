@@ -4,7 +4,7 @@
 // rules the logic module owns (what a name may be, which names are one) are not repeated here:
 // the module answers them, and its words are shown.
 
-import type { ApiRefusal } from '@mythos/workbench-sdk';
+import { refusalText, type ApiRefusal } from '@mythos/workbench-sdk';
 import { host, type Diagnostic } from './bridge';
 
 /** The library source editor's kind; its target is the source's name. */
@@ -112,7 +112,7 @@ export function placeOf(d: Diagnostic, name: string): string {
 export interface Refusal {
   /** The HTTP status; `null` when the controller did not answer. */
   status: number | null;
-  /** The module's `error`, verbatim; the request's message when the answer had none. */
+  /** The module's `error`, verbatim; the request's message when the answer gave no words. */
   error: string;
   /** The compiler's reasons, when the answer gave them; `null` when it gave none. */
   diagnostics: Diagnostic[] | null;
@@ -126,12 +126,11 @@ export interface Refusal {
 /** What `host.api` threw, as a {@link Refusal}. (A copy of data-ui's: a module UI imports only the SDK.) */
 export function refusalOf(cause: unknown): Refusal {
   const thrown = cause as Partial<ApiRefusal> | null;
-  const message = cause instanceof Error ? cause.message : String(cause);
   const status = typeof thrown?.status === 'number' ? thrown.status : null;
   const withheld = !(thrown !== null && typeof thrown === 'object' && 'body' in thrown);
   const body = thrown?.body;
   const record = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : null;
-  const error = typeof record?.error === 'string' ? record.error : message;
+  const error = refusalText(cause);
   const diagnostics = Array.isArray(record?.diagnostics) ? (record.diagnostics as Diagnostic[]) : null;
   return { status, error, diagnostics, withheld };
 }

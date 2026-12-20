@@ -3,7 +3,15 @@
 // project's user types and data blocks, and the core's runtimes configuration of the project.
 
 import { create } from 'zustand';
-import type { ApiRefusal, Dispose, Project, TaskState, WatchAnswer, WorkbenchHost } from '@mythos/workbench-sdk';
+import {
+  refusalText,
+  type ApiRefusal,
+  type Dispose,
+  type Project,
+  type TaskState,
+  type WatchAnswer,
+  type WorkbenchHost,
+} from '@mythos/workbench-sdk';
 
 let current: WorkbenchHost | null = null;
 
@@ -223,7 +231,7 @@ export const DATA_CHANGED_EVENT = 'DATA_CHANGED';
 export interface Refusal {
   /** The HTTP status; `null` when the controller did not answer. */
   status: number | null;
-  /** The module's `error`, verbatim; the request's message when the answer had none. */
+  /** The module's `error`, verbatim; the request's message when the answer gave no words. */
   error: string;
   /** The compiler's reasons, when the answer gave them; `null` when it gave none. */
   diagnostics: Diagnostic[] | null;
@@ -238,12 +246,11 @@ export interface Refusal {
 /** What `host.api` threw, as a {@link Refusal}. */
 export function refusalOf(cause: unknown): Refusal {
   const thrown = cause as Partial<ApiRefusal> | null;
-  const message = cause instanceof Error ? cause.message : String(cause);
   const status = typeof thrown?.status === 'number' ? thrown.status : null;
   const withheld = !(thrown !== null && typeof thrown === 'object' && 'body' in thrown);
   const body = thrown?.body;
   const record = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : null;
-  const error = typeof record?.error === 'string' ? record.error : message;
+  const error = refusalText(cause);
   const diagnostics = Array.isArray(record?.diagnostics) ? (record.diagnostics as Diagnostic[]) : null;
   return { status, error, diagnostics, withheld };
 }

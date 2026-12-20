@@ -156,6 +156,8 @@ describe('what the runtime shows', () => {
     const container = await openRuntime();
 
     expect(container.querySelector('[data-testid="runtime-unreadable"]')).not.toBeNull();
+    // The module's words, not the status line.
+    expect(container.querySelector('[data-testid="runtime-unreadable"] p')?.textContent).toBe('disk');
     expect(container.querySelector('[data-testid="runtime-nothing-released"]')).toBeNull();
   });
 

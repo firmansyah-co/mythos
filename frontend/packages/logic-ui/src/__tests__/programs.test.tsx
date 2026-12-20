@@ -690,7 +690,7 @@ describe('loading into a runtime', () => {
     await settle();
 
     expect(byTestId(container, 'program-error')?.querySelector('p')?.textContent).toBe(
-      'Program Tank was not loaded: 400 Bad Request: the runtimes configuration has problems and was not saved'
+      'Program Tank was not loaded: the runtimes configuration has problems and was not saved'
     );
     expect(texts(container, 'program-load-problem')).toEqual([
       `runtime:Tank: output ${SPEED} is written by runtime Line too`,
@@ -724,7 +724,7 @@ describe('loading into a runtime', () => {
     expect(calls.filter((c) => c.method === 'PUT' && c.path.includes('/projects/plant/runtimes')).map((c) => c.path)).toEqual([
       `/api/v1/projects/plant/runtimes?revision=${read}`,
     ]);
-    expect(byTestId(container, 'program-error')?.querySelector('p')?.textContent).toBe(`Program Tank was not loaded: 409 Conflict: ${words()}`);
+    expect(byTestId(container, 'program-error')?.querySelector('p')?.textContent).toBe(`Program Tank was not loaded: ${words()}`);
     expect(backend.config?.instances).toEqual([{ id: 'Tank' }, pump, agent]);
     expect(byTestId(container, 'program-built')?.textContent).toContain('was built and is not loaded.');
 
@@ -733,7 +733,7 @@ describe('loading into a runtime', () => {
     saving = { instances: [{ id: 'Tank' }, agent] };
     click(byTestId(container, 'runtime-unload'));
     await settle();
-    expect(byTestId(container, 'program-error')?.querySelector('p')?.textContent).toBe(`Program Tank was not unloaded: 409 Conflict: ${words()}`);
+    expect(byTestId(container, 'program-error')?.querySelector('p')?.textContent).toBe(`Program Tank was not unloaded: ${words()}`);
     expect(backend.config?.instances).toEqual([{ id: 'Tank' }, agent]);
   });
 });
@@ -1189,7 +1189,7 @@ describe('what the runtime is doing', () => {
     const { container } = await opened(backend);
     expect(mode(container)).toBe('UNKNOWN');
     expect(byTestId(container, 'runtime-unknown-why')?.textContent).toBe(
-      "whether program Tank runs in a runtime configured in the logic module is not known: 500 Internal Server Error: logic/tasks.json cannot be read as the project's runtimes: expected value at line 1 column 1"
+      "whether program Tank runs in a runtime configured in the logic module is not known: logic/tasks.json cannot be read as the project's runtimes: expected value at line 1 column 1"
     );
     // A runtime of its own name runs it, whatever else is not known.
     backend.runtimes = runtimesOf(runtimeOf('Tank'));

@@ -321,7 +321,7 @@ describe('the faceplate library in the project tree', () => {
     add('Twin');
     await settle();
     expect(testId(tree, 'tree-faceplates-refused')?.textContent).toBe(
-      'Not added: 400 Bad Request: an instance named Twin is placed already'
+      'Not added: an instance named Twin is placed already'
     );
     expect(opened).toEqual([]);
 
@@ -469,7 +469,7 @@ describe('the faceplate type editor', () => {
 
     expect(writes(calls)).toHaveLength(1);
     expect(testId(view, 'faceplate-type-refused')?.textContent).toBe(
-      'The controller refused it: 400 Bad Request: invalid faceplate definition: the disk is full'
+      'The controller refused it: invalid faceplate definition: the disk is full'
     );
     expect(testId(view, 'faceplate-type-unsaved')).not.toBeNull();
     expect((view.querySelector('input[aria-label="Key of binding 2 of the Summary card"]') as HTMLInputElement).value).toBe('run2');
@@ -672,9 +672,26 @@ describe('a faceplate the library cannot read', () => {
 
     expect(useFaceplates.getState().phase).toBe('unreadable');
     expect(testId(tree, 'tree-faceplates-unreadable')?.textContent).toBe(
-      'The faceplates could not be read: 500 Internal Server Error: faceplate JSON error: expected value'
+      'The faceplates could not be read: faceplate JSON error: expected value'
     );
     expect(testId(view, 'faceplate-instance-read-error')).not.toBeNull();
     expect(texts(tree, 'tree-faceplate-type')).toEqual([]);
+  });
+
+  it('shows the status line only when the answer gave no words', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/faceplates/')
+          ? new Response('<html><body>upstream is down</body></html>', { status: 502, statusText: 'Bad Gateway' })
+          : Response.json([])
+      )
+    );
+    act(() => useShell.setState({ project: project('plant'), view: 'project' }));
+    await settle();
+    const tree = render(<FaceplatesTree openEditor={() => undefined} />);
+
+    expect(useFaceplates.getState().phase).toBe('unreadable');
+    expect(testId(tree, 'tree-faceplates-unreadable')?.textContent).toBe('The faceplates could not be read: 502 Bad Gateway');
   });
 });

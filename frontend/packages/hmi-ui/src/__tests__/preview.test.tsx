@@ -150,6 +150,8 @@ describe('what the preview shows', () => {
     const container = await openPreview();
 
     expect(testId(container, 'preview-unreadable')?.textContent).toContain('The draft screens could not be read');
+    // The module's words, not the status line.
+    expect(testId(container, 'preview-unreadable')?.querySelector('p')?.textContent).toBe('disk');
     expect(testId(container, 'runtime-canvas')).toBeNull();
   });
 

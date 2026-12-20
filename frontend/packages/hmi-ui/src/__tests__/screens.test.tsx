@@ -123,6 +123,8 @@ describe('loading screens', () => {
     expect(state().phase).toBe('unreadable');
     const container = render(<ScreenEditor screenId="s1" />);
     expect(container.querySelector('[data-testid="screens-unreadable"]')).not.toBeNull();
+    // The module's words, not the status line.
+    expect(container.querySelector('[data-testid="screens-unreadable"] p')?.textContent).toBe('disk');
     expect(container.querySelector('[data-testid="screen-canvas"]')).toBeNull();
   });
 });
@@ -168,7 +170,7 @@ describe('editing and saving', () => {
 
     expect(await state().save('s1')).toBe(false);
     expect(isScreenDirty(doc())).toBe(true);
-    expect(state().error).toContain('disk full');
+    expect(state().error).toBe('disk full');
   });
 
   it('discarding returns the screen to what the controller has', async () => {

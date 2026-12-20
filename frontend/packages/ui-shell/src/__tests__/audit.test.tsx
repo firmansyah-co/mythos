@@ -100,7 +100,10 @@ describe('audit workspace', () => {
     await act(async () => button.click());
     await settle();
     expect(button.disabled).toBe(true);
-    expect(container.querySelector('[role=alert]')?.textContent).toContain('the ledger changed');
+    // The controller's words, not "409 : the ledger changed".
+    expect(container.querySelector('[role=alert]')?.textContent?.trim()).toBe(
+      'Rotation unconfirmed: the ledger changed. Refresh and review the newest record before retrying.'
+    );
     await act(async () => container.querySelector<HTMLButtonElement>('header button')!.click());
     await settle();
     expect(button.disabled).toBe(false);

@@ -1,6 +1,7 @@
 // What the operator runtime shows: the screens that were last released for the open project.
 // Never the draft: an operator sees only what an engineer chose to release.
 
+import { refusalText } from '@mythos/workbench-sdk';
 import { create } from 'zustand';
 import { api } from './bridge';
 import { useFaceplates } from './faceplates';
@@ -52,7 +53,7 @@ export const useRuntime = create<RuntimeState>((set, get) => ({
       // Screens that can no longer be confirmed as the released ones are taken off the display.
       set({
         phase: 'unreadable',
-        loadError: cause instanceof Error ? cause.message : String(cause),
+        loadError: refusalText(cause),
         screens: [],
       });
     }

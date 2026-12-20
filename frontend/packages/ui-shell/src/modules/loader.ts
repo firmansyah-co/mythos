@@ -1,7 +1,7 @@
 // Imports the workbench UI of every enabled module after sign-in (ADR-011 §2.3).
 
 import type { Dispose, WorkbenchModule } from '@mythos/workbench-sdk';
-import { api } from '../api/client';
+import { api, refusalText } from '../api/client';
 import { log } from '../data/log';
 import { createHost } from './host';
 import { resetModuleUi, useModuleUi, type ModuleLoad } from './registry';
@@ -55,7 +55,7 @@ export async function loadModuleUis(importer: Importer = browserImport): Promise
   } catch (cause) {
     if (mine !== generation) return;
     log.error(
-      `The modules' workbench UIs could not be listed: ${cause instanceof Error ? cause.message : String(cause)}`
+      `The modules' workbench UIs could not be listed: ${refusalText(cause)}`
     );
     useModuleUi.setState({ phase: 'ready' });
     return;
@@ -109,7 +109,7 @@ export async function loadModuleUis(importer: Importer = browserImport): Promise
         setLoad(row.id, { state: 'active' });
       } catch (cause) {
         if (mine !== generation) return;
-        const message = cause instanceof Error ? cause.message : String(cause);
+        const message = refusalText(cause);
         setLoad(row.id, { state: 'failed', error: message });
         log.error(`The workbench UI of module '${row.id}' did not load: ${message}`);
       }

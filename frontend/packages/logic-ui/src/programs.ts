@@ -22,7 +22,7 @@ import {
   type WatchAnswer,
   useController,
 } from './bridge';
-import { monotonicNow } from '@mythos/workbench-sdk';
+import { monotonicNow, refusalText } from '@mythos/workbench-sdk';
 import { listedProjectOf, unattributedWhy, type TaskConfig } from './runtimes';
 
 /**
@@ -507,8 +507,6 @@ export function inOtherRuntime(state: RunState, name: string): string | null {
   return state.kind === 'unknown' && state.runtime !== undefined ? state.why : null;
 }
 
-const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
-
 const docOf = (entry: ProgramEntry): ProgramDoc => ({
   entry,
   savedEntry: canonical(entry),
@@ -596,7 +594,7 @@ async function readConfigured(
     }
     return { configured, configuredError: null, assigned };
   } catch (cause) {
-    return { configured: null, configuredError: message(cause), assigned: null };
+    return { configured: null, configuredError: refusalText(cause), assigned: null };
   }
 }
 
@@ -729,7 +727,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
   };
 
   const failed = (what: string, cause: unknown) => {
-    const text = `${what}: ${message(cause)}`;
+    const text = `${what}: ${refusalText(cause)}`;
     const problems = problemsOf(cause);
     log.error(text);
     for (const problem of problems ?? []) log.error(`${problem.connection_id}: ${problem.message}`);
@@ -829,8 +827,8 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       } catch (cause) {
         if (!still(projectId) || mine !== listAsked) return;
         // Not an empty list: the programs are there or not, and this workbench does not know.
-        set({ phase: 'unreadable', loadError: message(cause) });
-        log.error(`The project's programs could not be read: ${message(cause)}`);
+        set({ phase: 'unreadable', loadError: refusalText(cause) });
+        log.error(`The project's programs could not be read: ${refusalText(cause)}`);
       }
     },
 
@@ -895,7 +893,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
             : { ...d, source: read.source, savedSource: read.source, readError: null }
         );
       } catch (cause) {
-        change(name, (d) => ({ ...d, readError: message(cause) }));
+        change(name, (d) => ({ ...d, readError: refusalText(cause) }));
       }
     },
 
@@ -919,7 +917,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
         // drawn live, rather than an unchecked one that never would be.
         if (followed) void get().check(name, true);
       } catch (cause) {
-        log.error(`Program ${name} could not be read again: ${message(cause)}`);
+        log.error(`Program ${name} could not be read again: ${refusalText(cause)}`);
       }
     },
 
@@ -972,7 +970,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       } catch (cause) {
         // No result is kept: an old one would read as the answer for this text.
         if (newest() && still(projectId)) change(name, (d) => ({ ...d, check: null, checkedSource: null }));
-        if (quiet) log.error(`Program ${name} was not checked: ${message(cause)}`);
+        if (quiet) log.error(`Program ${name} was not checked: ${refusalText(cause)}`);
         else failed(`Program ${name} was not checked`, cause);
       }
     },
@@ -1140,7 +1138,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       } catch (cause) {
         if (!newest()) return;
         // What was read before stays, marked by the error: it is no longer what is.
-        set((state) => ({ runtimes: { ...state.runtimes, error: message(cause) } }));
+        set((state) => ({ runtimes: { ...state.runtimes, error: refusalText(cause) } }));
       }
     },
 
@@ -1181,7 +1179,7 @@ export const usePrograms = create<ProgramsState>((set, get) => {
       } catch (cause) {
         if (!newest()) return;
         // The values read before are dropped: shown on, they would read as the program's now.
-        set((state) => ({ watches: { ...state.watches, [key]: { answer: null, error: message(cause), sentAtMs: null } } }));
+        set((state) => ({ watches: { ...state.watches, [key]: { answer: null, error: refusalText(cause), sentAtMs: null } } }));
       }
     },
 

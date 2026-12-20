@@ -94,7 +94,7 @@ describe('loading', () => {
     await state().load('plant');
 
     expect(state().phase).toBe('unreadable');
-    expect(state().loadError).toContain('500');
+    expect(state().loadError).toBe('disk');
 
     const container = render(<DevicesAndNetworks />);
     expect(container.querySelector('[data-testid="config-unreadable"]')).not.toBeNull();

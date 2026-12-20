@@ -625,7 +625,7 @@ describe('the runtime card', () => {
     const { container } = await opened(backend);
     expect(mode(container)).toBe('UNKNOWN');
     expect(byTestId(card(container), 'runtime-status-why')?.textContent).toBe(
-      'Whether the controller runs runtime Line is not known: 500 Internal Server Error: the runtimes cannot be read.'
+      'Whether the controller runs runtime Line is not known: the runtimes cannot be read.'
     );
 
     backend.runtimes = listing();

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, type AlarmRuntimeStatus, type AlarmSnapshot } from '../api/client';
+import { api, refusalText, type AlarmRuntimeStatus, type AlarmSnapshot } from '../api/client';
 
 const POLL_INTERVAL_MS = 2000;
 const REQUEST_TIMEOUT_MS = 2000;
@@ -47,7 +47,7 @@ export const useAlarms = create<AlarmState>((set) => ({
     } catch (cause) {
       if (pending === read) {
         read.abort();
-        set({ error: cause instanceof Error ? cause.message : String(cause) });
+        set({ error: refusalText(cause) });
       }
     } finally {
       clearTimeout(deadline);

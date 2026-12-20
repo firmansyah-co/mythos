@@ -551,7 +551,7 @@ describe('forcing a variable of a configured program', () => {
     vi.stubGlobal('prompt', () => 'true');
     click(byLabel(container, 'Force run'));
     await settle();
-    expect(byTestId(container, 'program-error')?.textContent).toBe('run of Tank was not forced: 409 Conflict: the runtime has no program Tank; it runs Pump');
+    expect(byTestId(container, 'program-error')?.textContent).toBe('run of Tank was not forced: the runtime has no program Tank; it runs Pump');
     expect(byTestId(container, 'runtime-forced-badge')?.textContent).toBe('FORCED 1');
     expect(texts(container, 'runtime-forced-variable')).toEqual(['level = 444']);
     expect(values(container)).toEqual(['live:20FORCED', 'live:TRUE']);
@@ -603,7 +603,7 @@ describe('forcing a variable of a configured program', () => {
     await until('refused', () => byTestId(second.container, 'program-error') !== null);
     expect(second.calls.filter((call) => call.path.split('?')[0]?.endsWith('/release')).map((call) => call.body)).toEqual([{ variable: 'Tank.level' }]);
     expect(byTestId(second.container, 'program-error')?.textContent).toBe(
-      "level of Tank was not released: 504 Gateway Timeout: runtime 'Line' had no exchange within 2000 ms, so it was not asked and nothing changed. Released: none; not asked: run; runtime Line now lists as forced: level, run."
+      "level of Tank was not released: runtime 'Line' had no exchange within 2000 ms, so it was not asked and nothing changed. Released: none; not asked: run; runtime Line now lists as forced: level, run."
     );
   });
 
@@ -636,7 +636,7 @@ describe('forcing a variable of a configured program', () => {
     expect(calls.filter((call) => call.path.split('?')[0]?.endsWith('/release')).map((call) => call.body)).toEqual([{ variable: 'Tank.level' }, { variable: 'Tank.run' }]);
     // What is forced is what the runtime lists when read again: never "run is still forced".
     expect(byTestId(container, 'program-error')?.textContent).toBe(
-      'run of Tank was not released: 409 Conflict: Tank.run is not forced. Released: level; not asked: q; runtime Line now lists as forced: q.'
+      'run of Tank was not released: Tank.run is not forced. Released: level; not asked: q; runtime Line now lists as forced: q.'
     );
   });
 

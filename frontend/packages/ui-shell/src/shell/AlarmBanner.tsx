@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import { Bell, Check, ChevronDown, ChevronUp } from 'lucide-react';
-import { api, hasRole, type AlarmSnapshot, type IoStatus } from '../api/client';
+import { api, hasRole, refusalText, type AlarmSnapshot, type IoStatus } from '../api/client';
 import { useSession } from '../data/session';
 import { currentAlarmReport, useAlarms } from '../data/alarms';
 import { useController } from '../data/controller';
@@ -67,7 +67,7 @@ export function AlarmBanner() {
       await api.acknowledgeAlarm(alarm.id);
       if (banner.current) await useAlarms.getState().refresh();
     } catch (cause) {
-      const why = cause instanceof Error ? cause.message : String(cause);
+      const why = refusalText(cause);
       setFailure(`Acknowledgement of ${alarm.id} was not confirmed. ${why}`);
     } finally {
       sending.current = false;

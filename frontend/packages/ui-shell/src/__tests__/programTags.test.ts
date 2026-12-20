@@ -75,7 +75,7 @@ describe("the tags a project's programs publish", () => {
     fail = true;
     await useProgramTags.getState().load('plant');
     expect(useProgramTags.getState().published).toEqual([SETPOINT]);
-    expect(useProgramTags.getState().error).toContain('disk');
+    expect(useProgramTags.getState().error).toBe('disk');
   });
 
   it('of another project are not kept when a project opens', async () => {

@@ -1,6 +1,7 @@
 // The open project's HMI screens: what the controller has stored, the engineer's draft of each,
 // and what was last released to operators.
 
+import { refusalText } from '@mythos/workbench-sdk';
 import { create } from 'zustand';
 import { api } from './bridge';
 import { log } from './bridge';
@@ -156,8 +157,6 @@ const EMPTY = {
   clipboard: null as ScreensState['clipboard'],
 };
 
-const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
-
 /** A stored canvas in the form this workbench saves it, so that an unedited screen is clean. */
 const normalized = (raw: unknown) => fingerprint(parseCanvas(raw));
 
@@ -229,7 +228,7 @@ export const useScreens = create<ScreensState>((set, get) => {
         });
       } catch (cause) {
         if (get().projectId !== projectId) return;
-        set({ phase: 'unreadable', loadError: message(cause) });
+        set({ phase: 'unreadable', loadError: refusalText(cause) });
       }
     },
 
@@ -253,8 +252,8 @@ export const useScreens = create<ScreensState>((set, get) => {
         log.info(`Screen “${screen.name}” created.`);
         return screen.id;
       } catch (cause) {
-        set({ busy: null, error: message(cause) });
-        log.error(`Creating the screen failed: ${message(cause)}`);
+        set({ busy: null, error: refusalText(cause) });
+        log.error(`Creating the screen failed: ${refusalText(cause)}`);
         return null;
       }
     },
@@ -274,8 +273,8 @@ export const useScreens = create<ScreensState>((set, get) => {
         log.info(`Screen “${doc.name}” removed from the draft. It stays released until the next release.`);
         return true;
       } catch (cause) {
-        set({ busy: null, error: message(cause) });
-        log.error(`Removing the screen failed: ${message(cause)}`);
+        set({ busy: null, error: refusalText(cause) });
+        log.error(`Removing the screen failed: ${refusalText(cause)}`);
         return false;
       }
     },
@@ -440,8 +439,8 @@ export const useScreens = create<ScreensState>((set, get) => {
         log.info(`Screen “${doc.name}” saved. It is not released until the screens are released.`);
         return true;
       } catch (cause) {
-        set({ busy: null, error: message(cause) });
-        log.error(`Saving screen “${doc.name}” failed: ${message(cause)}`);
+        set({ busy: null, error: refusalText(cause) });
+        log.error(`Saving screen “${doc.name}” failed: ${refusalText(cause)}`);
         return false;
       }
     },
@@ -466,8 +465,8 @@ export const useScreens = create<ScreensState>((set, get) => {
         log.info(`${Object.keys(released).length} screen(s) released.`);
         return true;
       } catch (cause) {
-        set({ busy: null, error: message(cause) });
-        log.error(`Releasing the screens failed: ${message(cause)}`);
+        set({ busy: null, error: refusalText(cause) });
+        log.error(`Releasing the screens failed: ${refusalText(cause)}`);
         return false;
       }
     },

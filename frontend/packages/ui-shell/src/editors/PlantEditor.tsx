@@ -4,6 +4,7 @@ import { Download, Plus, RefreshCw } from 'lucide-react';
 import {
   api,
   hasRole,
+  refusalText,
   type DeviceComparison,
   type PairedNode,
   type PlantDevice,
@@ -38,10 +39,6 @@ const NODE_WITHOUT_ID = '\u0000no-id';
 
 /** How often the links are read again. */
 const LINKS_EVERY_MS = 2000;
-
-function errorText(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
 
 /**
  * The plant (ADR-012 §2.4): every MythOS device of this project, the node each is assigned to,
@@ -93,7 +90,7 @@ export function PlantEditor() {
         const result = await api.compareDevice(id, device.id);
         setStates((s) => ({ ...s, [device.id]: result }));
       } catch (cause) {
-        setStates((s) => ({ ...s, [device.id]: { device: device.id, state: 'unreachable', error: errorText(cause) } }));
+        setStates((s) => ({ ...s, [device.id]: { device: device.id, state: 'unreachable', error: refusalText(cause) } }));
       }
     }
   }, []);
@@ -107,7 +104,7 @@ export function PlantEditor() {
       setError(null);
       void compareAll(plant.devices, projectId);
     } catch (cause) {
-      setError(errorText(cause));
+      setError(refusalText(cause));
     }
     try {
       setPeers((await api.listPairings()).peers);
@@ -148,7 +145,7 @@ export function PlantEditor() {
       await api.setPlantDevice(project.id, device.id, device.name, node === '' ? null : node);
       await load();
     } catch (cause) {
-      setError(errorText(cause));
+      setError(refusalText(cause));
     }
   };
 
@@ -166,7 +163,7 @@ export function PlantEditor() {
       setNotice({ text: `${device.name}: ${words.text}.`, tone: words.tone });
       log.info(`Device “${device.name}”, download to ${where}: ${words.text} (${result.state}).`);
     } catch (cause) {
-      setError(`${device.name}: ${errorText(cause)}`);
+      setError(`${device.name}: ${refusalText(cause)}`);
     }
     if (devices) void compareAll(devices, project.id);
   };
@@ -186,7 +183,7 @@ export function PlantEditor() {
       setNotice(words);
       log.info(`Download all: ${words.text}`);
     } catch (cause) {
-      setError(errorText(cause));
+      setError(refusalText(cause));
     }
     if (devices) void compareAll(devices, project.id);
   };
@@ -198,7 +195,7 @@ export function PlantEditor() {
       setAdding({ id: '', name: '' });
       await load();
     } catch (cause) {
-      setError(errorText(cause));
+      setError(refusalText(cause));
     }
   };
 
@@ -207,7 +204,7 @@ export function PlantEditor() {
     try {
       openProject(await api.getProject(device.project));
     } catch (cause) {
-      setError(errorText(cause));
+      setError(refusalText(cause));
     }
   };
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Archive, RefreshCw, ShieldCheck } from 'lucide-react';
-import { api, hasRole, type AuditRecord } from '../api/client';
+import { api, hasRole, refusalText, type AuditRecord } from '../api/client';
 import { useSession } from '../data/session';
 import { useConfirmDialog } from '../shell/ConfirmDialog';
 
@@ -42,7 +42,7 @@ export function AuditWorkspace() {
       setRotationError(null);
       setLastUpdated(Date.now());
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(refusalText(cause));
     } finally {
       setLoading(false);
     }
@@ -71,7 +71,7 @@ export function AuditWorkspace() {
       setReason('');
       await refresh();
     } catch (cause) {
-      setRotationError(cause instanceof Error ? cause.message : String(cause));
+      setRotationError(refusalText(cause));
     } finally {
       setRotating(false);
     }
@@ -93,7 +93,7 @@ export function AuditWorkspace() {
       {dialog}
       {archive && <p className="audit-workspace__notice" role="status">Archived on this controller in .mythos-system/audit-archives/{archive}</p>}
       {rotationError && <p className="audit-workspace__notice audit-workspace__notice--bad" role="alert">
-        Rotation unconfirmed. {rotationError} Refresh and review the newest record before retrying.
+        Rotation unconfirmed: {rotationError}. Refresh and review the newest record before retrying.
       </p>}
       {error && <div className="audit-workspace__notice audit-workspace__notice--bad" role="alert"><AlertTriangle size={16} /> Audit unavailable: {error}</div>}
       {!error && (

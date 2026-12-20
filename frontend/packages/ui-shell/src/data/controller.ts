@@ -2,7 +2,7 @@
 // tags it knows. Polled, because none of it is on the telemetry stream.
 
 import { create } from 'zustand';
-import { api, type IoStatus, type RuntimeList, type TagMetadata } from '../api/client';
+import { api, refusalText, type IoStatus, type RuntimeList, type TagMetadata } from '../api/client';
 
 /** How often the controller's own state is re-read while a project is open. */
 export const CONTROLLER_POLL_INTERVAL_MS = 2000;
@@ -63,7 +63,7 @@ export const useController = create<ControllerState>((set) => ({
         tagMeta: new Map(),
         forcedTags: null,
         forceReportComplete: false,
-        error: cause instanceof Error ? cause.message : String(cause),
+        error: refusalText(cause),
       });
     }
   },

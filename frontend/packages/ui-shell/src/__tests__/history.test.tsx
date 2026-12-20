@@ -98,6 +98,6 @@ describe('history workspace', () => {
     expect(container.textContent).toContain('DEGRADED');
     expect(container.textContent).toContain('2 batches dropped');
     expect(container.textContent).toContain('1 write errors');
-    expect(container.textContent).toContain('Partial history data. alarms: 503');
+    expect(container.textContent).toContain('Partial history data. alarms: alarm store offline');
   });
 });
