@@ -10,6 +10,14 @@ import type {
   TelemetrySnapshot,
   WorkbenchHost,
 } from '@mythos/workbench-sdk';
+import type {
+  FaceplateReleaseResult,
+  FaceplateType,
+  FaceplateTypeSummary,
+  InstanceBinding,
+  ResolvedInstance,
+  UdtDefinition,
+} from './faceplates';
 
 let current: WorkbenchHost | null = null;
 
@@ -152,6 +160,40 @@ export const api = {
   /** Release every screen's draft: what operators see becomes what was last saved. */
   releaseScreens: (projectId: string) =>
     host().api<Record<string, unknown>>(`${screensOf(projectId)}/commit`, { method: 'POST' }),
+};
+
+/** Whether the account may change the project: an engineer, an administrator, or no accounts at all. */
+export function mayEngineer(): boolean {
+  const user = host().user();
+  return user === null || user.role === 'engineer' || user.role === 'admin';
+}
+
+const faceplatesOf = (projectId: string) => `${screensOf(projectId)}/faceplates`;
+
+/** The HMI module's faceplate routes. */
+export const faceplateApi = {
+  listTypes: (projectId: string) =>
+    host().api<{ types: FaceplateTypeSummary[] }>(`${faceplatesOf(projectId)}/types`),
+  createType: (projectId: string, name: string, udt: UdtDefinition) =>
+    host().api<FaceplateType>(`${faceplatesOf(projectId)}/types`, json('POST', { name, udt })),
+  readType: (projectId: string, typeId: string, view: 'draft' | 'active') =>
+    host().api<FaceplateType>(`${faceplatesOf(projectId)}/types/${encodeURIComponent(typeId)}?view=${view}`),
+  saveTypeDraft: async (projectId: string, type: FaceplateType) => {
+    await host().api(`${faceplatesOf(projectId)}/types/${encodeURIComponent(type.id)}/draft`, json('PUT', type));
+  },
+  releaseType: (projectId: string, typeId: string) =>
+    host().api<FaceplateReleaseResult>(`${faceplatesOf(projectId)}/types/${encodeURIComponent(typeId)}/release`, {
+      method: 'POST',
+    }),
+  listInstances: (projectId: string, stage: 'active' | 'draft') =>
+    host().api<{ instances: ResolvedInstance[] }>(`${faceplatesOf(projectId)}/instances?stage=${stage}`),
+  createInstance: (projectId: string, name: string, typeId: string) =>
+    host().api<{ id: string }>(`${faceplatesOf(projectId)}/instances`, json('POST', { name, typeId, bindings: [] })),
+  updateInstance: (
+    projectId: string,
+    instanceId: string,
+    change: { typeVersion?: number | null; bindings?: InstanceBinding[] }
+  ) => host().api<unknown>(`${faceplatesOf(projectId)}/instances/${encodeURIComponent(instanceId)}`, json('PUT', change)),
 };
 
 /**

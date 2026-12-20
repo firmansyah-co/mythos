@@ -1,5 +1,6 @@
 // The HMI module's workbench UI (ADR-011 §2.3, step 4): the "HMI screens" section of the project
-// tree, the screen editor with its toolbox and element properties, and the operator runtime.
+// tree, the screen editor with its toolbox and element properties, and the operator runtime; the
+// "Faceplates" section with the editors of faceplate types and instances.
 // Built into `entry.js` (see vite.config.ts) and served by the controller beside the module.
 
 import type { ReactElement } from 'react';
@@ -7,6 +8,10 @@ import { createRoot } from 'react-dom/client';
 import type { Dispose, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
 import { bind, useWorkbench, whenSelected } from './bridge';
 import { ElementProperties } from './ElementProperties';
+import { FaceplateInstanceEditor } from './FaceplateInstanceEditor';
+import { FaceplatesTree } from './FaceplatesTree';
+import { FaceplateTypeEditor } from './FaceplateTypeEditor';
+import { useFaceplates } from './faceplates';
 import { PreviewView } from './PreviewView';
 import { RuntimeView } from './RuntimeView';
 import { ScreenEditor } from './ScreenEditor';
@@ -51,10 +56,15 @@ function stylesheet(): Dispose {
 export function activate(host: WorkbenchHost): Dispose {
   const stops: Dispose[] = [stylesheet(), bind(host)];
 
-  // The open project's screens are read when it opens, and dropped when it closes.
+  // The open project's screens and faceplates are read when it opens, and dropped when it closes.
   const load = (projectId: string | null) => {
-    if (projectId === null) useScreens.getState().reset();
-    else void useScreens.getState().load(projectId);
+    if (projectId === null) {
+      useScreens.getState().reset();
+      useFaceplates.getState().reset();
+    } else {
+      void useScreens.getState().load(projectId);
+      void useFaceplates.getState().load(projectId);
+    }
   };
   load(host.project()?.id ?? null);
   stops.push(host.onProject((project) => load(project?.id ?? null)));
@@ -65,6 +75,14 @@ export function activate(host: WorkbenchHost): Dispose {
       if (state.screens !== previous.screens) host.titlesChanged();
     })
   );
+  stops.push(
+    useFaceplates.subscribe((state, previous) => {
+      if (state.types !== previous.types || state.instances !== previous.instances) host.titlesChanged();
+    })
+  );
+  // A faceplate type released elsewhere (another workbench, an MCP agent) changes what its
+  // instances draw: the library is read again.
+  stops.push(host.events.subscribe('FACEPLATE_PROPAGATED', () => void useFaceplates.getState().refresh()));
 
   // An element selected on a screen shows its properties in the inspector.
   whenSelected((selection) =>
@@ -124,6 +142,44 @@ export function activate(host: WorkbenchHost): Dispose {
     })
   );
 
+  stops.push(
+    host.register.treeSection({
+      id: 'hmi-faceplates',
+      mount: (container) =>
+        draw(container, <FaceplatesTree openEditor={(kind, id) => host.openEditor(kind, id)} />),
+    })
+  );
+
+  stops.push(
+    host.register.editor({
+      kind: 'faceplate-type',
+      title: (typeId) => [
+        'Faceplates',
+        useFaceplates.getState().types.find((type) => type.id === typeId)?.name ?? 'removed',
+      ],
+      mount: (container, { target }) =>
+        draw(
+          container,
+          <FaceplateTypeEditor typeId={target ?? ''} openEditor={(kind, id) => host.openEditor(kind, id)} />
+        ),
+    })
+  );
+
+  stops.push(
+    host.register.editor({
+      kind: 'faceplate-instance',
+      title: (instanceId) => [
+        'Faceplates',
+        useFaceplates.getState().instances.find((instance) => instance.id === instanceId)?.name ?? 'removed',
+      ],
+      mount: (container, { target }) =>
+        draw(
+          container,
+          <FaceplateInstanceEditor instanceId={target ?? ''} openEditor={(kind, id) => host.openEditor(kind, id)} />
+        ),
+    })
+  );
+
   // The operator runtime is a kiosk (SYS-REQ-085): it takes the full screen, and the workbench
   // holds the session to it until an engineer or an administrator signs in to leave.
   stops.push(
@@ -150,6 +206,7 @@ export function activate(host: WorkbenchHost): Dispose {
   return () => {
     for (const stop of stops.reverse()) stop();
     useScreens.getState().reset();
+    useFaceplates.getState().reset();
   };
 }
 

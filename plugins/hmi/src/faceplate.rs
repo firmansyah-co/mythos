@@ -240,6 +240,26 @@ pub fn validate_type(def: &FaceplateType) -> Result<(), FaceplateError> {
             "faceplate type must define at least one view".into(),
         ));
     }
+    if def.udt.kind == UdtKind::Struct {
+        // A member is what a binding presents: a member without a name, or two with one name,
+        // could not be told apart by the bindings that present them.
+        let mut members = BTreeSet::new();
+        for member in &def.udt.members {
+            let name = member.name.trim();
+            if name.is_empty() {
+                return Err(FaceplateError::Invalid(format!(
+                    "UDT '{}' has a member without a name",
+                    def.udt.name
+                )));
+            }
+            if !members.insert(name) {
+                return Err(FaceplateError::Invalid(format!(
+                    "UDT '{}' declares member '{}' more than once",
+                    def.udt.name, name
+                )));
+            }
+        }
+    }
 
     let bindable = def.udt.bindable_names();
     for view in &def.views {
@@ -431,12 +451,12 @@ impl FaceplateStore {
     /// Frozen instances are never touched and never block the release; they are reported as
     /// stranded. A type with no instances releases successfully as a no-op.
     pub fn release(&self, id: &str) -> Result<FaceplateReleaseResult, FaceplateError> {
-        let drafts = self.draft_types()?;
-        let mut draft = drafts
-            .into_iter()
+        let mut drafts = self.draft_types()?;
+        let stored = drafts
+            .iter_mut()
             .find(|t| t.id == id)
             .ok_or_else(|| FaceplateError::TypeNotFound(id.to_owned()))?;
-        validate_type(&draft)?;
+        validate_type(stored)?;
 
         let mut published = self.active_versions()?;
         let next_version = published
@@ -444,7 +464,14 @@ impl FaceplateStore {
             .filter(|t| t.id == id)
             .max_by_key(|t| t.version)
             .map_or(1, |t| t.version + 1);
-        draft.version = next_version;
+        // The draft becomes the released version, and says so: until it is saved again, the type
+        // has nothing unreleased. A first release would otherwise leave the draft at version 0,
+        // and the type would read as changed since its release. The draft is written first, so a
+        // failed release leaves it numbered after a version that does not exist, which still
+        // reads as unreleased.
+        stored.version = next_version;
+        let draft = stored.clone();
+        self.write_draft(&drafts)?;
 
         // Append-only: prior versions remain readable for frozen instances.
         published.retain(|t| !(t.id == id && t.version == next_version));

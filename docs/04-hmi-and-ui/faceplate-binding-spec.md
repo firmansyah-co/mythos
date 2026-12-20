@@ -1,6 +1,6 @@
 # MythOS Reusable Function Block Faceplate Binding Specification
 
-> **Status:** Partly built — Faceplate types and UDTs are in `plugins/hmi` (`faceplate.rs`, `udt.rs`) with the editor and runtime in `frontend/packages/hmi-ui`. The four presentation modes, the library propagation engine and the TypeScript contracts here are not verified against that code. Checked against the code on 2026-11-19.
+> **Status:** Partly built. Faceplate types, their UDTs, instances, release and version propagation are in `plugins/hmi` (`faceplate.rs`, `udt.rs`). The workbench edits types and instances in `frontend/packages/hmi-ui` (`FaceplateTypeEditor.tsx`, `FaceplateInstanceEditor.tsx`). No screen places an instance and the runtime draws none, so the views a type declares are data only and none of the four presentation modes below is drawn. The TypeScript contracts here are not verified against that code. Checked against the code on 2026-12-20. (The status line of 2026-11-19 named an editor and a runtime in `hmi-ui` that did not exist.)
 
 ## 1. Executive Summary & Purpose
 This document specifies the architecture, data binding engine, and visual rendering models for reusable industrial SCADA Faceplates in MythOS. 
