@@ -4,7 +4,7 @@
 // what runs, so a project the controller does not run offers them too.
 
 import { create } from 'zustand';
-import { api } from '../api/client';
+import { api, refusalText } from '../api/client';
 import { log } from './log';
 
 export interface ProgramTagsState {
@@ -44,7 +44,7 @@ export const useProgramTags = create<ProgramTagsState>((set, get) => ({
       if (!same(published, get().published) || get().error !== null) set({ published, error: null });
     } catch (cause) {
       if (get().projectId !== projectId) return;
-      const error = cause instanceof Error ? cause.message : String(cause);
+      const error = refusalText(cause);
       if (get().error !== error) log.error(`The project's programs' tags could not be read: ${error}`);
       set({ error });
     }

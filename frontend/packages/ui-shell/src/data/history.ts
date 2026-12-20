@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, type AlarmEventRecord, type HistorianSample, type HistorianStatus } from '../api/client';
+import { api, refusalText, type AlarmEventRecord, type HistorianSample, type HistorianStatus } from '../api/client';
 
 export interface HistoryState {
   samples: HistorianSample[];
@@ -17,7 +17,7 @@ export interface HistoryState {
 let refreshSequence = 0;
 
 function failureMessage(label: string, reason: unknown): string {
-  return `${label}: ${reason instanceof Error ? reason.message : String(reason)}`;
+  return `${label}: ${refusalText(reason)}`;
 }
 
 export const useHistory = create<HistoryState>((set, get) => ({

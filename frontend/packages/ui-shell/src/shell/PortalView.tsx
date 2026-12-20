@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowRight, FilePlus2, FolderOpen, Radar, Settings } from 'lucide-react';
-import { api, hasRole, type ProjectConfig } from '../api/client';
+import { api, hasRole, refusalText, type ProjectConfig } from '../api/client';
 import { useSession } from '../data/session';
 import { log } from '../data/log';
 import { APP_CHANNEL, APP_VERSION } from '../lib/appVersion';
@@ -62,14 +62,14 @@ function OpenProject() {
                 config: null,
                 problem:
                   result?.status === 'rejected' && result.reason instanceof Error
-                    ? result.reason.message
+                    ? refusalText(result.reason)
                     : 'could not be read',
               };
         }),
       });
     } catch (cause) {
       setListing(null);
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(refusalText(cause));
     }
   }, []);
 
@@ -207,7 +207,7 @@ function CreateProject() {
       log.info(`Project “${created.name}” created.`);
       openProject(created);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(refusalText(cause));
     } finally {
       setBusy(false);
     }

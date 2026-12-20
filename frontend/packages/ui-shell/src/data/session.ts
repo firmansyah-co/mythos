@@ -6,7 +6,7 @@
 // user is; when a request is answered 401 the session has ended and the sign-in page returns.
 
 import { create } from 'zustand';
-import { api, ApiError, whenUnauthorized, type Identity, type Role } from '../api/client';
+import { api, ApiError, refusalText, whenUnauthorized, type Identity, type Role } from '../api/client';
 
 export type SessionPhase =
   /** Asking the controller. */
@@ -40,8 +40,6 @@ interface SessionState {
   expired: () => void;
 }
 
-const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
-
 export const useSession = create<SessionState>((set, get) => ({
   phase: 'loading',
   user: null,
@@ -56,7 +54,7 @@ export const useSession = create<SessionState>((set, get) => ({
       else if (status.user) set({ phase: 'signed-in', user: status.user, error: null });
       else set({ phase: 'signed-out', user: null, error: null });
     } catch (cause) {
-      set({ phase: 'unreachable', user: null, error: message(cause) });
+      set({ phase: 'unreachable', user: null, error: refusalText(cause) });
     }
   },
 

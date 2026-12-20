@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api } from '../api/client';
+import { api, refusalText } from '../api/client';
 import { useController } from '../data/controller';
 import { log } from '../data/log';
 import { useWorkbench } from '../data/workbench';
@@ -26,7 +26,7 @@ export function ProjectOverview() {
       log.info(`Project “${project.name}” set as the controller's active project.`);
       await refresh();
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
+      const message = refusalText(cause);
       setActivateError(message);
       log.error(`Activating “${project.name}” failed: ${message}`);
     } finally {

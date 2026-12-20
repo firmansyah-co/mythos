@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api } from './api/client';
+import { api, refusalText } from './api/client';
 import {
   CONTROLLER_POLL_INTERVAL_MS,
   startControllerPolling,
@@ -91,11 +91,7 @@ function Workbench() {
       })
       .catch((cause: unknown) => {
         if (cancelled) return;
-        log.error(
-          `The project in the address could not be opened: ${
-            cause instanceof Error ? cause.message : String(cause)
-          }`
-        );
+        log.error(`The project in the address could not be opened: ${refusalText(cause)}`);
       });
     return () => {
       cancelled = true;

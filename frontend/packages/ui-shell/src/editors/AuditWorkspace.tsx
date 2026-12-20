@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Archive, RefreshCw, ShieldCheck } from 'lucide-react';
-import { api, hasRole, type AuditRecord } from '../api/client';
+import { api, hasRole, refusalText, type AuditRecord } from '../api/client';
 import { useSession } from '../data/session';
 import { useConfirmDialog } from '../shell/ConfirmDialog';
 
@@ -42,7 +42,7 @@ export function AuditWorkspace() {
       setRotationError(null);
       setLastUpdated(Date.now());
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(refusalText(cause));
     } finally {
       setLoading(false);
     }
@@ -71,7 +71,7 @@ export function AuditWorkspace() {
       setReason('');
       await refresh();
     } catch (cause) {
-      setRotationError(cause instanceof Error ? cause.message : String(cause));
+      setRotationError(refusalText(cause));
     } finally {
       setRotating(false);
     }

@@ -11,6 +11,7 @@
 // and the session locked, and the runtime offers the full screen again.
 
 import { create } from 'zustand';
+import { refusalText } from '../api/client';
 import { useSession } from './session';
 import { useWorkbench } from './workbench';
 
@@ -52,8 +53,6 @@ export function resetKiosk(): void {
   focusWhenAsked = null;
   useKiosk.setState(idle);
 }
-
-const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
 /**
  * Whether the workbench is held to the operator runtime: this tab is in one on a controller with
@@ -104,7 +103,7 @@ async function lockNow(): Promise<void> {
     // Still in the runtime: ask again. The runtime stays shown meanwhile, and leaving it still
     // takes an engineer's sign-in, but the controller would still take this session's own role.
     if (!useKiosk.getState().engaged) return;
-    useKiosk.setState({ lockError: message(cause) });
+    useKiosk.setState({ lockError: refusalText(cause) });
     retry = setTimeout(() => void lockNow(), LOCK_RETRY_MS);
   }
 }

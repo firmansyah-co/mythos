@@ -3,9 +3,9 @@
 
 import { create } from 'zustand';
 import {
-  ApiError,
   ConfigRejected,
   api,
+  refusalText,
   type ConfigProblem,
   type DriverInfo,
   type IoConfig,
@@ -136,7 +136,7 @@ export const useIoConfig = create<IoConfigState>((set, get) => ({
       if (get().projectId !== projectId) return;
       set({
         phase: 'unreadable',
-        loadError: cause instanceof Error ? cause.message : String(cause),
+        loadError: refusalText(cause),
       });
     }
   },
@@ -212,8 +212,7 @@ export const useIoConfig = create<IoConfigState>((set, get) => ({
         set({ phase: 'ready', problems: cause.problems });
         log.error(`The controller refused the I/O configuration: ${cause.message}`);
       } else {
-        const message =
-          cause instanceof ApiError || cause instanceof Error ? cause.message : String(cause);
+        const message = refusalText(cause);
         set({ phase: 'ready', saveError: message });
         log.error(`Saving the I/O configuration failed: ${message}`);
       }
