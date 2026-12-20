@@ -170,7 +170,10 @@ retention management.
   instance chosen, one the project does not have, a type never released, a view that version does
   not present, or a library whose last reading failed. A faceplate only reads. An instance has no
   draft: its save is announced on the telemetry stream (`FACEPLATE_INSTANCE_SAVED`), and an open
-  runtime draws it at once. The diagnostic popup and alarm views are edited but not drawn.
+  runtime draws it at once. In the runtime and the preview, a faceplate whose version presents a
+  diagnostic popup offers **Details**: a modal, read only, listing each key of that view with its
+  UDT member, the tag bound to it, its value, quality and time, and the key's access. It follows
+  the library while open. The alarm view is edited but not drawn.
 - Custom confirmation dialog for the critical project and plant actions
 - Active HIG and UIUX contract in `docs/hig/` covering shell regions, module contributions,
   quality states, accessibility and proof receipts
@@ -196,7 +199,7 @@ retention management.
 ## Not started for the supported product profile
 
 - Recipe workflows, power-loss historian integration proof and richer historian analytics
-- Full HMI graphics, and a faceplate's diagnostic popup and alarm views and its writes
+- Full HMI graphics, and a faceplate's alarm view and its writes
 - Field-device discovery and a broad device catalog
 - ESP32-class device agent and signed dual-bank firmware update
 - Encrypted backup, restore and schema migration workflow

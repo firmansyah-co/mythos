@@ -201,8 +201,8 @@ clear UI behavior when history is unavailable.
 - Add faceplate library and instances with explicit bindings and version propagation. The
   workbench edits faceplate types and their views, releases them to the instances that follow
   them, and binds each instance's keys to tags. A screen places an instance as its summary card or
-  its P&ID symbol, drawn read only in the editor, the preview and the runtime. The diagnostic
-  popup and alarm views, and writes from a faceplate, remain.
+  its P&ID symbol, drawn read only in the editor, the preview and the runtime, where it also opens
+  its diagnostic popup, read only. The alarm view, and writes from a faceplate, remain.
 - Add runtime fullscreen, `fullscreenchange` fallback and credential-protected exit. The runtime
   fills the screen, offers it again after the browser leaves it, and holds its session to operator
   actions until an engineer or an administrator signs in to leave.

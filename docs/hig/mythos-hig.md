@@ -338,6 +338,22 @@ Operator runtime is optimized for scanning and deliberate action.
 - Engineering ranges are a target for sites with declared limits. The current host has no
   configurable process limits. Never infer them from a numeric type or a previous reading.
 
+### 8.2 Opening a faceplate's diagnostic popup
+
+- A faceplate whose version presents a diagnostic popup offers **Details** in the runtime and the
+  preview, named with the instance. The screen editor offers none: a click there chooses the
+  element.
+- Open one native modal outside the scaled canvas, focus on **Close**. List each key of the popup
+  view: its UDT member, value and unit, quality, the time of the reading, the bound tag and the
+  key's access. An unbound key says **NOT BOUND**. A time is shown only beside a value.
+- The popup reads only. A read-write key is listed, never offered as a control, and the popup says
+  that nothing is written from a faceplate.
+- The open popup follows the library: a saved instance or a release is drawn at once. When the
+  library cannot be read again, or the version no longer presents the view, it says why and shows
+  no value.
+- Escape and **Close** close it and give focus back to **Details**. Escape closes only the popup,
+  never the preview behind it.
+
 ## 9. Accessibility and safety heuristics
 
 - Every icon button has an accessible name.

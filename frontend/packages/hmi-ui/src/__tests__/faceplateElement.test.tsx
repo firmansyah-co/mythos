@@ -1,7 +1,9 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatTimestampNs } from '@mythos/workbench-sdk/quality';
 import { useWorkbench } from '../bridge';
 import { useFaceplates } from '../faceplates';
+import { PreviewView } from '../PreviewView';
 import { RuntimeView } from '../RuntimeView';
 import { parseCanvas, serializeCanvas } from '../screenModel';
 import { ScreenEditor } from '../ScreenEditor';
@@ -80,6 +82,16 @@ const PUMP_1_UNBOUND = {
     { faceplateKey: 'speed', tagUri: '' },
   ],
 };
+/** The details opened from the card: one key it reads only, one its type reads and writes. */
+const POPUP = {
+  kind: 'DIAGNOSTIC_POPUP',
+  bindings: [
+    { faceplateKey: 'temperature', udtProperty: 'Temperature', access: 'READ_ONLY', unit: '°C' },
+    { faceplateKey: 'speed', udtProperty: 'Speed', access: 'READ_WRITE', unit: 'rpm' },
+  ],
+};
+/** PUMP_1 at a version that presents a diagnostic popup as well. */
+const PUMP_1_POPUP = { ...PUMP_1, views: [CARD, POPUP] };
 const TYPES = [
   { id: 'fp_pump', name: 'Pump', activeVersion: 1, hasDraft: false, udtName: 'UDT_Pump', instanceCount: 1 },
   { id: 'fp_valve', name: 'Valve', activeVersion: null, hasDraft: true, udtName: 'UDT_Valve', instanceCount: 1 },
@@ -440,5 +452,184 @@ describe('a faceplate in the screen editor', () => {
     expect(
       (inspector.querySelector('select[aria-label="Faceplate instance"]') as HTMLSelectElement).value
     ).toBe('inst_gone');
+  });
+});
+
+describe("a faceplate's diagnostic popup", () => {
+  /** The popup open in `container`, as an operator reads it; null when none is open. */
+  function popup(container: HTMLElement) {
+    const dialog = container.querySelector('[data-testid="faceplate-popup"]');
+    if (!dialog) return null;
+    return {
+      state: dialog.getAttribute('data-state'),
+      title: dialog.querySelector('h2')?.textContent ?? null,
+      version: dialog.querySelector('[data-testid="faceplate-popup-version"]')?.textContent ?? null,
+      why: dialog.querySelector('[data-testid="faceplate-popup-why"]')?.textContent ?? null,
+      readOnly: dialog.querySelector('[data-testid="faceplate-popup-read-only"]')?.textContent ?? null,
+      rows: [...dialog.querySelectorAll('[data-testid="faceplate-popup-row"]')].map((row) => ({
+        key: row.getAttribute('data-key'),
+        state: row.getAttribute('data-state'),
+        cells: [...row.children].map((cell) => cell.textContent ?? ''),
+      })),
+    };
+  }
+  const details = (container: HTMLElement) => container.querySelector<HTMLButtonElement>('[data-testid="faceplate-details"]');
+
+  /** The runtime with Feed pump 1 placed as a card, its version presenting a popup, online. */
+  async function runtimeWithPopup() {
+    const calls = server([placed('fp1', 'inst_p1')]);
+    library.instances = [PUMP_1_POPUP, VALVE_1];
+    runningProject('module');
+    const container = render(<RuntimeView />);
+    await settle();
+    online();
+    await settle();
+    return { calls, container };
+  }
+
+  it('opens from its faceplate in the runtime and presents each key of its popup view, reading only', async () => {
+    const { calls, container } = await runtimeWithPopup();
+    const trigger = details(container)!;
+    expect(trigger.getAttribute('aria-label')).toBe('Details of Feed pump 1');
+    expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
+    // The faceplate's own reading is unchanged by it.
+    expect(faceplates(container)[0]).toMatchObject({ state: 'drawn', name: 'Feed pump 1' });
+
+    act(() => trigger.click());
+
+    // Outside the scaled canvas, as the write dialog is.
+    const dialog = container.querySelector('[data-testid="faceplate-popup"]')!;
+    expect(dialog.closest('[data-testid="runtime-canvas"]')).toBeNull();
+    expect(popup(container)).toEqual({
+      state: 'drawn',
+      title: 'Feed pump 1',
+      version: 'Diagnostic popup of Pump v1, the released version.',
+      why: null,
+      readOnly: 'Nothing is written from a faceplate: a key its type reads and writes is shown here, not set.',
+      rows: [
+        {
+          key: 'temperature',
+          state: 'live',
+          cells: ['Temperature', '56.25°C', 'GOOD', formatTimestampNs(1_700_000_000_000_000_000), TAG, 'Read only'],
+        },
+        { key: 'speed', state: 'not-bound', cells: ['Speed', 'NOT BOUND', '', '', 'none', 'Read and write'] },
+      ],
+    });
+    expect(document.activeElement).toBe(container.querySelector('[data-testid="faceplate-popup-close"]'));
+    // Opening it asked the controller for nothing, and wrote nothing.
+    expect(calls.filter((call) => call.method !== 'GET')).toEqual([]);
+  });
+
+  it('closes with Close or with Escape, and gives focus back to the faceplate', async () => {
+    const { container } = await runtimeWithPopup();
+    const trigger = details(container)!;
+
+    act(() => trigger.click());
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="faceplate-popup-close"]')!.click());
+    expect(popup(container)).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    act(() => trigger.click());
+    const close = container.querySelector<HTMLButtonElement>('[data-testid="faceplate-popup-close"]')!;
+    act(() => {
+      close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(popup(container)).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    // Escape closed the popup only: the runtime is still on screen.
+    expect(container.querySelector('[data-testid="runtime-canvas"]')).not.toBeNull();
+  });
+
+  it('follows the library while it is open, and draws nothing from a library it could not read again', async () => {
+    const { container } = await runtimeWithPopup();
+    act(() => details(container)!.click());
+    expect(popup(container)!.rows.map((row) => row.state)).toEqual(['live', 'not-bound']);
+
+    // An engineer binds the speed in another workbench: the open popup draws it at once.
+    const SPEED = 'external.BoilerHouse.Unit1.feed_speed';
+    library.instances = [
+      { ...PUMP_1_POPUP, bindings: [{ faceplateKey: 'temperature', tagUri: TAG }, { faceplateKey: 'speed', tagUri: SPEED }] },
+      VALVE_1,
+    ];
+    instanceSaved();
+    await settle();
+    expect(popup(container)!.rows[1]).toMatchObject({ key: 'speed', state: 'no-data' });
+    expect(popup(container)!.rows[1]!.cells[4]).toBe(SPEED);
+
+    // Then the library cannot be read again: what the popup held may be out of date.
+    library.readable = false;
+    instanceSaved();
+    await settle();
+    expect(popup(container)).toMatchObject({
+      state: 'unreadable',
+      why: 'UNKNOWN The faceplate library could not be read.',
+      rows: [],
+    });
+  });
+
+  it('says when the version it draws presents no popup, and the faceplate then offers none', async () => {
+    const { container } = await runtimeWithPopup();
+    act(() => details(container)!.click());
+
+    // The instance is frozen to a version without the popup view.
+    library.instances = [{ ...PUMP_1, typeVersion: 1, frozen: true }, VALVE_1];
+    instanceSaved();
+    await settle();
+    expect(popup(container)).toMatchObject({
+      state: 'no-view',
+      why: 'NOT PRESENTED v1 of its type has no Diagnostic popup view.',
+      rows: [],
+    });
+    expect(details(container)).toBeNull();
+  });
+
+  it('is offered only by a version that presents one, and never in the screen editor', async () => {
+    server([placed('fp1', 'inst_p1')]);
+    runningProject('module');
+    const runtime = render(<RuntimeView />);
+    await settle();
+    // PUMP_1's version presents a summary card only.
+    expect(faceplates(runtime)[0]).toMatchObject({ state: 'drawn' });
+    expect(details(runtime)).toBeNull();
+    unmountAll();
+
+    server([placed('fp1', 'inst_p1')]);
+    library.instances = [PUMP_1_POPUP, VALVE_1];
+    runningProject('project');
+    await act(async () => {
+      await useScreens.getState().load('plant');
+      await useFaceplates.getState().load('plant');
+    });
+    const editor = render(<ScreenEditor screenId="s1" />);
+    await settle();
+    // A click on the editor's canvas chooses the element: nothing there opens a popup.
+    expect(faceplates(editor)[0]).toMatchObject({ state: 'drawn', name: 'Feed pump 1' });
+    expect(details(editor)).toBeNull();
+  });
+
+  it('opens in the draft preview too, where Escape closes it and leaves the preview open', async () => {
+    const calls = server([placed('fp1', 'inst_p1')]);
+    library.instances = [PUMP_1_POPUP, VALVE_1];
+    runningProject('project');
+    await act(async () => {
+      await useScreens.getState().load('plant');
+      await useFaceplates.getState().load('plant');
+    });
+    act(() => useShell.getState().showModuleView('preview', 's1'));
+    const preview = render(<PreviewView screenId="s1" />);
+    await settle();
+    online();
+
+    act(() => details(preview)!.click());
+    expect(popup(preview)).toMatchObject({ state: 'drawn', title: 'Feed pump 1' });
+    expect(popup(preview)!.rows.map((row) => row.key)).toEqual(['temperature', 'speed']);
+
+    const close = preview.querySelector<HTMLButtonElement>('[data-testid="faceplate-popup-close"]')!;
+    act(() => {
+      close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(popup(preview)).toBeNull();
+    expect(useShell.getState().moduleView).toEqual({ id: 'preview', target: 's1' });
+    expect(calls.filter((call) => call.method !== 'GET')).toEqual([]);
   });
 });

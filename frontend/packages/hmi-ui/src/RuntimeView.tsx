@@ -5,6 +5,7 @@ import { screenToShow, useRuntime } from './runtime';
 import { useRuntimeScope } from './scope';
 import { goOnline, host, onStreamEvent, useTelemetry } from './bridge';
 import { useWorkbench } from './bridge';
+import { FaceplatePopups } from './FaceplatePopup';
 import { RuntimeWrites } from './RuntimeWrites';
 import { IncompleteAlert, ScaledCanvas, ScopeAlerts, STREAM_WORDS, useFitScale } from './RuntimeStage';
 
@@ -157,23 +158,25 @@ export function RuntimeView() {
       <IncompleteAlert canvas={screen?.canvas} />
 
       <RuntimeWrites projectId={project.id} screen={screen}>
-        <main className="rt__stage" ref={stage}>
-          {phase === 'unreadable' ? (
-            <div className="rt__message rt__message--bad" role="alert" data-testid="runtime-unreadable">
-              <h2>The released screens could not be read</h2>
-              <p>{loadError}</p>
-            </div>
-          ) : phase !== 'ready' ? (
-            <div className="rt__message">Reading the released screens…</div>
-          ) : !screen ? (
-            <div className="rt__message" data-testid="runtime-nothing-released">
-              <h2>No screens have been released for this project</h2>
-              <p>Screens appear here after an engineer releases them.</p>
-            </div>
-          ) : (
-            <ScaledCanvas screenId={screen.id} canvas={screen.canvas} scale={scale} />
-          )}
-        </main>
+        <FaceplatePopups>
+          <main className="rt__stage" ref={stage}>
+            {phase === 'unreadable' ? (
+              <div className="rt__message rt__message--bad" role="alert" data-testid="runtime-unreadable">
+                <h2>The released screens could not be read</h2>
+                <p>{loadError}</p>
+              </div>
+            ) : phase !== 'ready' ? (
+              <div className="rt__message">Reading the released screens…</div>
+            ) : !screen ? (
+              <div className="rt__message" data-testid="runtime-nothing-released">
+                <h2>No screens have been released for this project</h2>
+                <p>Screens appear here after an engineer releases them.</p>
+              </div>
+            ) : (
+              <ScaledCanvas screenId={screen.id} canvas={screen.canvas} scale={scale} />
+            )}
+          </main>
+        </FaceplatePopups>
       </RuntimeWrites>
     </div>
   );
