@@ -196,7 +196,8 @@ clear UI behavior when history is unavailable.
   collapse secondary panes into drawers.
 - Add HMI edit, preview and release lifecycle. Draft, save and release exist. The screen editor
   supports select, multi-select, move, resize, duplicate, delete, undo, redo, clipboard,
-  alignment, distribution and grid snapping. Previewing a draft in operator mode remains open.
+  alignment, distribution and grid snapping. A non-actuating preview shows the drafts as the
+  runtime draws them.
 - Add faceplate library and instances with explicit bindings and version propagation.
 - Add runtime fullscreen, `fullscreenchange` fallback and credential-protected exit.
 

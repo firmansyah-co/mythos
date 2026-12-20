@@ -7,6 +7,17 @@
   margin-left: auto;
 }
 
+/* The screen's own actions and states: in a pane too narrow for one line they wrap onto a
+   second, so none is pushed out of reach. */
+.editor__tools--screen {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  height: auto;
+  min-height: var(--toolbar-h);
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
 .screen__viewport {
   flex: 1;
   min-height: 0;
@@ -419,6 +430,23 @@
   background: var(--c-warn-soft);
   color: var(--c-text);
   border-bottom: 2px solid var(--c-warn);
+}
+
+/* A preview of the draft: blue, so it is never taken for the operator runtime (SYS-REQ-083). */
+.rt__mode--preview {
+  border-color: var(--c-accent);
+  background: var(--c-accent);
+  color: var(--c-text-inverse);
+}
+
+.rt__alert--preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  background: var(--c-select);
+  color: var(--c-text);
+  border-bottom: 2px solid var(--c-accent);
 }
 
 .rt__stage {

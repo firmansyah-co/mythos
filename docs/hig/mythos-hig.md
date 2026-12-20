@@ -275,6 +275,10 @@ The HMI editor follows the CODESYS toolbox and properties pattern with MythOS co
 - Selecting an element opens its properties and binding inspector.
 - A binding field accepts canonical tags and displays visibility and quality expectations.
 - Preview uses the same runtime state vocabulary as operator mode.
+- Preview opens from the editor and shows the project's draft screens full window, unsaved edits
+  included. Its mode label reads PREVIEW, never RUNTIME. A blue banner names it a non-actuating
+  preview of the draft and shows the screen's unsaved and release state. It has no write
+  controls and no toolbar button of its own. Escape or **Exit preview** returns to the editor.
 - Release is explicit and reports the generated screen model.
 - Every change of a draft is one step of an undo history. A pointer gesture such as a drag or a
   resize is a single step. A change that alters nothing, such as a nudge against the canvas

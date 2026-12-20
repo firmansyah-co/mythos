@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { LogOut } from 'lucide-react';
 import { formatClock } from '@mythos/workbench-sdk/quality';
 import { screenToShow, useRuntime } from './runtime';
@@ -6,14 +6,7 @@ import { useRuntimeScope } from './scope';
 import { goOnline, onStreamEvent, useTelemetry } from './bridge';
 import { useWorkbench } from './bridge';
 import { RuntimeWrites } from './RuntimeWrites';
-import { ElementBody } from './ScreenElements';
-
-const STREAM_WORDS = {
-  IDLE: { label: 'OFFLINE — VALUES ARE NOT BEING READ', tone: 'neutral' },
-  CONNECTING: { label: 'CONNECTING…', tone: 'warn' },
-  OPEN: { label: 'ONLINE', tone: 'online' },
-  CLOSED: { label: 'CONNECTION LOST — VALUES ARE NOT CURRENT', tone: 'bad' },
-} as const;
+import { IncompleteAlert, ScaledCanvas, ScopeAlerts, STREAM_WORDS, useFitScale } from './RuntimeStage';
 
 /**
  * The operator runtime: the released screens of the open project, full window.
@@ -66,33 +59,11 @@ export function RuntimeView() {
   }, [stream, projectId, load]);
 
   const screen = releasedProjectId === projectId ? screenToShow(screens, wanted) : undefined;
-  const stage = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(1);
-  const width = screen?.canvas.width;
-  const height = screen?.canvas.height;
-  useEffect(() => {
-    const element = stage.current;
-    if (!element || width === undefined || height === undefined) return;
-    const fit = () => {
-      const availableWidth = element.clientWidth - 24;
-      const availableHeight = element.clientHeight - 24;
-      setScale(
-        availableWidth > 0 && availableHeight > 0
-          ? Math.min(availableWidth / width, availableHeight / height)
-          : 1
-      );
-    };
-    fit();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(fit);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [width, height]);
+  const [stage, scale] = useFitScale(screen?.canvas.width, screen?.canvas.height);
 
   if (!project) return null;
 
   const words = STREAM_WORDS[stream];
-  const unknown = screen?.canvas.elements.filter((element) => element.type === 'unknown') ?? [];
 
   return (
     <div className="rt" data-testid="runtime-view">
@@ -127,24 +98,8 @@ export function RuntimeView() {
         </nav>
       )}
 
-      {scope.kind === 'unreachable' && (
-        <div className="rt__alert rt__alert--bad" role="alert" data-testid="runtime-unreachable">
-          The controller cannot be reached. Nothing on this screen is current. ({scope.error})
-        </div>
-      )}
-      {scope.kind === 'not-active' && (
-        <div className="rt__alert rt__alert--warn" role="alert" data-testid="runtime-not-active">
-          {scope.activeProjectId
-            ? `The controller is running “${scope.activeProjectId}”, not this project. No values are shown.`
-            : 'The controller is running no project. No values are shown.'}
-        </div>
-      )}
-      {unknown.length > 0 && (
-        <div className="rt__alert rt__alert--warn" role="alert" data-testid="runtime-incomplete">
-          This screen is incomplete: {unknown.length} element{unknown.length === 1 ? '' : 's'} cannot
-          be shown.
-        </div>
-      )}
+      <ScopeAlerts />
+      <IncompleteAlert canvas={screen?.canvas} />
 
       <RuntimeWrites projectId={project.id} screen={screen}>
         <main className="rt__stage" ref={stage}>
@@ -161,31 +116,7 @@ export function RuntimeView() {
               <p>Screens appear here after an engineer releases them.</p>
             </div>
           ) : (
-            <div className="rt__sizer" style={{ width: screen.canvas.width * scale, height: screen.canvas.height * scale }}>
-              <div
-                className="rt__canvas"
-                data-testid="runtime-canvas"
-                data-screen-id={screen.id}
-                style={{
-                  width: screen.canvas.width,
-                  height: screen.canvas.height,
-                  transform: `scale(${scale})`,
-                }}
-              >
-                {screen.canvas.elements.map((element) =>
-                  element.type === 'unknown' ? null : (
-                    <div
-                      key={element.id}
-                      className="rt__element"
-                      data-testid="runtime-element"
-                      style={{ left: element.x, top: element.y, width: element.width, height: element.height }}
-                    >
-                      <ElementBody element={element} />
-                    </div>
-                  )
-                )}
-              </div>
-            </div>
+            <ScaledCanvas screenId={screen.id} canvas={screen.canvas} scale={scale} />
           )}
         </main>
       </RuntimeWrites>

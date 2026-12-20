@@ -335,6 +335,33 @@ try {
     near(restored.x, dragged.x) && near(restored.y, dragged.y) && near(restored.width, dragged.width) && near(restored.height, dragged.height),
     `${JSON.stringify(dragged)} vs ${JSON.stringify(restored)}`);
 
+  // 7b. The preview: the unsaved draft as the runtime draws it, full window, with nothing that
+  // acts, and Escape back to the editor with the draft as it was.
+  await evaluate(`document.querySelector('[data-testid="preview-screens"]').click()`); await sleep(1200);
+  check('Preview shows the draft full window, in place of the workbench',
+    (await evaluate(`__t.has('[data-testid="preview-view"]')`)) && !(await evaluate(`__t.has('[data-testid="project-view"]')`)));
+  const previewed = await evaluate(`(() => ({
+    mode: document.querySelector('[data-testid="preview-view"] .rt__mode')?.textContent,
+    banner: document.querySelector('[data-testid="preview-banner"]')?.textContent,
+    unsaved: !!document.querySelector('[data-testid="preview-unsaved"]'),
+    release: document.querySelector('[data-testid="preview-release-state"]')?.textContent,
+    elements: document.querySelectorAll('[data-testid="preview-view"] [data-testid="runtime-element"]').length,
+    text: document.querySelector('[data-testid="preview-view"] .textfield')?.textContent,
+    hash: location.hash }))()`);
+  check('it is marked as a non-actuating preview of the draft, never as the runtime',
+    previewed.mode === 'PREVIEW' && previewed.banner?.includes('PREVIEW OF THE DRAFT — NON-ACTUATING'), JSON.stringify(previewed));
+  check('it shows the unsaved draft and says it is unsaved and not released',
+    previewed.unsaved && previewed.release === 'NOT RELEASED' && previewed.elements === 2 && previewed.text === 'Boiler 1', JSON.stringify(previewed));
+  check('the address is the preview of this screen', previewed.hash.startsWith('#/preview/plant_a/'), previewed.hash);
+  check('the preview offers no Set value', !(await evaluate(`__t.has('[data-testid="preview-view"] [data-testid="io-field-write"]')`)));
+  await shot('e2e_5b_hmi_preview');
+  await chord('Escape', 'Escape', 27, 0);
+  check('Escape returns to the editor, and the draft is still unsaved',
+    (await evaluate(`__t.has('[data-testid="screen-editor"]')`)) && (await evaluate(`__t.has('[data-testid="screen-unsaved"]')`)));
+  const back = await evaluate(`__t.rect('[data-element-type="text"]')`);
+  check('and the text is where it was dragged',
+    near(back.x, dragged.x) && near(back.y, dragged.y), `${JSON.stringify(dragged)} vs ${JSON.stringify(back)}`);
+
   await evaluate(`__t.click('Save screen')`); await sleep(900);
   check('after saving it is no longer unsaved', !(await evaluate(`__t.has('[data-testid="screen-unsaved"]')`)));
   const drafts = await (await api(base + '/api/v1/projects/plant_a/hmi/screens?view=draft')).json();

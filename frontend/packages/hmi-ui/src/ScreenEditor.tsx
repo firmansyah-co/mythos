@@ -12,6 +12,7 @@ import {
   ClipboardPaste,
   Copy,
   CopyPlus,
+  Eye,
   Redo2,
   RotateCcw,
   Save,
@@ -21,22 +22,10 @@ import {
   Undo2,
 } from 'lucide-react';
 import { GRID, type Alignment, type Box, type KnownElement } from './screenModel';
-import {
-  anyScreenDirty,
-  isScreenDirty,
-  releaseState,
-  useScreens,
-  type ReleaseState,
-} from './screens';
+import { anyScreenDirty, isScreenDirty, RELEASE_WORDS, releaseState, useScreens } from './screens';
 import { editorId, useWorkbench } from './bridge';
 import { ElementBody } from './ScreenElements';
 
-const RELEASE_WORDS: Record<ReleaseState, { label: string; tone: string }> = {
-  never: { label: 'NOT RELEASED', tone: 'neutral' },
-  current: { label: 'RELEASED', tone: 'good' },
-  differs: { label: 'RELEASED VERSION DIFFERS', tone: 'warn' },
-  unknown: { label: 'RELEASE STATE UNKNOWN', tone: 'neutral' },
-};
 
 /** Edits one HMI screen: a canvas of elements, saved as a draft and released to operators. */
 export function ScreenEditor({ screenId }: { screenId: string }) {
@@ -55,6 +44,7 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
   const selection = useWorkbench((state) => state.selection);
   const select = useWorkbench((state) => state.select);
   const closeEditor = useWorkbench((state) => state.closeEditor);
+  const startPreview = useWorkbench((state) => state.startPreview);
 
   const viewport = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -256,7 +246,7 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
 
   return (
     <div className="editor__column" data-testid="screen-editor">
-      <div className="editor__tools">
+      <div className="editor__tools editor__tools--screen">
         <button
           type="button"
           className="btn btn--primary"
@@ -269,6 +259,15 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
           <RotateCcw size={13} aria-hidden /> Discard changes
         </button>
         <span className="toolbar__sep" aria-hidden />
+        <button
+          type="button"
+          className="btn"
+          data-testid="preview-screens"
+          title="See the draft as operators would, with live values. Nothing can be written from it."
+          onClick={() => startPreview(screenId)}
+        >
+          <Eye size={13} aria-hidden /> Preview
+        </button>
         <button
           type="button"
           className="btn"
@@ -294,6 +293,9 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
           <button
             type="button"
             className="btn btn--flat"
+            aria-label="Remove screen"
+            title="Remove this screen from the project"
+            data-testid="remove-screen"
             disabled={busy !== null}
             onClick={() => {
               if (!window.confirm(`Remove the screen “${doc.name}” from the project?`)) return;
@@ -302,7 +304,7 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
               });
             }}
           >
-            <Trash2 size={13} aria-hidden /> Remove screen
+            <Trash2 size={15} aria-hidden />
           </button>
         </span>
       </div>
