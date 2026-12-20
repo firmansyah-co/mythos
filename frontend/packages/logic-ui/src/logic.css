@@ -85,7 +85,7 @@
   padding: 6px 0;
   border-right: 1px solid var(--c-rule);
   background: var(--c-surface-sunken);
-  color: var(--c-text-faint);
+  color: var(--c-text-muted);
   text-align: right;
   user-select: none;
 }
@@ -433,6 +433,10 @@ button.logic-diagnostic:hover {
 
 .ld-palette .ld-instruction > .icon-btn {
   flex-shrink: 0;
+}
+
+.ld-instruction__symbol::before {
+  content: attr(data-symbol);
 }
 
 .ld-instruction__name {

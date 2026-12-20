@@ -348,32 +348,52 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
           <LayoutGrid size={13} aria-hidden /> Portal view
         </button>
         <div className="editorbar__tabs" role="tablist" aria-label="Open editors" onWheel={scrollTabs}>
-          {editors.map((editor) => (
-            <div
-              key={editor.id}
-              className={`editorbar__tab${editor.id === activeEditorId ? ' is-active' : ''}`}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={editor.id === activeEditorId}
-                aria-controls={`editor-panel-${editor.id}`}
-                id={`editor-tab-${editor.id}`}
-                className="editorbar__tab-label"
-                onClick={() => focusEditor(editor.id)}
-              >
-                {editorTitle(editor, names, modules)}
-              </button>
-              <button
-                type="button"
-                className="editorbar__tab-close"
-                aria-label={`Close ${editorTitle(editor, names, modules)}`}
-                onClick={() => closeEditor(editor.id)}
-              >
-                <X size={11} />
-              </button>
-            </div>
-          ))}
+          {editors.map((editor) => {
+            const title = editorTitle(editor, names, modules);
+            return (
+              <div key={editor.id} className={`editorbar__tab${editor.id === activeEditorId ? ' is-active' : ''}`}>
+                {/* A tab list holds tabs only (WAI-ARIA): a tab closes with Delete, and its X is
+                    the mouse's, kept out of the tab order and of what a screen reader reads. */}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editor.id === activeEditorId}
+                  aria-controls={`editor-panel-${editor.id}`}
+                  aria-keyshortcuts="Delete"
+                  id={`editor-tab-${editor.id}`}
+                  className="editorbar__tab-label"
+                  onClick={() => focusEditor(editor.id)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Delete') return;
+                    event.preventDefault();
+                    closeEditor(editor.id);
+                    // Focus stays in the bar: on the tab of the editor shown now, or on Portal
+                    // view when none is left.
+                    const shown = useWorkbench.getState().activeEditorId;
+                    window.setTimeout(() =>
+                      (
+                        document.getElementById(`editor-tab-${shown}`) ??
+                        document.querySelector<HTMLElement>('.editorbar__portal')
+                      )?.focus()
+                    );
+                  }}
+                >
+                  {title}
+                </button>
+                <button
+                  type="button"
+                  className="editorbar__tab-close"
+                  tabIndex={-1}
+                  aria-hidden
+                  title={`Close ${title} (Delete)`}
+                  data-testid="editor-tab-close"
+                  onClick={() => closeEditor(editor.id)}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            );
+          })}
         </div>
         <span className={`editorbar__status${lastLog ? ` is-${lastLog.level}` : ''}`} title={lastLog?.text}>
           {lastLog?.text ?? ''}

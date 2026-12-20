@@ -210,6 +210,10 @@ clear UI behavior when history is unavailable.
 **Exit gate**. Keyboard-only Portal to tree to editor to inspector works. Axe checks pass for the
   shell and HMI. A visual regression set covers both themes and both target sizes.
 
+  The browser e2e checks every screen it photographs with axe-core (WCAG 2.1 A and AA), the
+  shell's and the HMI's among them, in each theme the screen can be drawn in, and all pass. The
+  keyboard-only run and the visual regression set remain.
+
 ### M5 — protocols, discovery and device agent
 
 - Keep Modbus TCP as the reference driver.

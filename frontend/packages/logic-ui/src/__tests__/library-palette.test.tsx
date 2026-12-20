@@ -238,6 +238,14 @@ for (const lang of [LD, FBD]) {
       // A favourite like any box.
       click(item(container, p, 'box:Motor')?.parentElement?.querySelector(`[data-testid="${p}-favourite-add"]`) ?? null);
       expect([...container.querySelectorAll(`[data-testid="${p}-favourite"]`)].map((b) => b.getAttribute('data-item'))).toContain('box:Motor');
+      // Its symbol is drawn like an icon, not written: the button's text is the name it is read and
+      // spoken by (WCAG 2.5.3), and the favourite, which shows the symbol only, has no text at all.
+      const offered = item(container, p, 'box:Motor')!;
+      expect([offered.textContent, offered.querySelector('[data-symbol]')?.getAttribute('data-symbol')]).toEqual([
+        'Motor (function block)',
+        'Motor',
+      ]);
+      expect(container.querySelector(`[data-testid="${p}-favourite"][data-item="box:Motor"]`)?.textContent).toBe('');
     });
 
     it('a library being checked is said, not shown empty', async () => {

@@ -6,6 +6,9 @@
  * inspector, task cards). The palette and marks are MythOS's own.
  */
 :root {
+  /* The browser draws its own widgets (a select's list, scroll bars, check boxes) in the theme. */
+  color-scheme: light;
+
   /* Chrome */
   --c-titlebar: #1e2733;
   --c-titlebar-text: #e8edf3;
@@ -17,9 +20,11 @@
   --c-surface-sunken: #eef1f4;
   --c-rule: #dde3ea;
 
-  /* Text */
+  /* Text. Every colour a reader must read meets WCAG 2.1 AA (4.5:1) on the surfaces it is used on,
+     in both themes; the e2e checks each screen with axe-core. Faint is for disabled controls only,
+     which WCAG exempts: never for text that must be read. */
   --c-text: #1b2430;
-  --c-text-muted: #5b6878;
+  --c-text-muted: #4f5b69;
   --c-text-faint: #8794a4;
   --c-text-inverse: #ffffff;
 
@@ -32,17 +37,17 @@
   --c-focus: #1f5f9e;
 
   /* Online: the one colour that means "this is live data from the controller". */
-  --c-online: #d9730d;
-  --c-online-soft: #fbead7;
+  --c-online: #b0520a;
+  --c-online-soft: #fdf0e1;
 
   /* Data quality. Colour is never the only carrier: every state also has a word. */
-  --c-good: #1a7f4b;
+  --c-good: #177545;
   --c-good-soft: #dff3e8;
   --c-bad: #b3261e;
   --c-bad-soft: #fbe3e1;
-  --c-warn: #9a5b00;
+  --c-warn: #8a5100;
   --c-warn-soft: #fbefd5;
-  --c-neutral: #5b6878;
+  --c-neutral: #4f5b69;
   --c-neutral-soft: #e6eaef;
 
   /* Brand mark */
@@ -71,6 +76,7 @@
 }
 
 :root[data-theme='dark'] {
+  color-scheme: dark;
   --c-titlebar: #090d14;
   --c-titlebar-text: #f8fafc;
   --c-chrome: #111827;

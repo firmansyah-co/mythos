@@ -351,10 +351,11 @@
   border-color: var(--c-warn, var(--c-chrome-border));
 }
 
+/* The brand colour is the mark's alone: white on it cannot be read (2.8:1). */
 .settings__badge--current {
-  background: var(--c-brand);
-  border-color: var(--c-brand);
-  color: #fff;
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: var(--c-text-inverse);
 }
 
 .settings__badge--muted {
