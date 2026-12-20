@@ -85,7 +85,10 @@ responsive layout collapses one into a labeled strip. A module-owned drawer requ
 The editor bar is part of the project view's lower chrome. It must preserve document identity,
 dirty state and active state when the work area changes. When more documents are open than it
 holds, at any window width, its tabs scroll sideways by the scrollbar or the wheel, the active tab
-is scrolled into view, and Portal view keeps its width and its one line.
+is scrolled into view, and Portal view keeps its width and its one line. A tab closes with Delete.
+The tab list holds tabs only: a tab's X is the mouse's, out of the tab order and of what a screen
+reader reads in the list. Closing a tab leaves focus on the tab of the editor shown, or on Portal
+view when none is left.
 
 ### 3.3 Object scope
 
@@ -188,6 +191,12 @@ Colour carries meaning consistently across engineering and runtime views.
 
 The orange brand colour never means process severity by itself. Alarm severity uses the alarm
 semantic palette and always includes a text label.
+
+Every colour drawn as text meets WCAG 2.1 AA, 4.5:1, on the surface it is drawn on, in both themes.
+`--c-text-faint` is for disabled controls only, which WCAG exempts, and the brand colour is never a
+background under text. `tokens.test.ts` checks each pair of tokens drawn as text, in both themes.
+The browser e2e checks each screen it photographs with axe-core, against WCAG 2.1 A and AA, in
+both themes.
 
 ### 5.4 Motion
 
@@ -364,6 +373,13 @@ Operator runtime is optimized for scanning and deliberate action.
 - Status never relies on colour alone.
 - Live regions announce alarm changes and command outcomes without repeatedly announcing telemetry.
 - Keyboard operation covers portal, tree, editor tabs, inspector tabs, dialogs and module controls.
+- A tab list holds tabs only. A tab closes with Delete.
+- A control's visible text is part of its accessible name (WCAG 2.5.3). A symbol that pictures a
+  control is drawn by the style sheet, like an icon.
+- A region that scrolls and holds no control of its own is named and focusable, so the keyboard
+  scrolls it.
+- A field is drawn on the theme's surface. Each theme sets the colour scheme of the browser's own
+  widgets.
 - Critical actions are reachable without a pointer and have a reversible path where the process
   permits one.
 

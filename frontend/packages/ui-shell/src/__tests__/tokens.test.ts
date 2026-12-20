@@ -16,14 +16,16 @@ function block(selector: string): Map<string, string> {
   const start = TOKENS.indexOf(selector);
   if (start < 0) throw new Error(`tokens.css has no ${selector}`);
   const body = TOKENS.slice(start, TOKENS.indexOf('}', start));
-  return new Map([...body.matchAll(/(--c-[a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].map((m) => [m[1], m[2]]));
+  return new Map(
+    [...body.matchAll(/(--c-[a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].map(([, name = '', hex = '']): [string, string] => [name, hex])
+  );
 }
 
-const THEMES: Record<string, Map<string, string>> = {
+const THEMES: [theme: string, colours: Map<string, string>][] = Object.entries({
   light: block(':root {'),
   // The dark theme sets what it changes; the rest is the light theme's.
   dark: new Map([...block(':root {'), ...block(":root[data-theme='dark'] {")]),
-};
+});
 
 function luminance(hex: string): number {
   const channel = (at: number) => {
@@ -34,8 +36,8 @@ function luminance(hex: string): number {
 }
 
 function contrast(a: string, b: string): number {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-  return (hi + 0.05) / (lo + 0.05);
+  const [la, lb] = [luminance(a), luminance(b)];
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
 /** Text a screen draws, the token it is drawn on, and where. */
@@ -56,8 +58,7 @@ const PAIRS: [text: string, on: string, where: string][] = [
 ];
 
 describe('the colour tokens', () => {
-  it.each(Object.keys(THEMES))('draw each text the workbench reads at 4.5:1 or more, in the %s theme', (theme) => {
-    const colours = THEMES[theme];
+  it.each(THEMES)('draw each text the workbench reads at 4.5:1 or more, in the %s theme', (_theme, colours) => {
     const low = PAIRS.flatMap(([text, on, where]) => {
       const [fg, bg] = [colours.get(text), colours.get(on)];
       if (!fg || !bg) return [`${where}: ${!fg ? text : on} is not set`];
@@ -85,9 +86,9 @@ describe('the colour tokens', () => {
     const used = new Map<string, string>();
     for (const file of files) {
       const text = readFileSync(file, 'utf8');
-      if (file.endsWith('.css')) for (const m of text.matchAll(/(--c-[a-z0-9-]+)\s*:/g)) defined.add(m[1]);
+      if (file.endsWith('.css')) for (const [, token = ''] of text.matchAll(/(--c-[a-z0-9-]+)\s*:/g)) defined.add(token);
       // A use with a fallback, var(--c-x, …), draws something when --c-x is missing.
-      for (const m of text.matchAll(/var\((--c-[a-z0-9-]+)\s*\)/g)) used.set(m[1], relative(PACKAGES, file));
+      for (const [, token = ''] of text.matchAll(/var\((--c-[a-z0-9-]+)\s*\)/g)) used.set(token, relative(PACKAGES, file));
     }
     expect(files.some((file) => file.endsWith('tokens.css'))).toBe(true);
     expect([...used].filter(([token]) => !defined.has(token)).map(([token, file]) => `${token} in ${file}`)).toEqual([]);
