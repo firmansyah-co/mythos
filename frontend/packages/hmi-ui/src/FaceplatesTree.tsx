@@ -40,6 +40,7 @@ function AddRow({
     return (
       <div
         role="treeitem"
+        aria-level={depth + 1}
         aria-selected={false}
         tabIndex={0}
         data-testid={testId}

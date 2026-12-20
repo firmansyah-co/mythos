@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { IoStatus } from '../api/client';
 import { useController } from '../data/controller';
@@ -11,6 +12,7 @@ import { ModuleMount } from '../modules/ModuleMount';
 import { moduleProblemCount, useModuleUi } from '../modules/registry';
 import { ConnectionStateBadge } from '../editors/ConnectionStateBadge';
 import { ForcedMark, QualityBadge, TagValue } from './QualityBadge';
+import { moveInTabRow, useListKeyboard } from './keyboard';
 import { RuntimeGate } from './RuntimeGate';
 
 function TagProperties({ uri }: { uri: string }) {
@@ -193,6 +195,9 @@ function DiagnosticsTab() {
 function Problems({ io }: { io: IoStatus }) {
   const select = useWorkbench((state) => state.select);
   const openEditor = useWorkbench((state) => state.openEditor);
+  // Rows a click selects: Tab enters them once, the arrows move, Space selects, Enter opens.
+  const [rows, setRows] = useState<HTMLTableSectionElement | null>(null);
+  useListKeyboard(rows, { item: 'tbody > tr' });
 
   const problems = currentProblems(io);
   if (problems.length === 0) {
@@ -214,7 +219,7 @@ function Problems({ io }: { io: IoStatus }) {
           <th>Problem</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody ref={setRows}>
         {problems.map((problem) => (
           <tr
             key={problem.id}
@@ -256,12 +261,14 @@ export function Inspector({ collapsed }: { collapsed: boolean }) {
     <section className="inspector" aria-label="Inspector window">
       <header className="pane__header">
         <span className="pane__title">Inspector</span>
-        <div className="inspector__tabs" role="tablist">
+        {/* One stop in the Tab order; the arrows show each tab's panel as they reach it. */}
+        <div className="inspector__tabs" role="tablist" onKeyDown={(event) => moveInTabRow(event)?.click()}>
           {TABS.map(({ id, label }) => (
             <button
               key={id}
               type="button"
               role="tab"
+              tabIndex={tab === id ? 0 : -1}
               aria-selected={tab === id}
               aria-controls={`inspector-panel-${id}`}
               id={`inspector-tab-${id}`}

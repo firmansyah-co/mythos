@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import type { IoStatus } from '../api/client';
 import { connectionById } from '../data/derive';
 import { formatClock } from '../data/quality';
 import { useWorkbench } from '../data/workbench';
+import { useListKeyboard } from '../shell/keyboard';
 import { RuntimeGate } from '../shell/RuntimeGate';
 import { ConnectionStateBadge } from './ConnectionStateBadge';
 
@@ -12,6 +14,9 @@ export function ConnectionDiagnostics({ connectionId }: { connectionId: string }
 
 function Detail({ io, connectionId }: { io: IoStatus; connectionId: string }) {
   const select = useWorkbench((state) => state.select);
+  // Rows a click selects: Tab enters them once, the arrows move, Space selects, Enter opens.
+  const [rows, setRows] = useState<HTMLTableSectionElement | null>(null);
+  useListKeyboard(rows, { item: 'tbody > tr' });
 
   const connection = connectionById(io, connectionId);
   if (!connection) {
@@ -77,7 +82,7 @@ function Detail({ io, connectionId }: { io: IoStatus; connectionId: string }) {
               <th>Reason</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody ref={setRows}>
             {connection.faults.map((fault) => (
               <tr key={fault.uri} onClick={() => select({ kind: 'tag', uri: fault.uri })}>
                 <td className="mono">{fault.uri}</td>

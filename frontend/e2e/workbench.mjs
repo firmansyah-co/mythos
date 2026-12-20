@@ -15,12 +15,42 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
 import { busyFollowsRun, stepMs, taskHasRun } from './judge.mjs';
 
 // axe-core, put into each tab the first time it is needed: every screenshot is also checked
 // against the WCAG 2.1 A and AA rules (the M4 exit gate).
 const AXE_SOURCE = createRequire(import.meta.url)('axe-core').source;
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
+
+/** The pixels of a PNG as Chromium writes one (8 bits a channel, RGB or RGBA, not interlaced). */
+function pngPixels(png) {
+  let width = 0, height = 0, channels = 4;
+  const idat = [];
+  for (let at = 8; at < png.length; ) {
+    const length = png.readUInt32BE(at);
+    const type = png.toString('ascii', at + 4, at + 8);
+    const data = png.subarray(at + 8, at + 8 + length);
+    if (type === 'IHDR') { width = data.readUInt32BE(0); height = data.readUInt32BE(4); channels = data[9] === 6 ? 4 : 3; }
+    if (type === 'IDAT') idat.push(data);
+    at += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const out = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let i = 0; i < stride; i++) {
+      const a = i >= channels ? out[y * stride + i - channels] : 0;
+      const b = y > 0 ? out[(y - 1) * stride + i] : 0;
+      const c = y > 0 && i >= channels ? out[(y - 1) * stride + i - channels] : 0;
+      const p = a + b - c;
+      const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+      out[y * stride + i] = (raw[y * (stride + 1) + 1 + i] + [0, a, b, (a + b) >> 1, paeth][filter]) & 255;
+    }
+  }
+  return { width, pixel: (x, y) => [...out.subarray(y * stride + x * channels, y * stride + x * channels + 3)] };
+}
 
 const [outDir, base, simPort, chromium = 'chromium'] = process.argv.slice(2);
 if (!outDir || !base || !simPort) {
@@ -2586,7 +2616,198 @@ END_FUNCTION_BLOCK
   await evaluate(`__t.click('Open or create a project')`); await sleep(500);
   await evaluate(`__t.click('Open existing project')`);
   const rowA = await until(`(() => { const i = __t.text('[data-testid="project-row"] td.mono, [data-testid="project-row"] td .mono').indexOf('plant_a'); return i >= 0 ? String(i) : null; })()`);
-  await evaluate(`__t.dblclick('project-row', ${Number(rowA)}); true`);
+
+  // 9d. Keyboard only, from the Portal through the tree and an editor to the inspector (M4's exit
+  // gate). From the list of projects until the editor bar, nothing is clicked: each key goes as a
+  // keyboard sends it. A key that acts (Space, Enter, Delete) is pressed only where the step
+  // before left the focus; where a step fails, the mouse puts the page where the next expects it.
+  {
+    const KEYS = {
+      Tab: [9, 'Tab'], Enter: [13, 'Enter', '\r'], Space: [32, ' ', ' '], Delete: [46, 'Delete'], Home: [36, 'Home'], End: [35, 'End'],
+      ArrowLeft: [37, 'ArrowLeft'], ArrowUp: [38, 'ArrowUp'], ArrowRight: [39, 'ArrowRight'], ArrowDown: [40, 'ArrowDown'],
+    };
+    const SHIFT = 8;
+    // A key with text goes as keyDown, which also types it (Enter and Space press a button); the
+    // others as rawKeyDown.
+    const key = async (name, modifiers = 0) => {
+      const [vk, k, text] = KEYS[name];
+      const base = { key: k, code: name, windowsVirtualKeyCode: vk, modifiers };
+      await send('Input.dispatchKeyEvent', text ? { type: 'keyDown', text, unmodifiedText: text, ...base } : { type: 'rawKeyDown', ...base });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+      await sleep(150);
+    };
+    // Where the focus is: what it is, what it reads, where on the page, and whether its ring shows.
+    const at = () => evaluate(`(() => { const el = document.activeElement;
+      if (!el || el === document.body) return { role: 'nothing' };
+      const style = getComputedStyle(el);
+      return {
+        role: el.getAttribute('role') || el.tagName.toLowerCase(),
+        name: ((el.tagName === 'TR' && el.querySelector('td')?.textContent) || el.querySelector('.tree__label')?.textContent
+          || el.getAttribute('aria-label') || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 60),
+        mono: el.tagName === 'TR' ? el.querySelector('.mono')?.textContent.trim() ?? null : null,
+        testid: el.getAttribute('data-testid'),
+        selected: el.getAttribute('aria-selected'),
+        expanded: el.getAttribute('aria-expanded'),
+        level: el.getAttribute('aria-level'),
+        module: el.closest('.tree__module') !== null,
+        region: ['portal__panel', 'tree', 'workarea', 'inspector', 'editorbar'].find((c) => el.closest('.' + c)) ?? null,
+        ring: el.matches(':focus-visible') && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2,
+      }; })()`);
+    // Whether the focus ring is drawn, not only styled: a pixel of the 2 just inside the focused
+    // element's left edge, halfway down, is the theme's focus colour.
+    const painted = async () => {
+      const box = await evaluate(`(() => { const r = document.activeElement.getBoundingClientRect();
+        return { x: Math.floor(r.left), y: Math.floor(r.top + r.height / 2),
+          focus: getComputedStyle(document.documentElement).getPropertyValue('--c-focus').trim() }; })()`);
+      const strip = await send('Page.captureScreenshot', { format: 'png', clip: { x: box.x, y: box.y, width: 4, height: 1, scale: 1 } });
+      const png = pngPixels(Buffer.from(strip.result.data, 'base64'));
+      const want = [1, 3, 5].map((i) => parseInt(box.focus.slice(i, i + 2), 16));
+      const seen = [0, 1, 2].map((x) => png.pixel(x, 0));
+      return { drawn: seen.some((px) => px.every((v, i) => Math.abs(v - want[i]) <= 24)), focus: box.focus, seen };
+    };
+    // Tab (or Shift+Tab) until `want` holds, at most `most` times: the stop reached, and those passed.
+    const tabTo = async (want, most = 60, modifiers = 0) => {
+      const passed = [];
+      for (let i = 0; i < most; i++) {
+        await key('Tab', modifiers);
+        const f = await at();
+        if (want(f)) return { f, passed };
+        passed.push(`${f.role}:${f.name}`);
+      }
+      return { f: null, passed };
+    };
+    const path = () => evaluate(`__t.text('.workarea__path')[0] ?? ''`);
+
+    // The Portal: the projects are one stop; the arrows move, Space chooses, Enter opens.
+    const list = await tabTo((f) => f.testid === 'project-row');
+    check('on the Portal, Tab reaches the list of projects', list.f !== null, JSON.stringify(list.passed));
+    let row = list.f;
+    for (let i = 0; i < 10 && row && row.mono !== 'plant_a'; i++) { await key('ArrowDown'); row = await at(); }
+    if (row?.mono === 'plant_a') await key('Space');
+    const offered = await evaluate(`({ selected: document.activeElement.getAttribute('aria-selected'),
+      open: [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Open')?.disabled === false })`);
+    const rowRing = row?.mono === 'plant_a' ? await painted() : null;
+    check('the arrows reach plant_a, and Space chooses it: Open is offered, and the row shows its focus ring',
+      row?.mono === 'plant_a' && row.ring && rowRing?.drawn && offered.selected === 'true' && offered.open, JSON.stringify({ row, rowRing, offered }));
+    const pastList = row?.mono === 'plant_a' ? await tabTo(() => true, 1) : { f: null };
+    check('the list is one stop: Tab goes on to Open', pastList.f?.role === 'button' && pastList.f.name === 'Open', JSON.stringify(pastList.f));
+    if (pastList.f?.name === 'Open') {
+      await key('Tab', SHIFT);
+      if ((await at()).mono === 'plant_a') await key('Enter');
+    }
+    const opened = await until(`__t.has('[data-testid="project-view"]') && __t.text('.workarea__path')[0]?.startsWith('Boiler House')`, 8000);
+    check('Shift+Tab returns to plant_a, and Enter opens it', !!opened, await path());
+    if (!opened) {
+      await evaluate(`__t.dblclick('project-row', ${Number(rowA)}); true`);
+      await until(`__t.has('[data-testid="project-view"]')`);
+    }
+
+    // The tree: one stop, entered on the node selected; the arrows go through the modules' nodes
+    // as through its own.
+    const toTree = await tabTo((f) => f.role === 'treeitem');
+    const nodeRing = toTree.f ? await painted() : null;
+    check('Tab reaches the project tree on the node selected, the project, its focus ring drawn',
+      toTree.f?.testid === 'tree-project' && toTree.f.selected === 'true' && toTree.f.ring && nodeRing?.drawn,
+      JSON.stringify({ f: toTree.f, nodeRing, passed: toTree.passed }));
+    const inTree = toTree.f !== null;
+    const leftTree = inTree ? await tabTo(() => true, 1) : { f: null };
+    if (inTree) await key('Tab', SHIFT);
+    const backInTree = await at();
+    check('the tree is one stop: Tab leaves it, and Shift+Tab comes back to the same node',
+      leftTree.f !== null && leftTree.f.role !== 'treeitem' && backInTree.testid === 'tree-project', JSON.stringify({ left: leftTree.f, back: backInTree }));
+    // Each node, a module's too, states the level it is drawn at (HIG §7.1).
+    const misleveled = await evaluate(`[...document.querySelectorAll('[role="tree"] [role="treeitem"]')]
+      .filter((n) => n.getAttribute('aria-level') !== String((parseFloat(n.style.paddingLeft) - 6) / 16 + 1))
+      .map((n) => n.textContent.trim() + ' @' + n.getAttribute('aria-level') + ' ' + n.style.paddingLeft)`);
+    const counted = await evaluate(`[...document.querySelectorAll('[role="tree"] [role="treeitem"]')].map((n) => n.closest('.tree__module') ? 'module' : 'shell')`);
+    check('every node of the project tree, the modules’ too, states the level it is drawn at',
+      misleveled.length === 0 && counted.includes('module') && counted.includes('shell'), JSON.stringify({ misleveled, nodes: counted.length }));
+    if (backInTree.role === 'treeitem') {
+      await key('End');
+      const lastNode = await at();
+      await key('ArrowUp');
+      const aboveLast = await at();
+      const lastTwo = await evaluate(`[...document.querySelectorAll('[role="tree"] [role="treeitem"]')].slice(-2).map((n) => n.querySelector('.tree__label')?.textContent.trim())`);
+      check('End goes to the last node, a module’s, and ArrowUp on from it',
+        lastNode.module && JSON.stringify([aboveLast.name, lastNode.name]) === JSON.stringify(lastTwo), JSON.stringify({ lastNode, aboveLast, lastTwo }));
+      // A module draws its nodes in a React root of its own: the tree reads each key before the
+      // node acts on it, so a node that closes keeps the focus.
+      let section = aboveLast;
+      for (let i = 0; i < 40 && section.role === 'treeitem' && !(section.module && section.expanded === 'true'); i++) { await key('ArrowUp'); section = await at(); }
+      await key('ArrowLeft');
+      const closed = await at();
+      await key('ArrowRight');
+      const reopened = await at();
+      check('a module’s open node closes on ArrowLeft and opens again on ArrowRight, keeping the focus',
+        section.module && section.expanded === 'true' && closed.name === section.name && closed.expanded === 'false'
+          && reopened.name === section.name && reopened.expanded === 'true', JSON.stringify({ section, closed, reopened }));
+
+      await key('Home');
+      let conn = await at();
+      for (let i = 0; i < 12 && conn.role === 'treeitem' && conn.testid !== 'tree-connection'; i++) { await key('ArrowDown'); conn = await at(); }
+      await key('ArrowRight');
+      const under = await at();
+      await key('ArrowLeft');
+      const backUp = await at();
+      check('ArrowRight goes from an open connection to the first node under it, and ArrowLeft back',
+        conn.testid === 'tree-connection' && conn.expanded === 'true' && under.name === 'Configuration'
+          && Number(under.level) === Number(conn.level) + 1 && backUp.testid === 'tree-connection', JSON.stringify({ conn, under, backUp }));
+      if (backUp.testid === 'tree-connection') await key('Space');
+      const props = await until(`(() => __t.text('.inspector__body dt').includes('Driver') ? __t.text('.inspector__body dd') : null)()`, 4000);
+      check('Space selects the connection, and the inspector shows its properties',
+        (await at()).selected === 'true' && Array.isArray(props) && props.includes('modbus'), JSON.stringify(props));
+
+      await key('Home');
+      await key('ArrowDown');
+      const audit = await at();
+      if (audit.testid === 'tree-audit') await key('Enter');
+      const auditShown = await until(`__t.text('.workarea__path')[0]?.includes('Audit ledger')`, 6000);
+      check('ArrowDown reaches Audit ledger, and Enter opens it', audit.testid === 'tree-audit' && !!auditShown, JSON.stringify({ audit, path: await path() }));
+
+      // The editor, then the inspector.
+      const toEditor = await tabTo(() => true, 1);
+      check('one Tab leaves the tree for the editor', toEditor.f?.region === 'workarea' && toEditor.f.ring, JSON.stringify(toEditor.f));
+    }
+    const toInspector = await tabTo((f) => f.role === 'tab' && f.region === 'inspector', 80);
+    const tabRing = toInspector.f ? await painted() : null;
+    check('Tab goes on through the editor to the inspector, onto the tab shown, its focus ring drawn',
+      toInspector.f?.name === 'Properties' && toInspector.f.selected === 'true' && toInspector.f.ring && tabRing?.drawn,
+      JSON.stringify({ f: toInspector.f, tabRing, passed: toInspector.passed.length }));
+    if (toInspector.f) {
+      await key('ArrowRight');
+      const info = await at();
+      const infoPanel = await evaluate(`document.querySelector('.inspector__body')?.getAttribute('aria-labelledby') ?? null`);
+      await key('ArrowRight');
+      await key('ArrowRight');
+      const round = await at();
+      const shownProps = await evaluate(`__t.text('.inspector__body dd')`);
+      check('the arrows show each inspector tab as they reach it, and come round to Properties, still the connection’s',
+        info.name === 'Info' && info.selected === 'true' && infoPanel === 'inspector-tab-info' && round.name === 'Properties'
+          && round.selected === 'true' && shownProps.includes('modbus'), JSON.stringify({ info, infoPanel, round, shownProps }));
+      await shot('e2e_9d_keyboard_inspector');
+    }
+
+    // The editor bar: one stop, on the editor shown; the arrows move, Enter shows the editor
+    // reached, Delete closes one.
+    const toBar = await tabTo((f) => f.role === 'tab' && f.region === 'editorbar', 40);
+    const onAudit = toBar.f?.name === 'Audit ledger' && toBar.f.selected === 'true';
+    if (onAudit) await key('ArrowLeft');
+    const overviewTab = await at();
+    const before = await path();
+    if (onAudit && overviewTab.name === 'Project overview') await key('Enter');
+    const overviewShown = await until(`(__t.text('.workarea__path')[0] ?? '').startsWith('Boiler House') && !__t.text('.workarea__path')[0].includes('Audit ledger')`, 4000);
+    if (onAudit && overviewTab.name === 'Project overview') await key('ArrowRight');
+    if ((await at()).name === 'Audit ledger') await key('Delete');
+    const afterClose = await at();
+    const editorTabs = await evaluate(`__t.text('.editorbar__tabs [role="tab"]')`);
+    check('in the editor bar Tab lands on the editor shown; the arrows move, Enter shows the editor reached, and Delete closes one',
+      onAudit && overviewTab.name === 'Project overview' && overviewTab.selected === 'false' && before.includes('Audit ledger')
+        && !!overviewShown && afterClose.name === 'Project overview' && JSON.stringify(editorTabs) === '["Project overview"]',
+      JSON.stringify({ toBar: toBar.f, overviewTab, before, afterClose, editorTabs }));
+    if ((await evaluate(`__t.text('.editorbar__tabs [role="tab"]')`)).includes('Audit ledger')) {
+      await evaluate(`[...document.querySelectorAll('.editorbar__tab')].find((t) => t.textContent.includes('Audit ledger'))?.querySelector('[data-testid="editor-tab-close"]')?.click(); true`);
+    }
+  }
   check('plant_a is open again', !!(await until(`__t.has('[data-testid="project-view"]') && __t.text('.workarea__path')[0]?.startsWith('Boiler House')`)),
     await evaluate(`__t.text('.workarea__path')[0]`));
   await evaluate(`__t.click('Project')`); await sleep(150);

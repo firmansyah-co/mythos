@@ -134,8 +134,13 @@ retention management.
   start collapsed. At 720 pixels or less, the tree also collapses. Desktop visibility is restored
   on return to a wide viewport. [Chromium evidence](../docs-site/panes.html) covers the Audit
   ledger fixture in light and dark themes.
-- Keyboard project-tree navigation. An editor tab closes with Delete, and focus stays in the
-  editor bar
+- Keyboard operation from the Portal through the tree and an editor to the inspector. The browser
+  e2e checks it with the keyboard alone. Every list a click selects in is one stop in the Tab order:
+  the project tree with the modules' nodes, the Portal's projects, the tag table, Devices &
+  networks, a connection's tags not read, and the inspector's problems. In each, the arrows, Home
+  and End move, Space selects, and Enter opens. In the tree, the right and left arrows also open,
+  close and move by level. The inspector's tabs and the editor bar's tabs are one stop each, and
+  the arrows move between them. An editor tab closes with Delete, and focus stays in the editor bar
 - HMI screen authoring and release. The screen editor keeps a 100-step undo and redo history per
   screen for the session, in which a drag or a resize is one step. It selects several elements
   with Shift-click or Ctrl+A, moves a selection as a group that stops whole at the canvas edge,

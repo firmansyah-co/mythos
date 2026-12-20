@@ -7,6 +7,7 @@ import { log } from '../data/log';
 import { APP_CHANNEL, APP_VERSION } from '../lib/appVersion';
 import { useWorkbench } from '../data/workbench';
 import { ModuleMount } from '../modules/ModuleMount';
+import { useListKeyboard } from './keyboard';
 import { useModuleUi } from '../modules/registry';
 
 /** The Portal's own pages, or a module's (`module:<id>`). */
@@ -42,6 +43,9 @@ function OpenProject() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  // Rows a click selects: Tab enters them once, the arrows move, Space selects, Enter opens.
+  const [rows, setRows] = useState<HTMLTableSectionElement | null>(null);
+  useListKeyboard(rows, { item: 'tbody > tr' });
 
   const load = useCallback(async () => {
     setError(null);
@@ -125,7 +129,7 @@ function OpenProject() {
                   <th>Controller</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody ref={setRows}>
                 {listing.rows.map((row) => (
                   <tr
                     key={row.id}

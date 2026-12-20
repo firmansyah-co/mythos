@@ -97,6 +97,14 @@ describe('the Library section of the project tree', () => {
     expect(byTestId(tree, 'tree-library-empty')).toBeNull();
     expect(byTestId(tree, 'tree-library-error')).toBeNull();
     expect(byTestId(tree, 'tree-library-reading')).toBeNull();
+    // Each node states the level it is drawn at (HIG §7.1): the module's section at 2, under it 3.
+    const nodes = [...tree.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+    expect(nodes.length).toBeGreaterThan(2);
+    expect(
+      nodes
+        .filter((node) => node.getAttribute('aria-level') !== String((parseFloat(node.style.paddingLeft) - 6) / 16 + 1))
+        .map((node) => `${node.textContent} @${node.getAttribute('aria-level')}`)
+    ).toEqual([]);
 
     // Opened with a double-click and with Enter, on the editor of its kind, by the stored name.
     const motors = tree.querySelectorAll('[data-testid="tree-library-source"]')[1] ?? null;

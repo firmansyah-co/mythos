@@ -25,6 +25,7 @@ function TreeNode({ depth, icon, label, mark, expanded, onToggle, onOpen, testId
   return (
     <div
       role="treeitem"
+      aria-level={depth + 1}
       aria-selected={false}
       aria-expanded={expanded}
       tabIndex={0}
@@ -88,6 +89,7 @@ function AddRow({ label, field, testId, onName }: { label: string; field: string
     return (
       <div
         role="treeitem"
+        aria-level={4}
         aria-selected={false}
         tabIndex={0}
         data-testid={testId}

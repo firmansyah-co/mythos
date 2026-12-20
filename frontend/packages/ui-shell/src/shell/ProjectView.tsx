@@ -7,6 +7,7 @@ import { useRuntimeScope } from '../data/scope';
 import { goOffline, goOnline, useTelemetry } from '../data/telemetry';
 import { useWorkbench } from '../data/workbench';
 import { Inspector } from './Inspector';
+import { moveInTabRow } from './keyboard';
 import { MenuBar, type Menu } from './MenuBar';
 import { ProjectTree } from './ProjectTree';
 import { useModuleUi } from '../modules/registry';
@@ -347,7 +348,15 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
         <button type="button" className="editorbar__portal" onClick={showPortal}>
           <LayoutGrid size={13} aria-hidden /> Portal view
         </button>
-        <div className="editorbar__tabs" role="tablist" aria-label="Open editors" onWheel={scrollTabs}>
+        {/* One stop in the Tab order, on the editor shown. The arrows move between the tabs, and
+            Enter or Space shows the editor reached: an editor takes longer to draw than a panel. */}
+        <div
+          className="editorbar__tabs"
+          role="tablist"
+          aria-label="Open editors"
+          onWheel={scrollTabs}
+          onKeyDown={moveInTabRow}
+        >
           {editors.map((editor) => {
             const title = editorTitle(editor, names, modules);
             return (
@@ -357,6 +366,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
                 <button
                   type="button"
                   role="tab"
+                  tabIndex={editor.id === activeEditorId ? 0 : -1}
                   aria-selected={editor.id === activeEditorId}
                   aria-controls={`editor-panel-${editor.id}`}
                   aria-keyshortcuts="Delete"
