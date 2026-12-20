@@ -112,7 +112,12 @@ struct WriteTarget {
     mode: ExecutionMode,
 }
 
+/// Host-side revalidation for a time-sensitive command after it leaves the queue.
+/// A callback is only allocated for operator writes with a sample deadline.
+pub(crate) type DispatchCheck = Box<dyn FnOnce(&str) -> bool + Send>;
+
 struct WriteRequest {
+    check: Option<DispatchCheck>,
     uri: String,
     value: serde_json::Value,
     done: oneshot::Sender<Result<(), WriteError>>,
@@ -209,6 +214,16 @@ impl IoStatusHandle {
         value: serde_json::Value,
         owner: Option<&str>,
     ) -> Result<(), WriteError> {
+        self.write_checked(uri, value, owner, None).await
+    }
+
+    pub(crate) async fn write_checked(
+        &self,
+        uri: &str,
+        value: serde_json::Value,
+        owner: Option<&str>,
+        check: Option<DispatchCheck>,
+    ) -> Result<(), WriteError> {
         let owned_by = self
             .owners
             .read()
@@ -253,16 +268,29 @@ impl IoStatusHandle {
         }
         let (done, answer) = oneshot::channel();
         let request = WriteRequest {
+            check,
             uri: uri.to_string(),
             value,
             done,
         };
         // Not delivered: the task is gone, and nothing was sent to the device.
-        target
-            .connection
-            .send(request)
-            .await
-            .map_err(|_| WriteError::Stopped)?;
+        if request.check.is_some() {
+            target
+                .connection
+                .try_send(request)
+                .map_err(|error| match error {
+                    mpsc::error::TrySendError::Full(_) => {
+                        WriteError::Refused("write queue is full".into())
+                    }
+                    mpsc::error::TrySendError::Closed(_) => WriteError::Stopped,
+                })?;
+        } else {
+            target
+                .connection
+                .send(request)
+                .await
+                .map_err(|_| WriteError::Stopped)?;
+        }
         // Delivered and then dropped unanswered: the task ended with the request in hand.
         answer.await.unwrap_or_else(|_| {
             Err(WriteError::NotConfirmed(
@@ -1465,6 +1493,14 @@ async fn run_connection(
                         "physical writes are disabled in manual simulation mode".to_string(),
                     )));
                     continue;
+                }
+                if let Some(check) = request.check {
+                    if request.done.is_closed() || !check(&id) {
+                        let _ = request.done.send(Err(WriteError::Refused(
+                            "the live sample expired or its source changed before dispatch".into()
+                        )));
+                        continue;
+                    }
                 }
                 // Between two poll cycles, never during one: the driver has one conversation
                 // with its device. Bounded like a poll, and for the same reason.

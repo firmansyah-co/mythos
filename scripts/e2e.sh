@@ -20,6 +20,10 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Use exactly the binaries built by Cargo, including in a worktree with a separate target.
+BUILD_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+if [[ "$BUILD_DIR" != /* ]]; then BUILD_DIR="$ROOT/$BUILD_DIR"; fi
+BUILD_DIR="$BUILD_DIR/debug"
 HTTP_PORT="${MYTHOS_E2E_HTTP_PORT:-18084}"
 SIM_PORT="${MYTHOS_E2E_SIM_PORT:-1504}"
 
@@ -108,26 +112,26 @@ mkdir -p "$WORK/data" "$WORK/shots"
 mkdir -p "$WORK/install/bin" "$WORK/install/modules-ui/org.mythos.test.notes" \
     "$WORK/install/modules-ui/org.mythos.hmi" "$WORK/install/modules-ui/org.mythos.discovery" \
     "$WORK/install/modules-ui/org.mythos.logic" "$WORK/install/modules-ui/org.mythos.data"
-cp "$ROOT/target/debug/mythos-module-modbus" "$WORK/install/bin/"
+cp "$BUILD_DIR/mythos-module-modbus" "$WORK/install/bin/"
 # The HMI is a service module with its own UI (ADR-011 step 4), installed as a release installs it.
-cp "$ROOT/target/debug/mythos-module-hmi" "$WORK/install/bin/"
+cp "$BUILD_DIR/mythos-module-hmi" "$WORK/install/bin/"
 cp "$ROOT/frontend/packages/hmi-ui/dist/entry.js" "$ROOT/frontend/packages/hmi-ui/dist/hmi.css" \
     "$WORK/install/modules-ui/org.mythos.hmi/"
 # Discovery (ADR-012 §2.2): always on, it announces this edge and lists others in the Portal.
-cp "$ROOT/target/debug/mythos-module-discovery" "$WORK/install/bin/"
+cp "$BUILD_DIR/mythos-module-discovery" "$WORK/install/bin/"
 cp "$ROOT/plugins/discovery/ui/entry.js" "$WORK/install/modules-ui/org.mythos.discovery/"
 # The logic runtime (ADR-013 §2.4): a runtime module, with no UI of its own.
-cp "$ROOT/target/debug/mythos-module-runtime-vm" "$WORK/install/bin/"
+cp "$BUILD_DIR/mythos-module-runtime-vm" "$WORK/install/bin/"
 # Logic authoring (ADR-013 §2.6): a service module with its own UI, the program editor.
-cp "$ROOT/target/debug/mythos-module-logic" "$WORK/install/bin/"
+cp "$BUILD_DIR/mythos-module-logic" "$WORK/install/bin/"
 cp "$ROOT/frontend/packages/logic-ui/dist/entry.js" "$ROOT/frontend/packages/logic-ui/dist/logic.css" \
     "$WORK/install/modules-ui/org.mythos.logic/"
 # User types and data blocks (ADR-014 §2.8): a service module with its own UI, the editors of
 # user types and data blocks.
-cp "$ROOT/target/debug/mythos-module-data" "$WORK/install/bin/"
+cp "$BUILD_DIR/mythos-module-data" "$WORK/install/bin/"
 cp "$ROOT/frontend/packages/data-ui/dist/entry.js" "$ROOT/frontend/packages/data-ui/dist/data.css" \
     "$WORK/install/modules-ui/org.mythos.data/"
-cp "$ROOT/target/debug/service-module-under-test" "$WORK/install/bin/mythos-module-notes"
+cp "$BUILD_DIR/service-module-under-test" "$WORK/install/bin/mythos-module-notes"
 cp "$ROOT/crates/mythos-module-tests/ui/entry.js" "$WORK/install/modules-ui/org.mythos.test.notes/"
 API="http://127.0.0.1:${HTTP_PORT}"
 
@@ -143,8 +147,8 @@ MYTHOS_SETUP_CODE="$SETUP_CODE" \
 MYTHOS_MODULE_PATH="$WORK/install/bin" MYTHOS_HTTPS_PORT=0 \
 MYTHOS_STORAGE_ROOT="$WORK/data" MYTHOS_HTTP_PORT="$HTTP_PORT" MYTHOS_SHM_NAME="$SHM" \
 MYTHOS_STATIC_DIR="$ROOT/frontend/packages/ui-shell/dist" \
-    "$ROOT/target/debug/mythos-server" >"$WORK/server.log" 2>&1 & SRV=$!
-"$ROOT/target/debug/examples/modbus_sim" "127.0.0.1:${SIM_PORT}" >"$WORK/sim.log" 2>&1 & SIM=$!
+    "$BUILD_DIR/mythos-server" >"$WORK/server.log" 2>&1 & SRV=$!
+"$BUILD_DIR/examples/modbus_sim" "127.0.0.1:${SIM_PORT}" >"$WORK/sim.log" 2>&1 & SIM=$!
 
 ready=""
 for _ in $(seq 1 50); do
@@ -202,7 +206,7 @@ curl -fsS -o /dev/null "${AUTH[@]}" -X PUT "$API/api/v1/projects/plant_a/notes/n
 
 # The control program the run loads into a runtime (ADR-013 §2.5), compiled here for the PC
 # profile by the compiler itself: this step is of the Runtimes page, not of the logic module.
-"$ROOT/target/debug/examples/runtime_program" "$ROOT/frontend/e2e/fan.st" pc >"$WORK/fan.json" \
+"$BUILD_DIR/examples/runtime_program" "$ROOT/frontend/e2e/fan.st" pc >"$WORK/fan.json" \
     || cannot_run "the control program frontend/e2e/fan.st did not compile"
 
 echo "=== workbench, in $BROWSER ==="

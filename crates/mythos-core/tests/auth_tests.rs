@@ -257,6 +257,29 @@ async fn each_role_may_do_what_its_level_allows_and_no_more() {
         body["error"].as_str().unwrap().contains("operator"),
         "{body}"
     );
+    let hmi_write = Some(
+        json!({"value": 1, "project_id":"plant", "screen_id":"boiler", "element_id": "setpoint", "reason": "operator adjustment"}),
+    );
+    let (status, body, _) = rig
+        .send(
+            &viewer,
+            "PUT",
+            "/api/v1/hmi/tags/external.A.B.c/value",
+            hmi_write.clone(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    for who in [&operator, &engineer, &admin] {
+        let (status, body, _) = rig
+            .send(
+                who,
+                "PUT",
+                "/api/v1/hmi/tags/external.A.B.c/value",
+                hmi_write.clone(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
     for who in [&operator, &engineer, &admin] {
         let (status, body, _) = rig
             .send(

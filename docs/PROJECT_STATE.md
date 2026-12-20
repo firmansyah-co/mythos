@@ -132,7 +132,11 @@ retention management.
   ledger fixture in light and dark themes.
 - Keyboard project-tree navigation
 - HMI screen authoring and release
-- Operator runtime with live values and quality state
+- Released I/O fields use a keyboard-accessible confirmation dialog with a reason. The PC host
+  checks the active project, field binding, public read/write access, poll health and force state.
+  The module (0.1.3) runs the portable intent check for up to 128 bound fields per screen.
+  The controller records attempts and results and waits for driver confirmation. The next
+  telemetry sample supplies readback. See [operator instructions](../docs-site/hmi-writes.html).
 - Custom confirmation dialog for the critical project and plant actions
 - Active HIG and UIUX contract in `docs/hig/` covering shell regions, module contributions,
   quality states, accessibility and proof receipts
@@ -145,11 +149,11 @@ retention management.
 | --- | --- | --- |
 | Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. The host verifies opt-in Ed25519 `artifact_auth` records against a versioned trusted keyring before module start. The compiler/build producer, keyring administration, embedded slots and rollback execution remain incomplete. | Add producer signing, authenticated keyring lifecycle, embedded dual-bank verification and recovery proof |
 | PC runtime adapter | Validates MLAR, uses the existing scheduler, rejects lower artifact revisions before module start, verifies opt-in host-side signatures and persists active/known-good revision metadata atomically across process replacement. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core`, then add producer signing, keyring administration and rollback execution |
-| HMI portable core | Core types and a bounded PC host binding adapter exist. The adapter returns host-authorized intents but does not perform tag writes or render screens. | Connect the adapter to the operator renderer and authorized tag-write/audit path |
+| HMI portable core | PC runtime requests pass through the bounded adapter and the host-authorized write and audit path. | Compact screen artifacts, target renderer and firmware conformance |
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI, scanner-owned physical-tag evaluation and monotonic event sequence numbers exist. Runtime TEXT tags still use a telemetry fallback, and delay timing uses a host monotonic clock while signed audit context remains incomplete. | Complete TEXT source handoff and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Each I/O connection explicitly declares `physical_hardware` (default) or `manual_simulation`. Engineer-only typed sample injection writes `UNCERTAIN_SUBSTITUTE` with `SIMULATION_ACTIVE`, blocks physical writes, and records an audit attempt/result. Disconnect and driver failure never switch modes. | Add HMI controls and scenario persistence. Simulation remains host-side until an embedded device agent supports the same contract |
-| HMI controls | Runtime fields offer guarded operator writes only for active, online, GOOD, non-forced tags with `READ_WRITE` metadata. Results distinguish confirmed, unknown and refused writes. | Add server-side range/interlock policy, reason capture, audit records and portable-intent integration |
+| HMI controls | Runtime fields offer guarded operator writes only for active, online, GOOD, non-forced tags with `READ_WRITE` metadata. The controller verifies a released field, requires a reason and records the target and result. Results distinguish confirmed, unknown and refused writes. | Add server-side range/interlock policy and portable embedded intent execution |
 | Write audit integrity | Operator write attempts and outcomes are persisted in a durable SHA-256 hash chain and exposed through REST, MCP and the Audit ledger editor. The chain is tamper-evident but unsigned, bounded to 16 MiB or 100,000 records, and has incomplete lifecycle coverage. New audited actions fail closed at the quota. Engineers can archive and rotate the validated ledger through `POST /api/v1/system/audit/rotate`, which preserves a byte-for-byte archive and starts a continuity record. | Add external signature or trust anchor and lifecycle coverage |
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |

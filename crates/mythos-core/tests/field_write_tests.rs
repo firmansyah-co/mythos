@@ -155,6 +155,29 @@ async fn put_value(router: &Router, uri: &str, body: Value) -> (StatusCode, Valu
     )
 }
 
+async fn put_hmi_value(router: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/hmi/tags/{uri}/value"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
 async fn get_json(router: &Router, path: &str) -> Value {
     let response = router
         .clone()
@@ -218,6 +241,46 @@ async fn an_operator_writes_a_setpoint_the_device_takes_it_and_the_tag_reads_it_
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(sim.holding(2).await, Some(25), "2.5 at 0.1 per count");
 
+    rig.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_hmi_intent_requires_reason_and_records_its_element_in_the_audit_ledger() {
+    let sim = ModbusSimServer::start("127.0.0.1:0").await.unwrap();
+    sim.set_holding(0, 10).await;
+    let rig = plant(&sim, 50).await;
+    reads(&rig.router, SETPOINT, json!(10)).await;
+
+    let (status, body) = put_hmi_value(
+        &rig.router,
+        SETPOINT,
+        json!({"value": 42, "project_id": "plant", "screen_id":"boiler", "element_id": "steam-setpoint", "reason": "operator adjustment"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["written"], false);
+
+    let audit = get_json(&rig.router, "/api/v1/system/audit?limit=20").await;
+    let records = audit.as_array().unwrap();
+    assert!(records.iter().any(|record| {
+        record["action"] == "hmi_write_attempt"
+            && record["value"]["element_id"] == "steam-setpoint"
+            && record["value"]["reason"] == "operator adjustment"
+    }));
+    assert!(records.iter().any(|record| {
+        record["action"] == "hmi_write_result"
+            && record["outcome"] == "refused"
+            && record["value"]["element_id"] == "steam-setpoint"
+    }));
+
+    let (status, body) = put_hmi_value(
+        &rig.router,
+        SETPOINT,
+        json!({"value": 43, "project_id": "plant", "screen_id":"boiler", "element_id": "steam-setpoint", "reason": "  "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(sim.holding(0).await, Some(10));
     rig.runtime.shutdown().await;
 }
 

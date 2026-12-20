@@ -125,10 +125,14 @@ async fn rig_with(extra: &[(&str, &str)]) -> Rig {
         DriverRegistry::discover(&dirs).await,
         dirs,
     );
-    let state = ApiState::<DefaultShm>::new(Arc::clone(&storage), catalog, None)
+    let reader = mythos_shm::ShmReaderHandle::<DefaultShm>::new(&shm, 32).unwrap();
+    let state = ApiState::<DefaultShm>::new(Arc::clone(&storage), catalog, Some(reader))
         .with_io_manager(Arc::clone(&io))
         .with_auth(auth);
 
+    let services = mythos_core::services::ServiceHost::new(state.hmi_events.clone());
+    services.sync(io.service_modules()).await;
+    let state = state.with_services(services);
     let sim = ModbusSimServer::start("127.0.0.1:0").await.unwrap();
     sim.set_input(0, 20).await;
     sim.set_holding(1, 999).await;
@@ -244,6 +248,238 @@ impl Rig {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+}
+
+#[tokio::test]
+async fn hmi_dispatch_checks_the_released_binding_and_live_bus_before_writing() {
+    let rig = rig_with(&[(
+        env!("CARGO_BIN_EXE_hmi-module-under-test"),
+        "mythos-module-hmi",
+    )])
+    .await;
+    let io = "/api/v1/projects/plant/io";
+    let screens = "/api/v1/projects/plant/hmi/screens";
+    let release = "/api/v1/projects/plant/hmi/commit";
+    let write = format!("/api/v1/hmi/tags/{SPEED}/value");
+    let (status, body) = rig
+        .send(&rig.engineer, "PUT", io, Some(rig.io_config()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (_, values) = rig
+            .send(&rig.operator, "GET", "/api/v1/tags/values", None)
+            .await;
+        if values["updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["uri"] == SPEED && u["quality"] == "GOOD")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no live speed sample: {values}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (status, screen) = rig
+        .send(&rig.engineer, "POST", screens, Some(json!({"name":"Pump"})))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{screen}");
+    let id = screen["id"].as_str().unwrap();
+    let draft = format!("{screens}/{id}/draft");
+    let canvas = |tag: &str| json!({"components":[{"type":"io_field","id":"drive","tag":tag,"label":"Speed","unit":"rpm","x":8,"y":16,"width":200,"height":56}]});
+    let ask = json!({"project_id":"plant","screen_id":id,"element_id":"drive","value":42,"reason":"  commissioning  "});
+    assert_eq!(
+        rig.send(&rig.engineer, "PUT", &draft, Some(canvas(SPEED)))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, body) = rig
+        .send(&rig.operator, "PUT", &write, Some(ask.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("not released"),
+        "{body}"
+    );
+    assert_eq!(
+        rig.send(&rig.engineer, "POST", release, None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.send(&rig.viewer, "PUT", &write, Some(ask.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    for (key, wrong, expected) in [
+        ("project_id", json!("other"), StatusCode::CONFLICT),
+        ("screen_id", json!("missing"), StatusCode::CONFLICT),
+        ("element_id", json!("not-drive"), StatusCode::CONFLICT),
+        ("value", json!(true), StatusCode::UNPROCESSABLE_ENTITY),
+        ("reason", json!(" "), StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            "reason",
+            json!("a".repeat(513)),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let mut rejected = ask.clone();
+        rejected[key] = wrong;
+        let (status, body) = rig.send(&rig.operator, "PUT", &write, Some(rejected)).await;
+        assert_eq!(status, expected, "{key}: {body}");
+        assert_eq!(body["written"], false, "{body}");
+    }
+    assert_eq!(rig.sim.holding(1).await, Some(999));
+    // A draft edit cannot authorize a different tag, or invalidate the current release.
+    assert_eq!(
+        rig.send(&rig.engineer, "PUT", &draft, Some(canvas(LEVEL)))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, body) = rig
+        .send(&rig.operator, "PUT", &write, Some(ask.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["written"], true);
+    assert_eq!(rig.sim.holding(1).await, Some(42));
+    let (_, records) = rig
+        .send(&rig.engineer, "GET", "/api/v1/system/audit?limit=20", None)
+        .await;
+    assert!(
+        records
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["action"] == "hmi_write_result"
+                && r["outcome"] == "confirmed"
+                && r["value"]["screen_id"] == id
+                && r["value"]["element_id"] == "drive"
+                && r["value"]["project_id"] == "plant"
+                && r["value"]["reason"] == "commissioning"),
+        "{records}"
+    );
+    assert_eq!(
+        rig.send(&rig.engineer, "POST", release, None).await.0,
+        StatusCode::OK
+    );
+    let mut old = ask.clone();
+    old["value"] = json!(71);
+    let (status, body) = rig
+        .send(&rig.operator, "PUT", &write, Some(old.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("does not bind"),
+        "{body}"
+    );
+    let mut invalid = canvas(SPEED);
+    invalid["components"][0]["width"] = json!(0);
+    assert_eq!(
+        rig.send(&rig.engineer, "PUT", &draft, Some(invalid))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        rig.send(&rig.engineer, "POST", release, None).await.0,
+        StatusCode::OK
+    );
+    let (status, body) = rig
+        .send(&rig.operator, "PUT", &write, Some(old.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("renderable"),
+        "{body}"
+    );
+    let mut config = rig.io_config();
+    config["connections"][0]["mode"] = json!("manual_simulation");
+    let (status, body) = rig.send(&rig.engineer, "PUT", io, Some(config)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = rig.send(&rig.operator, "PUT", &write, Some(old)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("simulation"),
+        "{body}"
+    );
+    assert_eq!(rig.sim.holding(1).await, Some(42));
+    rig.io.shutdown().await;
+}
+
+#[tokio::test]
+async fn hmi_dispatch_to_a_published_runtime_tag_respects_a_force() {
+    let rig = rig_with(&[(
+        env!("CARGO_BIN_EXE_hmi-module-under-test"),
+        "mythos-module-hmi",
+    )])
+    .await;
+    for (path, config) in [
+        ("/api/v1/projects/plant/io", rig.io_config()),
+        ("/api/v1/projects/plant/runtimes", runtimes("level")),
+    ] {
+        let (status, answer) = rig.send(&rig.engineer, "PUT", path, Some(config)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    rig.speed_is("20 is below the original setpoint 50", 300)
+        .await;
+    let screens = "/api/v1/projects/plant/hmi/screens";
+    let (status, screen) = rig
+        .send(&rig.engineer, "POST", screens, Some(json!({"name":"Tank"})))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{screen}");
+    let id = screen["id"].as_str().unwrap();
+    let canvas = json!({"components":[{"type":"io_field","id":"setpoint","tag":T_SETPOINT,
+        "label":"Setpoint","unit":"","x":0,"y":0,"width":240,"height":80}]});
+    assert_eq!(
+        rig.send(
+            &rig.engineer,
+            "PUT",
+            &format!("{screens}/{id}/draft"),
+            Some(canvas)
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        rig.send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/projects/plant/hmi/commit",
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let path = format!("/api/v1/hmi/tags/{T_SETPOINT}/value");
+    let ask = json!({"project_id":"plant","screen_id":id,"element_id":"setpoint","value":42,"reason":"setpoint test"});
+    let (status, answer) = rig
+        .send(&rig.operator, "PUT", &path, Some(ask.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    rig.speed_is("the VM uses the HMI setpoint 42", 220).await;
+    let (status, answer) = rig
+        .send(
+            &rig.engineer,
+            "POST",
+            "/api/v1/runtimes/tank/force",
+            Some(json!({"variable":"setpoint","value":40})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    rig.speed_is("force holds the setpoint at 40", 200).await;
+    let (status, answer) = rig.send(&rig.operator, "PUT", &path, Some(ask)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["written"], false);
+    assert!(
+        answer["error"].as_str().unwrap().contains("forced"),
+        "{answer}"
+    );
+    rig.io.shutdown().await;
 }
 
 fn runtimes(variable_of_level: &str) -> Value {

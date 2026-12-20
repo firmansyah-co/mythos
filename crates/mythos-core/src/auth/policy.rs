@@ -101,6 +101,8 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     ("POST", "/api/v1/alarms/:id/unshelve", O),
     // Commanding the plant: the first route an operator has that a viewer does not.
     ("PUT", "/api/v1/tags/:uri/value", O),
+    // HMI operator intents carry a reason and element identity for the audit trail.
+    ("PUT", "/api/v1/hmi/tags/:uri/value", O),
     ("GET", "/api/v1/projects", V),
     ("GET", "/api/v1/projects/active", V),
     ("GET", "/api/v1/projects/:id", V),

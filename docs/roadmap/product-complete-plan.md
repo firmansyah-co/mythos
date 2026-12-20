@@ -109,10 +109,10 @@ directory. Any warning that affects release confidence is recorded as a tracked 
 
 **Status**. The portable core types, bounded lifecycle state, PC-side MLAR validation, opt-in
 monotonic policy contract, revision gate in the PC runtime driver, persisted PC active/known-good
-revision metadata, opt-in Ed25519 verification and HMI host adapter are implemented. Producer
-signing, signed-only enforcement, rollback and embedded conformance remain open. The HMI adapter resolves released
-tag bindings and returns guarded intents. Host authorization, actual tag writes and renderer
-integration remain separate gates.
+revision metadata, opt-in Ed25519 verification and the HMI host adapter are implemented.
+The PC operator renderer and controller use the adapter to check released tag bindings and
+numeric or BOOL write intents. Producer signing, signed-only enforcement, rollback, embedded
+rendering and firmware conformance remain open.
 
 - `mythos-logic-runtime-core` validates a VM artifact against fixed memory, stack and call limits.
 - It exposes load, start, stop, cold restart, bounded scan, fault state, metrics, snapshot and
@@ -126,7 +126,7 @@ integration remain separate gates.
   API save and again before module start. The compiler/build producer, keyring administration, embedded slots and rollback
   behavior remain incomplete.
 - Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
-- Connect `plugins/hmi::runtime` to the operator renderer and host-authorized write/audit path.
+- Exercise the existing guarded PC write path on a target renderer using a compact screen artifact.
 
 **Exit gate**. `cargo build -Zbuild-std` or an equivalent target check succeeds for a supported
 bare-metal target. A deterministic test proves that the same artifact has the same scan result on
@@ -138,7 +138,7 @@ the PC adapter and the firmware harness.
 bounded event persistence, REST/MCP actions, telemetry evaluation, the workbench alarm banner and
 an initial alarm-history workspace and scanner-owned physical-tag alarm evaluation are implemented.
 The scanner handoff preserves post-apply values and exposes explicit degraded state for overflow and
-observer failure. The signed event audit trail and guarded HMI write policy remain open. Runtime
+observer failure. Signed event audit and site-specific interlocks remain open. Runtime
 TEXT tags also need a source-owned observation path.
 
 - Keep alarm classes, priorities, deadbands, delays, latching, shelving and acknowledgement covered
@@ -154,9 +154,9 @@ TEXT tags also need a source-owned observation path.
   `UNCERTAIN_SUBSTITUTE` plus `SIMULATION_ACTIVE`, and refuses physical writes. Disconnect never
   silently switches to simulation. HMI scenario controls and embedded-device parity remain open.
 - HMI fields now expose a confirmed-write flow only for operator-or-higher users, active online
-  projects, `READ_WRITE` metadata, GOOD samples and non-forced tags. Add server-side interlocks,
-  range checks, reason capture, audit records and portable-intent integration before this gate is
-  complete.
+  projects, `READ_WRITE` metadata, GOOD samples and non-forced tags. The host verifies the released
+  binding and portable intent, records the reason and outcome and rechecks freshness before
+  dispatch. Add site-specific interlocks and engineering ranges.
 - Operator write attempts and outcomes now use a durable hash-chain ledger exposed through REST,
   MCP and the Audit ledger editor. The active file fails closed at 16 MiB or 100,000 records.
   Engineers can rotate a reviewed segment through these interfaces. Rotation stores the validated

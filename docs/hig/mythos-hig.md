@@ -295,6 +295,21 @@ Operator runtime is optimized for scanning and deliberate action.
 - Fullscreen exit is protected by the configured credential challenge when that feature is active.
 - Runtime navigation cannot expose draft engineering state as active control state.
 
+### 8.1 Changing one released I/O field
+
+- Keep draft and preview canvases free of write controls. On a released screen, name the
+  action **Set value** and include the field label or URI in its accessible name.
+- Open one native modal outside the scaled canvas. Show the URI, current value, unit, quality,
+  sample time and signed-in operator. Put focus in the blank proposed value. A blank numeric
+  field is invalid. For BOOL show the choices TRUE and FALSE.
+- Tab order is value, reason, **Cancel**, **Confirm write**. Escape cancels and restores focus.
+  Changing the active project, release, binding or permission invalidates the open dialog.
+- Announce the pending state once and suppress repeat submissions. **WRITTEN** requires driver
+  confirmation. Keep the displayed reading tied to telemetry. On **NOT CONFIRMED** ask the
+  operator to check the device before retrying. For **REFUSED** show the controller's reason.
+- Engineering ranges are a target for sites with declared limits. The current host has no
+  configurable process limits. Never infer them from a numeric type or a previous reading.
+
 ## 9. Accessibility and safety heuristics
 
 - Every icon button has an accessible name.

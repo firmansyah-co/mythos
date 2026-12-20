@@ -173,6 +173,106 @@ impl<const WIDGETS: usize> HostRuntime<WIDGETS> {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct Proposal {
+    screen_id: String,
+    element_id: String,
+    uri: String,
+    sample: JsonValue,
+    quality: String,
+    value: JsonValue,
+}
+
+fn scalar(value: &JsonValue) -> Option<Value> {
+    value
+        .as_bool()
+        .map(Value::Bool)
+        .or_else(|| value.as_i64().map(Value::I64))
+        .or_else(|| value.as_u64().map(Value::U64))
+        .or_else(|| value.as_f64().map(Value::F64))
+}
+
+/// A preview has no authority to dispatch. A real write always comes back through the
+/// controller, which supplies its own current sample and checks the returned target and value.
+pub(crate) fn prepare_write(
+    call: &mythos_module::protocol::HttpCall,
+    data: &std::path::Path,
+) -> Result<JsonValue, (u16, JsonValue)> {
+    use crate::{error, screens};
+    let ask: Proposal = crate::body(call)?;
+    let screens = screens::read(data, screens::Stage::Active).map_err(crate::refused)?;
+    let mut matched = screens.iter().filter(|screen| screen.id == ask.screen_id);
+    let screen = matched
+        .next()
+        .ok_or_else(|| error(409, "screen is not released"))?;
+    if matched.next().is_some() {
+        return Err(error(409, "ambiguous released screen id"));
+    }
+
+    // Mirror the renderer's box and io_field requirements. A partial component that
+    // the workbench keeps as an unknown element cannot authorize a write.
+    let mut fields = screen.canvas_data["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|field| field["id"] == ask.element_id);
+    let renderable = fields.next().is_some_and(|field| {
+        field["type"] == "io_field"
+            && field["label"].is_string()
+            && field["unit"].is_string()
+            && ["x", "y"].iter().all(|key| field[*key].is_number())
+            && ["width", "height"]
+                .iter()
+                .all(|key| field[*key].as_f64().is_some_and(|n| n > 0.0))
+    });
+    if !renderable || fields.next().is_some() {
+        return Err(error(
+            409,
+            "released screen has no unique renderable field with this id",
+        ));
+    }
+
+    // IDs are local to this invocation. Only canonical URIs cross the service boundary.
+    let tags = call
+        .tags
+        .as_ref()
+        .ok_or_else(|| error(503, "missing tag catalog"))?;
+    let ids: std::collections::HashMap<_, _> = tags
+        .iter()
+        .enumerate()
+        .map(|(i, uri)| (uri.as_str(), i as u32))
+        .collect();
+    let mut runtime = HostRuntime::<128>::from_canvas(&screen.canvas_data, |uri| {
+        Some(TagBinding {
+            tag_id: *ids.get(uri)?,
+            writable: uri == ask.uri,
+        })
+    })
+    .map_err(|e| error(409, e))?;
+    let tag_id = runtime
+        .binding(&ask.element_id)
+        .filter(|binding| binding.tag_uri == ask.uri && binding.writable)
+        .ok_or_else(|| error(409, "released field does not bind this tag"))?
+        .tag_id;
+    let (Some(sample), Some(value)) = (scalar(&ask.sample), scalar(&ask.value)) else {
+        return Err(error(422, "a numeric or boolean value is required"));
+    };
+    if ask.sample.is_boolean() != ask.value.is_boolean() {
+        return Err(error(422, "value does not match the sample type"));
+    }
+    let quality = HostRuntime::<128>::map_quality(&ask.quality, &ask.quality, false);
+    runtime.sample(tag_id, sample, quality);
+    if !runtime.request_write(&ask.element_id, value)
+        || runtime.take_intent() != Some(Intent::Write { tag_id, value })
+    {
+        return Err(error(409, "portable HMI runtime refused this write"));
+    }
+    Ok(serde_json::json!({
+        "screen_id": ask.screen_id, "element_id": ask.element_id,
+        "uri": ask.uri, "value": ask.value
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

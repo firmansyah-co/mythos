@@ -33,6 +33,8 @@ export interface TelemetrySnapshot {
 /** One connection of the running project, as the controller reports it. */
 export interface ConnectionStatus {
   id: string;
+  /** Source of samples. Controllers predating manual simulation omit this field. */
+  mode?: 'physical_hardware' | 'manual_simulation';
   driver: string;
   /** `RUNNING`, `CONFIG_ERROR` or `STOPPED`. */
   state: string;
@@ -69,6 +71,9 @@ export interface ControllerView {
    * none of its forces.
    */
   forcedTags: string[] | null;
+  /** Only true when every runtime reported its forces and the controller reports no problem.
+   * Earlier hosts omit this. Known forced tags remain useful for display even if incomplete. */
+  forceReportComplete?: boolean;
   /** Catalog metadata used to decide whether an HMI control may offer a write affordance. */
   tagMeta: ReadonlyMap<string, TagMetadata>;
 }

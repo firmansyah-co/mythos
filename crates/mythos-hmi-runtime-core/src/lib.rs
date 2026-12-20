@@ -24,6 +24,10 @@ pub enum Value {
     Bool(bool),
     I32(i32),
     F32(f32),
+    // Keep host setpoints exact, including integers outside the f64 mantissa.
+    I64(i64),
+    U64(u64),
+    F64(f64),
 }
 
 /// State for one bound widget. Text and graphics are renderer concerns. This state is shared by

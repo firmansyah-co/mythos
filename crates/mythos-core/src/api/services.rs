@@ -90,6 +90,12 @@ pub async fn project_route<S: PlatformShm + 'static>(
     } else {
         Some(super::CONFIG_SAVES.read().await)
     };
+    let _release =
+        if method == Method::POST && module == "hmi" && rest.trim_matches('/') == "commit" {
+            Some(state.hmi_commands.write().await)
+        } else {
+            None
+        };
     let id = match super::project_at_door(&state.storage, &id) {
         Ok(id) => id,
         Err(refused) => return refused.into_response(),
