@@ -346,6 +346,7 @@ async fn forcing<S: PlatformShm + 'static>(
     pairs: Vec<(String, String)>,
     who: &str,
 ) -> Result<Json<Value>, ApiError> {
+    let _force_change = state.hmi_commands.write().await;
     let what = match &ask {
         ForceAsk::Force { variable, value } => format!("force {variable} to {value}"),
         ForceAsk::Release { variable: Some(v) } => format!("release the force of {v}"),

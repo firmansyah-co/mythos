@@ -65,7 +65,7 @@
 
 .iofield {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: auto 1fr;
   align-items: center;
   width: 100%;
@@ -101,6 +101,8 @@
 }
 
 .iofield__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 18px;
   white-space: nowrap;
 }
@@ -121,9 +123,9 @@
 }
 
 .iofield__write {
-  grid-column: 1 / -1;
-  justify-self: start;
-  margin-top: 3px;
+  grid-column: 2;
+  grid-row: 2;
+  margin-left: 4px;
   padding: 2px 6px;
   border: 1px solid var(--c-chrome-border);
   border-radius: var(--radius);
@@ -132,38 +134,64 @@
   font-size: var(--fs-xs);
 }
 
-.iofield__dialog {
-  position: absolute;
-  z-index: 2;
-  display: grid;
-  gap: 8px;
-  min-width: 220px;
-  padding: 10px;
-  border: 1px solid var(--c-chrome-border);
-  border-radius: var(--radius);
-  background: var(--c-surface);
-  box-shadow: var(--shadow);
+.iofield__write[aria-disabled="true"] {
+  color: var(--c-text-muted);
+  cursor: wait;
 }
 
-.iofield__dialog label {
+.dialog.rt__write-dialog {
+  min-width: 0;
+  width: min(420px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.rt__write-fields {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+.rt__write-fields p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.rt__write-fields label {
   display: grid;
   gap: 4px;
-  color: var(--c-text);
   font-size: var(--fs-sm);
 }
 
-.iofield__dialog input {
+.rt__write-fields input {
   min-width: 0;
-  padding: 4px;
+  padding: 6px;
   border: 1px solid var(--c-chrome-border);
   background: var(--c-surface);
   color: var(--c-text);
 }
 
-.iofield__dialog > div {
+.rt__write-dialog .dialog__actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rt__feedback {
   display: flex;
-  justify-content: flex-end;
-  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--c-surface);
+  border-bottom: 2px solid var(--c-accent);
+  overflow-wrap: anywhere;
+}
+
+.rt__feedback--refused,
+.rt__feedback--unknown {
+  background: var(--c-warn-soft);
+  border-bottom-color: var(--c-warn);
 }
 
 .iofield--bad .iofield__state {

@@ -347,6 +347,20 @@ fn write_tag_body() -> Value {
     })
 }
 
+fn hmi_write_tag_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["value", "project_id", "screen_id", "element_id", "reason"],
+        "properties": {
+            "value": { "type": ["number", "boolean"] },
+            "project_id": { "type": "string", "minLength": 1 },
+            "screen_id": { "type": "string", "minLength": 1 },
+            "element_id": { "type": "string", "minLength": 1 },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Why the operator is applying this HMI intent" }
+        }
+    })
+}
+
 fn simulation_sample_body() -> Value {
     json!({
         "type": "object",
@@ -1268,6 +1282,17 @@ pub const TOOLS: &[Tool] = &[
         path: "/api/v1/tags/:uri/value",
         query: &[],
         body: Some(write_tag_body),
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "write_hmi_tag",
+        title: "Apply an HMI operator intent",
+        description: "Apply a confirmed HMI write with the active project, released screen, field id and operator reason. Requires a fresh GOOD, unforced, public READ_WRITE boolean or numeric tag outside simulation. The controller verifies the released binding, enforces ownership, waits for confirmation and audits the attempt and result.",
+        method: "PUT",
+        path: "/api/v1/hmi/tags/:uri/value",
+        query: &[],
+        body: Some(hmi_write_tag_body),
         read_only: false,
         destructive: true,
     },

@@ -86,12 +86,19 @@ export function onStreamEvent(name: string, handler: (data: unknown) => void): D
   return host().events.subscribe(name, handler);
 }
 
-/** Write through the host API. The controller remains the authorization and device boundary. */
-export function writeTag(uri: string, value: boolean | number | string): Promise<unknown> {
-  return host().api(`/api/v1/tags/${encodeURIComponent(uri)}/value`, {
+/** Execute a portable HMI write intent through the controller-owned authorization boundary. */
+export function writeHmiTag(
+  uri: string,
+  value: boolean | number,
+  elementId: string,
+  reason: string,
+  projectId: string,
+  screenId: string
+): Promise<unknown> {
+  return host().api(`/api/v1/hmi/tags/${encodeURIComponent(uri)}/value`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ value }),
+    body: JSON.stringify({ value, element_id: elementId, reason, project_id: projectId, screen_id: screenId }),
   });
 }
 

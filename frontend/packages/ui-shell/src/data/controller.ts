@@ -2,7 +2,7 @@
 // tags it knows. Polled, because none of it is on the telemetry stream.
 
 import { create } from 'zustand';
-import { api, type IoStatus, type RuntimeStatus, type TagMetadata } from '../api/client';
+import { api, type IoStatus, type RuntimeList, type TagMetadata } from '../api/client';
 
 /** How often the controller's own state is re-read while a project is open. */
 export const CONTROLLER_POLL_INTERVAL_MS = 2000;
@@ -19,6 +19,8 @@ export interface ControllerState {
    * `null` when not known: before the first answer, and whenever the runtimes cannot be read.
    */
   forcedTags: string[] | null;
+  /** Only a complete force report can establish that an unmarked tag is unforced. */
+  forceReportComplete: boolean;
   /** Why the controller's state is unknown, when it is. */
   error: string | null;
 
@@ -30,6 +32,7 @@ export const useController = create<ControllerState>((set) => ({
   io: null,
   tagMeta: new Map(),
   forcedTags: null,
+  forceReportComplete: false,
   error: null,
 
   refresh: async () => {
@@ -48,7 +51,7 @@ export const useController = create<ControllerState>((set) => ({
         activeProjectId,
         io,
         tagMeta: new Map(tags.map((tag) => [tag.uri, tag])),
-        forcedTags: await forced,
+        ...(await forced),
         error: null,
       });
     } catch (cause) {
@@ -59,34 +62,44 @@ export const useController = create<ControllerState>((set) => ({
         io: null,
         tagMeta: new Map(),
         forcedTags: null,
+        forceReportComplete: false,
         error: cause instanceof Error ? cause.message : String(cause),
       });
     }
   },
 }));
 
+type ForceReport = Pick<ControllerState, 'forcedTags' | 'forceReportComplete'>;
+
 /**
- * The forced tags of every runtime, once each, sorted. `null` when any runtime does not say
- * (a server without forcing): the list is then not known, and an empty one would claim that
- * nothing is forced. A runtime whose module does not answer says `[]` with `forced: null`; it
- * adds nothing, because the controller knows none of its forces.
+ * Keep all known badges when one runtime stops answering. Even an empty forced_tags list
+ * cannot establish that writes are safe when the module reports forced: null.
  */
-export function forcedTagsOf(runtimes: readonly RuntimeStatus[]): string[] | null {
+export function forceReportOf({ runtimes, problem }: Pick<RuntimeList, 'runtimes' | 'problem'>): ForceReport {
   const tags = new Set<string>();
+  let complete = problem === null;
   for (const runtime of runtimes) {
-    const listed: unknown = runtime.forced_tags;
-    if (!Array.isArray(listed) || !listed.every((tag) => typeof tag === 'string')) return null;
-    for (const tag of listed as string[]) tags.add(tag);
+    if (!Array.isArray(runtime.forced)) complete = false;
+    if (!Array.isArray(runtime.forced_tags)) {
+      complete = false;
+      continue;
+    }
+    for (const tag of runtime.forced_tags) {
+      if (typeof tag === 'string' && tag.trim()) tags.add(tag);
+      else complete = false;
+    }
   }
-  return [...tags].sort((a, b) => a.localeCompare(b));
+  return {
+    forcedTags: complete || tags.size ? [...tags].sort((a, b) => a.localeCompare(b)) : null,
+    forceReportComplete: complete,
+  };
 }
 
-/** What `forcedTagsOf` gives for the controller's runtimes now, or `null` when they cannot be read. */
-async function readForcedTags(): Promise<string[] | null> {
+async function readForcedTags(): Promise<ForceReport> {
   try {
-    return forcedTagsOf((await api.listRuntimes()).runtimes);
+    return forceReportOf(await api.listRuntimes());
   } catch {
-    return null;
+    return { forcedTags: null, forceReportComplete: false };
   }
 }
 

@@ -2,6 +2,7 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatLocation, parseLocation } from '../../../ui-shell/src/data/location';
 import { screenToShow, useRuntime } from '../runtime';
+import { IoField } from '../IoField';
 import { RuntimeView } from '../RuntimeView';
 import {
   connection,
@@ -20,7 +21,7 @@ import {
 } from './harness';
 
 const TAG = 'external.BoilerHouse.Unit1.steam_temp';
-const FIELD = { id: 'f1', type: 'io_field', x: 40, y: 80, width: 200, height: 56, tag: TAG, label: 'Steam', unit: '°C' };
+const FIELD = { id: 'f1', type: 'io_field' as const, x: 40, y: 80, width: 200, height: 56, tag: TAG, label: 'Steam', unit: '°C' };
 const text = (id: string, value: string) => ({ id, type: 'text', x: 8, y: 16, width: 160, height: 32, text: value });
 const screenOf = (id: string, name: string, components: unknown[], isRoot = false) => ({
   id,
@@ -243,6 +244,7 @@ describe('what stands between the operator and a current value', () => {
     server({ active: [screenOf('s1', 'Overview', [FIELD])], draft: [] });
     const container = await openRuntime();
     good();
+    await flush();
 
     expect(field(container).state).toBe('live');
     expect(field(container).text).toContain('56.25');
@@ -263,6 +265,7 @@ describe('what stands between the operator and a current value', () => {
       );
 
     text({ value: 'filling' });
+    await flush();
     expect(field(container).state).toBe('live');
     expect(field(container).text).toContain("'filling'");
 
@@ -287,6 +290,7 @@ describe('what stands between the operator and a current value', () => {
     server({ active: [screenOf('s1', 'Overview', [FIELD])], draft: [] });
     const container = await openRuntime();
     good();
+    await flush();
     act(() => useTelemetry.setState({ stream: 'CLOSED', tags: new Map(), lastBatchAtMs: null }));
 
     expect(container.querySelector('[data-testid="runtime-stream"]')?.textContent).toContain('CONNECTION LOST');
@@ -299,6 +303,7 @@ describe('what stands between the operator and a current value', () => {
     server({ active: [screenOf('s1', 'Overview', [FIELD])], draft: [] });
     const container = await openRuntime(false);
     good();
+    await flush();
 
     expect(container.querySelector('[data-testid="runtime-not-active"]')?.textContent).toContain('other_project');
     expect(field(container).state).toBe('offline');
@@ -317,25 +322,29 @@ describe('what stands between the operator and a current value', () => {
 });
 
 describe('guarded HMI writes', () => {
-  const writableMetadata = () =>
-    new Map([[TAG, { uri: TAG, slot_id: 1, description: 'Steam setpoint', engineering_units: '°C', access_mode: 'READ_WRITE' }]]);
-  const goodSample = () =>
+  const writableMetadata = (tag: string) =>
+    new Map([[tag, { uri: tag, slot_id: 1, description: 'Steam setpoint', engineering_units: '°C', access_mode: 'READ_WRITE' }]]);
+  const goodSample = (tag: string) =>
     act(() =>
       useTelemetry.setState({
-        tags: new Map([[TAG, sample(TAG, { type: 'REAL', value: 56.25 })]]),
+        tags: new Map([[tag, sample(tag, { type: 'REAL', value: 56.25 })]]),
         stream: 'OPEN',
         lastBatchAtMs: 1_700_000_000_000,
       })
     );
 
-  async function openWritableRuntime(response: Response, role: 'viewer' | 'operator' = 'operator') {
+  async function openWritableRuntime(
+    response: Response | (() => Promise<Response>),
+    role: 'viewer' | 'operator' = 'operator',
+    tag = TAG
+  ) {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input);
-        if (path.endsWith('view=active')) return Response.json([screenOf('s1', 'Overview', [FIELD])]);
+        if (path.endsWith('view=active')) return Response.json([screenOf('s1', 'Overview', [{ ...FIELD, tag }])]);
         if (path.endsWith('view=draft')) return Response.json([]);
-        if (path.endsWith('/value')) return response;
+        if (path.endsWith('/value')) return typeof response === 'function' ? response() : response;
         throw new Error(`unexpected request ${path} ${init?.method ?? 'GET'}`);
       })
     );
@@ -343,42 +352,226 @@ describe('guarded HMI writes', () => {
     useController.setState({
       activeProjectId: 'plant',
       io: ioStatus([connection('plc1', [TAG])]),
-      tagMeta: writableMetadata(),
+      tagMeta: writableMetadata(tag),
+      forcedTags: [],
+      forceReportComplete: true,
     });
     const container = await openRuntime();
-    goodSample();
+    goodSample(tag);
+    await flush();
     return container;
   }
+
+  function openDialog(container: HTMLElement, value = '77.5', reason = 'adjust setpoint') {
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="io-field-write"]')!;
+    act(() => trigger.click());
+    const input = container.querySelector<HTMLInputElement>('[data-testid="io-field-input"]')!;
+    const why = container.querySelector<HTMLInputElement>('[data-testid="io-field-reason"]')!;
+    const confirm = container.querySelector<HTMLButtonElement>('[data-testid="io-field-confirm"]')!;
+    typeInto(input, value);
+    typeInto(why, reason);
+    return { trigger, input, why, confirm };
+  }
+
+  const writes = () => vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith('/value'));
 
   it('does not offer a write to a viewer', async () => {
     const container = await openWritableRuntime(Response.json({ written: true }), 'viewer');
     expect(container.querySelector('[data-testid="io-field-write"]')).toBeNull();
   });
 
-  it('confirms a good read-write tag and never changes telemetry optimistically', async () => {
-    const container = await openWritableRuntime(Response.json({ written: true }));
-    act(() => (container.querySelector('[data-testid="io-field-write"]') as HTMLButtonElement).click());
-    const input = container.querySelector('[data-testid="io-field-input"]') as HTMLInputElement;
-    typeInto(input, '77.5');
-    await act(async () => (container.querySelector('[data-testid="io-field-confirm"]') as HTMLButtonElement).click());
-    const calls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
-    const write = calls.find(([path]) => String(path).endsWith('/value'));
-    expect(write?.[1]).toMatchObject({ method: 'PUT', body: JSON.stringify({ value: 77.5 }) });
-    expect(container.querySelector('[data-testid="io-field-written"]')?.textContent).toContain('WRITTEN');
-    expect(container.querySelector('[data-testid="io-field"]')?.textContent).toContain('56.25');
+  const published = 'internal.BoilerHouse.Unit1.steam_setpoint';
+
+  it('dispatches a published internal tag when I/O status excludes its runtime', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }), 'operator', published);
+    act(() => useController.setState({ io: ioStatus([]) }));
+    const { confirm } = openDialog(container);
+    await act(async () => confirm.click());
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]?.[0]).toBe(`/api/v1/hmi/tags/${published}/value`);
   });
 
-  it('states unknown confirmation and refused writes explicitly', async () => {
-    const unknown = await openWritableRuntime(new Response(JSON.stringify({ written: 'unknown' }), { status: 502 }));
-    act(() => (unknown.querySelector('[data-testid="io-field-write"]') as HTMLButtonElement).click());
-    await act(async () => (unknown.querySelector('[data-testid="io-field-confirm"]') as HTMLButtonElement).click());
-    expect(unknown.querySelector('[data-testid="io-field-unknown"]')).not.toBeNull();
+  it.each([
+    ['stopped', connection('plc1', [published], { state: 'STOPPED' })],
+    ['simulated', connection('plc1', [published], { mode: 'manual_simulation' })],
+  ] as const)('blocks an internal tag with an explicit %s source', async (_name, source) => {
+    const container = await openWritableRuntime(Response.json({ written: true }), 'operator', published);
+    const { confirm } = openDialog(container);
+    act(() => {
+      useController.setState({ io: ioStatus([source]) });
+      confirm.click();
+    });
+    expect(container.querySelector('[data-testid="io-field-write"]')).toBeNull();
+    expect(writes()).toHaveLength(0);
+  });
 
-    unmountAll();
-    const refused = await openWritableRuntime(new Response(JSON.stringify({ written: false, error: 'read-only' }), { status: 409 }));
-    act(() => (refused.querySelector('[data-testid="io-field-write"]') as HTMLButtonElement).click());
-    await act(async () => (refused.querySelector('[data-testid="io-field-confirm"]') as HTMLButtonElement).click());
-    expect(refused.querySelector('[data-testid="io-field-refused"]')?.textContent).toContain('read-only');
+  it('does not infer a running physical source for an external tag', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    act(() => useController.setState({ io: ioStatus([]) }));
+    expect(container.querySelector('[data-testid="io-field-write"]')).toBeNull();
+  });
+
+  it('never offers a command in a draft, including when a released screen is open', async () => {
+    const runtime = await openWritableRuntime(Response.json({ written: true }));
+    const draft = render(<IoField element={FIELD} />);
+    expect(runtime.querySelector('[data-testid="io-field-write"]')).not.toBeNull();
+    expect(draft.querySelector('[data-testid="io-field-write"]')).toBeNull();
+  });
+
+  it('opens a named modal outside the scaled canvas and restores focus on Escape', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    const { trigger, input, why } = openDialog(container);
+    const dialog = container.querySelector('dialog')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.closest('.rt__canvas')).toBeNull();
+    expect(document.getElementById(dialog.getAttribute('aria-labelledby')!)?.textContent).toBe('Set Steam');
+    expect(dialog.textContent).toContain(TAG);
+    expect(dialog.textContent).toContain('operator');
+    expect(dialog.textContent).toContain('56.25');
+    expect(why.maxLength).toBe(512);
+    expect(document.activeElement).toBe(input);
+    act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(container.querySelector('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('confirms the released field in the open project without mutating telemetry', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    const { confirm, trigger } = openDialog(container, '77.5', '  adjust setpoint  ');
+    await act(async () => confirm.click());
+    expect(writes()).toHaveLength(1);
+    const [url, init] = writes()[0]!;
+    expect(url).toBe(`/api/v1/hmi/tags/${encodeURIComponent(TAG)}/value`);
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      value: 77.5, element_id: 'f1', reason: 'adjust setpoint', project_id: 'plant', screen_id: 's1',
+    });
+    expect(container.querySelector('[data-testid="io-field-written"]')?.textContent).toContain('WRITTEN');
+    expect(container.querySelector('[data-testid="io-field"]')?.textContent).toContain('56.25');
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('accepts a boolean false as a command', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    act(() => useTelemetry.setState({ tags: new Map([[TAG, sample(TAG, { type: 'BOOL', value: true })]]) }));
+    const { confirm } = openDialog(container, 'false');
+    await act(async () => confirm.click());
+    expect(JSON.parse(String(writes()[0]?.[1]?.body)).value).toBe(false);
+  });
+
+  it.each(['', '   ', 'a'.repeat(513)])('requires a bounded reason (case %#)', async (reason) => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    const { confirm, why } = openDialog(container, '1', reason);
+    act(() => confirm.click());
+    expect(container.querySelector('[data-testid="io-field-refused"]')?.textContent).toContain('reason');
+    expect(document.activeElement).toBe(why);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each([
+    ['REAL', ''], ['REAL', '    '], ['REAL', 'Infinity'], ['REAL', '1e50'],
+    ['LINT', '9007199254740993'], ['INT', '1.9'], ['UINT', '-1'], ['BYTE', '256'],
+  ])('rejects invalid input for %s (case %#)', async (type, value) => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    act(() => useTelemetry.setState({ tags: new Map([[TAG, sample(TAG, { type, value: 1 })]]) }));
+    const { confirm } = openDialog(container, value);
+    act(() => confirm.click());
+    expect(container.querySelector('[data-testid="io-field-refused"]')?.textContent).toContain(type);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each([
+    ['quality', () => useTelemetry.setState({ tags: new Map([[TAG, sample(TAG, { type: 'REAL', qualityName: 'BAD_COMM_FAILURE' })]]) })],
+    ['missing timestamp', () => useTelemetry.setState({ tags: new Map([[TAG, sample(TAG, { type: 'REAL', timestampNs: 0 })]]) })],
+    ['simulated source', () => useController.setState({ io: ioStatus([connection('plc1', [TAG], { mode: 'manual_simulation' })]) })],
+    ['stopped connection', () => useController.setState({ io: ioStatus([connection('plc1', [TAG], { state: 'STOPPED' })]) })],
+    ['type', () => useTelemetry.setState({ tags: new Map([[TAG, sample(TAG, { type: 'INT' })]]) })],
+    ['stream', () => useTelemetry.setState({ stream: 'CLOSED' })],
+    ['forced', () => useController.setState({ forcedTags: [TAG] })],
+    ['incomplete force report', () => useController.setState({ forceReportComplete: false })],
+    ['unknown forces', () => useController.setState({ forcedTags: null })],
+    ['project', () => useController.setState({ activeProjectId: 'other' })],
+    ['metadata', () => useController.setState({ tagMeta: new Map() })],
+    ['release', () => useRuntime.setState({ screens: [] })],
+  ] as const)('cancels on a change in %s during confirmation', async (_name, change) => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    const { confirm } = openDialog(container);
+    act(() => { change(); });
+    expect(container.querySelector('dialog')).toBeNull();
+    expect(container.querySelector('[data-testid="io-field-refused"]')?.textContent).toContain('CANCELLED');
+    act(() => confirm.click());
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('rechecks the user at dispatch even without a session subscription', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    const { confirm } = openDialog(container);
+    act(() => {
+      useSession.setState({ user: null });
+      confirm.click();
+    });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('retains known force badges while blocking writes on a partial report', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    const { confirm } = openDialog(container);
+    act(() => {
+      useController.setState({ forceReportComplete: false });
+      confirm.click();
+    });
+    expect(writes()).toHaveLength(0);
+    expect(container.querySelector('[data-testid="io-field-write"]')).toBeNull();
+    act(() => useController.setState({ forcedTags: [TAG] }));
+    expect(container.querySelector('[data-testid="tag-forced"]')?.textContent).toBe('FORCED');
+    act(() => useController.setState({ forcedTags: [], forceReportComplete: true }));
+    expect(container.querySelector('[data-testid="io-field-write"]')).not.toBeNull();
+  });
+
+  it('rechecks force status before React has rendered the changed controller state', async () => {
+    const container = await openWritableRuntime(Response.json({ written: true }));
+    const { confirm } = openDialog(container);
+    act(() => {
+      useController.setState({ forcedTags: [TAG] });
+      confirm.click();
+    });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('serializes double clicks while a command is in flight', async () => {
+    let done!: (response: Response) => void;
+    const wait = new Promise<Response>((resolve) => { done = resolve; });
+    const container = await openWritableRuntime(() => wait);
+    const { confirm, trigger } = openDialog(container);
+    act(() => { confirm.click(); confirm.click(); });
+    expect(container.querySelector('[data-testid="io-field-pending"]')).not.toBeNull();
+    expect(trigger.getAttribute('aria-disabled')).toBe('true');
+    act(() => trigger.click());
+    expect(container.querySelector('dialog')).toBeNull();
+    await act(async () => done(Response.json({ written: true })));
+    expect(writes()).toHaveLength(1);
+    expect(trigger.getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it.each([
+    ['lost network', async () => { throw new TypeError('network'); }],
+    ['device timeout', async () => Response.json({ written: 'unknown' }, { status: 502 })],
+    ['unreadable response', async () => new Response('invalid JSON')],
+  ] as const)('reports unknown confirmation after %s', async (_name, response) => {
+    const container = await openWritableRuntime(response);
+    const { confirm } = openDialog(container);
+    await act(async () => confirm.click());
+    expect(container.querySelector('[data-testid="io-field-unknown"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="io-field-refused"]')).toBeNull();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it('explains an explicit refusal', async () => {
+    const container = await openWritableRuntime(Response.json({ written: false, error: 'read-only' }, { status: 409 }));
+    const { confirm } = openDialog(container);
+    await act(async () => confirm.click());
+    expect(container.querySelector('[data-testid="io-field-refused"]')?.textContent).toContain('read-only');
   });
 });
 
@@ -399,6 +592,7 @@ describe('a forced value on the operator\'s screen', () => {
     server({ active: [screenOf('s1', 'Overview', [FIELD])], draft: [] });
     const container = await openRuntime();
     good();
+    await flush();
     act(() => useController.setState({ forcedTags: [TAG] }));
 
     expect(mark(container)?.textContent).toBe('FORCED');
@@ -413,6 +607,7 @@ describe('a forced value on the operator\'s screen', () => {
     server({ active: [screenOf('s1', 'Overview', [FIELD])], draft: [] });
     const container = await openRuntime();
     good();
+    await flush();
     act(() => useController.setState({ forcedTags: [OTHER] }));
     expect(mark(container)).toBeNull();
     act(() => useController.setState({ forcedTags: [] }));
@@ -423,6 +618,7 @@ describe('a forced value on the operator\'s screen', () => {
     server({ active: [screenOf('s1', 'Overview', [FIELD])], draft: [] });
     const container = await openRuntime();
     good();
+    await flush();
     act(() => useController.setState({ forcedTags: null }));
     expect(mark(container)).toBeNull();
   });
@@ -431,6 +627,7 @@ describe('a forced value on the operator\'s screen', () => {
     server({ active: [screenOf('s1', 'Overview', [FIELD])], draft: [] });
     const container = await openRuntime(false);
     good();
+    await flush();
     act(() => useController.setState({ forcedTags: [TAG] }));
     expect(mark(container)).toBeNull();
   });

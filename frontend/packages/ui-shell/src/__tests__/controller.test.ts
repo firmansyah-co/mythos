@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { forcedTagsOf, useController } from '../data/controller';
+import { forceReportOf, useController } from '../data/controller';
 import type { RuntimeStatus } from '../api/client';
 import { toProjectId } from '../shell/PortalView';
 import { connection, ioStatus, resetStores } from './harness';
@@ -118,49 +118,67 @@ describe('the forced tags', () => {
     });
     await useController.getState().refresh();
     expect(useController.getState().forcedTags).toEqual(['external.P.a', 'external.P.c', 'internal.P.b']);
+    expect(useController.getState().forceReportComplete).toBe(true);
   });
 
   it('are none when the controller says no runtime forces anything', async () => {
     respond({ ...BASE, '/api/v1/runtimes': { runtimes: [runtime('a', { forced: [], forced_tags: [] })], modules: [], problem: null } });
     await useController.getState().refresh();
     expect(useController.getState().forcedTags).toEqual([]);
+    expect(useController.getState().forceReportComplete).toBe(true);
   });
 
   it('are not known when the runtimes cannot be read, and the rest of the controller is kept', async () => {
-    useController.setState({ forcedTags: ['external.P.a'] });
+    useController.setState({ forcedTags: ['external.P.a'], forceReportComplete: true });
     respond(BASE); // /api/v1/runtimes answers 404
     await useController.getState().refresh();
     const state = useController.getState();
     expect(state.forcedTags).toBeNull();
+    expect(state.forceReportComplete).toBe(false);
     expect(state.error).toBeNull();
     expect(state.activeProjectId).toBe('plant');
     expect(state.io).not.toBeNull();
   });
 
   it('are not known when the runtimes answer something that is not a list of them', async () => {
-    useController.setState({ forcedTags: ['external.P.a'] });
+    useController.setState({ forcedTags: ['external.P.a'], forceReportComplete: true });
     respond({ ...BASE, '/api/v1/runtimes': { runtimes: 'none' } });
     await useController.getState().refresh();
     expect(useController.getState().forcedTags).toBeNull();
+    expect(useController.getState().forceReportComplete).toBe(false);
   });
 
   it('are not known when the controller cannot be reached', async () => {
-    useController.setState({ forcedTags: ['external.P.a'] });
+    useController.setState({ forcedTags: ['external.P.a'], forceReportComplete: true });
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     await useController.getState().refresh();
     expect(useController.getState().forcedTags).toBeNull();
+    expect(useController.getState().forceReportComplete).toBe(false);
   });
 
-  it('are not known from a server that does not say them, rather than none', () => {
+  it('accepts an explicitly healthy list with no runtime loaded', () => {
+    expect(forceReportOf({ runtimes: [], problem: null })).toEqual({ forcedTags: [], forceReportComplete: true });
+  });
+
+  it.each([
+    ['unreachable module', runtime('a', { mode: 'unreachable', forced: null, forced_tags: [] }), null],
+    ['missing forced values', runtime('a', { forced_tags: [] }), null],
+    ['missing forced tag list', runtime('a', { forced: [] }), null],
+    ['runtime configuration problem', runtime('a', { forced: [], forced_tags: [] }), 'configuration rejected'],
+  ] as const)('preserves known badges but disallows writes for %s', async (_name, other, problem) => {
+    const known = runtime('b', { forced: [{ variable: 'x', value: true }], forced_tags: ['external.P.a'] });
+    respond({ ...BASE, '/api/v1/runtimes': { runtimes: [other, known], modules: [], problem } });
+    await useController.getState().refresh();
+    const { forcedTags, forceReportComplete, error } = useController.getState();
+    expect(error).toBeNull();
+    expect(forcedTags).toEqual(['external.P.a']);
+    expect(forceReportComplete).toBe(false);
+  });
+
+  it('reports unknown forces when an incomplete response has no known tags', () => {
     const older = runtime('a', {});
-    delete older.forced_tags;
-    expect(forcedTagsOf([older])).toBeNull();
-    expect(forcedTagsOf([runtime('b', { forced_tags: ['external.P.a'] }), older])).toBeNull();
-  });
-
-  it('take nothing from a runtime whose module does not answer, whose forces are not known', () => {
-    const silent = runtime('a', { mode: 'unreachable', forced: null, forced_tags: [] });
-    expect(forcedTagsOf([silent, runtime('b', { forced: [], forced_tags: ['external.P.a'] })])).toEqual(['external.P.a']);
+    expect(forceReportOf({ runtimes: [older], problem: null })).toEqual({ forcedTags: null, forceReportComplete: false });
+    expect(forceReportOf({ runtimes: [], problem: 'unavailable' })).toEqual({ forcedTags: null, forceReportComplete: false });
   });
 });
 

@@ -1,0 +1,63 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Set a value from the HMI | MythOS Docs</title><link rel="stylesheet" href="styles.css"></head><body><header class="topbar"><div class="shell topbar-inner"><a class="brand" href="index.html"><span class="brand-mark">M</span> MythOS Docs</a><nav aria-label="Primary"><a href="guide.html">Use MythOS</a><a href="architecture.html">Architecture</a><a href="history.html">History</a><a href="evidence.html">Proof &amp; evidence</a><a href="reference.html">Reference library</a><a href="https://github.com/firmansyah-co/mythos">GitHub</a></nav></div></header>
+<main class="shell">
+  <p class="eyebrow">Operator guide · HMI 0.1.3 · PC host</p>
+  <h1>Set a value from the HMI</h1>
+  <p class="lead">Use a released I/O field to change a writable tag. The example changes a fan speed register from 0 to 42 rpm on a loopback Modbus TCP simulator.</p>
+  <p class="callout warning"><strong>Use an isolated test project.</strong> A confirmed command can change the connected device. The example uses a simulator running the normal Modbus protocol. A connection in <code>manual_simulation</code> mode refuses device writes.</p>
+  <section>
+    <h2>Prepare the field as an engineer</h2>
+    <ol>
+      <li>In <strong>Devices &amp; networks</strong>, configure the test device. For the example, bind holding register 10 to <code>external.BoilerHouse.Unit1.fan_speed</code> as an unsigned 16-bit value. Save the configuration and open the connection’s live tag table.</li>
+      <li>Check the project is active, access is <code>READ_WRITE</code> and quality is <code>GOOD</code>. A public numeric or BOOL setpoint published by a running program can also be bound through its <code>internal.*</code> URI.</li>
+      <li>Create a screen in the project tree. Add an <strong>I/O field</strong>, select the tag, set the label to <strong>Fan speed</strong> and the unit to <strong>rpm</strong>. Choose <strong>Save screen</strong>. The editor has no operator controls.</li>
+      <li>Review the saved drafts before choosing <strong>Release screens</strong>. This releases all saved screens in the project. Choose <strong>Start runtime</strong>.</li>
+    </ol>
+  </section>
+  <section>
+    <h2>Send one command</h2>
+    <ol>
+      <li>Sign in as an operator, engineer or administrator. On the released field choose <strong>Set value</strong>. Check the project, exact tag URI, current value, unit, timestamp and account.</li>
+      <li>Enter the proposed value. Use TRUE or FALSE for a BOOL. Press <kbd>Tab</kbd> and enter a reason of 1–512 characters. The controller records it in the audit ledger. Keep secrets out of this field.</li>
+      <li>Press <kbd>Escape</kbd> to cancel and return to the field, or tab past <strong>Cancel</strong> to <strong>Confirm write</strong> and press <kbd>Enter</kbd>. A target or permission change can cancel the dialog. Open it again after checking the new state.</li>
+      <li>Wait for the result, then verify the next telemetry sample. Inspect the target, reason and outcome in <strong>Project → Audit ledger</strong>.</li>
+    </ol>
+    <div class="gallery">
+      <figure><a href="assets/screenshots/hmi-confirm.png"><img src="assets/screenshots/hmi-confirm.png" width="1440" height="900" alt="Fan speed dialog with a GOOD 0 rpm sample, proposed UINT value 42 and keyboard focus on the reason"></a><figcaption>Before dispatch, the measured value stays at 0 rpm. The dialog names the operator and target.</figcaption></figure>
+      <figure><a href="assets/screenshots/hmi-readback.png"><img src="assets/screenshots/hmi-readback.png" width="1440" height="900" alt="WRITTEN notification above a Fan speed field reading 42 rpm, with focus back on Set value"></a><figcaption>After confirmation, the next poll returns 42 rpm. Open either screenshot at full size.</figcaption></figure>
+    </div>
+  </section>
+  <section>
+    <h2>Interpret the result</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th scope="col">Screen</th><th scope="col">Meaning</th><th scope="col">Next action</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">No Set value</th><td>Access, source, telemetry or force status does not allow a command.</td><td>Check the active project, release, account, tag access and connection. A viewer can only read.</td></tr>
+        <tr><th scope="row">REFUSED</th><td>The controller reports that nothing was written.</td><td>Resolve the stated cause. Check for a new release, ownership by a program, an expired sample, a force or unavailable audit storage.</td></tr>
+        <tr><th scope="row">NOT CONFIRMED</th><td>The outcome is uncertain, including after a lost response.</td><td>Check device state and the ledger before considering a retry. Never repeat automatically.</td></tr>
+        <tr><th scope="row">WRITTEN</th><td>The driver confirmed the request.</td><td>Check fresh telemetry separately. A program or another operator may have changed the value again.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+  <section>
+    <h2>Controller contract</h2>
+    <p><code>PUT /api/v1/hmi/tags/:uri/value</code> and MCP <code>write_hmi_tag</code> require the same body. Obtain actual IDs from the active project and <code>GET /api/v1/projects/:id/hmi/screens?view=active</code>. Replace the example IDs with the released IDs.</p>
+    <pre><code>{
+  "project_id": "plant_a",
+  "screen_id": "&lt;released screen ID&gt;",
+  "element_id": "fan-speed",
+  "value": 42,
+  "reason": "Commissioning the loopback simulator"
+}</code></pre>
+    <p>The controller checks live quality and force state and asks the HMI service to resolve the exact binding. The preview tool <code>prepare_hmi_write</code> has no authority to dispatch. The driver queue rejects an expired sample after one poll interval plus the cycle timeout. The ledger records <code>hmi_write_attempt</code> and <code>hmi_write_result</code>.</p>
+    <p>The current PC adapter accepts up to 128 bound I/O fields per screen. A missing catalog entry prevents binding the entire screen. TEXT controls, configurable site interlocks, engineering range policy and embedded execution remain open. The generic tag API is a separate operator interface.</p>
+  </section>
+  <section>
+    <h2>Reproduce the evidence</h2>
+    <p>The screenshots come from Chromium at 1440 × 900 with the real server, HMI module and loopback device. The HMI checks cover keyboard focus, cancellation, confirmation, readback and one matching audit result. The Rust integration tests also exercise a published VM setpoint and rejection while forced.</p>
+    <pre><code>cargo test -p mythos-module-tests --test runtime_api hmi_dispatch
+cd frontend &amp;&amp; pnpm install --frozen-lockfile &amp;&amp; cd ..
+MYTHOS_E2E_KEEP=1 ./scripts/e2e.sh</code></pre>
+    <p>Use Node 22 or newer and Chromium. The browser script prints its local evidence directory. Keep the test profile and credentials private. Only the two screenshots above are needed for this walkthrough.</p>
+    <p><a href="guide.html">Back to the workflow</a> · <a href="evidence.html">Verification records</a></p>
+  </section>
+</main></body></html>

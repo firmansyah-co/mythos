@@ -195,6 +195,20 @@ pub fn manifest() -> ModuleManifest {
             route("PUT", "/screens/:screen/draft", "engineer", "save_screen_draft",
                 "Replace a screen's draft canvas. Operators do not see it until release_screens.",
                 Some(canvas_schema()), &[]),
+            needing_tags(route("POST", "/runtime/prepare-write", "operator", "prepare_hmi_write",
+                "Preview a write against the released screen and supplied sample. This sends nothing to a device. The host checks live state independently on write_hmi_tag.",
+                Some(json!({
+                    "type": "object",
+                    "required": ["screen_id", "element_id", "uri", "sample", "quality", "value"],
+                    "properties": {
+                        "screen_id": { "type": "string" },
+                        "element_id": { "type": "string" },
+                        "uri": { "type": "string" },
+                        "sample": { "type": ["number", "boolean"] },
+                        "quality": { "type": "string" },
+                        "value": { "type": ["number", "boolean"] }
+                    }
+                })), &[])),
             route("POST", "/commit", "engineer", "release_screens",
                 "Release every screen's saved draft to the operator runtime, which shows it without a reload.",
                 None, &[]),
@@ -496,6 +510,7 @@ impl Hmi {
                 .map_err(refused),
                 204,
             ),
+            ("POST", "/runtime/prepare-write") => reply(runtime::prepare_write(call, data), 200),
             ("POST", "/commit") => match screens::release(data) {
                 Ok(released) => {
                     // Every open station is told: an operator's runtime shows the released
@@ -776,7 +791,13 @@ mod tests {
             let reads = decl.method == "GET";
             assert_eq!(
                 role,
-                if reads { "viewer" } else { "engineer" },
+                if reads {
+                    "viewer"
+                } else if decl.method == "POST" && decl.path == "/runtime/prepare-write" {
+                    "operator"
+                } else {
+                    "engineer"
+                },
                 "{} {}",
                 decl.method,
                 decl.path

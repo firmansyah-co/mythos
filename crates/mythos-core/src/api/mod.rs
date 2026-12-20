@@ -9,6 +9,7 @@ pub mod auth;
 pub mod datatypes;
 mod fleet;
 pub mod historian;
+mod hmi;
 mod io;
 pub mod modules;
 mod node;
@@ -254,6 +255,10 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         // The one way to command a field device: an operator writes a value to a tag.
         .route("/api/v1/tags/:uri/value", put(write_tag_handler::<S>))
         .route(
+            "/api/v1/hmi/tags/:uri/value",
+            put(hmi_write_tag_handler::<S>).layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/api/v1/alarms",
             get(alarms::list::<S>).post(alarms::create::<S>),
         )
@@ -433,6 +438,15 @@ struct WriteTagRequest {
     value: serde_json::Value,
 }
 
+/// The HMI boundary carries the operator's reason and the released element that produced the
+/// intent. The core still owns role checks, tag ownership and device confirmation.
+#[derive(Debug, Deserialize)]
+struct HmiWriteTagRequest {
+    value: serde_json::Value,
+    #[serde(flatten)]
+    context: hmi::Context,
+}
+
 /// `PUT /api/v1/tags/:uri/value` — write a value to the field device behind a tag.
 ///
 /// `200` means the device confirmed the write. It does not change what the tag reads: the
@@ -445,8 +459,41 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
     identity: Option<axum::Extension<crate::auth::Identity>>,
     Json(request): Json<WriteTagRequest>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    write_tag_for_source(state, uri, identity, request, None).await
+}
+
+async fn hmi_write_tag_handler<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    Path(uri): Path<String>,
+    identity: Option<axum::Extension<crate::auth::Identity>>,
+    Json(request): Json<HmiWriteTagRequest>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    // A caller losing its connection must not drop the audit result or configuration
+    // guards while the driver can still act on an accepted command.
+    tokio::spawn(write_tag_for_source(
+        state,
+        uri,
+        identity,
+        WriteTagRequest {
+            value: request.value,
+        },
+        Some(request.context),
+    )).await.unwrap_or_else(|_| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"written":"unknown","error":"HMI command interrupted, verify the device before retrying"})),
+    ))
+}
+
+async fn write_tag_for_source<S: PlatformShm + 'static>(
+    state: ApiState<S>,
+    uri: String,
+    identity: Option<axum::Extension<crate::auth::Identity>>,
+    request: WriteTagRequest,
+    hmi_context: Option<hmi::Context>,
+) -> (StatusCode, Json<serde_json::Value>) {
     use crate::io::WriteError;
     let who = identity
+        .as_ref()
         .map(|axum::Extension(i)| format!("{} ({})", i.username, i.via))
         .unwrap_or_else(|| "an unauthenticated caller".to_string());
     let refuse = |status: StatusCode, written: serde_json::Value, error: String| {
@@ -456,12 +503,29 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
             Json(json!({ "uri": uri, "written": written, "error": error })),
         )
     };
+    let audit_payload = hmi_context
+        .as_ref()
+        .map(|context| {
+            json!({
+                "value": request.value.clone(),
+                "source": "hmi",
+                "project_id": context.project_id,
+                "screen_id": context.screen_id,
+                "element_id": context.element_id,
+                "reason": context.reason.trim(),
+            })
+        })
+        .unwrap_or_else(|| request.value.clone());
     let audit_result = |outcome: &str| {
         state.audit.append(
             &who,
-            "tag_write_result",
+            if hmi_context.is_some() {
+                "hmi_write_result"
+            } else {
+                "tag_write_result"
+            },
             &uri,
-            Some(request.value.clone()),
+            Some(audit_payload.clone()),
             outcome,
         )
     };
@@ -469,9 +533,13 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
     // malformed and unsupported writes visible in the same durable ledger as device outcomes.
     if let Err(error) = state.audit.append(
         &who,
-        "tag_write_attempt",
+        if hmi_context.is_some() {
+            "hmi_write_attempt"
+        } else {
+            "tag_write_attempt"
+        },
         &uri,
-        Some(request.value.clone()),
+        Some(audit_payload.clone()),
         "pending",
     ) {
         return refuse(
@@ -509,7 +577,32 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
             "nothing was written: the value must be a number, a boolean or a text".to_string(),
         );
     }
-    match state.io_status.write_tag(&uri, request.value.clone()).await {
+    // Pin the project, release and force state through the driver's confirmation. The
+    // command shares these locks with other commands, never with configuration changes.
+    let (_guards, check) = if let Some(context) = &hmi_context {
+        let config = CONFIG_SAVES.read().await;
+        let release = state.hmi_commands.read().await;
+        let check = match hmi::validate(
+            &state,
+            identity.map(|axum::Extension(i)| i),
+            context,
+            &uri,
+            &request.value,
+        )
+        .await
+        {
+            Ok(check) => check,
+            Err((status, reason)) => return refuse_after_audit(status, json!(false), reason),
+        };
+        (Some((config, release)), Some(check))
+    } else {
+        (None, None)
+    };
+    match state
+        .io_status
+        .write_checked(&uri, request.value.clone(), None, check)
+        .await
+    {
         Ok(()) => {
             if let Err(error) = audit_result("confirmed") {
                 tracing::error!(target: "mythos::audit", "tag write to '{uri}' was confirmed but its result could not be recorded: {error}");

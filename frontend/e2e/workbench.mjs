@@ -284,6 +284,7 @@ try {
   check('after releasing, the screen is reported as released', (await evaluate(`__t.text('[data-testid="release-state"]')[0]`)) === 'RELEASED');
   const active = await (await api(base + '/api/v1/projects/plant_a/hmi/screens?view=active')).json();
   check('the released version on the controller is the saved one', JSON.stringify(active[0]?.canvasData) === JSON.stringify(drafts[0]?.canvasData));
+  check('the editor canvas exposes no operator writes', !(await evaluate(`__t.has('[data-testid="io-field-write"]')`)));
   await shot('e2e_5_hmi_screen');
 
   // 8. The operator runtime: the released screen, full window, with live values.
@@ -296,6 +297,68 @@ try {
   check('and the released text', (await evaluate(`__t.text('[data-testid="runtime-view"] .textfield')[0]`)) === 'Boiler 1');
   check('it reports the stream as online', (await evaluate(`__t.text('[data-testid="runtime-stream"]')[0]`)) === 'ONLINE');
   check('the address is the runtime, so a reload returns to it', (await evaluate(`location.hash`)) === '#/runtime/plant_a');
+
+  const until = async (expression, ms = 20000) => {
+    const end = Date.now() + ms; let value;
+    do { value = await evaluate(expression); if (value) return value; await sleep(250); } while (Date.now() < end);
+    return value;
+  };
+  // Exercise the real operator dialog against the simulator's writable register 10.
+  // Keep the live temperature measurement unchanged and restore the original project below.
+  {
+    const setpoint = 'external.BoilerHouse.Unit1.fan_speed';
+    const ioPath = base + '/api/v1/projects/plant_a/io';
+    const draftPath = base + '/api/v1/projects/plant_a/hmi/screens/' + drafts[0].id + '/draft';
+    const save = async (url, body) => {
+      const result = await api(url, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      if (!result.ok) throw new Error('Could not save HMI fixture: ' + await result.text());
+    };
+    const extra = structuredClone(stored);
+    extra.connections[0].config.mappings.push({ ...extra.connections[0].config.mappings[0], uri: setpoint, address: 10 });
+    await save(ioPath, extra);
+    const proof = structuredClone(drafts[0].canvasData);
+    proof.components.push({ type: 'io_field', id: 'fan-speed', tag: setpoint, x: 48, y: 272,
+      width: 320, height: 80, label: 'Fan speed', unit: 'rpm' });
+    await save(draftPath, proof);
+    await api(base + '/api/v1/projects/plant_a/hmi/commit', { method: 'POST' });
+    const button = '[aria-label="Set value for Fan speed"]';
+    const hasButton = await until(`__t.has('${button}')`, 10000);
+    check('a released writable field on the simulated Modbus device offers Set value', hasButton);
+    if (hasButton) {
+      await evaluate(`document.querySelector('${button}').click()`);
+      check('the dialog focuses the proposed value', await until(`document.activeElement?.dataset.testid === 'io-field-input'`, 2000));
+      const key = async (key, code) => {
+        for (const type of ['keyDown', 'keyUp']) {
+          const text = type === 'keyDown' && key === 'Enter' ? '\r' : undefined;
+          await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, text });
+        }
+      };
+      await key('Escape', 27);
+      check('Escape cancels and restores focus to the exact field', await until(`document.activeElement === document.querySelector('${button}')`, 2000));
+      await key('Enter', 13);
+      check('Enter on the focused trigger reopens the dialog', await until(`document.activeElement?.dataset.testid === 'io-field-input'`, 2000));
+      await send('Input.insertText', { text: '42' });
+      await key('Tab', 9);
+      check('Tab moves to the required reason', await evaluate(`document.activeElement?.dataset.testid === 'io-field-reason'`));
+      await send('Input.insertText', { text: 'Commissioning the loopback simulator' });
+      await shot('e2e_6_hmi_confirm');
+      await key('Tab', 9);
+      await key('Tab', 9);
+      check('confirmation requires a separate keyboard action', await evaluate(`document.activeElement?.dataset.testid === 'io-field-confirm'`));
+      await key('Enter', 13);
+      check('the controller confirms the requested write', await until(`__t.has('[data-testid="io-field-written"]')`, 5000));
+      check('the next poll reads 42 from the simulator', await until(`document.querySelector('${button}')?.closest('.iofield')?.querySelector('[data-testid="tag-value"]')?.textContent === '42'`, 5000));
+      const audit = await (await api(base + '/api/v1/system/audit?limit=10')).json();
+      check('the operator action is recorded once with its released screen and reason', audit.filter((entry) =>
+        entry.action === 'hmi_write_result' && entry.outcome === 'confirmed' && entry.value?.screen_id === drafts[0].id &&
+        entry.value?.element_id === 'fan-speed' && entry.value?.reason === 'Commissioning the loopback simulator').length === 1);
+      await shot('e2e_6_hmi_readback');
+    }
+    await save(draftPath, drafts[0].canvasData);
+    await api(base + '/api/v1/projects/plant_a/hmi/commit', { method: 'POST' });
+    await save(ioPath, stored);
+    await sleep(1000);
+  }
 
   // Another engineer releases a change. The runtime must follow without a reload.
   const revised = structuredClone(drafts[0].canvasData);
@@ -406,11 +469,6 @@ try {
       return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), past: Math.round(worst * 10) / 10, by: kind };
     },
   }; window.__asked = []; window.confirm = (message) => { window.__asked.push(message); return true; }; true`);
-  const until = async (expression, ms = 20000) => {
-    const end = Date.now() + ms; let value;
-    do { value = await evaluate(expression); if (value) return value; await sleep(250); } while (Date.now() < end);
-    return value;
-  };
   const textOf = async (testId) => (await evaluate(`__t.text('[data-testid="${testId}"]')[0]`)) ?? null;
   const tabTo = (text) => evaluate(`(() => { const t = [...document.querySelectorAll('.editorbar__tab-label')].find((el) => el.textContent.includes(${JSON.stringify(text)})); if (!t) throw new Error('no tab: ' + ${JSON.stringify(text)}); t.click(); return true; })()`);
   // A key at the element that has the focus, as the LD and FBD editors take their keys.

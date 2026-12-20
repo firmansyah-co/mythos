@@ -5,6 +5,7 @@ import { screenToShow, useRuntime } from './runtime';
 import { useRuntimeScope } from './scope';
 import { goOnline, onStreamEvent, useTelemetry } from './bridge';
 import { useWorkbench } from './bridge';
+import { RuntimeWrites } from './RuntimeWrites';
 import { ElementBody } from './ScreenElements';
 
 const STREAM_WORDS = {
@@ -15,7 +16,7 @@ const STREAM_WORDS = {
 } as const;
 
 /**
- * The operator runtime: the released screens of the open project, full window, read-only.
+ * The operator runtime: the released screens of the open project, full window.
  *
  * It shows what was released and nothing else. Whatever stands between the operator and a
  * current value is stated across the top: the link is down, the controller is running another
@@ -26,6 +27,7 @@ export function RuntimeView() {
   const wanted = useWorkbench((state) => state.runtimeScreenId);
   const startRuntime = useWorkbench((state) => state.startRuntime);
   const exitRuntime = useWorkbench((state) => state.exitRuntime);
+  const releasedProjectId = useRuntime((state) => state.projectId);
   const phase = useRuntime((state) => state.phase);
   const loadError = useRuntime((state) => state.loadError);
   const screens = useRuntime((state) => state.screens);
@@ -63,7 +65,7 @@ export function RuntimeView() {
     wasOpen.current = stream === 'OPEN';
   }, [stream, projectId, load]);
 
-  const screen = screenToShow(screens, wanted);
+  const screen = releasedProjectId === projectId ? screenToShow(screens, wanted) : undefined;
   const stage = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
   const width = screen?.canvas.width;
@@ -144,47 +146,49 @@ export function RuntimeView() {
         </div>
       )}
 
-      <main className="rt__stage" ref={stage}>
-        {phase === 'unreadable' ? (
-          <div className="rt__message rt__message--bad" role="alert" data-testid="runtime-unreadable">
-            <h2>The released screens could not be read</h2>
-            <p>{loadError}</p>
-          </div>
-        ) : phase !== 'ready' ? (
-          <div className="rt__message">Reading the released screens…</div>
-        ) : !screen ? (
-          <div className="rt__message" data-testid="runtime-nothing-released">
-            <h2>No screens have been released for this project</h2>
-            <p>Screens appear here after an engineer releases them.</p>
-          </div>
-        ) : (
-          <div className="rt__sizer" style={{ width: screen.canvas.width * scale, height: screen.canvas.height * scale }}>
-            <div
-              className="rt__canvas"
-              data-testid="runtime-canvas"
-              data-screen-id={screen.id}
-              style={{
-                width: screen.canvas.width,
-                height: screen.canvas.height,
-                transform: `scale(${scale})`,
-              }}
-            >
-              {screen.canvas.elements.map((element) =>
-                element.type === 'unknown' ? null : (
-                  <div
-                    key={element.id}
-                    className="rt__element"
-                    data-testid="runtime-element"
-                    style={{ left: element.x, top: element.y, width: element.width, height: element.height }}
-                  >
-                    <ElementBody element={element} />
-                  </div>
-                )
-              )}
+      <RuntimeWrites projectId={project.id} screen={screen}>
+        <main className="rt__stage" ref={stage}>
+          {phase === 'unreadable' ? (
+            <div className="rt__message rt__message--bad" role="alert" data-testid="runtime-unreadable">
+              <h2>The released screens could not be read</h2>
+              <p>{loadError}</p>
             </div>
-          </div>
-        )}
-      </main>
+          ) : phase !== 'ready' ? (
+            <div className="rt__message">Reading the released screens…</div>
+          ) : !screen ? (
+            <div className="rt__message" data-testid="runtime-nothing-released">
+              <h2>No screens have been released for this project</h2>
+              <p>Screens appear here after an engineer releases them.</p>
+            </div>
+          ) : (
+            <div className="rt__sizer" style={{ width: screen.canvas.width * scale, height: screen.canvas.height * scale }}>
+              <div
+                className="rt__canvas"
+                data-testid="runtime-canvas"
+                data-screen-id={screen.id}
+                style={{
+                  width: screen.canvas.width,
+                  height: screen.canvas.height,
+                  transform: `scale(${scale})`,
+                }}
+              >
+                {screen.canvas.elements.map((element) =>
+                  element.type === 'unknown' ? null : (
+                    <div
+                      key={element.id}
+                      className="rt__element"
+                      data-testid="runtime-element"
+                      style={{ left: element.x, top: element.y, width: element.width, height: element.height }}
+                    >
+                      <ElementBody element={element} />
+                    </div>
+                  )
+                )}
+              </div>
+            </div>
+          )}
+        </main>
+      </RuntimeWrites>
     </div>
   );
 }

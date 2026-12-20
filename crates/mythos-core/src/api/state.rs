@@ -37,6 +37,8 @@ pub struct ApiState<S: PlatformShm + 'static = mythos_pal::DefaultShm> {
     pub static_dir: Option<PathBuf>,
     /// Definition-change notifications relayed to every open operator station.
     pub hmi_events: BroadcastSender<HmiEvent>,
+    /// Released screens and force requests must not change during an HMI command.
+    pub(super) hmi_commands: Arc<RwLock<()>>,
     /// What the field I/O runtime is doing, or why none is running.
     pub io_status: IoStatusHandle,
     /// The manager of the field I/O runtime, when this server has one. Without it an I/O
@@ -79,6 +81,7 @@ impl<S: PlatformShm + 'static> Clone for ApiState<S> {
             shm_reader: self.shm_reader.clone(),
             static_dir: self.static_dir.clone(),
             hmi_events: self.hmi_events.clone(),
+            hmi_commands: self.hmi_commands.clone(),
             io_status: self.io_status.clone(),
             io_manager: self.io_manager.clone(),
             auth: self.auth.clone(),
@@ -121,6 +124,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
             shm_reader: shm_reader.map(|r| Arc::new(RwLock::new(r))),
             static_dir,
             hmi_events: BroadcastSender::new(256),
+            hmi_commands: Arc::new(RwLock::new(())),
             io_status: IoStatusHandle::not_running(
                 "no field I/O runtime is attached to this server",
             ),

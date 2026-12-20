@@ -86,8 +86,20 @@ The HMI service exposes a bounded host adapter in `plugins/hmi::runtime`. It rea
 numeric IDs into the portable core. Unknown URIs fail the complete bind and empty tags remain
 explicitly unbound. Telemetry quality and force state map to the portable quality enum. Operator
 writes produce a single portable intent for the host to authorize and execute. The adapter never
-writes the tag bus itself. Renderer integration, host authorization, range checks and audit
-records remain separate gates.
+writes the tag bus itself.
+
+The PC renderer calls `PUT /api/v1/hmi/tags/:uri/value` with the active project directory,
+released screen ID, field ID, proposed value and reason. The host resolves the public tag and
+checks a GOOD sample, source mode, force state and freshness. It calls the HMI service's
+`POST /runtime/prepare-write` with a controller sample. The service resolves the released
+canvas (128 bound fields maximum) and returns the portable intent. The preview has no device
+authority. Only the host can compare the returned target and value with the original command,
+check ownership, dispatch and audit. It checks the poll deadline again as the command leaves
+the driver queue. Project changes, screen releases and force commands wait for the driver reply.
+A dropped HTTP response leaves the host responsible for completing the audit.
+
+The UI reports driver confirmation separately from telemetry readback. Site-specific range
+and interlock policy, TEXT controls and embedded rendering remain open.
 
 All cross-module values use the canonical tag namespace. Compiled symbols expose public, local or
 protected visibility in the logic check response. Public program inputs, outputs and published
