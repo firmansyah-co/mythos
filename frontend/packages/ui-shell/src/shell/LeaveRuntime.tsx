@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { refusalText } from '../api/client';
 import { focusBeforeAsking, signInToLeave, stayInView, useKiosk } from '../data/kiosk';
 import { useSession } from '../data/session';
 import { useWorkbench } from '../data/workbench';
@@ -22,7 +23,7 @@ function LeaveForm({ submitLabel, onCancel }: { submitLabel: string; onCancel?: 
     try {
       await signInToLeave(username, password);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(refusalText(cause));
       setPassword('');
       setBusy(false);
     }

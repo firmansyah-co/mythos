@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { refusalText } from '../api/client';
 import { APP_CHANNEL, APP_VERSION } from '../lib/appVersion';
 import { useSession } from '../data/session';
 
@@ -42,7 +43,7 @@ function SignInForm() {
     try {
       await signIn(username, password);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(refusalText(cause));
       setPassword('');
     } finally {
       setBusy(false);
@@ -112,7 +113,7 @@ function FirstAdministrator() {
     try {
       await setUp(code, username, displayName, password);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(refusalText(cause));
     } finally {
       setBusy(false);
     }

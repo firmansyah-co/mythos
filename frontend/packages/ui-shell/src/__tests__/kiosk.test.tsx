@@ -228,11 +228,12 @@ describe('the operator runtime as a kiosk', () => {
 
     act(() => host().exitView());
     await leaveAs(view, 'otto', 'right password');
-    expect(view.querySelector('[data-testid="leave-runtime-error"]')?.textContent).toContain(
+    // A refusal is said in the controller's words, without the HTTP status line.
+    expect(view.querySelector('[data-testid="leave-runtime-error"]')?.textContent).toBe(
       "the account 'otto' has the operator role; this needs engineer or higher"
     );
     await leaveAs(view, 'erin', 'not it');
-    expect(view.querySelector('[data-testid="leave-runtime-error"]')?.textContent).toContain('wrong password');
+    expect(view.querySelector('[data-testid="leave-runtime-error"]')?.textContent).toBe('unknown user or wrong password');
 
     expect(useWorkbench.getState().view).toBe('module');
     expect(view.querySelector('[data-testid="module-view-runtime"]')).not.toBeNull();

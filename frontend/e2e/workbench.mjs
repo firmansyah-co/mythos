@@ -171,7 +171,9 @@ try {
     set('input[type="password"]', 'not the password');
     return true; })()`);
   await evaluate(`__t.click('Sign in')`); await sleep(800);
-  check('a wrong password is refused', (await evaluate(`__t.text('[role="alert"]')`)).join(' ').includes('wrong password'));
+  const signInRefusal = await evaluate(`__t.text('[role="alert"]')`);
+  check('a wrong password is refused, in the controller’s words and without an HTTP status line',
+    JSON.stringify(signInRefusal) === '["unknown user or wrong password"]', JSON.stringify(signInRefusal));
   await evaluate(`(() => {
     const el = document.querySelector('input[type="password"]');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(password)});
@@ -528,9 +530,10 @@ try {
     await evaluate(`__t.has('[data-testid="leave-runtime"]') && __t.has('[data-testid="runtime-view"]')`));
   await leaveWith('not the password');
   await evaluate(`__t.click('Sign in and leave')`); await sleep(800);
-  check('a wrong password is refused and the runtime stays',
-    (await evaluate(`__t.text('[data-testid="leave-runtime-error"]')`)).join(' ').includes('wrong password') &&
-    await evaluate(`__t.has('[data-testid="runtime-view"]')`));
+  const leaveRefusal = await evaluate(`__t.text('[data-testid="leave-runtime-error"]')`);
+  check('a wrong password is refused in the controller’s words, and the runtime stays',
+    JSON.stringify(leaveRefusal) === '["unknown user or wrong password"]' &&
+    await evaluate(`__t.has('[data-testid="runtime-view"]')`), JSON.stringify(leaveRefusal));
   await shot('e2e_6b_leave_runtime');
   await leaveWith(password);
   await evaluate(`__t.click('Sign in and leave')`); await sleep(1200);
