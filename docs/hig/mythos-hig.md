@@ -83,7 +83,9 @@ responsive layout collapses one into a labeled strip. A module-owned drawer requ
 | Alarm banner | `AlarmBanner` | Current alarm attention and acknowledge action |
 
 The editor bar is part of the project view's lower chrome. It must preserve document identity,
-dirty state and active state when the work area changes.
+dirty state and active state when the work area changes. When more documents are open than it
+holds, at any window width, its tabs scroll sideways by the scrollbar or the wheel, the active tab
+is scrolled into view, and Portal view keeps its width and its one line.
 
 ### 3.3 Object scope
 

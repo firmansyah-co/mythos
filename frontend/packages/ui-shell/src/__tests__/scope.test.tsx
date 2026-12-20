@@ -247,6 +247,47 @@ describe('responsive project panes', () => {
     resize(1440);
     expect(useWorkbench.getState().paneLayout).toBe('compact');
   });
+
+  it('keeps the active editor’s tab in view on a desktop too, and scrolls the tabs sideways with the wheel', () => {
+    const shown: string[] = [];
+    const own = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: Element) {
+        shown.push(this.id);
+      },
+    });
+    try {
+      const container = render(<ProjectView onAbout={() => {}} />);
+      expect(useWorkbench.getState().paneLayout).toBe('desktop');
+      act(() => useWorkbench.getState().openEditor('audit'));
+      expect(shown.at(-1)).toBe('editor-tab-audit');
+      act(() => useWorkbench.getState().focusEditor('overview'));
+      expect(shown.at(-1)).toBe('editor-tab-overview');
+      // A narrower window can push it past the edge again.
+      shown.length = 0;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(shown).toEqual(['editor-tab-overview']);
+
+      const tabs = container.querySelector<HTMLElement>('.editorbar__tabs')!;
+      const wheel = (init: WheelEventInit) => act(() => {
+        tabs.dispatchEvent(new WheelEvent('wheel', { bubbles: true, ...init }));
+      });
+      wheel({ deltaY: 120 });
+      expect(tabs.scrollLeft).toBe(120);
+      // Three lines of a wheel that counts lines.
+      wheel({ deltaY: 3, deltaMode: 1 });
+      expect(tabs.scrollLeft).toBe(168);
+      // A sideways gesture is left to the browser.
+      wheel({ deltaX: 40, deltaY: 10 });
+      expect(tabs.scrollLeft).toBe(168);
+    } finally {
+      if (own) Object.defineProperty(Element.prototype, 'scrollIntoView', own);
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
 });
 
 describe('the project the controller is running', () => {

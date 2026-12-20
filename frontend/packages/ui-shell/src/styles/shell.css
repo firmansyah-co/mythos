@@ -131,8 +131,6 @@
   .pv .toolbar__group .btn { overflow: hidden; text-overflow: ellipsis; }
   .pv .pane { max-width: 42vw; }
   .pv .pv__inspector { max-height: 45%; }
-  .pv .editorbar__tabs { overflow-x: auto; scrollbar-width: thin; }
-  .pv .editorbar__portal { flex-shrink: 0; }
 }
 
 @media (max-width: 720px) {
@@ -915,19 +913,26 @@
   background: var(--c-titlebar);
   color: var(--c-titlebar-text);
   font-weight: 600;
+  flex: none;
+  white-space: nowrap;
 }
 
 .editorbar__portal:hover {
   background: var(--c-accent);
 }
 
+/* More editors than the bar holds scroll sideways: a tab past the edge is reached by the
+   scrollbar or the wheel, and the active one is scrolled into view. */
 .editorbar__tabs {
   display: flex;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 
 .editorbar__tab {
+  flex: none;
   display: flex;
   align-items: center;
   border-right: 1px solid var(--c-chrome-border);
