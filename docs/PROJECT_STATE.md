@@ -159,7 +159,8 @@ retention management.
   resizes with a corner handle or Shift+arrow keys, and duplicates, cuts, copies and pastes
   elements between the open project's screens. Align and distribute tools are available. Every
   position and size stays on the 8-unit grid, and elements that the workbench cannot draw are
-  never selected, moved or dropped. **Preview** shows the open project's draft screens full
+  never selected, moved or dropped. An element whose box is too small for what it draws says
+  `CUT OFF` in the editor, the preview and the runtime (HIG §6.4). **Preview** shows the open project's draft screens full
   window, unsaved edits included, as the operator runtime draws them. It uses the runtime's words
   for the link and the controller, and live values. A blue banner says it is a non-actuating
   preview of the draft and gives the screen's save and release state. No field offers a write.

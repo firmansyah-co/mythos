@@ -62,7 +62,8 @@ export function IoField({ element }: { element: IoFieldElement }) {
       <span className="iofield__label" title={element.tag}>
         {element.label || element.tag}
       </span>
-      <span className="iofield__value">
+      {/* It clips itself, with an ellipsis: cut short, it says so (`ScreenElements.tsx`). */}
+      <span className="iofield__value" data-must-fit>
         <TagValue sample={sample} stream={io ? stream : 'IDLE'} />
         {element.unit && view.kind === 'live' && <span className="iofield__unit">{element.unit}</span>}
         {/* The controller's forces are its running project's: another project's field shows no value to mark. */}

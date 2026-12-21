@@ -261,8 +261,17 @@ A value rendering must be able to show the following states.
 | Not bound | `NOT BOUND` | Binding guidance |
 | Forced | `FORCED` | Explicit forced badge and release action |
 | Permission denied | `NOT AUTHORIZED` | Explain required role |
+| Cut off | `CUT OFF` | Dashed warning edge on the element's box, the word in its corner |
 
 The UI must not convert missing process values to zero, empty success or a normal green state.
+
+An element of a screen draws in the box the engineer gave it, and its box holds all it draws. A
+box too small for it says `CUT OFF`, in the editor, the preview and the runtime alike. The box gets
+a dashed warning edge, and the word sits in the bottom right corner, where what does not fit is cut
+off. Without the word, a row past the box, a value or a state cut short, or a control pushed out
+would be lost silently, and a value cut short reads as another value. A press on the word reaches
+the element. A label is the one exception: it gives way to its value, with an ellipsis. The
+engineer makes the box larger in the screen editor.
 
 In a table, and in a faceplate's row, a value keeps one width, at least ten characters, so a value
 whose length changes as it updates never moves what is beside it: the columns of a table, the

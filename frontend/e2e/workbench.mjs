@@ -198,6 +198,14 @@ try {
   const shotOf = async (tab, name) => { const { send, evaluate } = tab; const m = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(outDir, `${name}.png`), Buffer.from(m.result.data, 'base64'));
     const survey = await evaluate(OVERFLOW);
     check(`${name}: no control is past the edge of the window or of a box that cuts it off`, survey.length === 0, JSON.stringify(survey));
+    // An element of a screen whose box is too small for what it draws says CUT OFF (HIG §6.4). Every
+    // screen photographed gives its elements the room they need, so none says it.
+    if (await evaluate(`!!document.querySelector('.element-fit')`)) {
+      const cut = await evaluate(`[...document.querySelectorAll('[data-testid="element-cut-off"]')].map((t) => {
+        const e = t.closest('[data-element-type]'), drawn = t.parentElement.firstElementChild;
+        return e?.getAttribute('data-element-type') ?? drawn?.getAttribute('data-testid') ?? drawn?.className ?? '?'; })`);
+      check(`${name}: no element of the screen cuts off what it draws`, cut.length === 0, JSON.stringify(cut));
+    }
     // What the screenshot shows meets WCAG 2.1 A and AA as axe-core checks it, in the theme it is
     // drawn in and, where the workbench sets one, in the other: the title bar switches them. The
     // sign-in page sets none and is drawn light only.
@@ -781,6 +789,45 @@ try {
     inEditor?.state === 'drawn' && inEditor.name === 'Steam line 1' && inEditor.row === 'live' && Number(inEditor.value) >= 20 &&
     Number(inEditor.value) <= 80 && inEditor.text.startsWith('Temperature') && inEditor.text.includes('°C'), JSON.stringify(inEditor));
   await shot('e2e_8m_faceplate_on_screen');
+  // A box too small for what it draws says so (HIG §6.4). The faceplate made 48 pixels high cuts off
+  // its rows, and the I/O field made 64 pixels wide cuts its value short. Each says CUT OFF in the
+  // corner at its foot, where a press still reaches the element, and stops once its size is back.
+  const cutIn = (type) => `(() => { const e = document.querySelector('[data-testid="screen-editor"] [data-element-type="${type}"]');
+    const t = e?.querySelector('[data-testid="element-cut-off"]'); if (!t) return null;
+    const r = e.getBoundingClientRect(), w = t.getBoundingClientRect();
+    const hit = document.elementFromPoint(w.x + w.width / 2, w.y + w.height / 2);
+    return { words: t.textContent, why: t.getAttribute('title'), marked: e.querySelector('.element-fit')?.hasAttribute('data-cut-off') ?? false,
+      inside: w.width > 0 && w.left >= r.left - 0.5 && w.right <= r.right + 0.5 && w.top >= r.top - 0.5 && w.bottom <= r.bottom + 0.5,
+      atFoot: Math.abs(w.right - r.right) < 1.5 && Math.abs(w.bottom - r.bottom) < 1.5, pressReaches: hit !== t && e.contains(hit) }; })()`;
+  const wholeIn = (type) => `(() => { const e = document.querySelector('[data-testid="screen-editor"] [data-element-type="${type}"]');
+    return e && !e.querySelector('[data-testid="element-cut-off"]') && !e.querySelector('.element-fit[data-cut-off]') ? 'whole' : null; })()`;
+  const cutAsTold = (cut) => cut?.words === 'CUT OFF' && cut.marked === true && cut.inside === true && cut.atFoot === true &&
+    cut.pressReaches === true && cut.why?.includes('too small') === true;
+  const selectedKind = () => evaluate(`__t.text('[data-testid="element-properties"] dd')[0] ?? null`);
+  const faceplateHeight = await evaluate(`document.querySelector('[aria-label="Height"]').value`);
+  const faceplateSelected = await selectedKind();
+  await evaluate(`__t.type('Height', '48')`);
+  const faceplateCut = (await until(cutIn('faceplate'), 3000)) ?? (await evaluate(cutIn('faceplate')));
+  check('a faceplate whose box is made too low for its rows says CUT OFF, in the corner at its foot, where a press still reaches it',
+    faceplateSelected === 'Faceplate' && faceplateHeight === '144' && cutAsTold(faceplateCut),
+    JSON.stringify({ faceplateSelected, faceplateHeight, faceplateCut }));
+  await evaluate(`__t.type('Height', ${JSON.stringify(faceplateHeight)})`);
+  check('given its height back, it says nothing', (await until(wholeIn('faceplate'), 3000)) === 'whole');
+  const ioPoint = await evaluate(`(() => { const e = document.querySelector('[data-testid="screen-editor"] [data-element-type="io_field"]');
+    const r = e.getBoundingClientRect();
+    for (const [fx, fy] of [[0.5, 0.5], [0.2, 0.3], [0.8, 0.3], [0.2, 0.8], [0.8, 0.8]]) {
+      const x = r.x + r.width * fx, y = r.y + r.height * fy; if (e.contains(document.elementFromPoint(x, y))) return { x, y }; }
+    return null; })()`);
+  if (ioPoint) { await mouseAt(ioPoint.x, ioPoint.y); await sleep(300); }
+  const fieldSelected = await selectedKind();
+  const fieldWidth = await evaluate(`document.querySelector('[aria-label="Width"]').value`);
+  await evaluate(`__t.type('Width', '64')`);
+  const fieldCut = (await until(cutIn('io_field'), 3000)) ?? (await evaluate(cutIn('io_field')));
+  check('an I/O field made too narrow for its value says CUT OFF, in the corner at its foot, where a press still reaches it',
+    fieldSelected === 'I/O field' && cutAsTold(fieldCut), JSON.stringify({ ioPoint, fieldSelected, fieldWidth, fieldCut }));
+  await evaluate(`__t.type('Width', ${JSON.stringify(fieldWidth)})`);
+  check('given its width back, it says nothing', (await until(wholeIn('io_field'), 3000)) === 'whole' && fieldWidth === '200',
+    JSON.stringify({ fieldWidth }));
   await evaluate(`document.querySelector('[data-testid="preview-screens"]').click()`); await sleep(1200);
   const inPreview = await liveIn('[data-testid="preview-view"]');
   check('the preview draws it as the operator runtime does, from the same live tag',
