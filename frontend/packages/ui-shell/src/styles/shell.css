@@ -747,6 +747,13 @@
 
 /* Tag values -------------------------------------------------------------- */
 
+/* In a table a value keeps one width: a value whose length changes as it updates (74.2705,
+   then 74.27051) never moves the columns beside it. */
+td .tagvalue {
+  display: inline-block;
+  min-width: 10ch;
+}
+
 .tagvalue--live {
   font-weight: 600;
 }

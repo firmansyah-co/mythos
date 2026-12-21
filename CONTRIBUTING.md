@@ -166,3 +166,25 @@ suites are therefore two jobs that share `.github/actions/rust-workspace-suite`.
 signal. When the pull request contained `dev`, the tree of `origin/dev` equals the tree of its
 head (`git rev-parse origin/dev^{tree} <head>^{tree}`); when it was behind, the commit on `dev` is
 the one the queue's run tested, and there is no head tree to compare with.
+
+## 6. A change that moves the visual regression set
+
+`scripts/e2e.sh` compares twelve screens with the pictures kept in `frontend/e2e/visual/`. Each is
+drawn at 1440×900 and 1024×768, in each theme it can be drawn in, at a quarter of the screen's
+size. What changes from run to run is covered in magenta before the picture is taken: live values,
+clock times, dates, process ids, and the port the run gives the simulated device.
+`frontend/e2e/visual.mjs` lists the screens and what is covered.
+
+A failed comparison leaves three files in the run's directory: `visual-<picture>` (what was
+drawn), `visual-diff-<picture>` (the differing pixels in magenta) and `visual-full-<picture>`
+(the full screen).
+
+- **If the change was meant to move the pictures**, draw them anew with
+  `MYTHOS_E2E_VISUALS=write ./scripts/e2e.sh`. Look at each picture that changed
+  (`git status frontend/e2e/visual/`), commit them, and say in the pull request which pictures
+  moved and why. A run that draws them verifies none of them and ends with a failed check that
+  says so. Verify with one more run without the variable.
+- **If it was not meant to**, the pictures are the finding.
+- **A set red everywhere at once** after a Chromium update, with nothing else changed, is the
+  browser drawing text a little differently. Every failed check names the browser version. Redraw
+  the pictures in their own commit, and do not mix that commit with a change to the workbench.

@@ -12,6 +12,9 @@
 #   MYTHOS_E2E_SIM_PORT   simulated device port (default 1504)
 #   CHROMIUM              browser binary        (default: chromium, then chromium-browser, then google-chrome)
 #   MYTHOS_E2E_KEEP=1     keep the screenshots, logs, storage and Chromium profile after a pass
+#   MYTHOS_E2E_VISUALS=write  draw the visual regression set's pictures anew into
+#                         frontend/e2e/visual/ instead of comparing with them: such a run
+#                         verifies none of them, and says so with a failed check
 #
 # The temporary directory (often RAM) keeps nothing of a run unless it is asked to: after a pass
 # the run's directory goes; after a failure or an interrupt its screenshots, logs and storage stay

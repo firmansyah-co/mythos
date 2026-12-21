@@ -140,7 +140,17 @@ retention management.
   networks, a connection's tags not read, and the inspector's problems. In each, the arrows, Home
   and End move, Space selects, and Enter opens. In the tree, the right and left arrows also open,
   close and move by level. The inspector's tabs and the editor bar's tabs are one stop each, and
-  the arrows move between them. An editor tab closes with Delete, and focus stays in the editor bar
+  the arrows move between them. An editor tab closes with Delete, and focus stays in the editor bar.
+- A visual regression set. The browser e2e draws twelve screens at 1440×900 and at 1024×768, in
+  each theme the screen can be drawn in, and compares each with the picture kept of it in
+  `frontend/e2e/visual/` (46 pictures).
+  - The screens are the sign-in page, a connection's form, the tag table, the HMI screen editor,
+    its preview, the operator runtime, the LD, FBD and SFC editors, a faceplate type, its
+    diagnostic popup, and Settings → Users.
+  - A picture is a quarter of the screen's size. What changes from run to run is covered in
+    magenta before the picture is taken: live values, clock times, dates, process ids, and the
+    device port the run is given.
+  - At 1024×768 the same screens are also checked for a control past an edge.
 - HMI screen authoring and release. The screen editor keeps a 100-step undo and redo history per
   screen for the session, in which a drag or a resize is one step. It selects several elements
   with Shift-click or Ctrl+A, moves a selection as a group that stops whole at the canvas edge,
