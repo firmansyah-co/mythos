@@ -2599,6 +2599,33 @@ END_FUNCTION_BLOCK
   check('the editor’s quiet check after the last edit: it compiles', (await stepsSummary()) === 'good:COMPILES', await stepsSummary());
   await evaluate(`__s.step('Run')`); await sleep(300);
   await shot('e2e_6l_sfc_editor');
+  // Run's row of actions from the keyboard: ↓ from the step selects the row of busy, marked in the
+  // drawing with its step; Enter goes to what it runs, and Escape back to the chart with the row
+  // kept; Delete takes the action and Ctrl+Z puts it back. The focus entering the row's qualifier,
+  // as Tab gives it, selects the row as well.
+  const rowNow = () => evaluate(`(() => { const row = document.querySelector('[data-testid="sfc-action-row"].is-selected');
+    return { row: row?.querySelector('[data-testid="sfc-action-name"]')?.value ?? null, marked: document.querySelectorAll('[data-testid="sfc-selected"]').length,
+      focus: document.activeElement?.getAttribute('data-testid') ?? null, actions: document.querySelectorAll('[data-testid="sfc-action"]').length }; })()`);
+  await evaluate(`__s.key('ArrowDown')`); await sleep(200);
+  const onRow = await rowNow();
+  check('↓ from a step selects the row of its action, marked in the drawing with the step', onRow.row === 'busy' && onRow.marked === 2, JSON.stringify(onRow));
+  await evaluate(`__s.key('Enter')`); await sleep(200);
+  const inRow = await rowNow();
+  await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); true`); await sleep(200);
+  const backFromRow = await rowNow();
+  check('Enter at the row goes to what its action runs, and Escape back to the chart with the row still selected',
+    inRow.focus === 'sfc-action-name' && backFromRow.focus === 'sfc-editor' && backFromRow.row === 'busy', JSON.stringify({ inRow, backFromRow }));
+  await evaluate(`__s.key('Delete')`); await sleep(300);
+  const rowGone = await rowNow();
+  await evaluate(`__s.key('z', { ctrl: true })`); await sleep(300);
+  const rowBack = await rowNow();
+  check('Delete at the row takes its action, and Ctrl+Z puts it back', rowGone.actions === 0 && rowGone.marked === 1 && rowBack.actions === 1,
+    JSON.stringify({ rowGone, rowBack }));
+  await evaluate(`__s.step('Run')`); await sleep(200);
+  await evaluate(`document.querySelector('[data-testid="sfc-action-qualifier"]').focus(); true`); await sleep(200);
+  const focusedRow = await rowNow();
+  check('the focus entering a row of the action table selects the row', focusedRow.row === 'busy' && focusedRow.marked === 2, JSON.stringify(focusedRow));
+  await evaluate(`__s.step('Run')`); await sleep(200);
   await evaluate(`__t.click('Properties')`); await sleep(200);
   await evaluate(`__t.type('Interval in milliseconds', '50'); true`);
   await evaluate(`[...document.querySelectorAll('.settings__check')].find((l) => l.textContent.includes('Run when loaded')).querySelector('input').click(); true`);

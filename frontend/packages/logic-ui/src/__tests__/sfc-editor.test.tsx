@@ -147,6 +147,13 @@ function field(text: string, declare = false) {
 }
 
 const drawn = (container: HTMLElement, id: number) => container.querySelector(`[data-testid="sfc-element"][data-local-id="${id}"]`);
+/** The localId of the row of the action table that is selected, or `null`. */
+const selectedRow = (container: HTMLElement) => {
+  const row = container.querySelector('[data-testid="sfc-action-row"].is-selected');
+  return row ? Number(row.getAttribute('data-local-id')) : null;
+};
+/** The localIds the drawing marks as selected: an element, and a row of its actions with it. */
+const marked = (container: HTMLElement) => [...container.querySelectorAll('[data-testid="sfc-selected"]')].map((r) => Number(r.getAttribute('data-local-id')));
 const named = (container: HTMLElement, name: string) => container.querySelector(`[data-testid="sfc-element"][data-kind="step"][data-name="${name}"]`);
 const clickSvg = (el: Element | null) => act(() => el?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const item = (container: HTMLElement, id: string) => container.querySelector(`[data-testid="sfc-palette-item"][data-item="${id}"]`);
@@ -181,8 +188,12 @@ describe('building a sequence', () => {
     field('valve', true);
     expect(chart(source())).toBe('Start* -FALSE- Fill[N valve]');
     expect(source()).toContain('<interface><outputVars><variable name="valve"><type><BOOL/></type></variable></outputVars></interface>');
-    // ↑ goes to the transition; Enter to its condition.
+    // ↑ goes from the action, still selected, to its step, and on to the transition; Enter to its condition.
+    expect(selectedRow(container)).not.toBeNull();
     act(() => root.focus());
+    press('ArrowUp');
+    expect(byTestId(container, 'sfc-fields')?.getAttribute('data-kind')).toBe('step');
+    expect(selectedRow(container)).toBeNull();
     press('ArrowUp');
     expect(byTestId(container, 'sfc-fields')?.getAttribute('data-kind')).toBe('transition');
     press('Enter');
@@ -286,6 +297,52 @@ describe('building a sequence', () => {
     expect(chart(source())).toBe('Start* -FALSE- Fill -FALSE- Drain');
     click(byTestId(container, 'sfc-redo'));
     expect(chart(source())).toBe('Start* -FALSE- Drain');
+  });
+
+  it('reaches each row of a step’s actions with ↑ and ↓ after the step, where Enter and Delete act on the row, and selects the row the focus enters', async () => {
+    const { container } = await opened(tank());
+    const root = editor(container);
+    // Start with two N actions, and a transition and a step after it.
+    clickSvg(drawn(container, 1));
+    act(() => root.focus());
+    press('F7', { shift: true });
+    field('valve', true);
+    act(() => root.focus());
+    press('F7', { shift: true });
+    field('pump', true);
+    clickSvg(named(container, 'Start'));
+    act(() => root.focus());
+    press('F2', { shift: true });
+    field('Fill');
+    expect(chart(source())).toBe('Start*[N valve; N pump] -FALSE- Fill');
+    clickSvg(named(container, 'Start'));
+    const start = Number(named(container, 'Start')?.getAttribute('data-local-id'));
+    const [valve, pump] = [...container.querySelectorAll('[data-testid="sfc-action-row"]')].map((r) => Number(r.getAttribute('data-local-id')));
+    expect([selectedRow(container), marked(container)]).toEqual([null, [start]]);
+    // ↓ from the step: each row of its actions in turn, marked in the drawing with the step, then the transition.
+    act(() => root.focus());
+    press('ArrowDown');
+    expect([selectedRow(container), marked(container)]).toEqual([valve, [start, valve]]);
+    press('ArrowDown');
+    expect([selectedRow(container), marked(container)]).toEqual([pump, [start, pump]]);
+    press('ArrowDown');
+    expect(byTestId(container, 'sfc-fields')?.getAttribute('data-kind')).toBe('transition');
+    // ↑ back to the last row. Enter goes to what it runs; Escape back to the chart, the row still selected.
+    press('ArrowUp');
+    expect(selectedRow(container)).toBe(pump);
+    press('Enter');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(`What action ${pump} names`);
+    press('Escape');
+    expect([document.activeElement === root, selectedRow(container)]).toEqual([true, pump]);
+    // Delete takes the row's action, and leaves its step selected.
+    press('Delete');
+    expect(chart(source())).toBe('Start*[N valve] -FALSE- Fill');
+    expect([byTestId(container, 'sfc-fields')?.getAttribute('data-local-id'), selectedRow(container)]).toEqual([String(start), null]);
+    // The focus entering a row of the table, by Tab as by a click, selects it.
+    const qualifier = container.querySelector(`[data-testid="sfc-action-row"][data-local-id="${valve}"] [data-testid="sfc-action-qualifier"]`);
+    expect(qualifier).toBeInstanceOf(HTMLSelectElement);
+    act(() => (qualifier as HTMLSelectElement).focus());
+    expect([selectedRow(container), marked(container)]).toEqual([valve, [start, valve]]);
   });
 });
 

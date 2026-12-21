@@ -1229,12 +1229,14 @@ the owner's to lead: the editor uses the workbench's classes and tokens (LD's `.
   back by undo.
 - **Keys**, while the editor has the focus: Shift+F2 a step and a transition, Shift+F3 an
   alternative branch, Shift+F8 a simultaneous branch, Shift+F9 a jump, Shift+F7 an N action of the
-  selected step; ↑ and ↓ the previous and next element of the chart in the order it is drawn, ← and
-  → the first element of the branch beside; Ctrl+R a new sequence; Enter the first field of the
-  selection (a step's name, a condition, an action's name, a jump's target); Delete what is
-  selected (an element, a row of the action table); Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo; Ctrl+S
-  save; in a name field LD's keys; in a condition or statements, Enter takes the text and
-  Shift+Enter is a new line. *Why these*: as for FBD, S7-GRAPH's own keys could not be confirmed
+  selected step; ↑ and ↓ the previous and next element of the chart in the order it is drawn,
+  after a step each row of its action table, ← and → the first element of the branch beside;
+  Ctrl+R a new sequence; Enter the first field of the selection (a step's name, a condition, an
+  action's name, a jump's target); Delete what is selected (an element, a row of the action table);
+  Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo; Ctrl+S save; in a name field LD's keys; in a condition
+  or statements, Enter takes the text and Shift+Enter is a new line. A row of the action table is
+  selected by a click, by ↑ and ↓, or by the focus entering it (Tab), and is marked in the drawing
+  with its step. *Why these*: as for FBD, S7-GRAPH's own keys could not be confirmed
   from a public source, so none is claimed to be TIA's; they are LD's positions given their SFC
   meaning (Shift+F2 the series, a step and its transition; Shift+F3 beside it the parallel, an
   alternative; Shift+F8 LD's branch, a simultaneous branch; Shift+F9 LD's close, the jump that closes
