@@ -93,7 +93,7 @@ export const VIEW_WORDS: Record<ViewKind, { label: string; purpose: string }> = 
   PID_SYMBOL: { label: 'P&ID symbol', purpose: 'The symbol on a plant or unit overview.' },
   SUMMARY_CARD: { label: 'Summary card', purpose: 'The card an operator works with on a screen.' },
   DIAGNOSTIC_POPUP: { label: 'Diagnostic popup', purpose: 'The details opened from the symbol or the card.' },
-  ALARM: { label: 'Alarm', purpose: 'What the faceplate shows in an alarm list.' },
+  ALARM: { label: 'Alarm', purpose: 'The members whose alarms the faceplate counts on a screen and lists.' },
 };
 
 export const ACCESS_WORDS: Record<BindingAccess, string> = {

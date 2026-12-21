@@ -50,7 +50,9 @@ and durable decisions are in [DECISIONS](../DECISIONS.md). Anything under `docs/
 - **Screen elements beyond a text field, an I/O field and a faceplate.** No graphics, trends or
   alarm displays. A faceplate is drawn as its summary card or its P&ID symbol, and opens its
   diagnostic popup as a modal in the runtime and the preview, not as a window of its own. Its
-  alarm view is edited but not drawn, and it offers no write, a read-write key included. An instance has no draft: a saved binding is drawn by the runtime at once, not at the
+  alarm view is a line that counts the alarms of the tags bound to it and, in the runtime and the
+  preview, a modal that lists them; an alarm is acknowledged in the banner, not from a faceplate.
+  A faceplate offers no write, a read-write key included. An instance has no draft: a saved binding is drawn by the runtime at once, not at the
   next release of the screens.
 - **Library blocks in the LD and FBD palette: what is left.** No front end supports VAR_IN_OUT
   pins, so none is offered; no action takes a changed declaration's pins; a favourite of a block

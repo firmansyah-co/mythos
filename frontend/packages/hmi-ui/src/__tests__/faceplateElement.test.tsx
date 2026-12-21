@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatTimestampNs } from '@mythos/workbench-sdk/quality';
+import { formatClock, formatTimestampNs } from '@mythos/workbench-sdk/quality';
+import type { AlarmSnapshot } from '../../../ui-shell/src/api/client';
 import { useWorkbench } from '../bridge';
 import { useFaceplates } from '../faceplates';
 import { PreviewView } from '../PreviewView';
@@ -21,6 +22,7 @@ import {
   sample,
   typeInto,
   unmountAll,
+  useAlarms,
   useController,
   useShell,
   useTelemetry,
@@ -661,5 +663,341 @@ describe("a faceplate's diagnostic popup", () => {
     expect(popup(preview)).toBeNull();
     expect(useShell.getState().moduleView).toEqual({ id: 'preview', target: 's1' });
     expect(calls.filter((call) => call.method !== 'GET')).toEqual([]);
+  });
+});
+
+describe("a faceplate's alarm view", () => {
+  const SPEED = 'external.BoilerHouse.Unit1.feed_speed';
+  /** The alarm view: the temperature, and the speed, which PUMP_1 binds to no tag. */
+  const ALARM_VIEW = {
+    kind: 'ALARM',
+    bindings: [
+      { faceplateKey: 'temperature', udtProperty: 'Temperature', access: 'READ_ONLY' },
+      { faceplateKey: 'speed', udtProperty: 'Speed', access: 'READ_ONLY' },
+    ],
+  };
+  /** PUMP_1 at a version that presents an alarm view as well. */
+  const PUMP_1_ALARMS = { ...PUMP_1, views: [CARD, ALARM_VIEW] };
+  const healthy = { accepted: 1, dropped: 0, observe_errors: 0, task_failures: 0 };
+  const CHANGED_AT = 1_700_000_000_000;
+
+  /** An alarm on the steam temperature, active and not acknowledged unless changed. */
+  const alarmOf = (id: string, change: Partial<AlarmSnapshot> = {}): AlarmSnapshot => ({
+    id,
+    tag: TAG,
+    severity: 'MAJOR',
+    trigger: 'HIGH',
+    state: 'Active',
+    acknowledged: false,
+    condition_active: true,
+    quality: 'GOOD',
+    value: 90,
+    last_event: 'Activated',
+    updated_unix_ms: CHANGED_AT,
+    ...change,
+  });
+  /** The controller's alarms, as the workbench's banner received them `ageMs` ago. */
+  const reported = (alarms: AlarmSnapshot[], { ageMs = 0, error = null as string | null, degraded = false } = {}) =>
+    act(() =>
+      useAlarms.setState({ alarms, error, runtimeStatus: { ...healthy, degraded }, receivedAtMs: Date.now() - ageMs })
+    );
+
+  /** The alarm line of each faceplate drawn in `container`. */
+  const alarmLines = (container: HTMLElement) =>
+    [...container.querySelectorAll('[data-testid="faceplate-alarms"]')].map((line) => ({
+      state: line.getAttribute('data-state'),
+      tone: line.getAttribute('data-tone'),
+      text: line.textContent,
+      title: line.getAttribute('title'),
+    }));
+  const opener = (container: HTMLElement) =>
+    container.querySelector<HTMLButtonElement>('[data-testid="faceplate-alarms-open"]');
+
+  /** The alarm list open in `container`, as an operator reads it; null when none is open. */
+  function list(container: HTMLElement) {
+    const dialog = container.querySelector('[data-testid="faceplate-alarms-popup"]');
+    if (!dialog) return null;
+    const text = (testId: string) => dialog.querySelector(`[data-testid="${testId}"]`)?.textContent ?? null;
+    return {
+      state: dialog.getAttribute('data-state'),
+      title: dialog.querySelector('h2')?.textContent ?? null,
+      version: text('faceplate-alarms-version'),
+      feed: text('faceplate-alarms-feed'),
+      why: text('faceplate-alarms-why'),
+      withheld: text('faceplate-alarms-withheld'),
+      degraded: text('faceplate-alarms-degraded'),
+      readOnly: text('faceplate-alarms-read-only'),
+      controls: [...dialog.querySelectorAll('button, input, select, textarea')].map(
+        (control) => control.getAttribute('data-testid') ?? control.tagName
+      ),
+      rows: [...dialog.querySelectorAll('[data-testid="faceplate-alarms-row"]')].map((row) => ({
+        key: row.getAttribute('data-key'),
+        state: row.getAttribute('data-state'),
+        cells: [...row.children].map((cell) => cell.textContent ?? ''),
+      })),
+    };
+  }
+
+  /** The runtime with Feed pump 1 placed as a card, its version presenting `views`, online. */
+  async function runtimeWith(instance: Record<string, unknown> = PUMP_1_ALARMS) {
+    const calls = server([placed('fp1', 'inst_p1')]);
+    library.instances = [instance, VALVE_1];
+    runningProject('module');
+    const container = render(<RuntimeView />);
+    await settle();
+    online();
+    await settle();
+    return { calls, container };
+  }
+
+  it('counts the alarms of the tags bound to its alarm view, as the alarm banner counts them', async () => {
+    const { container } = await runtimeWith();
+    const temperatureHigh = alarmOf('temp-high');
+    const temperatureLow = alarmOf('temp-low', { state: 'Normal', condition_active: false });
+    // An alarm on a tag the faceplate does not bind is not its alarm.
+    reported([temperatureHigh, temperatureLow, alarmOf('speed-high', { tag: SPEED })]);
+    expect(alarmLines(container)).toEqual([
+      { state: 'reported', tone: 'bad', text: 'Alarms1 ACTIVE · 1 UNACKNOWLEDGED', title: 'As the alarm feed reports them now.' },
+    ]);
+
+    // Acknowledged in the banner: still active, and MAJOR, so still drawn bad.
+    reported([{ ...temperatureHigh, acknowledged: true }, temperatureLow]);
+    expect(alarmLines(container)[0]).toMatchObject({ tone: 'bad', text: 'Alarms1 ACTIVE' });
+    // A WARNING that is active and acknowledged is drawn warn.
+    reported([{ ...temperatureHigh, acknowledged: true, severity: 'WARNING' }, temperatureLow]);
+    expect(alarmLines(container)[0]).toMatchObject({ tone: 'warn', text: 'Alarms1 ACTIVE' });
+    reported([{ ...temperatureHigh, state: 'Shelved' }, temperatureLow]);
+    expect(alarmLines(container)[0]).toMatchObject({ tone: 'warn', text: 'Alarms1 SHELVED' });
+    reported([{ ...temperatureHigh, state: 'Normal', quality: 'BAD_NOT_CONNECTED' }, temperatureLow]);
+    expect(alarmLines(container)[0]).toMatchObject({ tone: 'bad', text: 'Alarms1 BAD QUALITY' });
+    reported([{ ...temperatureHigh, state: 'Normal', quality: 'UNKNOWN' }, temperatureLow]);
+    expect(alarmLines(container)[0]).toMatchObject({ tone: 'warn', text: 'Alarms1 UNCERTAIN OR UNKNOWN' });
+    reported([{ ...temperatureHigh, state: 'Normal' }, temperatureLow]);
+    // Nothing is active: no colour (ISA-101), the words say it.
+    expect(alarmLines(container)[0]).toMatchObject({ state: 'reported', tone: 'neutral', text: 'AlarmsNONE ACTIVE' });
+
+    // No alarm is defined on its tag.
+    reported([alarmOf('speed-high', { tag: SPEED })]);
+    expect(alarmLines(container)).toEqual([
+      {
+        state: 'none-defined',
+        tone: 'neutral',
+        text: 'AlarmsNONE DEFINED',
+        title: 'The controller defines no alarm on a tag bound to its alarm view.',
+      },
+    ]);
+  });
+
+  it('counts an alarm once, when its tag is bound to two keys of its alarm view', async () => {
+    const { container } = await runtimeWith({
+      ...PUMP_1_ALARMS,
+      bindings: [
+        { faceplateKey: 'temperature', tagUri: TAG },
+        { faceplateKey: 'speed', tagUri: TAG },
+      ],
+    });
+    reported([alarmOf('temp-high')]);
+    expect(alarmLines(container)[0]!.text).toBe('Alarms1 ACTIVE · 1 UNACKNOWLEDGED');
+  });
+
+  it('says UNKNOWN before the feed answered and LAST KNOWN after it stopped, never a count it was not given', async () => {
+    const { container } = await runtimeWith();
+    expect(alarmLines(container)).toEqual([
+      { state: 'unknown', tone: 'neutral', text: 'AlarmsUNKNOWN', title: 'The alarm feed has not answered yet.' },
+    ]);
+    act(() => useAlarms.setState({ error: 'network unavailable' }));
+    expect(alarmLines(container)[0]).toMatchObject({
+      text: 'AlarmsUNKNOWN',
+      title: 'The alarm feed has not answered. network unavailable',
+    });
+
+    // The report is older than the banner allows: what it says is what it last knew.
+    reported([alarmOf('temp-high')], { ageMs: 10_000 });
+    const lastKnown = alarmLines(container)[0]!;
+    expect(lastKnown).toMatchObject({ state: 'reported', tone: 'bad', text: 'AlarmsLAST KNOWN · 1 ACTIVE · 1 UNACKNOWLEDGED' });
+    expect(lastKnown.title).toMatch(/^As the alarm feed last reported them, at \d\d:\d\d:\d\d\.\d{3}\.$/);
+    reported([alarmOf('temp-high', { state: 'Normal' })], { ageMs: 10_000 });
+    expect(alarmLines(container)[0]).toMatchObject({ tone: 'warn', text: 'AlarmsLAST KNOWN · NONE ACTIVE' });
+    reported([], { ageMs: 10_000 });
+    expect(alarmLines(container)[0]).toMatchObject({ tone: 'warn', text: 'AlarmsLAST KNOWN · NONE DEFINED' });
+
+    // The alarm runtime lost observations: its alarms may be behind their tags.
+    reported([alarmOf('temp-high', { state: 'Normal' })], { degraded: true });
+    expect(alarmLines(container)[0]).toMatchObject({ tone: 'warn', text: 'AlarmsDEGRADED · NONE ACTIVE' });
+  });
+
+  it('shows another project no alarm of the controller, and says when its keys are bound to nothing', async () => {
+    const { container } = await runtimeWith();
+    reported([alarmOf('temp-high')]);
+    act(() => useController.setState({ activeProjectId: 'other' }));
+    expect(alarmLines(container)).toEqual([
+      {
+        state: 'not-running',
+        tone: 'neutral',
+        text: 'AlarmsNOT RUNNING',
+        title: 'The controller is running “other”, not this project. No alarms are shown.',
+      },
+    ]);
+
+    act(() => useController.setState({ activeProjectId: 'plant' }));
+    library.instances = [PUMP_1_UNBOUND_ALARMS, VALVE_1];
+    instanceSaved();
+    await settle();
+    expect(alarmLines(container)).toEqual([
+      { state: 'not-bound', tone: 'neutral', text: 'AlarmsNOT BOUND', title: 'No tag is bound to a key of its alarm view.' },
+    ]);
+  });
+  const PUMP_1_UNBOUND_ALARMS = { ...PUMP_1_UNBOUND, views: [CARD, ALARM_VIEW] };
+
+  it('draws no alarm line and offers no alarm list when its version’s alarm view presents nothing', async () => {
+    const { container } = await runtimeWith(PUMP_1);
+    reported([alarmOf('temp-high')]);
+    expect(alarmLines(container)).toEqual([]);
+    expect(opener(container)).toBeNull();
+    unmountAll();
+
+    // The type's author added an alarm view and left it empty.
+    const { container: again } = await runtimeWith({ ...PUMP_1, views: [CARD, { kind: 'ALARM', bindings: [] }] });
+    expect(alarmLines(again)).toEqual([]);
+    expect(opener(again)).toBeNull();
+  });
+
+  it('draws its alarm line in the screen editor too, where it offers no alarm list', async () => {
+    server([placed('fp1', 'inst_p1')]);
+    library.instances = [PUMP_1_ALARMS, VALVE_1];
+    runningProject('project');
+    await act(async () => {
+      await useScreens.getState().load('plant');
+      await useFaceplates.getState().load('plant');
+    });
+    const editor = render(<ScreenEditor screenId="s1" />);
+    await settle();
+    reported([alarmOf('temp-high')]);
+    expect(alarmLines(editor)[0]).toMatchObject({ state: 'reported', text: 'Alarms1 ACTIVE · 1 UNACKNOWLEDGED' });
+    expect(opener(editor)).toBeNull();
+  });
+
+  it('lists, for each key of its alarm view, the alarms of the tag bound to it, reading only', async () => {
+    const { calls, container } = await runtimeWith();
+    reported([alarmOf('temp-low', { state: 'Normal', condition_active: false }), alarmOf('temp-high')]);
+    const trigger = opener(container)!;
+    expect(trigger.getAttribute('aria-label')).toBe('Alarms of Feed pump 1');
+    expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
+
+    act(() => trigger.click());
+
+    // Outside the scaled canvas, as the diagnostic popup is.
+    expect(container.querySelector('[data-testid="faceplate-alarms-popup"]')!.closest('[data-testid="runtime-canvas"]')).toBeNull();
+    const changedAt = formatClock(CHANGED_AT);
+    expect(list(container)).toEqual({
+      state: 'drawn',
+      title: 'Alarms of Feed pump 1',
+      version: 'Alarm view of Pump v1, the released version.',
+      feed: 'Alarm feed LIVE. The alarms below are as the controller reports them now.',
+      why: null,
+      withheld: null,
+      degraded: null,
+      readOnly: 'An alarm is acknowledged in the controller’s alarm banner: nothing is written from a faceplate.',
+      controls: ['faceplate-alarms-close'],
+      rows: [
+        {
+          key: 'temperature',
+          state: 'Active',
+          cells: ['Temperature', TAG, 'temp-high', 'MAJOR', 'Active · unacknowledged', 'GOOD', changedAt],
+        },
+        { key: 'temperature', state: 'Normal', cells: ['Temperature', TAG, 'temp-low', 'MAJOR', 'Normal', 'GOOD', changedAt] },
+        { key: 'speed', state: 'not-bound', cells: ['Speed', 'NOT BOUND'] },
+      ],
+    });
+    expect(document.activeElement).toBe(container.querySelector('[data-testid="faceplate-alarms-close"]'));
+    // Opening it asked the controller for nothing, and wrote nothing.
+    expect(calls.filter((call) => call.method !== 'GET')).toEqual([]);
+  });
+
+  it('follows the report while it is open, and marks what it shows once the report is no longer current', async () => {
+    const { container } = await runtimeWith();
+    reported([alarmOf('temp-high')]);
+    act(() => opener(container)!.click());
+
+    // Acknowledged in the banner.
+    reported([alarmOf('temp-high', { acknowledged: true })]);
+    expect(list(container)!.rows[0]!.cells[4]).toBe('Active · acknowledged');
+
+    // The next poll fails: the report is kept, and marked as last known.
+    act(() => useAlarms.setState({ error: 'network unavailable', receivedAtMs: Date.now() - 10_000 }));
+    const stale = list(container)!;
+    expect(stale.feed).toMatch(
+      /^Alarm feed STALE\. The alarms below are as the controller last reported them, at \d\d:\d\d:\d\d\.\d{3}\. network unavailable$/
+    );
+    expect(stale.rows[0]!.cells[5]).toBe('Last known GOOD');
+
+    // The alarm runtime lost observations.
+    reported([alarmOf('temp-high')], { degraded: true });
+    expect(list(container)!.degraded).toBe(
+      'The alarm runtime is degraded: it did not accept some observations of the tags, so an alarm may be behind its tag.'
+    );
+  });
+
+  it('says when a tag has no alarm defined, and lists none before the feed answered', async () => {
+    const { container } = await runtimeWith();
+    act(() => opener(container)!.click());
+    expect(list(container)).toMatchObject({ feed: 'Alarm feed CONNECTING. No alarm is known yet.', rows: [] });
+    act(() => useAlarms.setState({ error: 'network unavailable' }));
+    expect(list(container)).toMatchObject({
+      feed: 'Alarm feed OFFLINE. No alarm is known: the controller has not answered. network unavailable',
+      rows: [],
+    });
+
+    reported([]);
+    expect(list(container)!.rows).toEqual([
+      { key: 'temperature', state: 'none-defined', cells: ['Temperature', TAG, 'No alarm is defined on this tag.'] },
+      { key: 'speed', state: 'not-bound', cells: ['Speed', 'NOT BOUND'] },
+    ]);
+  });
+
+  it('closes with Close or with Escape, and gives focus back to Alarms', async () => {
+    const { container } = await runtimeWith();
+    reported([alarmOf('temp-high')]);
+    const trigger = opener(container)!;
+
+    act(() => trigger.click());
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="faceplate-alarms-close"]')!.click());
+    expect(list(container)).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    act(() => trigger.click());
+    const close = container.querySelector<HTMLButtonElement>('[data-testid="faceplate-alarms-close"]')!;
+    act(() => {
+      close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(list(container)).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(container.querySelector('[data-testid="runtime-canvas"]')).not.toBeNull();
+  });
+
+  it('shows no alarm to a project the controller does not run, and says when its version presents no alarm view', async () => {
+    const { container } = await runtimeWith();
+    reported([alarmOf('temp-high')]);
+    act(() => opener(container)!.click());
+
+    act(() => useController.setState({ activeProjectId: 'other' }));
+    expect(list(container)).toMatchObject({
+      state: 'drawn',
+      withheld: 'NOT RUNNING The controller is running “other”, not this project. No alarms are shown.',
+      feed: null,
+      rows: [],
+    });
+
+    // The instance is frozen to a version without an alarm view.
+    act(() => useController.setState({ activeProjectId: 'plant' }));
+    library.instances = [{ ...PUMP_1, typeVersion: 1, frozen: true }, VALVE_1];
+    instanceSaved();
+    await settle();
+    expect(list(container)).toMatchObject({
+      state: 'no-view',
+      why: 'NOT PRESENTED v1 of its type has no Alarm view.',
+      rows: [],
+    });
+    expect(opener(container)).toBeNull();
   });
 });

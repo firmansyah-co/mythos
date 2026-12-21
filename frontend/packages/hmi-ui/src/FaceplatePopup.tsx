@@ -6,24 +6,40 @@
 // It follows the library as the faceplate on the screen does: a saved instance or a release is
 // drawn at once, and nothing is drawn from a library whose last reading failed.
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { formatTimestampNs } from '@mythos/workbench-sdk/quality';
 import { ForcedMark, QualityBadge, TagValue } from '@mythos/workbench-sdk/react';
-import { drawingOf, FaceplatePopupContext, useReading, type FaceplatePopupOpener } from './FaceplateElement';
+import { FaceplateAlarmsPopup } from './FaceplateAlarmList';
+import {
+  drawingOf,
+  FaceplatePopupContext,
+  useReading,
+  type FaceplatePopupKind,
+  type FaceplatePopupOpener,
+} from './FaceplateElement';
 import { ACCESS_WORDS, useFaceplates, type FaceplateBinding } from './faceplates';
+import { PopupFrame } from './PopupFrame';
 
 /** One popup at a time, outside the scaled canvas, for the faceplates drawn in `children`. */
 export function FaceplatePopups({ children }: { children: ReactNode }) {
-  const [target, setTarget] = useState<{ instanceId: string; trigger: HTMLElement } | null>(null);
+  const [target, setTarget] = useState<{ instanceId: string; trigger: HTMLElement; kind: FaceplatePopupKind } | null>(
+    null
+  );
   const opener = useMemo<FaceplatePopupOpener>(
-    () => ({ open: (instanceId, trigger) => setTarget((open) => open ?? { instanceId, trigger }) }),
+    () => ({
+      open: (instanceId, trigger, kind = 'details') => setTarget((open) => open ?? { instanceId, trigger, kind }),
+    }),
     []
   );
+  const close = () => setTarget(null);
   return (
     <FaceplatePopupContext.Provider value={opener}>
       {children}
-      {target && (
-        <FaceplatePopup instanceId={target.instanceId} trigger={target.trigger} close={() => setTarget(null)} />
+      {target?.kind === 'details' && (
+        <FaceplatePopup instanceId={target.instanceId} trigger={target.trigger} close={close} />
+      )}
+      {target?.kind === 'alarms' && (
+        <FaceplateAlarmsPopup instanceId={target.instanceId} trigger={target.trigger} close={close} />
       )}
     </FaceplatePopupContext.Provider>
   );
@@ -66,108 +82,75 @@ function PopupRow({ binding, tag }: { binding: FaceplateBinding; tag: string }) 
 }
 
 function FaceplatePopup({ instanceId, trigger, close }: { instanceId: string; trigger: HTMLElement; close: () => void }) {
-  const title = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const closer = useRef<HTMLButtonElement>(null);
   const phase = useFaceplates((state) => state.phase);
   const unreadable = useFaceplates((state) => state.error !== null);
   const instance = useFaceplates((state) => state.instances.find((candidate) => candidate.id === instanceId));
   const typeName = useFaceplates((state) => state.types.find((type) => type.id === instance?.typeId)?.name);
 
-  useEffect(() => {
-    const modal = dialog.current;
-    if (!modal) return;
-    const fallback = trigger.closest('.rt')?.querySelector<HTMLElement>('.rt__exit');
-    modal.showModal();
-    closer.current?.focus();
-    return () => {
-      modal.close();
-      (trigger.isConnected ? trigger : fallback)?.focus();
-    };
-  }, [trigger]);
-
   const drawing = drawingOf(instanceId, phase, unreadable, instance, 'DIAGNOSTIC_POPUP');
   const writable = drawing.drawn && drawing.view.bindings.some((binding) => binding.access === 'READ_WRITE');
 
   return (
-    <dialog
-      ref={dialog}
-      className="dialog rt__faceplate-popup"
-      aria-labelledby={title}
-      data-testid="faceplate-popup"
-      data-state={drawing.drawn ? 'drawn' : drawing.state}
-      onCancel={(event) => {
-        event.preventDefault();
-        close();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          close();
-        }
-      }}
+    <PopupFrame
+      trigger={trigger}
+      close={close}
+      title={instance?.name ?? instanceId}
+      testId="faceplate-popup"
+      closeTestId="faceplate-popup-close"
+      state={drawing.drawn ? 'drawn' : drawing.state}
     >
-      <h2 id={title}>{instance?.name ?? instanceId}</h2>
-      <div className="faceplate-popup__body">
-        {!drawing.drawn ? (
-          <div className="faceplate-popup__unshown" role="status" data-testid="faceplate-popup-why">
-            <span className="faceplate__state">{drawing.word}</span> {drawing.why}
-          </div>
-        ) : (
-          <>
-            <p className="muted" data-testid="faceplate-popup-version">
-              Diagnostic popup of {typeName ?? 'its type'} v{drawing.instance.resolvedVersion}
-              {drawing.instance.frozen ? ', to which this instance is frozen' : ', the released version'}.
+      {!drawing.drawn ? (
+        <div className="faceplate-popup__unshown" role="status" data-testid="faceplate-popup-why">
+          <span className="faceplate__state">{drawing.word}</span> {drawing.why}
+        </div>
+      ) : (
+        <>
+          <p className="muted" data-testid="faceplate-popup-version">
+            Diagnostic popup of {typeName ?? 'its type'} v{drawing.instance.resolvedVersion}
+            {drawing.instance.frozen ? ', to which this instance is frozen' : ', the released version'}.
+          </p>
+          {drawing.instance.warnings.map((warning) => (
+            <p key={warning} className="faceplate-popup__warning" role="note">
+              {warning}
             </p>
-            {drawing.instance.warnings.map((warning) => (
-              <p key={warning} className="faceplate-popup__warning" role="note">
-                {warning}
-              </p>
-            ))}
-            {drawing.view.bindings.length === 0 ? (
-              <p className="faceplate__why">The diagnostic popup presents nothing.</p>
-            ) : (
-              <table
-                className="faceplate-popup__table"
-                aria-label={`What the diagnostic popup of ${drawing.instance.name} presents`}
-              >
-                <thead>
-                  <tr>
-                    <th scope="col">Member</th>
-                    <th scope="col">Value</th>
-                    <th scope="col">Quality</th>
-                    <th scope="col">Read at</th>
-                    <th scope="col">Tag</th>
-                    <th scope="col">Access</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {drawing.view.bindings.map((binding) => (
-                    <PopupRow
-                      key={binding.faceplateKey}
-                      binding={binding}
-                      tag={
-                        drawing.instance.bindings.find((bound) => bound.faceplateKey === binding.faceplateKey)?.tagUri ?? ''
-                      }
-                    />
-                  ))}
-                </tbody>
-              </table>
-            )}
-            {writable && (
-              <p className="muted" data-testid="faceplate-popup-read-only">
-                Nothing is written from a faceplate: a key its type reads and writes is shown here, not set.
-              </p>
-            )}
-          </>
-        )}
-      </div>
-      <div className="dialog__actions">
-        <button ref={closer} type="button" className="btn" data-testid="faceplate-popup-close" onClick={close}>
-          Close
-        </button>
-      </div>
-    </dialog>
+          ))}
+          {drawing.view.bindings.length === 0 ? (
+            <p className="faceplate__why">The diagnostic popup presents nothing.</p>
+          ) : (
+            <table
+              className="faceplate-popup__table"
+              aria-label={`What the diagnostic popup of ${drawing.instance.name} presents`}
+            >
+              <thead>
+                <tr>
+                  <th scope="col">Member</th>
+                  <th scope="col">Value</th>
+                  <th scope="col">Quality</th>
+                  <th scope="col">Read at</th>
+                  <th scope="col">Tag</th>
+                  <th scope="col">Access</th>
+                </tr>
+              </thead>
+              <tbody>
+                {drawing.view.bindings.map((binding) => (
+                  <PopupRow
+                    key={binding.faceplateKey}
+                    binding={binding}
+                    tag={
+                      drawing.instance.bindings.find((bound) => bound.faceplateKey === binding.faceplateKey)?.tagUri ?? ''
+                    }
+                  />
+                ))}
+              </tbody>
+            </table>
+          )}
+          {writable && (
+            <p className="muted" data-testid="faceplate-popup-read-only">
+              Nothing is written from a faceplate: a key its type reads and writes is shown here, not set.
+            </p>
+          )}
+        </>
+      )}
+    </PopupFrame>
   );
 }

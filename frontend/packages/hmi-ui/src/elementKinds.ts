@@ -49,7 +49,8 @@ const ioField: ElementKind<IoFieldElement> = {
 
 /**
  * The views of a faceplate that a screen places. Its diagnostic popup is opened from one of them
- * (`FaceplatePopup.tsx`); an alarm view is not drawn yet.
+ * (`FaceplatePopup.tsx`); its alarm view is a line on either, and a list opened from it
+ * (`FaceplateAlarmList.tsx`).
  */
 export const PLACED_VIEWS: readonly PlacedView[] = ['SUMMARY_CARD', 'PID_SYMBOL'];
 

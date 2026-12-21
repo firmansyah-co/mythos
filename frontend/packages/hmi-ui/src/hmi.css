@@ -707,6 +707,17 @@
   padding: 3px 8px 0;
 }
 
+/* A faceplate's alarms, counted in one line under its name (HIG §8.3). Its words wrap rather than
+   run past the faceplate's edge. */
+.faceplate__alarms {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.faceplate__alarms > .faceplate__state {
+  white-space: normal;
+  text-align: right;
+}
+
 /* A P&ID symbol is the compact view. */
 .faceplate--symbol .faceplate__row {
   padding-block: 1px;

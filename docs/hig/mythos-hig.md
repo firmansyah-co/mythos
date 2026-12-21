@@ -385,6 +385,32 @@ Operator runtime is optimized for scanning and deliberate action.
 - Escape and **Close** close it and give focus back to **Details**. Escape closes only the popup,
   never the preview behind it.
 
+### 8.3 A faceplate's alarm view
+
+- A faceplate whose version's alarm view presents at least one key counts the alarms of the tags
+  bound to those keys, in one line under its name, in the editor, the preview and the runtime. It
+  counts them as the alarm banner does, from the report the banner shows: active, unacknowledged,
+  shelved, BAD quality, and uncertain or unknown quality. An alarm on a tag bound to two keys is
+  counted once. A view that presents nothing draws no line: no type starts with one.
+- With nothing to count, the line says why: **NONE ACTIVE**, **NONE DEFINED** (the controller
+  defines no alarm on those tags), **NOT BOUND** (no key has a tag), **NOT RUNNING** (the
+  controller runs another project, so no alarm and no value is shown) or **UNKNOWN** (the alarm
+  feed has not answered, or the controller has not said what it runs). A report that is no
+  longer current is marked **LAST KNOWN**, and one from a degraded alarm runtime **DEGRADED**.
+- Colour is kept for what is not normal. A line with nothing active is drawn neutral. An alarm
+  waiting for acknowledgement, an active CRITICAL or MAJOR alarm, or a BAD quality is drawn bad,
+  and anything else that is not normal is drawn warn. The words carry the meaning, the colour
+  repeats it.
+- In the runtime and the preview the faceplate offers **Alarms**, named with the instance. It opens
+  one native modal outside the scaled canvas, focus on **Close**. The modal names the alarm feed's
+  state as the banner does: LIVE, STALE with the time of the last report, OFFLINE or CONNECTING.
+  For each key it lists the UDT member, the bound tag, and each alarm defined on the tag: id,
+  severity, state, quality and the time it last changed. An unbound key says **NOT BOUND**, and a
+  tag with no alarm says so.
+- The list reads only. An alarm is acknowledged in the controller's alarm banner, and the list
+  says so. The list follows the library and the alarm report while open. Escape and **Close**
+  close it and give focus back to **Alarms**.
+
 ## 9. Accessibility and safety heuristics
 
 - Every icon button has an accessible name.

@@ -4,6 +4,7 @@
 
 import { create } from 'zustand';
 import type {
+  AlarmReport,
   ControllerView,
   Dispose,
   Project,
@@ -37,10 +38,14 @@ const EMPTY_CONTROLLER: ControllerView = {
   tagMeta: new Map(),
 };
 
+const EMPTY_ALARMS: AlarmReport = { alarms: [], error: null, degraded: null, receivedAtMs: null, current: false };
+
 /** The live tag cache and the stream's state, as the workbench holds them. */
 export const useTelemetry = create<TelemetrySnapshot>(() => EMPTY_TELEMETRY);
 /** The controller, as the workbench polls it. */
 export const useController = create<ControllerView>(() => EMPTY_CONTROLLER);
+/** The controller's alarms, as the workbench polls them for its alarm banner. */
+export const useAlarmReport = create<AlarmReport>(() => EMPTY_ALARMS);
 
 /**
  * What is selected on a screen being edited. `elementId` is the element the inspector shows.
@@ -204,10 +209,12 @@ export function bind(next: WorkbenchHost): Dispose {
   current = next;
   useTelemetry.setState(next.telemetry.snapshot(), true);
   useController.setState(next.controller.get(), true);
+  useAlarmReport.setState(next.alarms.get(), true);
   useWorkbench.setState({ project: next.project(), selection: null });
   const stops = [
     next.telemetry.subscribe(() => useTelemetry.setState(next.telemetry.snapshot(), true)),
     next.controller.subscribe(() => useController.setState(next.controller.get(), true)),
+    next.alarms.subscribe(() => useAlarmReport.setState(next.alarms.get(), true)),
     next.onProject((project) => useWorkbench.setState({ project, selection: null })),
   ];
   return () => {
@@ -215,6 +222,7 @@ export function bind(next: WorkbenchHost): Dispose {
     if (current === next) current = null;
     useTelemetry.setState(EMPTY_TELEMETRY, true);
     useController.setState(EMPTY_CONTROLLER, true);
+    useAlarmReport.setState(EMPTY_ALARMS, true);
     useWorkbench.setState({ project: null, selection: null, runtimeScreenId: null });
   };
 }

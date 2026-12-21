@@ -1,9 +1,10 @@
 # Portable alarm runtime core
 
 > Status: Core state machine, host persistence, quality mapping, REST/MCP actions, telemetry
-> observation, scanner-owned physical-tag evaluation, monotonic event sequence numbers and
-> workbench alarm banner are implemented. Atomic durability failure reporting is implemented in
-> the registry, while the signed audit trail and richer HMI alarm views remain open.
+> observation, scanner-owned physical-tag evaluation, monotonic event sequence numbers, the
+> workbench alarm banner and a faceplate's alarm view are implemented. Atomic durability failure
+> reporting is implemented in the registry, while the signed audit trail and an alarm list or
+> summary as a screen element of its own remain open.
 
 [`mythos-alarm-runtime-core`](../../crates/mythos-alarm-runtime-core) provides the deterministic
 alarm semantics shared by the PC runtime and future device agents. It is `no_std`, forbids unsafe
@@ -56,6 +57,19 @@ four seconds old or older. An unknown I/O status or degraded alarm observer bloc
 acknowledgement. A simulated source or a quality other than `GOOD` blocks the affected row.
 These are workbench controls. The controller enforces the operator role and alarm state.
 
+## A faceplate's alarm view
+
+A module UI reads the alarm report the banner shows through the workbench SDK (`host.alarms`):
+the alarms, the last poll's error, whether the alarm runtime is degraded, and whether the report
+is current. It polls none of its own, so it never contradicts the banner, and
+`@mythos/workbench-sdk/alarms` counts and words alarms as the banner does.
+
+A faceplate whose version's alarm view presents a key counts the alarms of the tags bound to
+those keys on its card or symbol, and in the runtime and the preview **Alarms** lists them with
+their severity, state, quality and the time each last changed. Another project's faceplate is
+shown no alarm of the controller: the controller runs one project, and its alarms watch that
+project's tags. The list reads only; acknowledge in the banner. See HIG §8.3.
+
 ## Safety and integration boundary
 
 The state machine does not authorise writes, acknowledge users or persist history. Those operations
@@ -66,7 +80,8 @@ state as durable history.
 The remaining integration sequence is
 
 1. add signed audit context and verify recovery behavior across an interrupted persistence write.
-2. expose richer active, unacknowledged and shelved views in the runtime HMI.
+2. expose richer active, unacknowledged and shelved views in the runtime HMI. A faceplate counts
+   and lists its alarms; an alarm list or summary as a screen element is not built.
 3. extend fault-injection coverage for communication loss, recovery, force, rejected writes and safe
    outputs together with the logic runtime adapter.
 

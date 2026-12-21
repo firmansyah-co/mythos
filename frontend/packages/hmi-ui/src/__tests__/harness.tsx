@@ -18,6 +18,7 @@ export {
   typeInto,
   unmountAll,
 } from '../../../ui-shell/src/__tests__/harness';
+export { useAlarms } from '../../../ui-shell/src/data/alarms';
 export { useController } from '../../../ui-shell/src/data/controller';
 export { useSession } from '../../../ui-shell/src/data/session';
 export { useProgramTags } from '../../../ui-shell/src/data/programTags';

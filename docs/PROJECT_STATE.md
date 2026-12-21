@@ -90,6 +90,8 @@ A later reliability slice was verified locally at commit `4f3dec9`. Rust passed 
   or incomplete reads show `OFFLINE` or `STALE` with last-known records. Acknowledgement is
   disabled when the report is stale or degraded, I/O status is unknown, the tag is simulated
   or quality is not `GOOD`. See [alarm operation](01-architecture/10-alarm-runtime-core.md).
+- A faceplate's alarm view counts and lists, read only, the alarms of the tags bound to it,
+  from the banner's report (HIG §8.3)
 
 Physical field-tag observation is now owned by the scanner after `SlotImage::apply`, so alarm
 transitions do not depend on an SSE stream or a `GET /api/v1/tags/values` caller. The handoff preserves
@@ -193,7 +195,12 @@ retention management.
   runtime draws it at once. In the runtime and the preview, a faceplate whose version's diagnostic
   popup presents at least one key offers **Details**: a modal, read only, listing each key of that
   view with its UDT member, the tag bound to it, its value, quality and time, and the key's access.
-  It follows the library while open. The alarm view is edited but not drawn.
+  It follows the library while open. A faceplate whose version's alarm view presents a key counts
+  the alarms of the tags bound to it in a line under its name, as the alarm banner counts them and
+  from the same report, and in the runtime and the preview offers **Alarms**: a modal, read only,
+  listing each alarm defined on those tags with its severity, state, quality and time (HIG §8.3).
+  An alarm is acknowledged in the banner. Module UIs read the banner's report through the
+  workbench SDK (`host.alarms`).
 - Custom confirmation dialog for the critical project and plant actions
 - Active HIG and UIUX contract in `docs/hig/` covering shell regions, module contributions,
   quality states, accessibility and proof receipts
@@ -219,7 +226,7 @@ retention management.
 ## Not started for the supported product profile
 
 - Recipe workflows, power-loss historian integration proof and richer historian analytics
-- Full HMI graphics, and a faceplate's alarm view and its writes
+- Full HMI graphics, and writes from a faceplate
 - Field-device discovery and a broad device catalog
 - ESP32-class device agent and signed dual-bank firmware update
 - Encrypted backup, restore and schema migration workflow
