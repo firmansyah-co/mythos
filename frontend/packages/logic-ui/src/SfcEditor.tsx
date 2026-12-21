@@ -14,7 +14,7 @@
 // Keys, while the editor has the focus (ADR-013 §2.8 says why these):
 //   Shift+F2 step and transition · Shift+F3 alternative branch · Shift+F8 simultaneous branch
 //   Shift+F9 jump · Shift+F7 an N action of the selected step
-//   ↑/↓ the previous or next element of the sequence · ←/→ the branch beside
+//   ↑/↓ the previous or next element of the sequence, a step's actions after it · ←/→ the branch beside
 //   Ctrl+R a new sequence · Enter the first field of the selection · Delete it
 //   Ctrl+Z undo · Ctrl+Y or Ctrl+Shift+Z redo · Ctrl+S save
 
@@ -94,9 +94,18 @@ function firstField(pou: PouModel, sel: Sel | null): FieldKey | null {
   return null;
 }
 
-/** The element ids of a chart in the order ↑ and ↓ go through them: as drawn, each branch in turn. */
-const orderOf = (pou: PouModel): number[] =>
-  pou.charts.flatMap((c) => itemsOf(c.items)).map((i) => (i.t === 'step' ? i.step.id : i.t === 'trans' ? i.trans.id : i.t === 'jump' ? i.id : i.div));
+/**
+ * What ↑ and ↓ go through, in order: the elements of a chart as drawn, each branch in turn, and
+ * after a step each row of its actions, as a click selects one.
+ */
+const stopsOf = (pou: PouModel): { id: number; row?: number }[] =>
+  pou.charts
+    .flatMap((c) => itemsOf(c.items))
+    .flatMap((i) =>
+      i.t === 'step'
+        ? [{ id: i.step.id }, ...i.step.actions.map((a) => ({ id: i.step.id, row: a.id }))]
+        : [{ id: i.t === 'trans' ? i.trans.id : i.t === 'jump' ? i.id : i.div }],
+    );
 
 export function SfcEditor({
   text,
@@ -278,10 +287,10 @@ export function SfcEditor({
         });
       case 'ArrowUp':
       case 'ArrowDown': {
-        const list = orderOf(pou);
-        const now = sel?.kind === 'el' ? list.indexOf(sel.row !== undefined ? (stepOfBlock(pou, sel.row)?.id ?? -1) : sel.id) : -1;
-        const to = list[Math.max(0, Math.min(list.length - 1, now + (key === 'ArrowUp' ? -1 : 1)))];
-        return run(() => to !== undefined && setSel({ kind: 'el', pou: pouIndex, id: to }));
+        const stops = stopsOf(pou);
+        const now = sel?.kind === 'el' ? stops.findIndex((s) => s.id === sel.id && s.row === sel.row) : -1;
+        const to = stops[Math.max(0, Math.min(stops.length - 1, now + (key === 'ArrowUp' ? -1 : 1)))];
+        return run(() => to !== undefined && setSel({ kind: 'el', pou: pouIndex, id: to.id, ...(to.row === undefined ? {} : { row: to.row }) }));
       }
       case 'ArrowLeft':
       case 'ArrowRight': {
@@ -938,6 +947,7 @@ function StepFields({
               data-local-id={a.id}
               className={sel.row === a.id ? 'is-selected' : undefined}
               onClick={() => sel.row !== a.id && onSelect({ kind: 'el', pou: pi, id: step.id, row: a.id })}
+              onFocus={() => sel.row !== a.id && onSelect({ kind: 'el', pou: pi, id: step.id, row: a.id })}
             >
               <td>
                 <select aria-label={`Qualifier of action ${a.id}`} data-testid="sfc-action-qualifier" value={a.qualifier} onChange={(e) => onEdit((m) => setAction(m, pi, a.id, { qualifier: e.target.value }))}>
