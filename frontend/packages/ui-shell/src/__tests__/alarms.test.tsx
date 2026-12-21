@@ -6,6 +6,7 @@ import { useController } from '../data/controller';
 import { useSession } from '../data/session';
 import { useWorkbench } from '../data/workbench';
 import { ModuleViewHost } from '../modules/ModuleViewHost';
+import { createHost } from '../modules/host';
 import { useModuleUi } from '../modules/registry';
 import { AlarmBanner } from '../shell/AlarmBanner';
 import { connection, ioStatus, project, render, resetStores, unmountAll } from './harness';
@@ -201,5 +202,43 @@ describe('the controller alarm banner', () => {
     expect(api.acknowledgeAlarm).toHaveBeenCalledTimes(2);
     expect(root.querySelector('[role="alert"]')).toBeNull();
     expect(acknowledge(root)).toBeNull();
+  });
+});
+
+describe('the alarm report a module is given', () => {
+  it('is the report the banner shows, the same object until it changes, and heard when it does', async () => {
+    const host = createHost('example');
+    const heard = vi.fn();
+    const stop = host.alarms.subscribe(heard);
+    expect(host.alarms.get()).toEqual({ alarms: [], error: null, degraded: null, receivedAtMs: null, current: false });
+
+    await refresh();
+    const report = host.alarms.get();
+    expect(report).toMatchObject({ alarms: [alarm], error: null, degraded: false, current: true });
+    expect(report.receivedAtMs).toEqual(expect.any(Number));
+    expect(host.alarms.get()).toBe(report);
+    expect(heard).toHaveBeenCalledTimes(1);
+
+    // A failed poll keeps the last report, which is then no longer current: the banner says STALE.
+    vi.mocked(api.listAlarms).mockRejectedValueOnce(new Error('network unavailable'));
+    await refresh();
+    expect(host.alarms.get()).toMatchObject({ alarms: [alarm], error: 'network unavailable', current: false });
+    expect(host.alarms.get().receivedAtMs).toBe(report.receivedAtMs);
+    expect(heard).toHaveBeenCalledTimes(2);
+
+    stop();
+    await refresh();
+    expect(host.alarms.get()).toMatchObject({ error: null, current: true });
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it('says when the alarm runtime is degraded, and that a report four seconds old is not current', async () => {
+    vi.mocked(api.alarmRuntimeStatus).mockResolvedValue({ ...healthy, degraded: true });
+    const host = createHost('example');
+    await refresh();
+    expect(host.alarms.get()).toMatchObject({ degraded: true, current: true });
+
+    act(() => useAlarms.setState({ receivedAtMs: Date.now() - 4000 }));
+    expect(host.alarms.get()).toMatchObject({ degraded: true, current: false });
   });
 });

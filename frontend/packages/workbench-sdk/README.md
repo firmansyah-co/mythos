@@ -41,7 +41,9 @@ export default {
   person is told of it: the module's own `error`, without the status line, which is shown only
   when the answer gave no words (HIG §6.4); `host.telemetry` gives the
   live values the workbench already holds (never a value while the stream is closed);
-  `host.events.subscribe(name)` hears events a service module sends.
+  `host.alarms` gives the controller's alarms as the workbench's alarm banner shows them, with
+  whether that report is current, and `@mythos/workbench-sdk/alarms` counts and words them as the
+  banner does; `host.events.subscribe(name)` hears events a service module sends.
 - **Names.** Editor kinds, view ids and tree-section ids are global; registering one that is
   taken throws.
 

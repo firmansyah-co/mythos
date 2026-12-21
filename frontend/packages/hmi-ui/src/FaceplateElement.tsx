@@ -1,28 +1,34 @@
 // A faceplate on a screen: one instance from the faceplate library, drawn as one view of the
-// version it draws, in the editor and the operator runtime alike. It only reads: a faceplate on a
-// screen writes nothing. In the runtime and the preview it opens its diagnostic popup.
+// version it draws, in the editor and the operator runtime alike, with a line that counts its
+// alarms when that version's alarm view presents a key. It only reads: a faceplate on a screen
+// writes nothing. In the runtime and the preview it opens its diagnostic popup and its alarm list.
 
 import { createContext, useContext } from 'react';
 import { viewTag } from '@mythos/workbench-sdk/quality';
 import { ForcedMark, TagValue } from '@mythos/workbench-sdk/react';
-import { useController, useTelemetry } from './bridge';
+import { useAlarmReport, useController, useTelemetry } from './bridge';
 import { PLACED_VIEWS } from './elementKinds';
 import type { PropertiesProps } from './elementViews';
+import { alarmKeys, alarmLine, alarmViewOf, lastKnownAt } from './alarmView';
 import {
   useFaceplates,
   VIEW_WORDS,
+  type FaceplateBinding,
   type FaceplatesState,
   type FaceplateView,
   type ResolvedInstance,
   type ViewKind,
 } from './faceplates';
 import { readingOf } from './IoField';
-import { useProjectIo } from './scope';
+import { useProjectIo, useRuntimeScope } from './scope';
 import type { FaceplateElement } from './screenModel';
 
-/** Opens the popup of an instance, from the control that asked: where focus returns. */
+/** What a faceplate opens: its diagnostic popup (`details`) or the list of its alarms. */
+export type FaceplatePopupKind = 'details' | 'alarms';
+
+/** Opens a popup of an instance, from the control that asked: where focus returns. */
 export interface FaceplatePopupOpener {
-  open: (instanceId: string, trigger: HTMLElement) => void;
+  open: (instanceId: string, trigger: HTMLElement, kind?: FaceplatePopupKind) => void;
 }
 
 /** Present where a faceplate may be opened: the runtime and the preview, never the editor. */
@@ -66,6 +72,31 @@ function FaceplateReading({ label, tag, unit }: { label: string; tag: string; un
         {io && <ForcedMark uri={tag} forcedTags={forcedTags} />}
       </span>
       {word && <span className="faceplate__state">{word}</span>}
+    </div>
+  );
+}
+
+/**
+ * The faceplate's alarms in one line: the alarms of the tags bound to the keys of its alarm view,
+ * counted as the alarm banner counts them, from the same report; or why there is no count.
+ */
+function FaceplateAlarmLine({ instance, bindings }: { instance: ResolvedInstance; bindings: FaceplateBinding[] }) {
+  const report = useAlarmReport();
+  const scope = useRuntimeScope();
+  const line = alarmLine(alarmKeys(instance, bindings, report), report, scope);
+  const title =
+    line.why ??
+    (report.current ? 'As the alarm feed reports them now.' : `As the alarm feed last reported them, at ${lastKnownAt(report)}.`);
+  return (
+    <div
+      className={`faceplate__row faceplate__alarms faceplate__row--${line.tone}`}
+      data-testid="faceplate-alarms"
+      data-state={line.state}
+      data-tone={line.tone}
+      title={title}
+    >
+      <span className="faceplate__label">Alarms</span>
+      <span className="faceplate__state">{line.words}</span>
     </div>
   );
 }
@@ -153,6 +184,8 @@ export function FaceplateBody({ element }: { element: FaceplateElement }) {
   // popup that presents nothing, as every new type's does until its author fills it, is not offered.
   const offersDetails =
     instance.views?.some((candidate) => candidate.kind === 'DIAGNOSTIC_POPUP' && candidate.bindings.length > 0) === true;
+  // Its alarms are counted, and listed where its details open, once its alarm view presents a key.
+  const alarmView = alarmViewOf(instance);
   return (
     <div
       className={`faceplate faceplate--${element.view === 'PID_SYMBOL' ? 'symbol' : 'card'}`}
@@ -176,7 +209,20 @@ export function FaceplateBody({ element }: { element: FaceplateElement }) {
             Details
           </button>
         )}
+        {popups && alarmView && (
+          <button
+            type="button"
+            className="faceplate__details"
+            aria-haspopup="dialog"
+            aria-label={`Alarms of ${instance.name}`}
+            data-testid="faceplate-alarms-open"
+            onClick={(event) => popups.open(instance.id, event.currentTarget, 'alarms')}
+          >
+            Alarms
+          </button>
+        )}
       </div>
+      {alarmView && <FaceplateAlarmLine instance={instance} bindings={alarmView} />}
       {view.bindings.length === 0 && <div className="faceplate__why">This view presents nothing.</div>}
       {view.bindings.map((binding) => (
         <FaceplateReading

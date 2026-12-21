@@ -1,6 +1,7 @@
 // The `WorkbenchHost` each module's UI is activated with (ADR-011 §2.3).
 
 import type {
+  AlarmReport,
   ControllerView,
   Dispose,
   Editor,
@@ -13,6 +14,7 @@ import type {
   WorkbenchHost,
 } from '@mythos/workbench-sdk';
 import { ApiError, apiRequest, type ProjectConfig } from '../api/client';
+import { currentAlarmReport, useAlarms } from '../data/alarms';
 import { useController } from '../data/controller';
 import { useIoConfig } from '../data/ioConfig';
 import { leaveView } from '../data/kiosk';
@@ -111,6 +113,28 @@ export function telemetrySnapshot(): TelemetrySnapshot {
   return lastTelemetry;
 }
 
+let lastAlarmSources: unknown[] = [];
+let lastAlarms: AlarmReport | null = null;
+
+/**
+ * `host.alarms.get()`: the report the alarm banner shows, a new object only when it changed.
+ * Whether it is current is decided then, as the banner decides it.
+ */
+export function alarmReport(): AlarmReport {
+  const state = useAlarms.getState();
+  const sources = [state.alarms, state.error, state.runtimeStatus, state.receivedAtMs];
+  if (lastAlarms && sources.every((source, index) => source === lastAlarmSources[index])) return lastAlarms;
+  lastAlarmSources = sources;
+  lastAlarms = {
+    alarms: state.alarms,
+    error: state.error,
+    degraded: state.runtimeStatus ? state.runtimeStatus.degraded : null,
+    receivedAtMs: state.receivedAtMs,
+    current: currentAlarmReport(state),
+  };
+  return lastAlarms;
+}
+
 export function createHost(module: string): WorkbenchHost {
   return {
     sdk: 1,
@@ -169,6 +193,20 @@ export function createHost(module: string): WorkbenchHost {
         };
         const stops = [useController.subscribe(check), useIoConfig.subscribe(check), useProgramTags.subscribe(check)];
         return () => stops.forEach((stop) => stop());
+      },
+    },
+
+    alarms: {
+      get: alarmReport,
+      subscribe: (listener) => {
+        let last = alarmReport();
+        return useAlarms.subscribe(() => {
+          const next = alarmReport();
+          if (next !== last) {
+            last = next;
+            listener();
+          }
+        });
       },
     },
 

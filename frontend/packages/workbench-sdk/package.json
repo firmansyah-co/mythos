@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./quality": "./src/quality.ts",
+    "./alarms": "./src/alarms.ts",
     "./react": "./src/QualityBadge.tsx"
   },
   "types": "./src/index.ts",

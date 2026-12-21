@@ -87,6 +87,48 @@ export interface TagMetadata {
   access_mode: string;
 }
 
+/**
+ * One alarm as the controller reports it (`GET /api/v1/alarms`): its definition's id, severity and
+ * tag, and what it is now. `state` is the alarm core's: `Normal`, `Pending`, `Active`,
+ * `ClearedUnacknowledged` or `Shelved`. `@mythos/workbench-sdk/alarms` says what each means.
+ */
+export interface AlarmSnapshot {
+  id: string;
+  tag: string;
+  /** `INFO`, `WARNING`, `MAJOR` or `CRITICAL`. */
+  severity: string;
+  state: string;
+  acknowledged: boolean;
+  /** The tag's quality when the alarm last observed it: `UNKNOWN` before it observed one. */
+  quality: string;
+  /** When the alarm last changed, in milliseconds since the Unix epoch, as the controller tells time. */
+  updated_unix_ms: number;
+}
+
+/**
+ * The controller's alarms as the workbench polls them for its alarm banner, every two seconds. A
+ * module shows this report and polls none of its own, so it never says what the banner contradicts.
+ */
+export interface AlarmReport {
+  /** The last complete report: empty before the first. */
+  alarms: readonly AlarmSnapshot[];
+  /** Why the last poll failed, or `null`. */
+  error: string | null;
+  /**
+   * The controller's alarm runtime reported observations it did not accept or could not make:
+   * alarms may then be behind the tags they watch. `null` before a report.
+   */
+  degraded: boolean | null;
+  /** When the last complete report arrived, in the browser's time; `null` before the first. */
+  receivedAtMs: number | null;
+  /**
+   * Whether the last complete report is current: the last poll did not fail, and the report is
+   * less than four seconds old. Decided when the report last changed: a poll that fails, or takes
+   * longer than two seconds, changes it.
+   */
+  current: boolean;
+}
+
 export interface Identity {
   username: string;
   display_name: string;
@@ -242,6 +284,15 @@ export interface WorkbenchHost {
   /** The controller's state as the workbench polls it, and when it changes. */
   controller: {
     get(): ControllerView;
+    subscribe(listener: () => void): Dispose;
+  };
+
+  /**
+   * The controller's alarms, as the workbench polls them for its alarm banner, and when the report
+   * changes. `get()` gives the same object until it does.
+   */
+  alarms: {
+    get(): AlarmReport;
     subscribe(listener: () => void): Dispose;
   };
 

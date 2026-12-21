@@ -1,20 +1,11 @@
 import { useId, useRef, useState } from 'react';
 import { Bell, Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { alarmCounts, needsAcknowledgement as needsAck, severityTone as tone } from '@mythos/workbench-sdk/alarms';
 import { api, hasRole, refusalText, type AlarmSnapshot, type IoStatus } from '../api/client';
 import { useSession } from '../data/session';
 import { currentAlarmReport, useAlarms } from '../data/alarms';
 import { useController } from '../data/controller';
 import { formatClock } from '../data/quality';
-
-function tone(severity: string): 'bad' | 'warn' | 'neutral' {
-  if (severity === 'CRITICAL' || severity === 'MAJOR') return 'bad';
-  if (severity === 'WARNING') return 'warn';
-  return 'neutral';
-}
-
-function needsAck(alarm: AlarmSnapshot) {
-  return !alarm.acknowledged && (alarm.state === 'Active' || alarm.state === 'ClearedUnacknowledged');
-}
 
 // Simulation is an explicit connection mode. A substitute quality by itself proves nothing.
 function simulatedSources(io: IoStatus | null) {
@@ -48,11 +39,7 @@ export function AlarmBanner() {
   const current = currentAlarmReport(report);
   const offline = !current && receivedAtMs === null;
   const degraded = current && runtimeStatus?.degraded;
-  const active = alarms.filter((alarm) => alarm.state === 'Active').length;
-  const unacknowledged = alarms.filter(needsAck).length;
-  const shelved = alarms.filter((alarm) => alarm.state === 'Shelved').length;
-  const bad = alarms.filter((alarm) => alarm.quality.startsWith('BAD')).length;
-  const uncertain = alarms.filter((alarm) => alarm.quality !== 'GOOD').length - bad;
+  const { active, unacknowledged, shelved, bad, uncertain } = alarmCounts(alarms);
   const attention = alarms.filter((alarm) => alarm.state !== 'Normal' || alarm.quality !== 'GOOD');
 
   if (receivedAtMs === null && error === null && !simulated.length) return null;

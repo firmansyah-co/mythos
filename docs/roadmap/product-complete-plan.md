@@ -202,7 +202,8 @@ clear UI behavior when history is unavailable.
   workbench edits faceplate types and their views, releases them to the instances that follow
   them, and binds each instance's keys to tags. A screen places an instance as its summary card or
   its P&ID symbol, drawn read only in the editor, the preview and the runtime, where it also opens
-  its diagnostic popup, read only. The alarm view, and writes from a faceplate, remain.
+  its diagnostic popup, read only. Its alarm view counts the alarms of the tags bound to it on the
+  card or the symbol, and lists them, read only. Writes from a faceplate remain.
 - Add runtime fullscreen, `fullscreenchange` fallback and credential-protected exit. The runtime
   fills the screen, offers it again after the browser leaves it, and holds its session to operator
   actions until an engineer or an administrator signs in to leave.
@@ -216,7 +217,7 @@ clear UI behavior when history is unavailable.
   alone, and every step passes. A visual regression set of twelve screens, the shell's and the
   HMI's, is drawn at both target sizes in each theme the screen has. Each drawing is compared
   with the 46 pictures kept of them, and every comparison passes. The three checks of the exit
-  gate pass. Of M4's scope, a faceplate's alarm view and its writes remain.
+  gate pass. Of M4's scope, writes from a faceplate remain.
 
 ### M5 — protocols, discovery and device agent
 

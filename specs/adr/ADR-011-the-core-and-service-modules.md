@@ -92,7 +92,8 @@ editor kinds, and full-window views (the operator runtime), and sets inspector p
 cards and Diagnostics-tab panels (with the count of problems they show, `null` when not known)
 while an editor of its own wants them, and can bring the Diagnostics tab forward. The host gives it the open project, the signed-in
 user, requests to the controller as that user, the live tag values and the named events of the
-telemetry stream (its own included), and the session log.
+telemetry stream (its own included), the controller's alarms as the workbench's alarm banner
+shows them, and the session log.
 
 Every contribution is a **mount**: the shell gives it an element and gets back what takes it
 down. A module brings whatever it draws with (React, plain DOM, …); no code of the shell is

@@ -695,6 +695,13 @@ try {
   await evaluate(`__t.type('Key of binding 1 of the Diagnostic popup', 'temperature')`);
   await evaluate(`__t.type('UDT member of binding 1 of the Diagnostic popup', 'Temperature')`);
   await evaluate(`__t.type('Unit of binding 1 of the Diagnostic popup', '°C')`);
+  // Its alarm view, which the controller does not start a type with, presents the same key: the
+  // faceplate then counts the alarms of the tag bound to it, and lists them.
+  await evaluate(`__t.type('Add a view', 'ALARM')`); await sleep(150);
+  await evaluate(`document.querySelector('section[aria-label="Alarm"] [data-testid="faceplate-add-binding"]').click()`);
+  await sleep(150);
+  await evaluate(`__t.type('Key of binding 1 of the Alarm', 'temperature')`);
+  await evaluate(`__t.type('UDT member of binding 1 of the Alarm', 'Temperature')`);
   await evaluate(`__t.clickTestId('faceplate-type-save')`);
   check('the type is saved as a draft, not released',
     await until(`!__t.has('[data-testid="faceplate-type-unsaved"]')`, 5000) &&
@@ -711,12 +718,14 @@ try {
   const releasedMembers = releasedType.udt?.members ?? [];
   const releasedCard = releasedType.views?.find((v) => v.kind === 'SUMMARY_CARD')?.bindings ?? [];
   const releasedPopup = releasedType.views?.find((v) => v.kind === 'DIAGNOSTIC_POPUP')?.bindings ?? [];
-  const presentsTemperature = (bindings) => bindings.length === 1 && bindings[0].faceplateKey === 'temperature' &&
-    bindings[0].udtProperty === 'Temperature' && bindings[0].access === 'READ_ONLY' && bindings[0].unit === '°C';
+  const releasedAlarm = releasedType.views?.find((v) => v.kind === 'ALARM')?.bindings ?? [];
+  // An alarm key is given no unit: the controller keeps none.
+  const presentsTemperature = (bindings, unit) => bindings.length === 1 && bindings[0].faceplateKey === 'temperature' &&
+    bindings[0].udtProperty === 'Temperature' && bindings[0].access === 'READ_ONLY' && (bindings[0].unit ?? null) === unit;
   check('and its released version is what was built in the editor',
     releasedType.udt?.name === 'Steam_line' && releasedMembers.length === 1 &&
     releasedMembers[0].name === 'Temperature' && releasedMembers[0].dataType === 'REAL' &&
-    presentsTemperature(releasedCard) && presentsTemperature(releasedPopup),
+    presentsTemperature(releasedCard, '°C') && presentsTemperature(releasedPopup, '°C') && presentsTemperature(releasedAlarm, null),
     JSON.stringify(releasedType));
   await shot('e2e_8m_faceplate_type');
 
@@ -826,6 +835,61 @@ try {
     focused: document.activeElement?.getAttribute('data-testid') ?? null })`);
   check('Escape closes the popup alone: the preview stays open, with focus back on Details',
     afterPopup.popup === false && afterPopup.preview === true && afterPopup.focused === 'faceplate-details', JSON.stringify(afterPopup));
+  // Its alarm view (HIG §8.3). No alarm is defined on the steam temperature yet, and the card says
+  // so. One defined through the controller's alarm routes, active above 10 °C, is then counted on
+  // the card as the alarm banner counts it, and Alarms lists it, reading only. It is deleted
+  // again: the sections after this one see no alarm and no banner, as before.
+  const alarmLineIn = `(() => { const l = document.querySelector('[data-testid="preview-view"] [data-testid="faceplate-alarms"]');
+    return l ? { state: l.getAttribute('data-state'), tone: l.getAttribute('data-tone'),
+      words: l.querySelector('.faceplate__state')?.textContent ?? null } : null; })()`;
+  const noAlarm = await evaluate(alarmLineIn);
+  check('its alarm line says that no alarm is defined on the tag bound to its alarm view',
+    noAlarm?.state === 'none-defined' && noAlarm.words === 'NONE DEFINED', JSON.stringify(noAlarm));
+  const STEAM_ALARM = { id: 'e2e-steam-high', tag: STEAM_TAG, severity: 'MAJOR', trigger: 'HIGH', threshold: 10 };
+  const defined = await api(`${base}/api/v1/alarms`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(STEAM_ALARM) });
+  const counted = (await until(`(() => { const l = ${alarmLineIn}; return l?.words === '1 ACTIVE · 1 UNACKNOWLEDGED' ? l : null; })()`, 8000)) ??
+    (await evaluate(alarmLineIn));
+  const bannerCounts = await evaluate(`document.querySelector('[data-testid="alarm-banner"] [role="status"]')?.textContent ?? null`);
+  check('an alarm defined on that tag is counted on the card as the alarm banner counts it',
+    defined.status === 201 && counted?.state === 'reported' && counted.tone === 'bad' &&
+    counted.words === '1 ACTIVE · 1 UNACKNOWLEDGED' && !!bannerCounts?.includes('1 active') && bannerCounts.includes('1 unacknowledged'),
+    JSON.stringify({ status: defined.status, counted, bannerCounts }));
+  const alarmsBox = await evaluate(`__t.rect('[data-testid="preview-view"] [data-testid="faceplate-alarms-open"]')`);
+  await mouseAt(alarmsBox.x + alarmsBox.width / 2, alarmsBox.y + alarmsBox.height / 2);
+  const listIn = `(() => { const d = document.querySelector('[data-testid="faceplate-alarms-popup"]'); if (!d) return null;
+    const r = d.getBoundingClientRect();
+    return { open: d.open, modal: d.matches(':modal'), state: d.getAttribute('data-state'), title: d.querySelector('h2')?.textContent,
+      focused: document.activeElement?.getAttribute('data-testid') ?? null,
+      fits: r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+      feed: d.querySelector('[data-testid="faceplate-alarms-feed"]')?.getAttribute('data-state') ?? null,
+      controls: [...d.querySelectorAll('button, input, select, textarea')].map((c) => c.getAttribute('data-testid') ?? c.tagName),
+      rows: [...d.querySelectorAll('[data-testid="faceplate-alarms-row"]')].map((row) => ({ key: row.getAttribute('data-key'),
+        state: row.getAttribute('data-state'), cells: [...row.children].map((c) => c.textContent.trim()) })) }; })()`;
+  const listed = (await until(`(() => { const l = ${listIn}; return l?.rows?.length ? l : null; })()`, 5000)) ?? (await evaluate(listIn));
+  check('Alarms opens the list of its alarms over the preview, a modal that fits the window, with focus on Close',
+    listed?.open === true && listed.modal === true && listed.state === 'drawn' && listed.title === 'Alarms of Steam line 1' &&
+    listed.focused === 'faceplate-alarms-close' && listed.fits === true && listed.feed === 'live' &&
+    JSON.stringify(listed.controls) === '["faceplate-alarms-close"]', JSON.stringify(listed));
+  const alarmRow = listed?.rows?.[0];
+  check('it lists that alarm with its severity, state, quality and the time it changed, and offers no control but Close',
+    listed?.rows?.length === 1 && alarmRow.key === 'temperature' && alarmRow.state === 'Active' &&
+    JSON.stringify(alarmRow.cells.slice(0, 6)) ===
+      JSON.stringify(['Temperature', STEAM_TAG, STEAM_ALARM.id, 'MAJOR', 'Active · unacknowledged', 'GOOD']) &&
+    /^\d\d:\d\d:\d\d\.\d{3}$/.test(alarmRow.cells[6]), JSON.stringify(listed));
+  await shot('e2e_8m_faceplate_alarms');
+  await chord('Escape', 'Escape', 27, 0);
+  const afterList = await evaluate(`({ list: __t.has('[data-testid="faceplate-alarms-popup"]'), preview: __t.has('[data-testid="preview-view"]'),
+    focused: document.activeElement?.getAttribute('data-testid') ?? null })`);
+  check('Escape closes the list alone: the preview stays open, with focus back on Alarms',
+    afterList.list === false && afterList.preview === true && afterList.focused === 'faceplate-alarms-open', JSON.stringify(afterList));
+  const removed = await api(`${base}/api/v1/alarms/${STEAM_ALARM.id}`, { method: 'DELETE' });
+  const cleared = (await until(`(() => { const l = ${alarmLineIn};
+    return l?.state === 'none-defined' && !document.querySelector('[data-testid="alarm-banner"]') ? l : null; })()`, 8000)) ??
+    (await evaluate(alarmLineIn));
+  check('deleted again, the alarm leaves the card saying that none is defined, and the alarm banner is gone',
+    removed.status === 204 && cleared?.state === 'none-defined' && !(await evaluate(`__t.has('[data-testid="alarm-banner"]')`)),
+    JSON.stringify({ status: removed.status, cleared }));
   await chord('Escape', 'Escape', 27, 0);
   const placedBox = await evaluate(`__t.rect('[data-testid="screen-editor"] [data-element-type="faceplate"]')`);
   await mouseAt(placedBox.x + placedBox.width / 2, placedBox.y + placedBox.height / 2);
