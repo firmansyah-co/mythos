@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Copy, KeyRound, Trash2 } from 'lucide-react';
 import { api, type AccessToken } from '../../api/client';
 import { useSession } from '../../data/session';
 import { formatTime, describeError } from './format';
+import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 const MIN_PASSWORD_LENGTH = 10;
 
@@ -13,6 +14,8 @@ function ChangePassword() {
   const [repeat, setRepeat] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const problem =
     next.length > 0 && next.length < MIN_PASSWORD_LENGTH
@@ -39,8 +42,22 @@ function ChangePassword() {
   };
 
   return (
-    <form className="form settings__block" onSubmit={submit} aria-label="Change password">
-      <h3>Change password</h3>
+    <section className="settings__overview-card settings__block" aria-label="Change password">
+      <div className="settings__card-copy">
+        <h3>Change password</h3>
+        <p className="muted">Update your sign-in secret. Other active sessions are signed out after a successful change.</p>
+      </div>
+      <button ref={triggerRef} type="button" className="btn" onClick={() => setOpen(true)}>
+        Change password
+      </button>
+      <SettingsEditDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        triggerRef={triggerRef}
+        title="Change password"
+        description="Choose a new password for this account. Your other sessions will be signed out after it changes."
+      >
+      <form className="form settings__edit-form" onSubmit={submit} aria-label="Change password">
       <label className="form__row">
         <span>Current password</span>
         <input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
@@ -60,6 +77,9 @@ function ChangePassword() {
       )}
       {result?.ok && <p className="notice">{result.text}</p>}
       <div className="portal__actions">
+        <button type="button" className="btn" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
         <button
           type="submit"
           className="btn btn--primary"
@@ -68,7 +88,9 @@ function ChangePassword() {
           Change password
         </button>
       </div>
-    </form>
+      </form>
+      </SettingsEditDrawer>
+    </section>
   );
 }
 
@@ -77,6 +99,8 @@ function AccessTokens() {
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [created, setCreated] = useState<{ name: string; secret: string } | null>(null);
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -98,6 +122,7 @@ function AccessTokens() {
       setCreated({ name: made.token.name, secret: made.secret });
       setName('');
       await load();
+      setOpen(false);
     } catch (cause) {
       setError(describeError(cause));
     }
@@ -177,17 +202,36 @@ function AccessTokens() {
           </tbody>
         </table>
       )}
-      <form className="settings__inline" onSubmit={create}>
-        <input
-          aria-label="New token name"
-          placeholder="What is it for? (e.g. Claude Code)"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <button type="submit" className="btn" disabled={!name.trim()}>
-          <KeyRound size={13} aria-hidden /> Create token
-        </button>
-      </form>
+      <button ref={triggerRef} type="button" className="btn" onClick={() => setOpen(true)}>
+        <KeyRound size={13} aria-hidden /> Create token
+      </button>
+      <SettingsEditDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        triggerRef={triggerRef}
+        title="Create access token"
+        description="Name the integration that will use this token. The secret is shown once after creation."
+      >
+        <form className="form settings__edit-form" onSubmit={create} aria-label="Create access token">
+          <label className="form__row">
+            <span>Token name</span>
+            <input
+              aria-label="New token name"
+              placeholder="What is it for? (e.g. Claude Code)"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <div className="portal__actions">
+            <button type="button" className="btn" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
+              <KeyRound size={13} aria-hidden /> Create token
+            </button>
+          </div>
+        </form>
+      </SettingsEditDrawer>
     </section>
   );
 }

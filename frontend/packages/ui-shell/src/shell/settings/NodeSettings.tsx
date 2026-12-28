@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, hasRole, NODE_ROLES, type NodeInfo, type NodeRole, type NodeSettingChange } from '../../api/client';
 import { useSession } from '../../data/session';
 import { describeError } from './format';
+import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 const ROLE_WORDS: Record<NodeRole, { label: string; summary: string }> = {
   workstation: {
@@ -72,6 +73,8 @@ export function NodeSettings() {
     http_on_network: boolean;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const editTriggerRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -115,6 +118,7 @@ export function NodeSettings() {
       setNode(saved);
       setDraft(draftOf(saved));
       setNotice('Saved.');
+      setEditOpen(false);
     } catch (cause) {
       setError(describeError(cause));
     } finally {
@@ -126,6 +130,16 @@ export function NodeSettings() {
     <>
       <div className="settings__heading">
         <h2>Node</h2>
+        <button
+          ref={editTriggerRef}
+          type="button"
+          className="btn btn--primary"
+          disabled={!mayChange || node === null || draft === null}
+          title={mayChange ? undefined : 'Only an administrator changes the node.'}
+          onClick={() => setEditOpen(true)}
+        >
+          Edit node
+        </button>
       </div>
       <p className="muted">
         Every MythOS installation is a node. Its id never changes, so renaming or re-addressing a device breaks
@@ -175,7 +189,14 @@ export function NodeSettings() {
               <span className="mono">{node.listening}</span>.
             </div>
           )}
-          <form className="form settings__block" onSubmit={save} aria-label="Node">
+          <SettingsEditDrawer
+            open={editOpen}
+            onClose={() => setEditOpen(false)}
+            triggerRef={editTriggerRef}
+            title="Edit node"
+            description="Update this node’s identity, role, and network behaviour. Changes that affect listeners apply after the next server start."
+          >
+          <form className="form settings__edit-form" onSubmit={save} aria-label="Node">
             <label className="form__row">
               <span>Name</span>
               <input
@@ -258,6 +279,9 @@ export function NodeSettings() {
             {notice && <p className="notice">{notice}</p>}
             {mayChange ? (
               <div className="portal__actions">
+                <button type="button" className="btn" onClick={() => setEditOpen(false)}>
+                  Cancel
+                </button>
                 <button type="submit" className="btn btn--primary" disabled={busy || !changed || !draft.name.trim()}>
                   Save
                 </button>
@@ -266,6 +290,7 @@ export function NodeSettings() {
               <p className="muted">Only an administrator changes the node.</p>
             )}
           </form>
+          </SettingsEditDrawer>
         </>
       )}
     </>
