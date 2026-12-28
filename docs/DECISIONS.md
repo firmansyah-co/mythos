@@ -27,7 +27,7 @@ Each entry has one of these states.
 | --- | --- | --- |
 | `origin/dev` is the source branch for new work. One slice uses one branch and one worktree. | Adopted | [`CLAUDE.md`](../CLAUDE.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md) |
 | Pull requests target `dev` and enter GitHub merge queue through auto-merge. Direct pushes and direct merge API calls are not the release path. | Adopted | [`CONTRIBUTING.md`](../CONTRIBUTING.md) §5 |
-| The required pull-request macOS workspace check uses the supported `macos-15-intel` hosted label to avoid arm64 runner acquisition failures. Arm64 packaging remains covered by the release workflow. | Implemented | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
+| The macOS workspace suite is skipped in pull-request and merge-queue workflows because GitHub hosted capacity can cancel the job before a runner starts. It runs on branch pushes after merge, while arm64 packaging remains covered by the release workflow. | Implemented | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | Every claim of correctness needs a current gate receipt. A missing tool or gate is a failure, never an implicit pass. | Adopted | [`CLAUDE.md`](../CLAUDE.md), [`scripts/check.sh`](../scripts/check.sh) |
 | Missing process data remains explicit as `UNKNOWN`, `NOT MEASURED`, `NO DATA`, or a quality state. The UI never substitutes zero or a believable default. | Implemented | [`CLAUDE.md`](../CLAUDE.md), tag and runtime UI tests |
 | Modules are separate supervised processes. Drivers, HMI, logic, discovery, data, and runtimes communicate through versioned module contracts. | Implemented | [ADR-010](../specs/adr/ADR-010-modules-are-processes.md), [ADR-011](../specs/adr/ADR-011-the-core-and-service-modules.md) |
