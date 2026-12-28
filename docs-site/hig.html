@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="description" content="Visual MythOS HIG gallery with the Settings information architecture, surfaces, states, drawers, dialogs, and responsive rules." />
+  <title>MythOS HIG visual gallery</title>
+  <link rel="icon" href="assets/mythos-banner.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="hig-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar"><div class="shell topbar-inner">
+    <a class="brand" href="index.html"><span class="brand-mark">M</span><span>MythOS Docs</span></a>
+    <nav aria-label="Primary"><a href="index.html#start">Start here</a><a href="guide.html">Guides</a><a href="history.html">History</a><a href="evidence.html">Proof</a><a href="hig.html" aria-current="page">HIG gallery</a><a href="reference.html">References</a><a href="https://github.com/firmansyah-co/mythos">GitHub</a></nav>
+  </div></header>
+  <main id="main" class="shell reference-doc hig-gallery">
+    <p class="eyebrow">HIG · Visual contract</p>
+    <h1>See the interface before it is built</h1>
+    <p class="lead">This gallery turns the MythOS HIG into visible examples. It shows the proposed Settings hierarchy, a focused editor drawer, confirmation dialog, state vocabulary, and responsive behavior at the sizes the product tests.</p>
+    <div class="actions"><a class="button primary" href="#settings-design">View Settings design</a><a class="button" href="https://github.com/firmansyah-co/mythos/blob/dev/docs/hig/mythos-hig.md">Read the written HIG</a><a class="button" href="https://github.com/firmansyah-co/mythos/blob/dev/docs/hig/acceptance-checklist.md">Review acceptance checklist</a></div>
+
+    <section id="settings-design" class="hig-section">
+      <div class="hig-section-head"><div><p class="eyebrow">Primary proposal</p><h2>Settings with scope and focus</h2></div><span class="hig-chip good">Designed for review</span></div>
+      <p class="hig-copy">Settings uses grouped navigation, a summary row, and one focused content surface. Editing a node or account opens a drawer so the user keeps context. Destructive actions use a short confirmation dialog.</p>
+      <div class="hig-window" aria-label="Static Settings design preview">
+        <div class="hig-window-bar"><span class="hig-window-dot dot-red"></span><span class="hig-window-dot dot-amber"></span><span class="hig-window-dot dot-green"></span><span class="hig-window-title">MythOS · Settings</span><span class="hig-window-status">CONNECTED · ENGINEERING</span></div>
+        <div class="hig-settings-shell">
+          <aside class="hig-settings-nav" aria-label="Settings sections">
+            <div class="hig-settings-brand"><span class="hig-brand-mark">M</span><div><strong>Settings</strong><small>edge-01 · admin</small></div></div>
+            <p class="hig-nav-label">General</p>
+            <a class="hig-nav-item active" href="#settings-design"><span class="hig-icon">◉</span>Account</a>
+            <a class="hig-nav-item" href="#settings-design"><span class="hig-icon">▣</span>Node</a>
+            <p class="hig-nav-label">Connectivity</p>
+            <a class="hig-nav-item" href="#settings-design"><span class="hig-icon">↔</span>Pairing</a>
+            <a class="hig-nav-item" href="#settings-design"><span class="hig-icon">⌁</span>Fleet</a>
+            <p class="hig-nav-label">Runtime</p>
+            <a class="hig-nav-item" href="#settings-design"><span class="hig-icon">◌</span>Runtimes</a>
+            <a class="hig-nav-item" href="#settings-design"><span class="hig-icon">◇</span>Modules</a>
+            <p class="hig-nav-label">System</p>
+            <a class="hig-nav-item" href="#settings-design"><span class="hig-icon">♙</span>Users</a>
+            <a class="hig-nav-item" href="#settings-design"><span class="hig-icon">↻</span>Updates</a>
+            <div class="hig-nav-footer"><span>←</span> Back to project</div>
+          </aside>
+          <div class="hig-settings-main">
+            <div class="hig-page-heading"><div><span class="hig-kicker">General / Account</span><h3>Account overview</h3><p>Manage your sign-in, role and access tokens.</p></div><button class="hig-button primary">Edit account</button></div>
+            <div class="hig-summary-grid"><div class="hig-summary-card"><span class="hig-kicker">Signed in as</span><strong>Adrian Firmansyah</strong><small>Administrator · active session</small></div><div class="hig-summary-card"><span class="hig-kicker">Session</span><strong class="hig-state good">● ONLINE</strong><small>Last refreshed 12 seconds ago</small></div><div class="hig-summary-card"><span class="hig-kicker">Tokens</span><strong>2 active</strong><small>Review or revoke access</small></div></div>
+            <div class="hig-content-card"><div class="hig-card-head"><div><h4>Access tokens</h4><p>Tokens inherit your current role and can be revoked at any time.</p></div><button class="hig-button">Create token</button></div><div class="hig-table"><div class="hig-row head"><span>Name</span><span>Created</span><span>Last used</span><span>State</span><span></span></div><div class="hig-row"><span class="mono">workbench</span><span>Today, 09:42</span><span>12 seconds ago</span><span class="hig-state good">● ACTIVE</span><button class="hig-link danger">Revoke</button></div><div class="hig-row"><span class="mono">deployment</span><span>Yesterday</span><span>Never</span><span class="hig-state neutral">● UNUSED</span><button class="hig-link danger">Revoke</button></div></div></div>
+          </div>
+          <aside class="hig-drawer" aria-label="Edit account drawer"><div class="hig-drawer-head"><div><span class="hig-kicker">Account</span><h3>Edit account</h3></div><button class="hig-close" aria-label="Close drawer">×</button></div><p class="hig-drawer-note">Changes apply to the next request. Your current session stays active.</p><label class="hig-field"><span>Display name</span><input value="Adrian Firmansyah" readonly /></label><label class="hig-field"><span>Role</span><select><option>Administrator</option></select></label><div class="hig-drawer-rule"></div><div class="hig-drawer-actions"><button class="hig-button">Cancel</button><button class="hig-button primary">Save changes</button></div></aside>
+        </div>
+      </div>
+      <div class="hig-annotation-grid"><div class="hig-annotation"><b>01 · Grouped navigation</b><p>Eight flat sections become four task groups. The active scope is visible above the page title.</p></div><div class="hig-annotation"><b>02 · Summary before detail</b><p>Users see identity, connection and token state before opening a long table or form.</p></div><div class="hig-annotation"><b>03 · Focused drawer</b><p>Editing keeps the page context visible. Escape and Close return focus to the triggering action.</p></div></div>
+    </section>
+
+    <section class="hig-section">
+      <div class="hig-section-head"><div><p class="eyebrow">Transient surfaces</p><h2>Drawer for editing, dialog for consequences</h2></div></div>
+      <div class="grid two hig-surface-grid"><article class="card hig-demo-card"><div class="hig-mini-label">RIGHT DRAWER</div><h3>Node configuration</h3><p>Use for an edit flow that needs context, several fields, or a save state.</p><div class="hig-mini-drawer"><div class="hig-mini-head">Edit node <span>×</span></div><div class="hig-mini-field"></div><div class="hig-mini-field short"></div><div class="hig-mini-actions"><span></span><b>Save</b></div></div><ul><li>Focus enters the first field.</li><li>Escape cancels without saving.</li><li>Save keeps the panel open for server feedback.</li></ul></article><article class="card hig-demo-card"><div class="hig-mini-label danger-label">CONFIRMATION DIALOG</div><h3>Delete a token</h3><p>Use for a short, consequential action with a clear target and recovery copy.</p><div class="hig-mini-modal"><div class="hig-mini-head">Revoke deployment token <span>×</span></div><p>This token will stop working immediately. Existing sessions are not changed.</p><div class="hig-mini-actions"><span>Cancel</span><b class="danger-fill">Revoke token</b></div></div><ul><li>Title names the target.</li><li>Primary action uses a verb.</li><li>Destructive colour is paired with explicit words.</li></ul></article></div>
+    </section>
+
+    <section class="hig-section"><div class="hig-section-head"><div><p class="eyebrow">State vocabulary</p><h2>Quality and action states stay explicit</h2></div></div><div class="hig-state-grid"><div class="hig-state-card"><span class="hig-state-icon good">●</span><strong>LIVE</strong><p>Value is current and quality is GOOD.</p></div><div class="hig-state-card"><span class="hig-state-icon warn">◐</span><strong>STALE</strong><p>Last known value is shown with its age.</p></div><div class="hig-state-card"><span class="hig-state-icon bad">!</span><strong>OFFLINE</strong><p>No current connection. No value is invented.</p></div><div class="hig-state-card"><span class="hig-state-icon neutral">?</span><strong>UNKNOWN</strong><p>The system cannot establish a trustworthy state.</p></div><div class="hig-state-card"><span class="hig-state-icon info">i</span><strong>NOT BOUND</strong><p>The object has no configured tag or target.</p></div></div></section>
+
+    <section class="hig-section"><div class="hig-section-head"><div><p class="eyebrow">Tokens and responsive rules</p><h2>Design decisions you can inspect</h2></div></div><div class="grid two"><article class="card"><h3>Surface tokens</h3><div class="hig-token-list"><div><span class="hig-swatch chrome"></span><code>--c-titlebar</code><small>navigation chrome</small></div><div><span class="hig-swatch surface"></span><code>--c-surface</code><small>cards and forms</small></div><div><span class="hig-swatch sunken"></span><code>--c-surface-sunken</code><small>page background</small></div><div><span class="hig-swatch brand"></span><code>--c-brand</code><small>primary action</small></div><div><span class="hig-swatch bad"></span><code>--c-bad</code><small>refusal and danger</small></div></div></article><article class="card"><h3>Responsive behavior</h3><div class="hig-breakpoint"><b>1440 × 900</b><span>Grouped nav, content and drawer can coexist.</span></div><div class="hig-breakpoint"><b>1024 × 768</b><span>One side pane opens at a time. Tables scroll locally.</span></div><div class="hig-breakpoint"><b>720 × 800</b><span>Settings nav becomes a labeled strip and drawer.</span></div><div class="hig-breakpoint"><b>360 × 740</b><span>Drawer uses editor space. Escape returns to its trigger.</span></div></article></div></section>
+
+    <section class="hig-section"><div class="callout"><strong>How to use this page.</strong> Review the Settings proposal with the <a href="https://github.com/firmansyah-co/mythos/blob/dev/docs/hig/mythos-hig.md">written HIG</a>, then use the <a href="https://github.com/firmansyah-co/mythos/blob/dev/docs/hig/acceptance-checklist.md">acceptance checklist</a>. A design is ready for implementation when its hierarchy, state words, focus path, responsive rule, and screenshot evidence agree.</div></section>
+  </main>
+  <footer class="footer"><div class="shell"><a href="index.html#hig">Back to HIG and UIUX</a> · <a href="panes.html">Responsive pane evidence</a> · <a href="https://github.com/firmansyah-co/mythos/blob/dev/docs/hig/acceptance-checklist.md">Acceptance checklist</a></div></footer>
+</body>
+</html>

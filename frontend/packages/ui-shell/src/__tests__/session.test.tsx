@@ -185,14 +185,14 @@ describe('settings', () => {
     click(button(view, 'Settings'));
     await settle();
     const nav = view.querySelector('nav[aria-label="Settings"]');
-    expect(Array.from(nav?.querySelectorAll('button') ?? []).map((b) => b.textContent?.trim())).toEqual([
+    expect(Array.from(nav?.querySelectorAll('button strong') ?? []).map((b) => b.textContent?.trim())).toEqual([
       'Account',
       'Node',
       'Pairing',
       'Fleet',
       'Runtimes',
-      'Updates',
       'Modules',
+      'Updates',
     ]);
     expect(view.querySelector('[data-testid="my-role"]')?.textContent).toBe('viewer');
   });

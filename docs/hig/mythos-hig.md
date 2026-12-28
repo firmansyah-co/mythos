@@ -106,6 +106,32 @@ inspector and must remain stable when the user changes tabs.
 A module contribution receives the project id and target from `workbench-sdk`. It must not infer
 scope from a global singleton or invent a second project selector.
 
+### 3.4 Settings view
+
+Settings is a focused configuration surface with one navigation spine and one content surface.
+The navigation follows these task groups in order.
+
+| Group | Sections | Purpose |
+| --- | --- | --- |
+| General | Account, Node | Identity, access and this controller's identity |
+| Connectivity | Pairing, Fleet | Trust relationships and paired-node reachability |
+| Runtime | Runtimes, Modules | Loaded programs, measured tasks and installed services |
+| System | Users, Updates | Accounts, roles, release channel and installed versions |
+
+Each section has a short description in the navigation. The content header repeats the active
+section and its scope before the detailed form or table. A section may be hidden for the current
+role, while the controller remains the authority for authorization.
+
+At 720 CSS pixels and below, the navigation becomes a labeled drawer opened by `Settings menu`.
+The drawer has an accessible name, closes through its close button, backdrop or Escape, and returns
+the user to the content surface without changing the selected section. The content surface stays
+mounted while the drawer is open. Editing a multi-field setting uses a right-side drawer when the
+flow needs page context. A destructive action uses a confirmation dialog with a named target and
+verb. Both transient surfaces must expose a visible focus path and preserve the same keyboard and
+pointer commands.
+
+The reviewable visual reference for these rules is the [HIG visual gallery](../../docs-site/hig.html).
+
 ## 4. Layout and density
 
 ### 4.1 Desktop baseline

@@ -20,6 +20,8 @@ import { UsersSettings } from './UsersSettings';
 export interface SettingsSection {
   id: string;
   label: string;
+  group: 'general' | 'connectivity' | 'runtime' | 'system';
+  description: string;
   icon: LucideIcon;
   /** The least role that may open it; `null` for every signed-in account. */
   minRole: Role | null;
@@ -27,18 +29,24 @@ export interface SettingsSection {
 }
 
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
-  { id: 'account', label: 'Account', icon: UserRound, minRole: null, component: AccountSettings },
+  { id: 'account', label: 'Account', group: 'general', description: 'Your identity and access tokens', icon: UserRound, minRole: null, component: AccountSettings },
   // Anyone may see what this node is; only an administrator renames it or changes its role.
-  { id: 'node', label: 'Node', icon: Server, minRole: null, component: NodeSettings },
+  { id: 'node', label: 'Node', group: 'general', description: 'Identity, role and network listeners', icon: Server, minRole: null, component: NodeSettings },
   // Anyone may see which nodes are paired; only an administrator pairs and unpairs.
-  { id: 'pairing', label: 'Pairing', icon: Link2, minRole: null, component: PairingSettings },
+  { id: 'pairing', label: 'Pairing', group: 'connectivity', description: 'Trust and connect another node', icon: Link2, minRole: null, component: PairingSettings },
   // Every paired node asked now: how it is reached and what it runs (ADR-012 §2.6).
-  { id: 'fleet', label: 'Fleet', icon: Network, minRole: null, component: FleetSettings },
+  { id: 'fleet', label: 'Fleet', group: 'connectivity', description: 'Paired nodes and their reachability', icon: Network, minRole: null, component: FleetSettings },
   // Anyone may see what this node executes; only an engineer runs or stops a program (ADR-013 §2.5).
-  { id: 'runtimes', label: 'Runtimes', icon: Cpu, minRole: null, component: RuntimesSettings },
-  { id: 'users', label: 'Users', icon: Users, minRole: 'admin', component: UsersSettings },
+  { id: 'runtimes', label: 'Runtimes', group: 'runtime', description: 'Loaded programs and measured tasks', icon: Cpu, minRole: null, component: RuntimesSettings },
+  { id: 'modules', label: 'Modules', group: 'runtime', description: 'Installed services and drivers', icon: Puzzle, minRole: null, component: ModulesSettings },
+  { id: 'users', label: 'Users', group: 'system', description: 'Accounts, roles and access', icon: Users, minRole: 'admin', component: UsersSettings },
   // Anyone may see the versions; only an administrator changes them (the section says so).
-  { id: 'updates', label: 'Updates', icon: RefreshCcw, minRole: null, component: UpdatesSettings },
-  // Anyone may see the modules; only an administrator changes them.
-  { id: 'modules', label: 'Modules', icon: Puzzle, minRole: null, component: ModulesSettings },
+  { id: 'updates', label: 'Updates', group: 'system', description: 'Release channel and installed versions', icon: RefreshCcw, minRole: null, component: UpdatesSettings },
 ];
+
+export const SETTINGS_GROUPS = [
+  { id: 'general', label: 'General' },
+  { id: 'connectivity', label: 'Connectivity' },
+  { id: 'runtime', label: 'Runtime' },
+  { id: 'system', label: 'System' },
+] as const;
