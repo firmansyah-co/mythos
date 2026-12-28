@@ -347,11 +347,16 @@ jobs:
   # WHAT THIS GIVES UP, said plainly: two pull requests that each pass on macOS and break it only
   # together are no longer stopped by the queue. dev goes red on its push run instead, after the
   # merge. Linux and Windows are still tested in the queue on what lands.
+  #
+  # `macos-latest` currently resolves to an arm64 hosted runner. That pool has repeatedly failed
+  # to acquire a VM for this required pull-request job before any step starts. The Rust workspace
+  # suite checks macOS platform behavior rather than an Apple CPU artifact, so use the supported
+  # Intel label here. The release workflow continues to exercise the arm64 packaging target.
   macos-tests:
     name: Rust Workspace on macos-latest
     needs: already-verified
     if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.already-verified.outputs.pull_request_verified != 'true' }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - name: Checkout Code
