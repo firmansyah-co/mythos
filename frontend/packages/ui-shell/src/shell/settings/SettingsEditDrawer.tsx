@@ -12,6 +12,7 @@ const FOCUSABLE = [
 
 export interface SettingsEditDrawerProps {
   open: boolean;
+  eyebrow?: string;
   title: string;
   description?: string;
   onClose: () => void;
@@ -25,6 +26,7 @@ export interface SettingsEditDrawerProps {
 /** Contextual Settings editor that keeps the page visible and draft state mounted. */
 export function SettingsEditDrawer({
   open,
+  eyebrow = 'Edit settings',
   title,
   description,
   onClose,
@@ -121,7 +123,7 @@ export function SettingsEditDrawer({
       >
         <header className="settings__edit-drawer-header">
           <div>
-            <p className="settings__edit-drawer-eyebrow">Edit settings</p>
+            <p className="settings__edit-drawer-eyebrow">{eyebrow}</p>
             <h2 id={titleId}>{title}</h2>
             {description && <p id={descriptionId}>{description}</p>}
           </div>

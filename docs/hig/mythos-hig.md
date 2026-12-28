@@ -128,8 +128,9 @@ the user to the content surface without changing the selected section. The conte
 mounted while the drawer is open. Editing a multi-field setting uses the implemented
 `SettingsEditDrawer` right-side surface when the flow needs page context. The page keeps its
 read-only facts and tables visible, while the drawer owns the draft, validation feedback and primary
-action. It has a named dialog, description, local scrolling, a sticky action region when supplied,
-focus placement, Tab wrapping, body-scroll locking and focus restoration. At 720 pixels and below
+action. It has a named dialog, description, local scrolling, a sticky action region with consistent
+header, field and action spacing, a contextual operation label, focus placement, Tab wrapping,
+body-scroll locking and focus restoration. At 720 pixels and below
 it fills the width. Dismissal never saves a draft. A destructive action uses a confirmation dialog
 with a named target and verb. Both transient surfaces must expose a visible focus path and preserve
 the same keyboard and pointer commands.

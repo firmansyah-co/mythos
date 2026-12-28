@@ -88,13 +88,14 @@ function Follow({
           {install.pinned_version ? `Pinned to ${install.pinned_version}.` : `Following the ${install.channel} channel.`}
         </p>
       </div>
-      <button ref={triggerRef} type="button" className="btn" onClick={() => setOpen(true)}>
+      <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => setOpen(true)}>
         Edit update preference
       </button>
       <SettingsEditDrawer
         open={open}
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
+        eyebrow="Edit update preference"
         title="Edit update preference"
         description="Choose a release channel or pin this installation to one published version."
         testId="update-follow-drawer"
@@ -142,7 +143,7 @@ function Follow({
           {error}
         </p>
       )}
-      <div className="portal__actions">
+      <div className="portal__actions settings__drawer-actions">
         <button type="button" className="btn" onClick={() => setOpen(false)}>
           Cancel
         </button>

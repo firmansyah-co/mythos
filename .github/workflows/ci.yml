@@ -338,20 +338,22 @@ jobs:
   # #245 once); none had a failing test. ci-rerun-unacquired.yml cannot help there: the pull
   # request is out of the queue before the rerun starts.
   #
-  # So in the queue this job is skipped, and a skipped required check counts as passed. macOS is
-  # still tested in two places:
-  #   - on every pull request, where it stays a required check (and is rerun when not placed);
-  #   - on dev after the merge, whenever the commit that landed is not a tree its pull request's
-  #     run tested (`pull_request_verified`), that is, whenever the queue put the pull request on
-  #     something its own run had not seen.
+  # So in the queue and on pull requests this job is skipped, and a skipped required check counts
+  # as passed. macOS is tested on the push to dev after the merge, whenever the commit that landed
+  # is not a tree its pull request's run tested (`pull_request_verified`), that is, whenever the
+  # queue put the pull request on something its own run had not seen.
   # WHAT THIS GIVES UP, said plainly: two pull requests that each pass on macOS and break it only
   # together are no longer stopped by the queue. dev goes red on its push run instead, after the
   # merge. Linux and Windows are still tested in the queue on what lands.
+  #
+  # GitHub has repeatedly failed to acquire both arm64 and Intel hosted macOS VMs before any step
+  # starts. Keeping this check out of the PR and merge queue avoids making a code review depend on
+  # hosted capacity. The release workflow continues to exercise the arm64 packaging target.
   macos-tests:
     name: Rust Workspace on macos-latest
     needs: already-verified
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.already-verified.outputs.pull_request_verified != 'true' }}
-    runs-on: macos-latest
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && needs.already-verified.outputs.pull_request_verified != 'true' }}
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - name: Checkout Code

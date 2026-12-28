@@ -28,13 +28,14 @@ function MakeCode() {
         <h3>Let another node pair with this one</h3>
         <p className="muted">Create a one-use code for an administrator on another node.</p>
       </div>
-      <button ref={triggerRef} type="button" className="btn" onClick={() => setOpen(true)}>
+      <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => setOpen(true)}>
         Make pairing code
       </button>
       <SettingsEditDrawer
         open={open}
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
+        eyebrow="Generate pairing code"
         title="Make a pairing code"
         description="The code is valid for ten minutes and can be used once. Share it together with this node’s certificate fingerprint."
         testId="pairing-make-code-drawer"
@@ -44,7 +45,7 @@ function MakeCode() {
         A code is used once and lasts ten minutes. Read it, with this node’s certificate fingerprint (Settings → Node),
         to whoever pairs. The node that uses it may act here as:
       </p>
-      <div className="settings__inline">
+      <div className="settings__inline settings__drawer-actions">
         <select aria-label="Role granted" value={role} onChange={(e) => setRole(e.target.value as Role)}>
           {ROLES.map((r) => (
             <option key={r} value={r}>
@@ -52,11 +53,11 @@ function MakeCode() {
             </option>
           ))}
         </select>
-        <button type="button" className="btn" onClick={() => void make()}>
-          Make a pairing code
-        </button>
         <button type="button" className="btn btn--flat" onClick={() => setOpen(false)}>
           Cancel
+        </button>
+        <button type="button" className="btn btn--primary" onClick={() => void make()}>
+          Make a pairing code
         </button>
       </div>
       {made && (
@@ -110,13 +111,14 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
         <h3>Pair with another node</h3>
         <p className="muted">Pin a peer certificate and grant it a role on this controller.</p>
       </div>
-      <button ref={triggerRef} type="button" className="btn btn--primary" onClick={() => setOpen(true)}>
+      <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => setOpen(true)}>
         Pair with node
       </button>
       <SettingsEditDrawer
         open={open}
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
+        eyebrow="Pair node"
         title="Pair with another node"
         description="Compare the certificate fingerprint before pairing. The peer is refused if it presents a different certificate."
         testId="pairing-with-drawer"
@@ -163,7 +165,7 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
           {result.text}
         </p>
       )}
-      <div className="portal__actions">
+      <div className="portal__actions settings__drawer-actions">
         <button type="button" className="btn" onClick={() => setOpen(false)}>
           Cancel
         </button>

@@ -19,6 +19,7 @@ function Fixture() {
       </button>
       <SettingsEditDrawer
         open={open}
+        eyebrow="Edit node"
         title="Node"
         description="Change this node's identity."
         onClose={() => setOpen(false)}
@@ -46,6 +47,7 @@ describe('SettingsEditDrawer', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.getAttribute('aria-labelledby')).toBeTruthy();
     expect(dialog.getAttribute('aria-describedby')).toBeTruthy();
+    expect(view.querySelector('.settings__edit-drawer-eyebrow')?.textContent).toBe('Edit node');
     expect(document.activeElement).toBe(view.querySelector('input'));
     expect(document.body.style.overflow).toBe('hidden');
   });

@@ -47,13 +47,14 @@ function ChangePassword() {
         <h3>Change password</h3>
         <p className="muted">Update your sign-in secret. Other active sessions are signed out after a successful change.</p>
       </div>
-      <button ref={triggerRef} type="button" className="btn" onClick={() => setOpen(true)}>
+      <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => setOpen(true)}>
         Change password
       </button>
       <SettingsEditDrawer
         open={open}
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
+        eyebrow="Change password"
         title="Change password"
         description="Choose a new password for this account. Your other sessions will be signed out after it changes."
       >
@@ -76,7 +77,7 @@ function ChangePassword() {
         </p>
       )}
       {result?.ok && <p className="notice">{result.text}</p>}
-      <div className="portal__actions">
+      <div className="portal__actions settings__drawer-actions">
         <button type="button" className="btn" onClick={() => setOpen(false)}>
           Cancel
         </button>
@@ -202,13 +203,14 @@ function AccessTokens() {
           </tbody>
         </table>
       )}
-      <button ref={triggerRef} type="button" className="btn" onClick={() => setOpen(true)}>
+      <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => setOpen(true)}>
         <KeyRound size={13} aria-hidden /> Create token
       </button>
       <SettingsEditDrawer
         open={open}
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
+        eyebrow="Create token"
         title="Create access token"
         description="Name the integration that will use this token. The secret is shown once after creation."
       >
@@ -222,7 +224,7 @@ function AccessTokens() {
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <div className="portal__actions">
+          <div className="portal__actions settings__drawer-actions">
             <button type="button" className="btn" onClick={() => setOpen(false)}>
               Cancel
             </button>
