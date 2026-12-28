@@ -7,6 +7,8 @@ import { api, refusalText, type IoStatus, type RuntimeList, type TagMetadata } f
 /** How often the controller's own state is re-read while a project is open. */
 export const CONTROLLER_POLL_INTERVAL_MS = 2000;
 
+let refreshSequence = 0;
+
 export interface ControllerState {
   /** `undefined` until the first answer; `null` when the controller runs no project. */
   activeProjectId: string | null | undefined;
@@ -36,6 +38,7 @@ export const useController = create<ControllerState>((set) => ({
   error: null,
 
   refresh: async () => {
+    const requestId = ++refreshSequence;
     // The runtimes are read beside the rest, not with it. A failed read of them (a server
     // without the route, a runtime list that cannot be built) makes only the forced tags
     // unknown: it does not make the controller unreachable, which would put every value and
@@ -47,14 +50,18 @@ export const useController = create<ControllerState>((set) => ({
         api.getIoStatus(),
         api.listTags(),
       ]);
+      if (requestId !== refreshSequence) return;
       set({
         activeProjectId,
         io,
         tagMeta: new Map(tags.map((tag) => [tag.uri, tag])),
-        ...(await forced),
         error: null,
       });
+      const forceReport = await forced;
+      if (requestId !== refreshSequence) return;
+      set(forceReport);
     } catch (cause) {
+      if (requestId !== refreshSequence) return;
       // An unreachable controller is not a controller in its last known state. Drop what was
       // known so nothing goes on showing a connection as running.
       set({
@@ -117,4 +124,5 @@ export function stopControllerPolling(): void {
   if (pollTimer === null) return;
   clearInterval(pollTimer);
   pollTimer = null;
+  refreshSequence += 1;
 }

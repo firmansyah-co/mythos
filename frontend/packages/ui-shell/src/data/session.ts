@@ -6,7 +6,7 @@
 // user is; when a request is answered 401 the session has ended and the sign-in page returns.
 
 import { create } from 'zustand';
-import { api, ApiError, refusalText, whenUnauthorized, type Identity, type Role } from '../api/client';
+import { advanceAuthEpoch, api, ApiError, refusalText, whenUnauthorized, type Identity, type Role } from '../api/client';
 
 export type SessionPhase =
   /** Asking the controller. */
@@ -37,7 +37,7 @@ interface SessionState {
   setUp: (code: string, username: string, displayName: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   /** The controller answered 401: the session is over. */
-  expired: () => void;
+  expired: (requestEpoch?: number) => void;
 }
 
 export const useSession = create<SessionState>((set, get) => ({
@@ -47,18 +47,22 @@ export const useSession = create<SessionState>((set, get) => ({
   notice: null,
 
   refresh: async () => {
+    const epoch = currentAuthEpoch;
     try {
       const status = await api.authStatus();
+      if (epoch !== currentAuthEpoch) return;
       if (!status.auth) set({ phase: 'open', user: null, error: null });
       else if (status.setup_required) set({ phase: 'setup', user: null, error: null });
       else if (status.user) set({ phase: 'signed-in', user: status.user, error: null });
       else set({ phase: 'signed-out', user: null, error: null });
     } catch (cause) {
+      if (epoch !== currentAuthEpoch) return;
       set({ phase: 'unreachable', user: null, error: refusalText(cause) });
     }
   },
 
   signIn: async (username, password, atLeast) => {
+    beginAuthTransition();
     const user = await api.signIn(username, password, atLeast);
     set({ phase: 'signed-in', user, error: null, notice: null });
   },
@@ -71,11 +75,13 @@ export const useSession = create<SessionState>((set, get) => ({
   },
 
   setUp: async (code, username, displayName, password) => {
+    beginAuthTransition();
     const user = await api.setUp(code, username, displayName, password);
     set({ phase: 'signed-in', user, error: null, notice: null });
   },
 
   signOut: async () => {
+    beginAuthTransition();
     try {
       await api.signOut();
     } catch (cause) {
@@ -85,8 +91,10 @@ export const useSession = create<SessionState>((set, get) => ({
     set({ phase: 'signed-out', user: null, notice: null });
   },
 
-  expired: () => {
+  expired: (requestEpoch) => {
+    if (requestEpoch !== undefined && requestEpoch !== currentAuthEpoch) return;
     if (get().phase !== 'signed-in') return;
+    beginAuthTransition();
     set({
       phase: 'signed-out',
       user: null,
@@ -95,4 +103,9 @@ export const useSession = create<SessionState>((set, get) => ({
   },
 }));
 
-whenUnauthorized(() => useSession.getState().expired());
+let currentAuthEpoch = 0;
+function beginAuthTransition(): void {
+  currentAuthEpoch = advanceAuthEpoch();
+}
+
+whenUnauthorized((requestEpoch) => useSession.getState().expired(requestEpoch));

@@ -88,6 +88,7 @@ export const useTelemetry = create<TelemetryState>((set) => ({
 // service module's (ADR-011 §2.2), so the names are not known in advance. A listener is added to
 // the open stream the first time a name is asked for, and to every stream opened after that.
 const eventHandlers = new Map<string, Set<(data: unknown) => void>>();
+const sourceListeners = new WeakMap<EventSource, Map<string, (event: Event) => void>>();
 
 /** Be told when the controller announces `name`. Returns the function that stops it. */
 export function onStreamEvent(name: string, handler: (data: unknown) => void): () => void {
@@ -100,11 +101,18 @@ export function onStreamEvent(name: string, handler: (data: unknown) => void): (
   handlers.add(handler);
   return () => {
     handlers.delete(handler);
+    if (handlers.size === 0) eventHandlers.delete(name);
   };
 }
 
 function listen(current: EventSource, name: string): void {
-  current.addEventListener(name, (event) => {
+  let listeners = sourceListeners.get(current);
+  if (!listeners) {
+    listeners = new Map();
+    sourceListeners.set(current, listeners);
+  }
+  if (listeners.has(name)) return;
+  const listener = (event: Event) => {
     if (source !== current) return;
     let data: unknown;
     try {
@@ -113,7 +121,9 @@ function listen(current: EventSource, name: string): void {
       return;
     }
     for (const handler of eventHandlers.get(name) ?? []) handler(data);
-  });
+  };
+  listeners.set(name, listener);
+  current.addEventListener(name, listener);
 }
 
 // One connection for the whole application. Module state, because a second stream would write

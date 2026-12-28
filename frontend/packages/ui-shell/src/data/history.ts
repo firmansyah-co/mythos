@@ -32,8 +32,17 @@ export const useHistory = create<HistoryState>((set, get) => ({
   setUri: (uri) => set({ uri }),
   refresh: async (uri) => {
     const requestId = ++refreshSequence;
-    const requestedUri = uri ?? get().uri;
-    set({ uri: requestedUri, loading: true, error: null });
+    const previousUri = get().uri;
+    const requestedUri = uri ?? previousUri;
+    const changedUri = requestedUri !== previousUri;
+    set({
+      uri: requestedUri,
+      loading: true,
+      error: null,
+      ...(changedUri
+        ? { samples: [], events: [], status: null, lastUpdatedAtMs: null, partialErrors: [] }
+        : {}),
+    });
     const [samplesResult, eventsResult, statusResult] = await Promise.allSettled([
       api.queryHistory({ uri: requestedUri || undefined, limit: 300 }),
       api.listAlarmEvents(),

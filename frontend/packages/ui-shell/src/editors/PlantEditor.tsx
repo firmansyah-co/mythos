@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Download, Plus, RefreshCw } from 'lucide-react';
 import {
@@ -81,34 +81,44 @@ export function PlantEditor() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; tone: DownloadTone } | null>(null);
   const [adding, setAdding] = useState({ id: '', name: '' });
+  const loadGeneration = useRef(0);
   const { ask, dialog } = useConfirmDialog();
   const projectId = project?.id ?? null;
 
-  const compareAll = useCallback(async (list: PlantDevice[], id: string) => {
+  const compareAll = useCallback(async (list: PlantDevice[], id: string, generation: number) => {
     for (const device of list) {
       try {
         const result = await api.compareDevice(id, device.id);
+        if (loadGeneration.current !== generation) return;
         setStates((s) => ({ ...s, [device.id]: result }));
       } catch (cause) {
+        if (loadGeneration.current !== generation) return;
         setStates((s) => ({ ...s, [device.id]: { device: device.id, state: 'unreachable', error: refusalText(cause) } }));
       }
     }
   }, []);
 
   const load = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     if (!projectId) return;
     try {
       const plant = await api.getPlant(projectId);
+      if (loadGeneration.current !== generation) return;
       setDevices(plant.devices);
       setImplicit(plant.implicit);
       setError(null);
-      void compareAll(plant.devices, projectId);
+      setStates({});
+      void compareAll(plant.devices, projectId, generation);
     } catch (cause) {
+      if (loadGeneration.current !== generation) return;
       setError(refusalText(cause));
     }
     try {
-      setPeers((await api.listPairings()).peers);
+      const pairings = await api.listPairings();
+      if (loadGeneration.current !== generation) return;
+      setPeers(pairings.peers);
       const node = await api.getNode();
+      if (loadGeneration.current !== generation) return;
       setThisNode({ id: node.id, name: node.name });
     } catch {
       // Without them the node column offers what is assigned already.
@@ -141,15 +151,18 @@ export function PlantEditor() {
   if (!project) return null;
 
   const assign = async (device: PlantDevice, node: string) => {
+    const generation = loadGeneration.current;
     try {
       await api.setPlantDevice(project.id, device.id, device.name, node === '' ? null : node);
+      if (loadGeneration.current !== generation) return;
       await load();
     } catch (cause) {
-      setError(refusalText(cause));
+      if (loadGeneration.current === generation) setError(refusalText(cause));
     }
   };
 
   const download = async (device: PlantDevice) => {
+    const generation = loadGeneration.current;
     const where = device.node?.name ?? device.node?.id ?? 'its node';
     if (!(await ask({
       title: 'Download device configuration',
@@ -159,16 +172,18 @@ export function PlantEditor() {
     setNotice(null);
     try {
       const result = await api.downloadDevice(project.id, device.id);
+      if (loadGeneration.current !== generation) return;
       const words = downloadWords(result, device.node?.this === true);
       setNotice({ text: `${device.name}: ${words.text}.`, tone: words.tone });
       log.info(`Device “${device.name}”, download to ${where}: ${words.text} (${result.state}).`);
     } catch (cause) {
-      setError(`${device.name}: ${refusalText(cause)}`);
+      if (loadGeneration.current === generation) setError(`${device.name}: ${refusalText(cause)}`);
     }
-    if (devices) void compareAll(devices, project.id);
+    if (devices && loadGeneration.current === generation) void compareAll(devices, project.id, generation);
   };
 
   const downloadAll = async () => {
+    const generation = loadGeneration.current;
     if (!(await ask({
       title: 'Download all device configurations',
       message: 'Download every assigned device? It changes what each of those controllers reads and shows.',
@@ -177,34 +192,38 @@ export function PlantEditor() {
     setNotice(null);
     try {
       const result = await api.downloadPlant(project.id);
+      if (loadGeneration.current !== generation) return;
       const here = new Set((devices ?? []).filter((d) => d.node?.this === true).map((d) => d.id));
       // Only `complete: true` is taken as complete: a missing verdict is not one.
       const words = downloadAllWords(result.devices, here, result.complete === true);
       setNotice(words);
       log.info(`Download all: ${words.text}`);
     } catch (cause) {
-      setError(refusalText(cause));
+      if (loadGeneration.current === generation) setError(refusalText(cause));
     }
-    if (devices) void compareAll(devices, project.id);
+    if (devices && loadGeneration.current === generation) void compareAll(devices, project.id, generation);
   };
 
   const add = async (event: FormEvent) => {
     event.preventDefault();
+    const generation = loadGeneration.current;
     try {
       await api.setPlantDevice(project.id, adding.id.trim(), adding.name.trim(), null);
+      if (loadGeneration.current !== generation) return;
       setAdding({ id: '', name: '' });
       await load();
     } catch (cause) {
-      setError(refusalText(cause));
+      if (loadGeneration.current === generation) setError(refusalText(cause));
     }
   };
 
   const openDevice = async (device: PlantDevice) => {
     if (device.project === project.id) return;
+    const generation = loadGeneration.current;
     try {
       openProject(await api.getProject(device.project));
     } catch (cause) {
-      setError(refusalText(cause));
+      if (loadGeneration.current === generation) setError(refusalText(cause));
     }
   };
 

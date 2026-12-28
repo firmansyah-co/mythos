@@ -586,15 +586,23 @@ export interface Installed {
   status: UpdateStatus;
 }
 
-let onUnauthorized: (() => void) | null = null;
+let onUnauthorized: ((requestEpoch: number) => void) | null = null;
+let authEpoch = 0;
+
+/** Start a new authentication epoch so delayed responses from an older session cannot sign it out. */
+export function advanceAuthEpoch(): number {
+  authEpoch += 1;
+  return authEpoch;
+}
 
 /** Called whenever the server answers 401 to a request: the session has ended. */
-export function whenUnauthorized(handler: (() => void) | null) {
+export function whenUnauthorized(handler: ((requestEpoch: number) => void) | null) {
   onUnauthorized = handler;
 }
 
 /** `fetch`, reporting an unanswered request as an `ApiError` and a 401 to `whenUnauthorized`. */
 async function call(path: string, init?: RequestInit): Promise<Response> {
+  const requestEpoch = authEpoch;
   let response: Response;
   try {
     response = await fetch(path, init);
@@ -604,7 +612,7 @@ async function call(path: string, init?: RequestInit): Promise<Response> {
       null
     );
   }
-  if (response.status === 401 && !path.startsWith('/api/v1/auth/')) onUnauthorized?.();
+  if (response.status === 401 && !path.startsWith('/api/v1/auth/')) onUnauthorized?.(requestEpoch);
   return response;
 }
 

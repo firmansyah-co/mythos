@@ -19,6 +19,28 @@ beforeEach(resetStores);
 afterEach(() => vi.unstubAllGlobals());
 
 describe('reading the controller', () => {
+  it('publishes the controller core before a slow force report completes', async () => {
+    let releaseRuntimes!: (response: Response) => void;
+    const runtimes = new Promise<Response>((resolve) => { releaseRuntimes = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === '/api/v1/runtimes') return runtimes;
+      if (path === '/api/v1/projects/active') return Response.json({ project_id: 'plant' });
+      if (path === '/api/v1/io/status') return Response.json(ioStatus([]));
+      if (path === '/api/v1/tags') return Response.json([]);
+      return new Response('missing', { status: 404 });
+    }));
+
+    const refresh = useController.getState().refresh();
+    await vi.waitFor(() => expect(useController.getState().activeProjectId).toBe('plant'));
+    expect(useController.getState().activeProjectId).toBe('plant');
+    expect(useController.getState().io).not.toBeNull();
+
+    releaseRuntimes(Response.json({ runtimes: [], modules: [], problem: null }));
+    await refresh;
+    expect(useController.getState().forcedTags).toEqual([]);
+  });
+
   it('stores what the controller reports', async () => {
     const io = ioStatus([connection('plc1', ['external.A.B.c'])]);
     respond({

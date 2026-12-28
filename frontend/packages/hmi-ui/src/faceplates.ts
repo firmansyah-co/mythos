@@ -249,6 +249,8 @@ const idle = {
   createError: null,
 };
 
+let readSequence = 0;
+
 export const useFaceplates = create<FaceplatesState>((set, get) => {
   const setDoc = (typeId: string, change: Partial<TypeDoc>) =>
     set((state) => {
@@ -270,13 +272,14 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
     ...idle,
 
     load: async (projectId) => {
+      const requestId = ++readSequence;
       set({ ...idle, projectId, phase: 'loading' });
       try {
         const library = await read(projectId);
-        if (get().projectId !== projectId) return;
+        if (get().projectId !== projectId || requestId !== readSequence) return;
         set({ ...library, phase: 'ready', error: null });
       } catch (cause) {
-        if (get().projectId !== projectId) return;
+        if (get().projectId !== projectId || requestId !== readSequence) return;
         set({ phase: 'unreadable', error: refusalText(cause) });
       }
     },
@@ -284,12 +287,13 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
     refresh: async () => {
       const projectId = get().projectId;
       if (projectId === null) return;
+      const requestId = ++readSequence;
       try {
         const library = await read(projectId);
-        if (get().projectId !== projectId) return;
+        if (get().projectId !== projectId || requestId !== readSequence) return;
         set({ ...library, phase: 'ready', error: null });
       } catch (cause) {
-        if (get().projectId !== projectId) return;
+        if (get().projectId !== projectId || requestId !== readSequence) return;
         set({ error: refusalText(cause) });
       }
     },
@@ -297,7 +301,10 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
     readAgain: (projectId) =>
       get().projectId !== projectId || get().phase === 'idle' ? get().load(projectId) : get().refresh(),
 
-    reset: () => set(idle),
+    reset: () => {
+      readSequence += 1;
+      set(idle);
+    },
 
     createType: async (name) => {
       const projectId = get().projectId;
@@ -311,10 +318,12 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
           members: [],
           enumConstants: [],
         });
+        if (get().projectId !== projectId) return null;
         set({ creating: false });
         await get().refresh();
         return created.id;
       } catch (cause) {
+        if (get().projectId !== projectId) return null;
         set({ creating: false, createError: refusalText(cause) });
         return null;
       }
@@ -326,10 +335,12 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
       set({ creating: true, createError: null });
       try {
         const created = await faceplateApi.createInstance(projectId, name, typeId);
+        if (get().projectId !== projectId) return null;
         set({ creating: false });
         await get().refresh();
         return created.id;
       } catch (cause) {
+        if (get().projectId !== projectId) return null;
         set({ creating: false, createError: refusalText(cause) });
         return null;
       }
@@ -349,6 +360,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
           if (get().projectId !== projectId || !now || isTypeDirty(now)) return;
           setDoc(typeId, { stored, edited: stored, readError: null });
         } catch (cause) {
+          if (get().projectId !== projectId) return;
           setDoc(typeId, { readError: refusalText(cause) });
         }
         return;
@@ -394,10 +406,13 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         // What the module keeps, read back: it numbers the draft, and the editor shows that. The
         // editor takes no edit while it saves.
         const stored = await faceplateApi.readType(projectId, typeId, 'draft');
+        if (get().projectId !== projectId) return false;
         setDoc(typeId, { busy: null, stored, edited: stored });
         await get().refresh();
+        if (get().projectId !== projectId) return false;
         return true;
       } catch (cause) {
+        if (get().projectId !== projectId) return false;
         setDoc(typeId, { busy: null, refusal: refusalText(cause) });
         return false;
       }
@@ -411,10 +426,13 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
       try {
         const released = await faceplateApi.releaseType(projectId, typeId);
         const stored = await faceplateApi.readType(projectId, typeId, 'draft');
+        if (get().projectId !== projectId) return null;
         setDoc(typeId, { busy: null, released, stored, edited: stored });
         await get().refresh();
+        if (get().projectId !== projectId) return null;
         return released;
       } catch (cause) {
+        if (get().projectId !== projectId) return null;
         setDoc(typeId, { busy: null, refusal: refusalText(cause) });
         return null;
       }
@@ -447,7 +465,9 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
       try {
         // The version is left as it is: it is changed on its own, before the bindings.
         await faceplateApi.updateInstance(projectId, instanceId, { bindings: sent });
+        if (get().projectId !== projectId) return false;
         await get().refresh();
+        if (get().projectId !== projectId) return false;
         // The saved instance is shown; the editor takes no edit while it saves.
         set((state) => {
           const rest = { ...state.instanceEdits };
@@ -456,6 +476,7 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
         });
         return true;
       } catch (cause) {
+        if (get().projectId !== projectId) return false;
         setEdit({ busy: false, refusal: refusalText(cause) });
         return false;
       }
@@ -466,9 +487,11 @@ export const useFaceplates = create<FaceplatesState>((set, get) => {
       if (projectId === null) return 'no project is open';
       try {
         await faceplateApi.updateInstance(projectId, instanceId, { typeVersion });
+        if (get().projectId !== projectId) return 'project changed while saving';
         await get().refresh();
         return null;
       } catch (cause) {
+        if (get().projectId !== projectId) return 'project changed while saving';
         return refusalText(cause);
       }
     },

@@ -34,6 +34,15 @@ use thiserror::Error;
 /// module's UI (see `@mythos/workbench-sdk`).
 pub const UI_ENTRY: &str = "entry.js";
 
+/// The largest package accepted by the HTTP install route. Keep the same bound when unpacking
+/// and when downloading from a URL so a remote package cannot bypass the route's body limit.
+pub const MAX_PACKAGE_BYTES: usize = 512 * 1024 * 1024;
+/// The maximum number of files in a package. A module package is small and bounded, so an archive
+/// with thousands of entries is almost certainly malformed or an abuse attempt.
+pub const MAX_PACKAGE_ENTRIES: usize = 4096;
+/// The total uncompressed data retained while a package is checked. This also bounds ZIP bombs.
+pub const MAX_UNPACKED_BYTES: usize = 512 * 1024 * 1024;
+
 /// The platform this server was built for, which picks the executable out of a package.
 pub const TARGET: &str = mythos_update::release::TARGET;
 
@@ -285,6 +294,7 @@ impl ModuleSettings {
 }
 
 /// A package, checked and taken apart.
+#[derive(Debug)]
 pub struct Unpacked {
     pub manifest: ModuleManifest,
     pub executable: Vec<u8>,
@@ -296,16 +306,62 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+fn safe_manifest_component(value: &str) -> bool {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+    {
+        return false;
+    }
+    let path = Path::new(value);
+    !path.is_absolute()
+        && !path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::CurDir
+                    | std::path::Component::ParentDir
+                    | std::path::Component::Prefix(_)
+                    | std::path::Component::RootDir
+            )
+        })
+}
+
 /// Check a package and take out what this platform needs. Nothing is written.
 pub fn unpack(package: &[u8]) -> Result<Unpacked, ModuleError> {
+    if package.len() > MAX_PACKAGE_BYTES {
+        return Err(ModuleError::BadPackage(format!(
+            "package is larger than the {} MiB limit",
+            MAX_PACKAGE_BYTES / (1024 * 1024)
+        )));
+    }
     let bad = |m: String| ModuleError::BadPackage(m);
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(package))
         .map_err(|e| bad(format!("it is not a zip file: {e}")))?;
 
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    if zip.len() > MAX_PACKAGE_ENTRIES {
+        return Err(bad(format!(
+            "package has more than {MAX_PACKAGE_ENTRIES} entries"
+        )));
+    }
+    let mut unpacked_bytes = 0usize;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| bad(e.to_string()))?;
-        if entry.enclosed_name().is_none() {
+        // `ZipFile::enclosed_name` validates the entry's original spelling. On Unix a backslash
+        // is an ordinary character, so validate the spelling after making separators portable.
+        // Otherwise `ui\\..\\..\\escaped` would pass here and escape when it is later joined.
+        let name = entry.name().replace('\\', "/");
+        let relative = Path::new(&name);
+        if relative.is_absolute()
+            || relative.components().any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::ParentDir | std::path::Component::Prefix(_)
+                )
+            })
+        {
             return Err(bad(format!(
                 "entry {:?} would be written outside the module's directory",
                 entry.name()
@@ -314,11 +370,38 @@ pub fn unpack(package: &[u8]) -> Result<Unpacked, ModuleError> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().replace('\\', "/");
         let mut bytes = Vec::new();
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(|e| bad(format!("{name}: {e}")))?;
+        let declared = usize::try_from(entry.size()).unwrap_or(usize::MAX);
+        if declared > MAX_UNPACKED_BYTES
+            || unpacked_bytes.saturating_add(declared) > MAX_UNPACKED_BYTES
+        {
+            return Err(bad(format!(
+                "package contents exceed the {} MiB limit",
+                MAX_UNPACKED_BYTES / (1024 * 1024)
+            )));
+        }
+        bytes.reserve(declared);
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = entry
+                .read(&mut buffer)
+                .map_err(|e| bad(format!("{name}: {e}")))?;
+            if read == 0 {
+                break;
+            }
+            if unpacked_bytes
+                .saturating_add(bytes.len())
+                .saturating_add(read)
+                > MAX_UNPACKED_BYTES
+            {
+                return Err(bad(format!(
+                    "package contents exceed the {} MiB limit",
+                    MAX_UNPACKED_BYTES / (1024 * 1024)
+                )));
+            }
+            bytes.extend_from_slice(&buffer[..read]);
+        }
+        unpacked_bytes = unpacked_bytes.saturating_add(bytes.len());
         files.insert(name, bytes);
     }
 
@@ -330,6 +413,13 @@ pub fn unpack(package: &[u8]) -> Result<Unpacked, ModuleError> {
     crate::api::raw_value::refuse_in_file("module.json", manifest_text).map_err(bad)?;
     let manifest: ModuleManifest = serde_json::from_slice(manifest_text)
         .map_err(|e| bad(format!("module.json is not a module manifest: {e}")))?;
+    for (field, value) in [("id", &manifest.id), ("provides", &manifest.provides)] {
+        if !safe_manifest_component(value) {
+            return Err(bad(format!(
+                "module.json's {field} is not a safe single path component"
+            )));
+        }
+    }
     let sums_text = files
         .get("checksums.json")
         .ok_or_else(|| bad("it has no checksums.json".into()))?;

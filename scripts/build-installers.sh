@@ -108,10 +108,24 @@ echo "  ✓ Desktop executable ready: ${BIN_SOURCE}"
 
 echo "[4/5] Packaging desktop installers for target [${TARGET}]..."
 
+copy_one_bundle() {
+  local pattern="$1"
+  local destination="$2"
+  local -a matches=()
+  mapfile -t matches < <(find "${REPO_ROOT}/target/${CARGO_PROFILE_DIR}/bundle" -type f -name "${pattern}" -print)
+  if [[ "${#matches[@]}" -ne 1 ]]; then
+    echo "ERROR: Expected exactly one ${pattern} bundle, found ${#matches[@]}." >&2
+    printf '  %s\n' "${matches[@]}" >&2
+    exit 1
+  fi
+  cp "${matches[0]}" "${destination}"
+}
+
 package_linux() {
   echo "--- Packaging Linux Targets ---"
   local LINUX_OUT="${DIST_DIR}/MythOS-x86_64.AppImage"
   local DEB_OUT="${DIST_DIR}/mythos_0.1.0_amd64.deb"
+  rm -f "${LINUX_OUT}" "${DEB_OUT}"
 
   # If tauri CLI is available and host is Linux, attempt native tauri bundling
   local HOST_OS
@@ -125,23 +139,13 @@ package_linux() {
       TAURI_ARGS+=("--debug")
     fi
 
-    # Check if appimagetool or bundle tools are available
-    if command -v appimagetool &> /dev/null; then
-      echo "  Running Tauri native Linux bundler..."
-      if pnpm dlx @tauri-apps/cli build "${TAURI_ARGS[@]}" --bundles appimage deb; then
-        echo "  ✓ Tauri native bundle completed."
-        find "${REPO_ROOT}/target/${CARGO_PROFILE_DIR}/bundle" -name "*.AppImage" -exec cp {} "${LINUX_OUT}" \; 2>/dev/null || true
-        find "${REPO_ROOT}/target/${CARGO_PROFILE_DIR}/bundle" -name "*.deb" -exec cp {} "${DEB_OUT}" \; 2>/dev/null || true
-      fi
-    else
-      echo "  Notice: Native appimagetool not in PATH. Generating standalone Linux executable distribution package..."
-      cp "${BIN_SOURCE}" "${LINUX_OUT}"
-      chmod +x "${LINUX_OUT}"
-    fi
+    echo "  Running Tauri native Linux bundler..."
+    pnpm dlx @tauri-apps/cli build "${TAURI_ARGS[@]}" --bundles appimage deb
+    copy_one_bundle "*.AppImage" "${LINUX_OUT}"
+    copy_one_bundle "*.deb" "${DEB_OUT}"
   else
-    echo "  Notice: Host OS is not Linux (${HOST_OS}). Cross-bundling placeholder Linux executable."
-    cp "${BIN_SOURCE}" "${LINUX_OUT}"
-    chmod +x "${LINUX_OUT}"
+    echo "ERROR: Linux installers can only be built on a Linux host. No placeholder package was created." >&2
+    exit 1
   fi
   echo "  ✓ Linux package generated: ${LINUX_OUT}"
 }
@@ -151,23 +155,18 @@ package_windows() {
   local WIN_OUT="${DIST_DIR}/MythOS-Setup-x64.exe"
   local HOST_OS
   HOST_OS="$(uname -s)"
+  rm -f "${WIN_OUT}"
 
   if [[ "${HOST_OS}" =~ MINGW|MSYS|CYGWIN ]]; then
     local TAURI_ARGS=()
     if [[ "${MODE}" == "release" ]]; then
       TAURI_ARGS+=("--release")
     fi
-    pnpm -C frontend exec tauri build "${TAURI_ARGS[@]}" --bundles nsis || true
-    find "${REPO_ROOT}/target/${CARGO_PROFILE_DIR}/bundle" -name "*.exe" -exec cp {} "${WIN_OUT}" \; 2>/dev/null || true
+    pnpm -C frontend exec tauri build "${TAURI_ARGS[@]}" --bundles nsis
+    copy_one_bundle "*.exe" "${WIN_OUT}"
   else
-    echo "  Notice: Cross-compiling for Windows target requires Windows host or mingw/x86_64-pc-windows-msvc."
-    # If cross toolchain or NSIS is available or simulated
-    if command -v makensis &> /dev/null; then
-      echo "  makensis detected. Generating NSIS package..."
-    fi
-    # Generate distribution setup package container
-    cp "${BIN_SOURCE}" "${WIN_OUT}"
-    chmod +x "${WIN_OUT}"
+    echo "ERROR: Windows installers can only be built on a Windows host. No placeholder package was created." >&2
+    exit 1
   fi
   echo "  ✓ Windows NSIS installer package generated: ${WIN_OUT}"
 }
@@ -177,17 +176,18 @@ package_macos() {
   local MAC_OUT="${DIST_DIR}/MythOS-Universal.dmg"
   local HOST_OS
   HOST_OS="$(uname -s)"
+  rm -f "${MAC_OUT}"
 
   if [[ "${HOST_OS}" == "Darwin" ]]; then
     local TAURI_ARGS=()
     if [[ "${MODE}" == "release" ]]; then
       TAURI_ARGS+=("--release")
     fi
-    pnpm -C frontend exec tauri build "${TAURI_ARGS[@]}" --bundles dmg || true
-    find "${REPO_ROOT}/target/${CARGO_PROFILE_DIR}/bundle" -name "*.dmg" -exec cp {} "${MAC_OUT}" \; 2>/dev/null || true
+    pnpm -C frontend exec tauri build "${TAURI_ARGS[@]}" --bundles dmg
+    copy_one_bundle "*.dmg" "${MAC_OUT}"
   else
-    echo "  Notice: Cross-compiling DMG requires macOS host. Generating universal distribution package."
-    cp "${BIN_SOURCE}" "${MAC_OUT}"
+    echo "ERROR: macOS installers can only be built on a macOS host. No placeholder package was created." >&2
+    exit 1
   fi
   echo "  ✓ macOS DMG package generated: ${MAC_OUT}"
 }

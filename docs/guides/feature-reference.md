@@ -89,7 +89,8 @@ and durable decisions are in [DECISIONS](../DECISIONS.md). Anything under `docs/
   device manifests only, and nothing uses it yet.
 - **A published release.** Nothing has been published yet, so `mythos update` has nothing to
   install and says so. The one-line installers (`scripts/install.sh`, `scripts/install.ps1`)
-  still name download hosts that do not exist.
+  fail closed when their release hosts do not provide a verified package. They never create a
+  local stub or claim that a server is running.
 
 ## Repository layout
 

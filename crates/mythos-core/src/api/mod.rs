@@ -324,7 +324,9 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
             "/api/v1/modules/install",
             post(modules::install::<S>)
                 // A package carries an executable per platform: allow far more than the default.
-                .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024)),
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::modules::MAX_PACKAGE_BYTES,
+                )),
         )
         .route(
             "/api/v1/modules/install-url",

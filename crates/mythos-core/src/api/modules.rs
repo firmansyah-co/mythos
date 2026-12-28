@@ -2,7 +2,7 @@
 //! remove one. Administrators only (`crate::auth::policy`).
 
 use super::ApiState;
-use crate::modules::ModuleError;
+use crate::modules::{ModuleError, MAX_PACKAGE_BYTES};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -217,14 +217,15 @@ pub async fn install_url<S: PlatformShm + 'static>(
     Json(body): Json<FromUrl>,
 ) -> Response {
     let url = body.url.clone();
-    let bytes =
-        match tokio::task::spawn_blocking(move || mythos_update::install::download_bytes(&url))
-            .await
-        {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(e)) => return error(StatusCode::BAD_GATEWAY, e.to_string()),
-            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        };
+    let bytes = match tokio::task::spawn_blocking(move || {
+        mythos_update::install::download_bytes_limited(&url, MAX_PACKAGE_BYTES)
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(e)) => return error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
     let actual = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
     if !actual.eq_ignore_ascii_case(body.sha256.trim()) {
         return error(

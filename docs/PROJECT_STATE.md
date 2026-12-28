@@ -35,6 +35,16 @@ This baseline was measured at commit `9644e0e`. These totals must not be used as
 
 A later reliability slice was verified locally at commit `4f3dec9`. Rust passed with `1,616 passed, 0 failed, 6 ignored` across 169 test binaries. Frontend passed with 73 test files and 1,113 tests, plus typecheck and production builds. These receipts apply only to that revision. Browser E2E, accessibility, visual regression, power-loss recovery and embedded-board gates remain unmeasured.
 
+### Current repository cleanup receipt
+
+The repository cleanup and hardening slice was verified locally at commit
+`176500f31a1111490955e110da588e2751d40398`. `./scripts/check.sh` passed with Rust at
+`1,641 passed, 0 failed, 6 ignored` across 169 test binaries, frontend at 87 passed test files and
+1,331 passed tests, plus typecheck and production builds. `scripts/test-packaging-sanity.sh` passed.
+The browser gate `scripts/e2e.sh` completed with `ALL CHECKS PASSED` on Chromium 159, including
+accessibility and visual regression checks at both target sizes. The receipt commit names the code
+tree that was tested. The follow-up documentation-only commit records this receipt.
+
 ## Implemented product slices
 
 ### Core and module platform

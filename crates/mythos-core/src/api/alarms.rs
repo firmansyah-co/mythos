@@ -24,7 +24,14 @@ pub async fn events<S: PlatformShm + 'static>(
 pub async fn runtime_status<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
 ) -> Json<crate::alarms::AlarmRuntimeStatusSnapshot> {
-    Json(state.alarm_runtime_status.snapshot())
+    let mut status = state.alarm_runtime_status.snapshot();
+    // A corrupt persisted registry is kept out of the live state and all mutations are refused.
+    // Include it in the same degraded signal consumed by the banner and faceplate so an empty
+    // list cannot be mistaken for a healthy controller with no configured alarms.
+    if state.alarms.load_error().is_some() {
+        status.degraded = true;
+    }
+    Json(status)
 }
 
 pub async fn create<S: PlatformShm + 'static>(

@@ -24,6 +24,8 @@ export interface RuntimeState {
   reset: () => void;
 }
 
+let loadSequence = 0;
+
 export const useRuntime = create<RuntimeState>((set, get) => ({
   projectId: null,
   phase: 'idle',
@@ -31,13 +33,14 @@ export const useRuntime = create<RuntimeState>((set, get) => ({
   screens: [],
 
   load: async (projectId) => {
+    const requestId = ++loadSequence;
     const refreshing = get().projectId === projectId && get().phase === 'ready';
     if (!refreshing) set({ projectId, phase: 'loading', loadError: null, screens: [] });
     // The faceplates the screens place are drawn from the library as it is now: read with them.
     void useFaceplates.getState().readAgain(projectId);
     try {
       const released = await api.listScreens(projectId, 'active');
-      if (get().projectId !== projectId) return;
+      if (get().projectId !== projectId || requestId !== loadSequence) return;
       set({
         phase: 'ready',
         loadError: null,
@@ -49,7 +52,7 @@ export const useRuntime = create<RuntimeState>((set, get) => ({
         })),
       });
     } catch (cause) {
-      if (get().projectId !== projectId) return;
+      if (get().projectId !== projectId || requestId !== loadSequence) return;
       // Screens that can no longer be confirmed as the released ones are taken off the display.
       set({
         phase: 'unreadable',
@@ -59,7 +62,10 @@ export const useRuntime = create<RuntimeState>((set, get) => ({
     }
   },
 
-  reset: () => set({ projectId: null, phase: 'idle', loadError: null, screens: [] }),
+  reset: () => {
+    loadSequence += 1;
+    set({ projectId: null, phase: 'idle', loadError: null, screens: [] });
+  },
 }));
 
 /** The screen the runtime opens on: the one asked for, else the root screen, else the first. */

@@ -82,7 +82,17 @@ export function HistoryWorkspace() {
                 const value = typeof sample.value === 'number' ? sample.value : null;
                 const left = points.length === 1 ? 50 : (index / (points.length - 1)) * 100;
                 const bottom = value === null ? 0 : ((value - min) / span) * 86 + 7;
-                return <span key={`${sample.seq}-${index}`} className={`history-chart__point${sample.quality_code === 0x00c0 ? '' : ' is-bad'}`} style={{ left: `${left}%`, bottom: `${bottom}%` }} title={`${formatTime(sample.timestamp_ns)} · ${sample.value ?? 'NO VALUE'} · ${quality(sample.quality_code)}`} />;
+                const noValue = value === null;
+                return (
+                  <span
+                    key={`${sample.seq}-${index}`}
+                    className={`history-chart__point${sample.quality_code === 0x00c0 ? '' : ' is-bad'}${noValue ? ' is-no-value' : ''}`}
+                    style={noValue ? { left: `${left}%` } : { left: `${left}%`, bottom: `${bottom}%` }}
+                    title={`${formatTime(sample.timestamp_ns)} · ${sample.value ?? 'NO VALUE'} · ${quality(sample.quality_code)}`}
+                  >
+                    {noValue ? 'NO VALUE' : null}
+                  </span>
+                );
               })}
             </div>
           )}
