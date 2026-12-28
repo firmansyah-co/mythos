@@ -59,64 +59,65 @@ function Install({ onInstalled }: { onInstalled: (message: string) => void }) {
         <h3>Install a module</h3>
         <p className="muted">Add a verified module package from a local file or a URL with its SHA-256 checksum.</p>
       </div>
-      <button ref={triggerRef} type="button" className="btn btn--primary" onClick={() => setOpen(true)}>
+      <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => setOpen(true)}>
         <PackagePlus size={13} aria-hidden /> Install module
       </button>
       <SettingsEditDrawer
         open={open}
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
+        eyebrow="Install module"
         title="Install a module"
         description="Install only packages you trust. MythOS verifies the manifest, checksums, and platform executable before activation."
         testId="module-install-drawer"
       >
-      <section className="form settings__edit-form" aria-label="Install a module">
-      <p className="muted">
-        A module package is a zip with <span className="mono">module.json</span>, a checksum of every file, and an
-        executable per platform (<span className="mono">mythos module pack</span> builds one). It is checked file by
-        file, and its executable for this platform must run and say it is the module the package names.
-      </p>
-      <form
-        className="settings__inline"
-        onSubmit={(e: FormEvent) => {
-          e.preventDefault();
-          if (file) void run(() => api.installModule(file));
-        }}
-      >
-        <input
-          type="file"
-          accept=".zip,application/zip"
-          aria-label="Module package"
-          onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-        />
-        <button type="submit" className="btn" disabled={!file || busy}>
-          <PackagePlus size={13} aria-hidden /> Install from file
-        </button>
-      </form>
-      <form
-        className="settings__inline"
-        onSubmit={(e: FormEvent) => {
-          e.preventDefault();
-          void run(() => api.installModuleFromUrl(url.trim(), sha.trim()));
-        }}
-      >
-        <input aria-label="Package URL" placeholder="https://…/module.zip" value={url} onChange={(e) => setUrl(e.target.value)} />
-        <input aria-label="Package SHA-256" placeholder="SHA-256" className="mono" value={sha} onChange={(e) => setSha(e.target.value)} />
-        <button type="submit" className="btn" disabled={!url.trim() || !sha.trim() || busy}>
-          Install from URL
-        </button>
-      </form>
-      {error && (
-        <p className="form__error" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="portal__actions">
-        <button type="button" className="btn btn--flat" onClick={() => setOpen(false)}>
-          Cancel
-        </button>
-      </div>
-      </section>
+        <section className="form settings__edit-form" aria-label="Install a module">
+          <p className="muted">
+            A module package is a zip with <span className="mono">module.json</span>, a checksum of every file, and an
+            executable per platform (<span className="mono">mythos module pack</span> builds one). It is checked file by
+            file, and its executable for this platform must run and say it is the module the package names.
+          </p>
+          <form
+            className="settings__inline settings__inline--module"
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              if (file) void run(() => api.installModule(file));
+            }}
+          >
+            <input
+              type="file"
+              accept=".zip,application/zip"
+              aria-label="Module package"
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            />
+            <button type="submit" className="btn" disabled={!file || busy}>
+              <PackagePlus size={13} aria-hidden /> Install from file
+            </button>
+          </form>
+          <form
+            className="settings__inline settings__inline--module"
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              void run(() => api.installModuleFromUrl(url.trim(), sha.trim()));
+            }}
+          >
+            <input aria-label="Package URL" placeholder="https://…/module.zip" value={url} onChange={(e) => setUrl(e.target.value)} />
+            <input aria-label="Package SHA-256" placeholder="SHA-256" className="mono" value={sha} onChange={(e) => setSha(e.target.value)} />
+            <button type="submit" className="btn" disabled={!url.trim() || !sha.trim() || busy}>
+              Install from URL
+            </button>
+          </form>
+          {error && (
+            <p className="form__error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="portal__actions settings__drawer-actions">
+            <button type="button" className="btn btn--flat" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </section>
       </SettingsEditDrawer>
     </section>
   );

@@ -57,13 +57,14 @@ function NewUser({ onCreated }: { onCreated: () => void }) {
         <h3>New account</h3>
         <p className="muted">Create a controller account and assign its initial role.</p>
       </div>
-      <button ref={triggerRef} type="button" className="btn btn--primary" onClick={() => setOpen(true)}>
+      <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => setOpen(true)}>
         <UserPlus size={13} aria-hidden /> Create account
       </button>
       <SettingsEditDrawer
         open={open}
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
+        eyebrow="Create account"
         title="Create a new account"
         description="Choose the account identity, role, and initial password. The role controls what this user can change."
         testId="new-account-drawer"
@@ -97,7 +98,7 @@ function NewUser({ onCreated }: { onCreated: () => void }) {
           {problem ?? error}
         </p>
       )}
-      <div className="portal__actions">
+      <div className="portal__actions settings__drawer-actions">
         <button type="button" className="btn" onClick={() => setOpen(false)}>
           Cancel
         </button>

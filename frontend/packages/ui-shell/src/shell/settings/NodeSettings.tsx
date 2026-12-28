@@ -133,7 +133,7 @@ export function NodeSettings() {
         <button
           ref={editTriggerRef}
           type="button"
-          className="btn btn--primary"
+          className="btn btn--primary settings__edit-trigger"
           disabled={!mayChange || node === null || draft === null}
           title={mayChange ? undefined : 'Only an administrator changes the node.'}
           onClick={() => setEditOpen(true)}
@@ -193,6 +193,7 @@ export function NodeSettings() {
             open={editOpen}
             onClose={() => setEditOpen(false)}
             triggerRef={editTriggerRef}
+            eyebrow="Edit node"
             title="Edit node"
             description="Update this node’s identity, role, and network behaviour. Changes that affect listeners apply after the next server start."
           >
@@ -278,7 +279,7 @@ export function NodeSettings() {
             </label>
             {notice && <p className="notice">{notice}</p>}
             {mayChange ? (
-              <div className="portal__actions">
+              <div className="portal__actions settings__drawer-actions">
                 <button type="button" className="btn" onClick={() => setEditOpen(false)}>
                   Cancel
                 </button>

@@ -229,6 +229,9 @@ retention management.
   browser E2E gate completed with `ALL CHECKS PASSED` on Chromium 159, including axe-core in both
   themes, no-overflow checks, and the Settings Users visual regression set at 1440x900 and
   1024x768. Page validation passed for 113 HTML pages with 5,896 links and assets.
+- The follow-up Settings drawer polish keeps the same interaction contract while standardizing
+  HIG token spacing, field/control sizing, contextual drawer labels, CTA hierarchy and the sticky
+  action footer across Node, Account, Pairing, Modules, Users and Updates.
 - Dependency-free GitHub Pages documentation site source in `docs-site/`, with checked-in
   screenshots and a verification chart. The Pages workflow publishes it from `dev` to
   <https://firmansyah-co.github.io/mythos/>.
