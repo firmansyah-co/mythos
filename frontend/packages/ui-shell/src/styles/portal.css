@@ -591,3 +591,232 @@
   font-size: var(--fs-lg);
   font-weight: 600;
 }
+
+.settings__heading h2 {
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 650;
+}
+
+.settings__overview-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 16px 18px;
+  border: 1px solid var(--c-chrome-border);
+  border-left: 3px solid var(--c-brand);
+  background: var(--c-surface);
+}
+
+.settings__overview-card h3 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 650;
+}
+
+.settings__card-copy {
+  min-width: 0;
+}
+
+.settings__card-copy p {
+  max-width: 62ch;
+  margin: 5px 0 0;
+  line-height: 1.45;
+}
+
+.settings__overview-card > .btn {
+  flex: none;
+}
+
+.settings__edit-form {
+  display: grid;
+  gap: 18px;
+}
+
+.settings__edit-form .form__row {
+  margin-bottom: 0;
+}
+
+.settings__edit-form .portal__actions {
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+@media (max-width: 560px) {
+  .settings__overview-card {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+  }
+}
+
+/* Settings edit drawer ---------------------------------------------------- */
+
+.settings__edit-drawer-layer {
+  position: fixed;
+  z-index: 40;
+  inset: 0;
+  pointer-events: none;
+}
+
+.settings__edit-drawer-layer.is-open {
+  pointer-events: auto;
+}
+
+.settings__edit-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  border: 0;
+  background: rgba(8, 13, 20, 0.56);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.settings__edit-drawer-backdrop[hidden],
+.settings__edit-drawer[hidden] {
+  display: none !important;
+}
+
+.settings__edit-drawer-layer.is-open .settings__edit-drawer-backdrop {
+  opacity: 1;
+}
+
+.settings__edit-drawer {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 100vw);
+  border-left: 1px solid var(--c-chrome-border);
+  background: var(--c-surface);
+  box-shadow: -18px 0 44px rgba(0, 0, 0, 0.22);
+  color: var(--c-text);
+  transform: translateX(100%);
+  transition: transform 180ms ease;
+}
+
+.settings__edit-drawer-layer.is-open .settings__edit-drawer {
+  transform: translateX(0);
+}
+
+.settings__edit-drawer-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex: none;
+  padding: 24px 24px 18px;
+  border-bottom: 1px solid var(--c-chrome-border);
+  background: var(--c-surface);
+}
+
+.settings__edit-drawer-eyebrow {
+  margin: 0 0 5px;
+  color: var(--c-brand);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.settings__edit-drawer-header h2 {
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.settings__edit-drawer-header p:last-child {
+  max-width: 44ch;
+  margin: 7px 0 0;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.settings__edit-drawer-close {
+  flex: none;
+  margin: -4px -8px 0 0;
+}
+
+.settings__edit-drawer-body {
+  flex: 1;
+  min-height: 0;
+  padding: 20px 24px 28px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.settings__edit-drawer-body > :first-child {
+  margin-top: 0;
+}
+
+.settings__edit-drawer-body .form {
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.settings__edit-drawer-body .settings__block {
+  margin-top: 0;
+}
+
+.settings__edit-drawer-body .portal__actions {
+  position: sticky;
+  bottom: -28px;
+  z-index: 1;
+  margin: 0 -24px -28px;
+  padding: 14px 24px 28px;
+  border-top: 1px solid var(--c-chrome-border);
+  background: var(--c-surface);
+}
+
+.settings__edit-drawer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex: none;
+  padding: 14px 24px;
+  border-top: 1px solid var(--c-chrome-border);
+  background: var(--c-surface);
+}
+
+.settings__edit-drawer-footer .portal__actions {
+  margin: 0;
+}
+
+@media (max-width: 720px) {
+  .settings__edit-drawer {
+    width: 100vw;
+    border-left: 0;
+  }
+
+  .settings__edit-drawer-header {
+    padding: 20px 18px 16px;
+  }
+
+  .settings__edit-drawer-body {
+    padding: 18px 18px 24px;
+  }
+
+  .settings__edit-drawer-body .portal__actions {
+    bottom: -24px;
+    margin: 0 -18px -24px;
+    padding: 12px 18px 24px;
+  }
+
+  .settings__edit-drawer-footer {
+    padding: 12px 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings__edit-drawer,
+  .settings__edit-drawer-backdrop {
+    transition: none;
+  }
+}

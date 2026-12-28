@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Trash2, UserPlus } from 'lucide-react';
 import { api, ROLES, type Role, type UserAccount } from '../../api/client';
 import { useSession } from '../../data/session';
 import { describeError, formatTime } from './format';
+import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 const MIN_PASSWORD_LENGTH = 10;
 
@@ -23,6 +24,8 @@ function NewUser({ onCreated }: { onCreated: () => void }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const problem =
     password.length > 0 && password.length < MIN_PASSWORD_LENGTH
@@ -40,6 +43,7 @@ function NewUser({ onCreated }: { onCreated: () => void }) {
       setPassword('');
       setRole('viewer');
       onCreated();
+      setOpen(false);
     } catch (cause) {
       setError(describeError(cause));
     } finally {
@@ -48,8 +52,23 @@ function NewUser({ onCreated }: { onCreated: () => void }) {
   };
 
   return (
-    <form className="form settings__block" onSubmit={submit} aria-label="New account">
-      <h3>New account</h3>
+    <section className="settings__overview-card settings__block" aria-label="Create account">
+      <div className="settings__card-copy">
+        <h3>New account</h3>
+        <p className="muted">Create a controller account and assign its initial role.</p>
+      </div>
+      <button ref={triggerRef} type="button" className="btn btn--primary" onClick={() => setOpen(true)}>
+        <UserPlus size={13} aria-hidden /> Create account
+      </button>
+      <SettingsEditDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        triggerRef={triggerRef}
+        title="Create a new account"
+        description="Choose the account identity, role, and initial password. The role controls what this user can change."
+        testId="new-account-drawer"
+      >
+      <form className="form settings__edit-form" onSubmit={submit} aria-label="New account">
       <label className="form__row">
         <span>Username</span>
         <input value={username} onChange={(e) => setUsername(e.target.value.toLowerCase())} />
@@ -79,11 +98,16 @@ function NewUser({ onCreated }: { onCreated: () => void }) {
         </p>
       )}
       <div className="portal__actions">
+        <button type="button" className="btn" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
         <button type="submit" className="btn btn--primary" disabled={busy || !username || !password || Boolean(problem)}>
           <UserPlus size={13} aria-hidden /> Create account
         </button>
       </div>
-    </form>
+      </form>
+      </SettingsEditDrawer>
+    </section>
   );
 }
 

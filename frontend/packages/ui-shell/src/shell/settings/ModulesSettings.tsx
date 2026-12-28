@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { PackagePlus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, hasRole, type ModuleList, type ModuleRow } from '../../api/client';
 import { useSession } from '../../data/session';
 import { describeError } from './format';
+import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 function State({ row, list }: { row: ModuleRow; list: ModuleList }) {
   if (!row.enabled) return <span className="settings__badge settings__badge--muted">disabled</span>;
@@ -30,6 +31,8 @@ function Install({ onInstalled }: { onInstalled: (message: string) => void }) {
   const [sha, setSha] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const run = async (action: () => Promise<{ installed: string; version: string; enabled: boolean }>) => {
     setBusy(true);
@@ -42,6 +45,7 @@ function Install({ onInstalled }: { onInstalled: (message: string) => void }) {
       setFile(null);
       setUrl('');
       setSha('');
+      setOpen(false);
     } catch (cause) {
       setError(describeError(cause));
     } finally {
@@ -50,8 +54,23 @@ function Install({ onInstalled }: { onInstalled: (message: string) => void }) {
   };
 
   return (
-    <section className="form settings__block" aria-label="Install a module">
-      <h3>Install a module</h3>
+    <section className="settings__overview-card settings__block" aria-label="Module installation">
+      <div className="settings__card-copy">
+        <h3>Install a module</h3>
+        <p className="muted">Add a verified module package from a local file or a URL with its SHA-256 checksum.</p>
+      </div>
+      <button ref={triggerRef} type="button" className="btn btn--primary" onClick={() => setOpen(true)}>
+        <PackagePlus size={13} aria-hidden /> Install module
+      </button>
+      <SettingsEditDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        triggerRef={triggerRef}
+        title="Install a module"
+        description="Install only packages you trust. MythOS verifies the manifest, checksums, and platform executable before activation."
+        testId="module-install-drawer"
+      >
+      <section className="form settings__edit-form" aria-label="Install a module">
       <p className="muted">
         A module package is a zip with <span className="mono">module.json</span>, a checksum of every file, and an
         executable per platform (<span className="mono">mythos module pack</span> builds one). It is checked file by
@@ -92,6 +111,13 @@ function Install({ onInstalled }: { onInstalled: (message: string) => void }) {
           {error}
         </p>
       )}
+      <div className="portal__actions">
+        <button type="button" className="btn btn--flat" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+      </section>
+      </SettingsEditDrawer>
     </section>
   );
 }

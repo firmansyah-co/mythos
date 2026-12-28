@@ -125,10 +125,14 @@ role, while the controller remains the authority for authorization.
 At 720 CSS pixels and below, the navigation becomes a labeled drawer opened by `Settings menu`.
 The drawer has an accessible name, closes through its close button, backdrop or Escape, and returns
 the user to the content surface without changing the selected section. The content surface stays
-mounted while the drawer is open. Editing a multi-field setting uses a right-side drawer when the
-flow needs page context. A destructive action uses a confirmation dialog with a named target and
-verb. Both transient surfaces must expose a visible focus path and preserve the same keyboard and
-pointer commands.
+mounted while the drawer is open. Editing a multi-field setting uses the implemented
+`SettingsEditDrawer` right-side surface when the flow needs page context. The page keeps its
+read-only facts and tables visible, while the drawer owns the draft, validation feedback and primary
+action. It has a named dialog, description, local scrolling, a sticky action region when supplied,
+focus placement, Tab wrapping, body-scroll locking and focus restoration. At 720 pixels and below
+it fills the width. Dismissal never saves a draft. A destructive action uses a confirmation dialog
+with a named target and verb. Both transient surfaces must expose a visible focus path and preserve
+the same keyboard and pointer commands.
 
 The reviewable visual reference for these rules is the [HIG visual gallery](../../docs-site/hig.html).
 

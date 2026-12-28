@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, hasRole, ROLES, type PairedNode, type Role } from '../../api/client';
 import { useSession } from '../../data/session';
 import { describeError, formatTime } from './format';
+import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 const spoken = (fingerprint: string) => fingerprint.match(/.{1,4}/g)?.join(' ') ?? fingerprint;
 
@@ -11,6 +12,8 @@ function MakeCode() {
   const [role, setRole] = useState<Role>('engineer');
   const [made, setMade] = useState<{ code: string; expires_unix_s: number; granted: Role } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const make = async () => {
     setError(null);
     try {
@@ -20,8 +23,23 @@ function MakeCode() {
     }
   };
   return (
-    <div className="settings__block" data-testid="pairing-make-code">
-      <h3>Let another node pair with this one</h3>
+    <section className="settings__overview-card settings__block" data-testid="pairing-make-code">
+      <div className="settings__card-copy">
+        <h3>Let another node pair with this one</h3>
+        <p className="muted">Create a one-use code for an administrator on another node.</p>
+      </div>
+      <button ref={triggerRef} type="button" className="btn" onClick={() => setOpen(true)}>
+        Make pairing code
+      </button>
+      <SettingsEditDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        triggerRef={triggerRef}
+        title="Make a pairing code"
+        description="The code is valid for ten minutes and can be used once. Share it together with this node’s certificate fingerprint."
+        testId="pairing-make-code-drawer"
+      >
+      <div className="settings__edit-form">
       <p className="muted">
         A code is used once and lasts ten minutes. Read it, with this node’s certificate fingerprint (Settings → Node),
         to whoever pairs. The node that uses it may act here as:
@@ -37,6 +55,9 @@ function MakeCode() {
         <button type="button" className="btn" onClick={() => void make()}>
           Make a pairing code
         </button>
+        <button type="button" className="btn btn--flat" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
       </div>
       {made && (
         <p className="settings__secret" data-testid="pairing-code">
@@ -48,7 +69,9 @@ function MakeCode() {
           {error}
         </p>
       )}
-    </div>
+      </div>
+      </SettingsEditDrawer>
+    </section>
   );
 }
 
@@ -61,6 +84,8 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
   const [callHome, setCallHome] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
@@ -80,8 +105,23 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
     }
   };
   return (
-    <form className="form settings__block" onSubmit={submit} aria-label="Pair with a node">
-      <h3>Pair with another node</h3>
+    <section className="settings__overview-card settings__block" aria-label="Pair with a node">
+      <div className="settings__card-copy">
+        <h3>Pair with another node</h3>
+        <p className="muted">Pin a peer certificate and grant it a role on this controller.</p>
+      </div>
+      <button ref={triggerRef} type="button" className="btn btn--primary" onClick={() => setOpen(true)}>
+        Pair with node
+      </button>
+      <SettingsEditDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        triggerRef={triggerRef}
+        title="Pair with another node"
+        description="Compare the certificate fingerprint before pairing. The peer is refused if it presents a different certificate."
+        testId="pairing-with-drawer"
+      >
+      <form className="form settings__edit-form" onSubmit={submit} aria-label="Pair with a node">
       <p className="muted">
         Compare the fingerprint with the one that node shows in its Settings → Node: a node that presents another
         certificate is refused before the code is sent.
@@ -124,11 +164,16 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
         </p>
       )}
       <div className="portal__actions">
+        <button type="button" className="btn" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
         <button type="submit" className="btn btn--primary" disabled={busy || !address.trim() || !fingerprint.trim() || !code.trim()}>
           Pair
         </button>
       </div>
-    </form>
+      </form>
+      </SettingsEditDrawer>
+    </section>
   );
 }
 

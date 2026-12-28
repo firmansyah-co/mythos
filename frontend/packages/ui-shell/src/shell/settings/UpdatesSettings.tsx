@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Download, RefreshCw, RotateCcw } from 'lucide-react';
 import {
   api,
@@ -12,6 +12,7 @@ import {
 } from '../../api/client';
 import { useSession } from '../../data/session';
 import { describeError, formatTime } from './format';
+import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 export const CHANNEL_MEANING: Record<ReleaseChannel, string> = {
   release: 'Releases only.',
@@ -66,19 +67,39 @@ function Follow({
   const [channel, setChannel] = useState<ReleaseChannel>(install.channel);
   const [version, setVersion] = useState(install.pinned_version ?? releases.find((r) => r.has_bundle)?.version ?? '');
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const save = async () => {
     setError(null);
     try {
       onChanged(await api.setFollow(channel, mode === 'version' ? version : null));
+      setOpen(false);
     } catch (cause) {
       setError(describeError(cause));
     }
   };
 
   return (
-    <section className="form settings__block" aria-label="What to follow">
-      <h3>What to follow</h3>
+    <section className="settings__overview-card settings__block" aria-label="Update preference">
+      <div className="settings__card-copy">
+        <h3>What to follow</h3>
+        <p className="muted">
+          {install.pinned_version ? `Pinned to ${install.pinned_version}.` : `Following the ${install.channel} channel.`}
+        </p>
+      </div>
+      <button ref={triggerRef} type="button" className="btn" onClick={() => setOpen(true)}>
+        Edit update preference
+      </button>
+      <SettingsEditDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        triggerRef={triggerRef}
+        title="Edit update preference"
+        description="Choose a release channel or pin this installation to one published version."
+        testId="update-follow-drawer"
+      >
+      <section className="form settings__edit-form" aria-label="What to follow">
       <label className="settings__check">
         <input type="radio" name="follow" checked={mode === 'channel'} onChange={() => setMode('channel')} />
         Follow a channel
@@ -122,10 +143,15 @@ function Follow({
         </p>
       )}
       <div className="portal__actions">
-        <button type="button" className="btn" onClick={() => void save()} disabled={mode === 'version' && !version}>
+        <button type="button" className="btn" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+        <button type="button" className="btn btn--primary" onClick={() => void save()} disabled={mode === 'version' && !version}>
           Save
         </button>
       </div>
+      </section>
+      </SettingsEditDrawer>
     </section>
   );
 }

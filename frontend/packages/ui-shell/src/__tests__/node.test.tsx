@@ -85,6 +85,22 @@ describe('Settings → Node', () => {
     expect(view.querySelector('[data-testid="node-restart"]')).toBeNull();
   });
 
+  it('opens the node editor in a contextual drawer and restores focus on Escape', async () => {
+    controller(EDGE);
+    signedIn('admin');
+    const view = render(<NodeSettings />);
+    await settle();
+    const trigger = Array.from(view.querySelectorAll('button')).find((button) => button.textContent?.includes('Edit node')) as HTMLButtonElement;
+    expect(trigger).not.toBeNull();
+    act(() => trigger.click());
+    const drawer = view.querySelector('[role="dialog"][data-testid="settings-edit-drawer"]');
+    expect(drawer?.getAttribute('aria-hidden')).toBe('false');
+    expect(view.querySelector('input[aria-label="Node name"]')).toBe(document.activeElement);
+    act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(drawer?.getAttribute('aria-hidden')).toBe('true');
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('a viewer can look but not change it', async () => {
     controller(EDGE);
     signedIn('viewer');
