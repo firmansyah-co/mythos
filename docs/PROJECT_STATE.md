@@ -215,6 +215,18 @@ retention management.
 - Custom confirmation dialog for the critical project and plant actions
 - Active HIG and UIUX contract in `docs/hig/` covering shell regions, module contributions,
   quality states, accessibility and proof receipts
+- Settings now uses grouped navigation for General, Connectivity, Runtime and System, with a
+  breadcrumb and section summary above one focused content surface. At 720 CSS pixels and below,
+  the navigation becomes an Escape/backdrop-dismissible drawer. The drawer moves focus to its close
+  control, traps the navigation context, and restores focus to the menu trigger on close. The [HIG visual gallery](../docs-site/hig.html)
+  shows this information architecture, the proposed editing drawer and confirmation dialog,
+  state vocabulary, tokens and responsive examples.
+- The Settings HIG redesign slice was verified locally with `./scripts/check.sh --all` at 1,641
+  Rust tests passed, 1,333 frontend tests passed, typechecks and
+  production builds passed. The
+  browser E2E gate completed with `ALL CHECKS PASSED` on Chromium 159, including axe-core in both
+  themes, no-overflow checks, and the updated Settings visual regression set at 1440x900 and
+  1024x768.
 - Dependency-free GitHub Pages documentation site source in `docs-site/`, with checked-in
   screenshots and a verification chart. The Pages workflow publishes it from `dev` to
   <https://firmansyah-co.github.io/mythos/>.

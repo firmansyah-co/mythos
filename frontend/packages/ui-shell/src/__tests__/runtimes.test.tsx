@@ -538,7 +538,7 @@ describe('Settings → Runtimes: who may run and stop', () => {
     useWorkbench.setState({ view: 'settings', settingsSection: 'runtimes' });
     const view = render(<SettingsView />);
     await settle();
-    const entry = [...view.querySelectorAll('nav[aria-label="Settings"] button')].find((b) => b.textContent?.trim() === 'Runtimes');
+    const entry = [...view.querySelectorAll('nav[aria-label="Settings"] button')].find((b) => b.querySelector('strong')?.textContent?.trim() === 'Runtimes');
     expect(entry?.getAttribute('aria-current')).toBe('true');
     expect(text(view, 'runtime-id')).toBe('tank');
   });
