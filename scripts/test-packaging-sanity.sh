@@ -69,6 +69,27 @@ fi
 bash -n "${INSTALLERS_SCRIPT}"
 echo "✓ scripts/build-installers.sh passes bash syntax validation"
 
+# Packaging must fail closed. A failed bundler must never be hidden by a permissive shell
+# fallback, and an offline installer must never create a fake executable or reference a developer's
+# checkout.
+python3 - <<'PY' "${INSTALLERS_SCRIPT}" "${REPO_ROOT}/scripts/install.sh" "${REPO_ROOT}/scripts/install.ps1"
+from pathlib import Path
+import sys
+
+build, posix, powershell = (Path(path).read_text() for path in sys.argv[1:])
+assert '|| true' not in build, 'build-installers.sh must not swallow bundler or copy failures'
+assert 'copy_one_bundle' in build, 'build-installers.sh must verify a single bundle output'
+assert 'Creating initial distribution binaries' not in posix, 'install.sh must not create stub binaries'
+assert '/home/adrian/Projects/mythos' not in posix, 'install.sh must not depend on a developer checkout'
+assert 'Creating local launcher executables' not in powershell, 'install.ps1 must not create stub launchers'
+assert 'proceeding with fallback version' not in powershell, 'install.ps1 must not trust an unverified fallback version'
+assert 'Expand-Archive -Path $TempZip -DestinationPath $BaseDir' in powershell, 'install.ps1 must preserve the release bin/ layout'
+assert 'mythos-server.cmd' not in powershell, 'install.ps1 must not link a fake server launcher'
+assert 'mythos-${RESOLVED_VERSION}-${PLATFORM_TARGET}.zip' in posix, 'install.sh must use the release bundle naming contract'
+assert 'mythos-$TargetVersion-$PlatformTarget.zip' in powershell, 'install.ps1 must use the release bundle naming contract'
+print('✓ installers fail closed without fabricated binaries or developer paths')
+PY
+
 # 5. Check executable bit on scripts/build-installers.sh
 if [[ ! -x "${INSTALLERS_SCRIPT}" ]]; then
   chmod +x "${INSTALLERS_SCRIPT}"

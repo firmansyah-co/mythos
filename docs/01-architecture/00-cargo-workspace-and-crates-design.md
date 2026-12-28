@@ -1,6 +1,6 @@
 # MythOS Senior Programmer Design: Cargo Workspace and Crate Architecture
 
-> **Status:** Partly built — Real crates are `mythos-shm`, `mythos-core`, `mythos-pal`, `mythos-plugin-sdk`, `mythos-cli`, `mythos-update`, `mythos-module` and the `mythos-logic-*` crates, plus `plugins/` (`drivers/driver-modbus`, `hmi`, `logic`, `discovery`, `runtime-vm`). `mythos-strucpp`, `mythos-mcp(-macros)` and `driver-mqtt` do not exist (MCP is `crates/mythos-core/src/mcp.rs`); the Modbus driver is TCP only. Checked against the code on 2026-11-19.
+> **Status:** Historical architecture record. Real crates are `mythos-shm`, `mythos-core`, `mythos-pal`, `mythos-plugin-sdk`, `mythos-cli`, `mythos-update`, `mythos-module` and the `mythos-logic-*` crates, plus `plugins/` (`drivers/driver-modbus`, `hmi`, `logic`, `discovery`, `runtime-vm`). `mythos-strucpp`, `mythos-mcp(-macros)` and `driver-mqtt` do not exist (MCP is `crates/mythos-core/src/mcp.rs`); the Modbus driver is TCP only. Use compiled code, `docs/PROJECT_STATE.md`, and `docs/DECISIONS.md` for current behavior. Prose below is retained for provenance and is not an implementation claim. Checked against the code on 2026-11-19.
 
 - **Document Identifier**: MYTHOS-ARCH-000
 - **Version**: 1.1.0

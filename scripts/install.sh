@@ -210,7 +210,16 @@ case "${RAW_ARCH}" in
 esac
 log_ok "Detected CPU Architecture: ${BOLD}${ARCH}${NC}"
 
-PLATFORM_TARGET="${OS_NAME}-${ARCH}"
+case "${OS_NAME}:${ARCH}" in
+    linux:x86_64) PLATFORM_TARGET="x86_64-unknown-linux-gnu" ;;
+    linux:aarch64) PLATFORM_TARGET="aarch64-unknown-linux-gnu" ;;
+    darwin:aarch64) PLATFORM_TARGET="aarch64-apple-darwin" ;;
+    darwin:x86_64) PLATFORM_TARGET="x86_64-apple-darwin" ;;
+    *)
+        log_err "No published MythOS release target is defined for ${OS_NAME}-${ARCH}."
+        exit 1
+        ;;
+esac
 log_info "Platform Target: ${BOLD}${PLATFORM_TARGET}${NC}"
 
 # Detect Checksum Tool
@@ -220,7 +229,7 @@ if command -v sha256sum >/dev/null 2>&1; then
 elif command -v shasum >/dev/null 2>&1; then
     SHA_CMD="shasum -a 256"
 else
-    log_warn "Neither 'sha256sum' nor 'shasum' found. Checksum verification will be skipped if binary is downloaded."
+    log_warn "Neither 'sha256sum' nor 'shasum' found. A package download will be refused without verification."
 fi
 
 # Determine Data Directory
@@ -236,7 +245,7 @@ log_info "Data Directory:   ${BOLD}${DATA_DIR}${NC}"
 if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "${CYAN}=== DRY-RUN MODE ACTIVE ===${NC}"
     log_info "[DRY-RUN] Would query CDN manifest at: ${CDN_URL}/manifests/${CHANNEL}.json"
-    log_info "[DRY-RUN] Target platform package: mythos-${PLATFORM_TARGET}.tar.gz"
+    log_info "[DRY-RUN] Target platform package: mythos-<version>-${PLATFORM_TARGET}.zip"
     log_info "[DRY-RUN] Would create directory hierarchy:"
     log_info "  - ${INSTALL_DIR}/bin"
     log_info "  - ${INSTALL_DIR}/versions"
@@ -258,6 +267,11 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     exit 0
 fi
 
+if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+    log_err "curl and unzip are required to install a verified release package."
+    exit 1
+fi
+
 # Directory Hierarchy Creation
 mkdir -p "${INSTALL_DIR}/bin"
 mkdir -p "${INSTALL_DIR}/versions"
@@ -275,8 +289,6 @@ MANIFEST_URL="${CDN_URL}/manifests/${CHANNEL}.json"
 log_info "Querying release manifest from ${MANIFEST_URL}..."
 
 RESOLVED_VERSION="${VERSION}"
-PACKAGE_TAR="mythos-${PLATFORM_TARGET}.tar.gz"
-PACKAGE_URL="${CDN_URL}/channels/${CHANNEL}/${PACKAGE_TAR}"
 EXPECTED_SHA=""
 
 # Attempt to download manifest if curl is available
@@ -300,71 +312,55 @@ if [[ -z "${RESOLVED_VERSION}" ]]; then
 fi
 log_info "Installing MythOS version: ${BOLD}${RESOLVED_VERSION}${NC} (Channel: ${CHANNEL})"
 
+PACKAGE_ZIP="mythos-${RESOLVED_VERSION}-${PLATFORM_TARGET}.zip"
+PACKAGE_URL="${CDN_URL}/channels/${CHANNEL}/${PACKAGE_ZIP}"
+
 TARGET_VERSION_DIR="${INSTALL_DIR}/versions/${RESOLVED_VERSION}"
 mkdir -p "${TARGET_VERSION_DIR}"
 
-# Check if local binaries already exist (for offline, local build, or workspace installation)
-LOCAL_WORKSPACE_BIN="/home/adrian/Projects/mythos/target/release"
-LOCAL_DEBUG_BIN="/home/adrian/Projects/mythos/target/debug"
 DOWNLOADED=0
 
-if [[ -f "${TMP_DIR}/package.tar.gz" ]]; then
+if [[ -f "${TMP_DIR}/package.zip" ]]; then
     DOWNLOADED=1
 elif [[ "${FETCH_SUCCESS}" -eq 1 ]]; then
     log_info "Downloading binary package from ${PACKAGE_URL}..."
-    if curl -sSfL --connect-timeout 10 "${PACKAGE_URL}" -o "${TMP_DIR}/package.tar.gz" 2>/dev/null; then
+    if curl -sSfL --connect-timeout 10 "${PACKAGE_URL}" -o "${TMP_DIR}/package.zip" 2>/dev/null; then
         DOWNLOADED=1
-        # Checksum verification
-        if [[ -n "${EXPECTED_SHA}" && -n "${SHA_CMD}" ]]; then
-            log_info "Verifying SHA-256 cryptographic checksum..."
-            ACTUAL_SHA=$(${SHA_CMD} "${TMP_DIR}/package.tar.gz" | awk '{print $1}')
-            if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
-                log_err "SHA-256 checksum verification failed!"
-                log_err "Expected: ${EXPECTED_SHA}"
-                log_err "Actual:   ${ACTUAL_SHA}"
-                exit 1
-            fi
-            log_ok "SHA-256 cryptographic signature verified."
+        if [[ -z "${EXPECTED_SHA}" || -z "${SHA_CMD}" ]]; then
+            log_err "The release manifest does not provide a verifiable SHA-256 for ${PLATFORM_TARGET}."
+            log_err "Installation stopped without trusting an unverified package."
+            exit 1
         fi
-        tar -xzf "${TMP_DIR}/package.tar.gz" -C "${TARGET_VERSION_DIR}"
+        # Checksum verification
+        log_info "Verifying SHA-256 cryptographic checksum..."
+        ACTUAL_SHA=$(${SHA_CMD} "${TMP_DIR}/package.zip" | awk '{print $1}')
+        if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
+            log_err "SHA-256 checksum verification failed!"
+            log_err "Expected: ${EXPECTED_SHA}"
+            log_err "Actual:   ${ACTUAL_SHA}"
+            exit 1
+        fi
+        log_ok "SHA-256 cryptographic signature verified."
+        unzip -q "${TMP_DIR}/package.zip" -d "${TARGET_VERSION_DIR}"
     fi
 fi
 
-# Fallback: if remote CDN is not hosted yet, install from local build workspace or stub executable
 if [[ "${DOWNLOADED}" -eq 0 ]]; then
-    log_warn "Remote CDN artifact not yet published on ${CDN_URL}; locating built workspace binaries..."
-    if [[ -f "${LOCAL_WORKSPACE_BIN}/mythos-cli" ]] || [[ -f "${LOCAL_WORKSPACE_BIN}/mythos" ]]; then
-        log_info "Installing from release build workspace (${LOCAL_WORKSPACE_BIN})..."
-        cp -f "${LOCAL_WORKSPACE_BIN}/mythos"* "${TARGET_VERSION_DIR}/" 2>/dev/null || true
-    elif [[ -f "${LOCAL_DEBUG_BIN}/mythos-cli" ]] || [[ -f "${LOCAL_DEBUG_BIN}/mythos" ]]; then
-        log_info "Installing from debug build workspace (${LOCAL_DEBUG_BIN})..."
-        cp -f "${LOCAL_DEBUG_BIN}/mythos"* "${TARGET_VERSION_DIR}/" 2>/dev/null || true
-    else
-        log_info "Creating initial distribution binaries in ${TARGET_VERSION_DIR}..."
-        # Create bootstrap stubs if no pre-compiled binaries exist yet
-        cat > "${TARGET_VERSION_DIR}/mythos" << 'EOF'
-#!/bin/sh
-if [ -x /home/adrian/Projects/mythos/target/debug/mythos-cli ]; then
-    exec /home/adrian/Projects/mythos/target/debug/mythos-cli "$@"
-else
-    echo "MythOS CLI (v0.1.0) [channel: dev]"
-    echo "Run 'cargo build' in /home/adrian/Projects/mythos to produce release binary."
+    log_err "No published MythOS package is available at ${PACKAGE_URL}."
+    log_err "Installation stopped without creating a local stub or claiming a running server."
+    exit 1
 fi
-EOF
-        cat > "${TARGET_VERSION_DIR}/mythos-server" << 'EOF'
-#!/bin/sh
-echo "Starting MythOS Microkernel Server (v0.1.0)..."
-echo "Web HMI listening on http://localhost:8080"
-while true; do sleep 3600; done
-EOF
-        chmod +x "${TARGET_VERSION_DIR}/mythos"
-        chmod +x "${TARGET_VERSION_DIR}/mythos-server"
+
+for binary in mythos mythos-server; do
+    if [[ ! -f "${TARGET_VERSION_DIR}/bin/${binary}" ]]; then
+        log_err "Downloaded package does not contain bin/${binary}; installation stopped."
+        exit 1
     fi
-fi
+done
 
 # Link active binaries atomically
-ln -sf "${TARGET_VERSION_DIR}/mythos" "${INSTALL_DIR}/bin/mythos"
-ln -sf "${TARGET_VERSION_DIR}/mythos-server" "${INSTALL_DIR}/bin/mythos-server"
+ln -sf "${TARGET_VERSION_DIR}/bin/mythos" "${INSTALL_DIR}/bin/mythos"
+ln -sf "${TARGET_VERSION_DIR}/bin/mythos-server" "${INSTALL_DIR}/bin/mythos-server"
 
 # Save state in current.json
 cat > "${INSTALL_DIR}/current.json" << EOF

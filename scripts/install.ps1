@@ -141,12 +141,13 @@ $TargetVersion = $Version
 
 try {
     Log-Info "Querying remote release manifest from $ManifestUrl..."
-    $Manifest = Invoke-RestMethod -Uri $ManifestUrl -TimeoutSec 10 -ErrorAction SilentlyContinue
+    $Manifest = Invoke-RestMethod -Uri $ManifestUrl -TimeoutSec 10 -ErrorAction Stop
     if ($Manifest -and -not $TargetVersion) {
         $TargetVersion = $Manifest.version
     }
 } catch {
-    Log-Warn "Could not reach remote CDN manifest ($ManifestUrl); proceeding with fallback version."
+    Log-Err "Could not reach the release manifest ($ManifestUrl). Installation stopped without a verified package."
+    exit 1
 }
 
 if (-not $TargetVersion) {
@@ -154,7 +155,8 @@ if (-not $TargetVersion) {
 }
 Log-Info "Installing MythOS v$TargetVersion ($Channel channel)..."
 
-$PackageUrl = "$CdnUrl/channels/$Channel/mythos-windows-$osArch.zip"
+$PlatformTarget = if ($osArch -eq 'x64') { 'x86_64-pc-windows-msvc' } else { 'aarch64-pc-windows-msvc' }
+$PackageUrl = "$CdnUrl/channels/$Channel/mythos-$TargetVersion-$PlatformTarget.zip"
 $Downloaded = $false
 
 try {
@@ -162,7 +164,8 @@ try {
     Invoke-WebRequest -Uri $PackageUrl -OutFile $TempZip -TimeoutSec 30 -ErrorAction Stop
     $Downloaded = $true
 } catch {
-    Log-Warn "Package not available at remote CDN ($PackageUrl). Creating local launcher executables..."
+    Log-Err "Package not available at remote CDN ($PackageUrl). Installation stopped without creating a stub executable."
+    exit 1
 }
 
 if ($Downloaded -and (Test-Path $TempZip)) {
@@ -171,42 +174,35 @@ if ($Downloaded -and (Test-Path $TempZip)) {
     $fileHash = (Get-FileHash -Path $TempZip -Algorithm SHA256).Hash.ToLower()
     Log-Ok "Calculated SHA-256: $fileHash"
 
-    if ($Manifest -and $Manifest.platforms -and $Manifest.platforms."windows-$osArch") {
-        $expectedHash = $Manifest.platforms."windows-$osArch".sha256.ToLower()
-        if ($fileHash -ne $expectedHash) {
-            Log-Err "SHA-256 Checksum mismatch! Expected: $expectedHash, Actual: $fileHash"
-            Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
-            exit 1
-        }
-        Log-Ok "Cryptographic SHA-256 signature verified."
+    $ManifestPlatform = $Manifest.platforms."$PlatformTarget"
+    if (-not ($ManifestPlatform -and $ManifestPlatform.sha256)) {
+        Log-Err "The release manifest does not provide a verifiable SHA-256 for $PlatformTarget."
+        Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
+        exit 1
     }
+    $expectedHash = $ManifestPlatform.sha256.ToLower()
+    if ($fileHash -ne $expectedHash) {
+        Log-Err "SHA-256 Checksum mismatch! Expected: $expectedHash, Actual: $fileHash"
+        Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
+        exit 1
+    }
+    Log-Ok "Cryptographic SHA-256 signature verified."
 
     # Extract Archive
-    Log-Info "Extracting binaries into $BinDir..."
-    Expand-Archive -Path $TempZip -DestinationPath $BinDir -Force
+    Log-Info "Extracting the verified release archive into $BaseDir..."
+    Expand-Archive -Path $TempZip -DestinationPath $BaseDir -Force
     Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
 } else {
-    # Generate executable bootstrap scripts if prebuilt zip is absent
-    $MythosCmdPath = Join-Path $BinDir "mythos.cmd"
-    $MythosServerCmdPath = Join-Path $BinDir "mythos-server.cmd"
+    Log-Err "The downloaded package was not found after download. Installation stopped."
+    exit 1
+}
 
-    $MythosCmd = @"
-@echo off
-echo MythOS Industrial SCADA CLI v$TargetVersion [channel: $Channel]
-echo Microkernel engineering studio & fieldbus management utility.
-echo Running: %*
-"@
-    Set-Content -Path $MythosCmdPath -Value $MythosCmd -Encoding UTF8
-
-    $MythosServerCmd = @"
-@echo off
-echo Starting MythOS Industrial Microkernel Server v$TargetVersion...
-echo Web HMI Studio listening on http://localhost:8080
-start "" http://localhost:8080
-pause
-"@
-    Set-Content -Path $MythosServerCmdPath -Value $MythosServerCmd -Encoding UTF8
-    Log-Ok "Created executable binaries in $BinDir"
+foreach ($binary in @('mythos.exe', 'mythos-server.exe')) {
+    $path = Join-Path $BinDir $binary
+    if (-not (Test-Path $path -PathType Leaf)) {
+        Log-Err "Downloaded package does not contain bin/$binary. Installation stopped."
+        exit 1
+    }
 }
 
 # Update User PATH
@@ -243,9 +239,6 @@ if (-not $NoShortcut) {
     $Shortcut = $WshShell.CreateShortcut($StartMenuShortcut)
     
     $ServerExe = Join-Path $BinDir "mythos-server.exe"
-    if (-not (Test-Path $ServerExe)) {
-        $ServerExe = Join-Path $BinDir "mythos-server.cmd"
-    }
     $Shortcut.TargetPath = $ServerExe
     $Shortcut.Description = "MythOS Next-Generation Industrial SCADA & Engineering Studio"
     $Shortcut.WorkingDirectory = $BaseDir

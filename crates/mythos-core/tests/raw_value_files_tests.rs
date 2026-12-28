@@ -335,6 +335,63 @@ fn package_with(manifest: &str) -> Vec<u8> {
     out.into_inner()
 }
 
+fn zip_with_names(names: impl IntoIterator<Item = String>) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(&mut out);
+    for name in names {
+        writer
+            .start_file(name, zip::write::FileOptions::default())
+            .unwrap();
+        writer.write_all(b"x").unwrap();
+    }
+    writer.finish().unwrap();
+    drop(writer);
+    out.into_inner()
+}
+
+#[test]
+fn a_module_package_rejects_backslash_path_traversal_before_normalizing_files() {
+    let package = zip_with_names([r"ui\..\..\escaped.txt".to_string()]);
+    let error = mythos_core::modules::unpack(&package).unwrap_err();
+    assert!(
+        error.to_string().contains("would be written outside"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_module_package_rejects_an_archive_with_too_many_entries() {
+    let package = zip_with_names(
+        (0..=mythos_core::modules::MAX_PACKAGE_ENTRIES).map(|index| format!("file-{index}")),
+    );
+    let error = mythos_core::modules::unpack(&package).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "package has more than {} entries",
+            mythos_core::modules::MAX_PACKAGE_ENTRIES
+        )
+    );
+}
+
+#[test]
+fn a_module_package_rejects_manifest_names_that_could_escape_install_directories() {
+    for value in ["../escaped", r"ui\module", "ui/module"] {
+        let text = manifest("{}").replace(
+            r#""id": "notes""#,
+            &format!(r#""id": {}"#, serde_json::to_string(value).unwrap()),
+        );
+        let error = mythos_core::modules::unpack(&package_with(&text)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("id is not a safe single path component"),
+            "{value}: {error}"
+        );
+    }
+}
+
 fn manifest(config_schema: &str) -> String {
     format!(
         r#"{{"protocol": 1, "id": "notes", "name": "Notes", "version": "1.0.0", "kind": "service",

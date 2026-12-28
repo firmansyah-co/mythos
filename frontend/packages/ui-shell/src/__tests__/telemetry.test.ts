@@ -81,6 +81,21 @@ describe('the tag cache', () => {
 });
 
 describe('the connection to the controller', () => {
+  it('does not duplicate a named listener after it is unsubscribed and subscribed again', () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const stop = onStreamEvent('MODULE_STATUS', first);
+    goOnline();
+    const source = FakeEventSource.last();
+    stop();
+    const stopAgain = onStreamEvent('MODULE_STATUS', second);
+
+    source.emit('MODULE_STATUS', JSON.stringify({ state: 'ready' }));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    stopAgain();
+  });
+
   it('goes online, receives batches, and forgets everything when the stream is lost', () => {
     goOnline();
     expect(useTelemetry.getState().stream).toBe('CONNECTING');

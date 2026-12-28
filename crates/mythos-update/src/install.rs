@@ -169,6 +169,33 @@ pub fn download_bytes(url: &str) -> Result<Vec<u8>, InstallError> {
     Ok(out)
 }
 
+/// Download a response while refusing one that exceeds `max_bytes`.
+///
+/// Module packages arrive from an administrator-provided URL and otherwise have no HTTP body
+/// limit. The extra byte is read only to distinguish an exactly-full response from one that is
+/// larger, then the result is rejected before the caller unpacks it.
+pub fn download_bytes_limited(url: &str, max_bytes: usize) -> Result<Vec<u8>, InstallError> {
+    let failed = |reason: String| InstallError::Download {
+        url: url.to_string(),
+        reason,
+    };
+    let response = crate::release::agent()
+        .get(url)
+        .header("Accept", "application/octet-stream")
+        .call()
+        .map_err(|e| failed(e.to_string()))?;
+    let mut body = response.into_body();
+    let mut reader = body.as_reader().take((max_bytes as u64).saturating_add(1));
+    let mut out = Vec::new();
+    std::io::copy(&mut reader, &mut out).map_err(|e| failed(e.to_string()))?;
+    if out.len() > max_bytes {
+        return Err(failed(format!(
+            "response exceeds the {max_bytes}-byte limit"
+        )));
+    }
+    Ok(out)
+}
+
 fn download(url: &str, out: &mut dyn Write) -> Result<(), InstallError> {
     let failed = |reason: String| InstallError::Download {
         url: url.to_string(),

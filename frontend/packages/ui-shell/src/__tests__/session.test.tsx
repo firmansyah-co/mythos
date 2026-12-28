@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { api } from '../api/client';
 import type { Identity, Role, UserAccount } from '../api/client';
 import { useSession } from '../data/session';
 import { useWorkbench } from '../data/workbench';
@@ -90,6 +91,26 @@ afterEach(() => {
 });
 
 describe('signing in', () => {
+  it('does not let a delayed 401 from the previous session sign out a new session', async () => {
+    let releaseStale!: (response: Response) => void;
+    const stale = new Promise<Response>((resolve) => { releaseStale = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === '/api/v1/projects') return stale;
+      if (path === '/api/v1/auth/login') return Response.json(who('engineer'));
+      return new Response('missing', { status: 404 });
+    }));
+    useSession.setState({ phase: 'signed-in', user: who('viewer') });
+
+    const oldRequest = api.listProjectIds();
+    await useSession.getState().signIn('engineer', 'right password');
+    releaseStale(new Response(JSON.stringify({ error: 'session ended' }), { status: 401 }));
+    await expect(oldRequest).rejects.toThrow();
+
+    expect(useSession.getState().phase).toBe('signed-in');
+    expect(useSession.getState().user?.username).toBe('engineer');
+  });
+
   it('shows nothing of the controller until it says who the user is', async () => {
     const calls = controller({ setup: false, user: null });
     const view = render(<App />);

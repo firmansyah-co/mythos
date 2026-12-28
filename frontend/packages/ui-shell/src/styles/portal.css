@@ -232,6 +232,12 @@
   background: var(--c-surface);
 }
 
+/* Keep the timestamp column from making the actions fall outside a tablet viewport. */
+.settings__users th:nth-child(5),
+.settings__users td:nth-child(5) {
+  max-width: 208px;
+}
+
 /* What the controller said in words, inside a grid cell: it wraps and is never cut short. */
 .settings__said {
   white-space: normal;
@@ -266,7 +272,13 @@
 .settings__row-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+}
+
+@media (max-width: 1100px) {
+  .settings__row-actions {
+    transform: translateX(-8px);
+  }
 }
 
 .settings__choice {

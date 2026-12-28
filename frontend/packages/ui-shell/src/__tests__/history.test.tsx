@@ -54,6 +54,34 @@ afterEach(() => {
 });
 
 describe('history workspace', () => {
+  it('marks samples without a numeric value explicitly in the trend', async () => {
+    controller({ history: [{ ...SAMPLE, seq: 13, value: null, quality_code: 0x0080 }] });
+    const container = render(<HistoryWorkspace />);
+    await settle();
+
+    expect(container.querySelector('.history-chart__point.is-no-value')?.textContent).toBe('NO VALUE');
+  });
+
+  it('clears samples from the previous URI while a new query is pending', async () => {
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    useHistory.setState({ uri: SAMPLE.uri, samples: [SAMPLE] });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.startsWith('/api/v1/history?')) return pending;
+      if (path === '/api/v1/alarm-events') return Response.json([]);
+      if (path === '/api/v1/history/status') return Response.json({ accepted: 0, dropped_batches: 0, write_errors: 0, available: true });
+      return new Response('unexpected', { status: 404 });
+    }));
+
+    const request = useHistory.getState().refresh('external.Plant.Unit2.speed');
+    expect(useHistory.getState().uri).toBe('external.Plant.Unit2.speed');
+    expect(useHistory.getState().samples).toEqual([]);
+
+    release(Response.json([]));
+    await request;
+  });
+
   it('renders scanner samples, availability, and alarm records', async () => {
     const calls = controller();
     const container = render(<HistoryWorkspace />);

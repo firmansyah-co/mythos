@@ -243,6 +243,10 @@ pub struct AlarmRegistry {
     /// Monotonic host epoch used exclusively by the alarm state machine for delays and shelving.
     /// Source and operator timestamps remain Unix milliseconds in the public history.
     clock: Instant,
+    /// A corrupt or unreadable persisted registry is never treated as an empty healthy registry.
+    /// Keep the server alive so the runtime status can report degraded state, but refuse writes
+    /// until an operator repairs the file.
+    load_error: Option<String>,
 }
 
 impl std::fmt::Debug for AlarmRegistry {
@@ -258,10 +262,25 @@ impl std::fmt::Debug for AlarmRegistry {
 impl AlarmRegistry {
     pub fn new(system_dir: impl Into<PathBuf>) -> Self {
         let path = system_dir.into().join("alarms.json");
-        let persisted = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Persisted>(&bytes).ok())
-            .unwrap_or_default();
+        let (persisted, load_error) = match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Persisted>(&bytes) {
+                Ok(persisted) => (persisted, None),
+                Err(error) => (
+                    Persisted::default(),
+                    Some(format!("{} is not alarm storage: {error}", path.display())),
+                ),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (Persisted::default(), None)
+            }
+            Err(error) => (
+                Persisted::default(),
+                Some(format!(
+                    "cannot read alarm storage {}: {error}",
+                    path.display()
+                )),
+            ),
+        };
         let events = normalize_events(persisted.events);
         let entries = persisted
             .definitions
@@ -287,6 +306,19 @@ impl AlarmRegistry {
             operation_lock: Mutex::new(()),
             path,
             clock: Instant::now(),
+            load_error,
+        }
+    }
+
+    /// Whether persisted alarm definitions could be loaded at startup.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
+    fn ensure_loaded(&self) -> Result<(), String> {
+        match self.load_error.as_deref() {
+            Some(error) => Err(format!("alarm storage is unavailable: {error}")),
+            None => Ok(()),
         }
     }
 
@@ -305,6 +337,7 @@ impl AlarmRegistry {
     }
 
     pub fn create(&self, definition: AlarmDefinition) -> Result<AlarmSnapshot, String> {
+        self.ensure_loaded()?;
         validate_definition(&definition)?;
         let _operation = self
             .operation_lock
@@ -337,6 +370,7 @@ impl AlarmRegistry {
     }
 
     pub fn update(&self, id: &str, definition: AlarmDefinition) -> Result<AlarmSnapshot, String> {
+        self.ensure_loaded()?;
         validate_definition(&definition)?;
         if definition.id != id {
             return Err("alarm id in body must match the route".into());
@@ -369,6 +403,7 @@ impl AlarmRegistry {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
+        self.ensure_loaded()?;
         let _operation = self
             .operation_lock
             .lock()
@@ -410,6 +445,7 @@ impl AlarmRegistry {
         value: Option<f32>,
         timestamp_ns: u64,
     ) -> Result<(), String> {
+        self.ensure_loaded()?;
         let _operation = self
             .operation_lock
             .lock()
@@ -466,6 +502,7 @@ impl AlarmRegistry {
     where
         F: FnOnce(&mut Alarm, u64) -> Event,
     {
+        self.ensure_loaded()?;
         let at_unix_ms = now_ms();
         let monotonic_ms = self.monotonic_ms();
         let _operation = self
@@ -832,14 +869,30 @@ mod tests {
     #[test]
     fn storage_failure_rolls_back_a_new_alarm_and_event() {
         let dir = tempfile::tempdir().unwrap();
-        let blocked = dir.path().join("blocked");
-        fs::write(&blocked, b"not a directory").unwrap();
-        let registry = AlarmRegistry::new(&blocked);
+        let registry = AlarmRegistry::new(dir.path());
+        let path = dir.path().to_path_buf();
+        fs::remove_dir_all(&path).unwrap();
+        fs::write(&path, b"not a directory").unwrap();
 
         let error = registry.create(definition()).unwrap_err();
         assert!(error.contains("cannot create alarm storage"));
         assert!(registry.list().is_empty());
         assert!(registry.events().is_empty());
+    }
+
+    #[test]
+    fn corrupt_alarm_storage_is_degraded_and_refuses_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("alarms.json"), b"not json").unwrap();
+        let registry = AlarmRegistry::new(dir.path());
+
+        assert!(registry.load_error().is_some());
+        assert!(registry.list().is_empty());
+        let error = registry.create(definition()).unwrap_err();
+        assert!(
+            error.starts_with("alarm storage is unavailable:"),
+            "{error}"
+        );
     }
 
     #[test]

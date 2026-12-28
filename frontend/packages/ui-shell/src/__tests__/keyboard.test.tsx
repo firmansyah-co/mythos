@@ -14,6 +14,7 @@ import { DevicesAndNetworks } from '../editors/DevicesAndNetworks';
 import { TagTable } from '../editors/TagTable';
 import { useModuleUi } from '../modules/registry';
 import { Inspector } from '../shell/Inspector';
+import { MenuBar } from '../shell/MenuBar';
 import { PortalView } from '../shell/PortalView';
 import { ProjectTree } from '../shell/ProjectTree';
 import { ProjectView } from '../shell/ProjectView';
@@ -209,6 +210,28 @@ describe('the project tree', () => {
     press('ArrowDown');
     press('Enter');
     expect(useWorkbench.getState().activeEditorId).toBe('audit');
+  });
+});
+
+describe('the menu bar', () => {
+  it('opens and navigates menus with the arrow keys and Escape', () => {
+    const run = vi.fn();
+    const view = render(
+      <MenuBar menus={[{ label: 'File', items: [{ label: 'Open', run }, { label: 'Save', run }] }, { label: 'View', items: [{ label: 'Inspector', run }] }]} />
+    );
+    const titles = () => [...view.querySelectorAll<HTMLButtonElement>('.menubar__title')];
+    focus(titles()[0]);
+    expect(press('ArrowDown')).toBe(true);
+    expect((document.activeElement as HTMLElement).textContent).toBe('Open');
+    press('ArrowDown');
+    expect((document.activeElement as HTMLElement).textContent).toBe('Save');
+    press('Escape');
+    expect(document.activeElement).toBe(titles()[0]);
+    press('ArrowRight');
+    expect(document.activeElement).toBe(titles()[1]);
+    press('ArrowDown');
+    expect((document.activeElement as HTMLElement).textContent).toBe('Inspector');
+    expect(run).not.toHaveBeenCalled();
   });
 });
 

@@ -279,6 +279,7 @@
 .history-chart { position: relative; height: 210px; margin: 14px; border-left: 1px solid var(--c-chrome-border); border-bottom: 1px solid var(--c-chrome-border); background: repeating-linear-gradient(to top, transparent 0 41px, color-mix(in srgb, var(--c-chrome-border) 45%, transparent) 42px); }
 .history-chart__point { position: absolute; width: 7px; height: 7px; transform: translate(-50%, 50%); border-radius: 50%; background: var(--c-online); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-online) 20%, transparent); }
 .history-chart__point.is-bad { background: var(--c-bad); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-bad) 20%, transparent); }
+.history-chart__point.is-no-value { bottom: 50%; width: auto; height: auto; padding: 2px 4px; transform: translate(-50%, 50%); border: 1px dashed var(--c-warn); border-radius: 2px; background: var(--c-warn-soft); color: var(--c-text); font-size: var(--fs-xs); font-weight: 700; white-space: nowrap; box-shadow: none; }
 .history-table-wrap { overflow: auto; max-height: 300px; }
 .history-table { width: 100%; border-collapse: collapse; font-size: var(--fs-xs); }
 .history-table th, .history-table td { padding: 7px 8px; border-bottom: 1px solid var(--c-chrome-border); text-align: left; white-space: nowrap; }
