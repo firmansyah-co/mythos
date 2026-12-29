@@ -1,0 +1,318 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import {
+  Check,
+  ChevronRight,
+  Cpu,
+  Database,
+  Factory,
+  FileCode2,
+  FilePlus2,
+  Layers,
+  MonitorSmartphone,
+  Search,
+  X,
+} from 'lucide-react';
+
+export type ProjectAddCategory = 'logic' | 'hardware' | 'runtime' | 'data' | 'hmi' | 'library';
+
+export interface ProjectAddSelection {
+  category: ProjectAddCategory;
+  type: string;
+  name: string;
+}
+
+interface AddType {
+  id: string;
+  label: string;
+  description: string;
+  badge?: string;
+}
+
+interface AddCategory {
+  id: ProjectAddCategory;
+  label: string;
+  description: string;
+  icon: LucideIcon;
+  types: AddType[];
+}
+
+const CATEGORIES: AddCategory[] = [
+  {
+    id: 'logic',
+    label: 'Logic',
+    description: 'Control programs and executable logic',
+    icon: Cpu,
+    types: [
+      { id: 'st', label: 'Structured Text', description: 'Text-based IEC 61131-3 program', badge: 'ST' },
+      { id: 'ld', label: 'Ladder Diagram', description: 'Relay-style logic with contacts and coils', badge: 'LD' },
+      { id: 'fbd', label: 'Function Block Diagram', description: 'Graphical blocks connected by signals', badge: 'FBD' },
+      { id: 'sfc', label: 'Sequential Function Chart', description: 'Steps and transitions for sequences', badge: 'SFC' },
+    ],
+  },
+  {
+    id: 'hardware',
+    label: 'Hardware',
+    description: 'Devices, field connections and plant identity',
+    icon: Factory,
+    types: [
+      { id: 'connection', label: 'Field connection', description: 'Connect a controller or field device through a driver' },
+      { id: 'device', label: 'Plant device', description: 'Register a device identity in the plant model' },
+    ],
+  },
+  {
+    id: 'runtime',
+    label: 'Runtime',
+    description: 'Execution targets and scheduling',
+    icon: Layers,
+    types: [
+      { id: 'runtime', label: 'Runtime', description: 'Create an execution target for one or more programs' },
+      { id: 'task', label: 'Runtime task', description: 'Define a cyclic, startup or event task' },
+    ],
+  },
+  {
+    id: 'data',
+    label: 'Data',
+    description: 'Types and reusable data blocks',
+    icon: Database,
+    types: [
+      { id: 'type', label: 'User type', description: 'Define a project STRUCT and its members' },
+      { id: 'block', label: 'Data block', description: 'Create a persistent data block for programs' },
+    ],
+  },
+  {
+    id: 'hmi',
+    label: 'HMI',
+    description: 'Operator screens and reusable faceplates',
+    icon: MonitorSmartphone,
+    types: [
+      { id: 'screen', label: 'HMI screen', description: 'Create a screen for the operator runtime' },
+      { id: 'faceplate-type', label: 'Faceplate type', description: 'Define a reusable equipment view' },
+      { id: 'faceplate-instance', label: 'Faceplate instance', description: 'Place a released faceplate in the project' },
+    ],
+  },
+  {
+    id: 'library',
+    label: 'Library',
+    description: 'Reusable structured text sources',
+    icon: FileCode2,
+    types: [{ id: 'source', label: 'Library source', description: 'Add a reusable Structured Text source' }],
+  },
+];
+
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function AddProjectDrawer({
+  open,
+  onClose,
+  onCreate,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onCreate: (selection: ProjectAddSelection) => boolean | void;
+}) {
+  const drawerRef = useRef<HTMLElement>(null);
+  const wasOpenRef = useRef(false);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const [categoryId, setCategoryId] = useState<ProjectAddCategory>('logic');
+  const [typeId, setTypeId] = useState('st');
+  const [name, setName] = useState('');
+  const [query, setQuery] = useState('');
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const category = CATEGORIES.find((candidate) => candidate.id === categoryId) ?? CATEGORIES[0]!;
+  const selectedType = category.types.find((candidate) => candidate.id === typeId) ?? category.types[0]!;
+  const search = query.trim().toLowerCase();
+  const visibleCategories = useMemo(
+    () => CATEGORIES.filter((candidate) => {
+      if (!search) return true;
+      return candidate.label.toLowerCase().includes(search)
+        || candidate.description.toLowerCase().includes(search)
+        || candidate.types.some((type) => `${type.label} ${type.description}`.toLowerCase().includes(search));
+    }),
+    [search]
+  );
+
+  useEffect(() => {
+    const drawer = drawerRef.current;
+    if (!drawer) return undefined;
+    if (open && !wasOpenRef.current) {
+      restoreFocusRef.current = document.activeElement as HTMLElement | null;
+      const first = drawer.querySelector<HTMLElement>('[data-add-drawer-autofocus]')
+        ?? drawer.querySelector<HTMLElement>(FOCUSABLE);
+      first?.focus();
+    } else if (!open && wasOpenRef.current) {
+      restoreFocusRef.current?.focus();
+      restoreFocusRef.current = null;
+    }
+    wasOpenRef.current = open;
+    if (!open) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab' || !drawer) return;
+      const focusable = Array.from(drawer.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((element) => !element.hidden);
+      if (focusable.length === 0) return;
+      const current = document.activeElement as HTMLElement | null;
+      const index = focusable.indexOf(current ?? focusable[0]!);
+      const next = event.shiftKey
+        ? focusable[index <= 0 ? focusable.length - 1 : index - 1]
+        : focusable[index === focusable.length - 1 ? 0 : index + 1];
+      event.preventDefault();
+      next?.focus();
+    };
+    document.addEventListener('keydown', keydown);
+    return () => {
+      document.removeEventListener('keydown', keydown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [onClose, open]);
+
+  const chooseCategory = (next: AddCategory) => {
+    setCategoryId(next.id);
+    setTypeId(next.types[0]!.id);
+    setFeedback(null);
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const completed = onCreate({ category: category.id, type: selectedType.id, name: trimmed });
+    setFeedback(completed === false
+      ? 'This module owns the final creation step. Use its editor after the module is ready.'
+      : null);
+  };
+
+  return (
+    <div className={`add-drawer-layer${open ? ' is-open' : ''}`} data-testid="project-add-drawer-layer" hidden={!open}>
+      <button
+        type="button"
+        className="add-drawer-backdrop"
+        aria-label="Close add project item"
+        tabIndex={open ? 0 : -1}
+        onClick={onClose}
+      />
+      <section
+        ref={drawerRef}
+        className="add-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-hidden={!open}
+        aria-labelledby="project-add-title"
+        aria-describedby="project-add-description"
+        tabIndex={-1}
+        data-testid="project-add-drawer"
+      >
+        <header className="add-drawer__header">
+          <div>
+            <p className="add-drawer__eyebrow">Project item</p>
+            <h2 id="project-add-title">Add to project</h2>
+            <p id="project-add-description">Choose an object type first, then give it an identity before continuing to its editor.</p>
+          </div>
+          <button type="button" className="icon-btn add-drawer__close" aria-label="Close add project item" onClick={onClose}>
+            <X size={17} aria-hidden />
+          </button>
+        </header>
+
+        <form className="add-drawer__form" onSubmit={submit}>
+          <div className="add-drawer__search">
+            <Search size={15} aria-hidden />
+            <input
+              data-add-drawer-autofocus
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search object types"
+              aria-label="Search object types"
+            />
+          </div>
+
+          <div className="add-drawer__workspace">
+            <nav className="add-drawer__categories" aria-label="Object categories">
+              <p className="add-drawer__section-label">Category</p>
+              {visibleCategories.map((candidate) => {
+                const Icon = candidate.icon;
+                return (
+                  <button
+                    type="button"
+                    key={candidate.id}
+                    className={`add-drawer__category${candidate.id === category.id ? ' is-selected' : ''}`}
+                    aria-pressed={candidate.id === category.id}
+                    onClick={() => chooseCategory(candidate)}
+                  >
+                    <Icon size={16} aria-hidden />
+                    <span><strong>{candidate.label}</strong><small>{candidate.description}</small></span>
+                    <ChevronRight size={14} aria-hidden />
+                  </button>
+                );
+              })}
+              {visibleCategories.length === 0 && <p className="add-drawer__empty">No object types match this search.</p>}
+            </nav>
+
+            <div className="add-drawer__types">
+              <div className="add-drawer__types-heading">
+                <div>
+                  <p className="add-drawer__section-label">Object type</p>
+                  <h3>{category.label}</h3>
+                </div>
+                <span className="add-drawer__count">{category.types.length} options</span>
+              </div>
+              <div className="add-drawer__type-list" role="radiogroup" aria-label={`${category.label} object type`}>
+                {category.types.map((type) => (
+                  <label key={type.id} className={`add-drawer__type${type.id === selectedType.id ? ' is-selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="project-object-type"
+                      value={type.id}
+                      checked={type.id === selectedType.id}
+                      onChange={() => setTypeId(type.id)}
+                    />
+                    <span className="add-drawer__type-check"><Check size={13} aria-hidden /></span>
+                    <span className="add-drawer__type-copy"><strong>{type.label}</strong><small>{type.description}</small></span>
+                    {type.badge && <span className="add-drawer__type-badge">{type.badge}</span>}
+                  </label>
+                ))}
+              </div>
+
+              <div className="add-drawer__identity">
+                <label className="field">
+                  <span className="field__label">Name</span>
+                  <input
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder={`New ${selectedType.label.toLowerCase()}`}
+                    aria-required="true"
+                  />
+                  <span className="field__hint">Use a clear name that identifies this object in the project tree.</span>
+                </label>
+                <div className="add-drawer__location">
+                  <span className="add-drawer__location-icon"><FilePlus2 size={15} aria-hidden /></span>
+                  <span><strong>Project root</strong><small>The selected object will appear in its module section.</small></span>
+                </div>
+                {feedback && <p className="add-drawer__feedback" role="status">{feedback}</p>}
+              </div>
+            </div>
+          </div>
+
+          <footer className="add-drawer__footer">
+            <span className="add-drawer__summary">{selectedType.label} <span aria-hidden>·</span> {name.trim() || 'Name required'}</span>
+            <div className="add-drawer__actions">
+              <button type="button" className="btn" onClick={onClose}>Cancel</button>
+              <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
+                Continue setup <ChevronRight size={14} aria-hidden />
+              </button>
+            </div>
+          </footer>
+        </form>
+      </section>
+    </div>
+  );
+}
+

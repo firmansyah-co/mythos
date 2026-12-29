@@ -137,6 +137,14 @@ retention management.
 ### HMI and workbench
 
 - Portal, project view, project tree, inspector and task cards
+- Project View has a centralized **Add to project** drawer available from the toolbar, Project
+  menu, and Project Tree header. It groups the implemented project object families by category,
+  exposes the object type before the name is entered, shows the project-root placement, and keeps
+  the flow responsive at phone widths with keyboard focus trapping, Escape, backdrop close and
+  focus restoration. Field connections create a core-owned draft and open their editor from the
+  drawer. Logic, runtime, data, HMI and library objects remain module-owned and the drawer says
+  explicitly that their final creation step continues in that module until a shared module
+  command contract exists.
 - Light and dark themes. Every text colour meets WCAG 2.1 AA in both: `tokens.test.ts` checks the
   token pairs drawn as text. The browser e2e checks each screen it photographs with axe-core
   (WCAG 2.1 A and AA), in each theme the screen can be drawn in (the sign-in page has only the

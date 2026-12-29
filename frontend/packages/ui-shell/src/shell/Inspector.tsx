@@ -270,7 +270,7 @@ export function Inspector({ collapsed }: { collapsed: boolean }) {
               role="tab"
               tabIndex={tab === id ? 0 : -1}
               aria-selected={tab === id}
-              aria-controls={`inspector-panel-${id}`}
+              aria-controls={!collapsed ? `inspector-panel-${id}` : undefined}
               id={`inspector-tab-${id}`}
               className={`inspector__tab${tab === id ? ' is-active' : ''}`}
               onClick={() => {
