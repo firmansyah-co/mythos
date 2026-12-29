@@ -141,9 +141,13 @@ retention management.
   menu, and Project Tree header. It groups the implemented project object families by category,
   exposes the object type before the name is entered, shows the project-root placement, and keeps
   the flow responsive at phone widths with keyboard focus trapping, Escape, backdrop close and
-  focus restoration. Field connections create a core-owned draft and open their editor from the
-  drawer. Logic, runtime, data, HMI and library objects remain module-owned and the drawer says
-  explicitly that their final creation step continues in that module until a shared module
+  focus restoration. Field connections create a core-owned draft, retain the requested name, and
+  open their editor from the drawer. Logic presents one executable **Program (PRG)** with ST, LD,
+  FBD or SFC as its language. **Function (FC)** and **Function Block (FB)** are shown under
+  Library because the current backend stores them as declarations inside a Structured Text
+  library source, not as standalone `ProgramEntry` objects. Runtime tasks remain nested in the
+  Runtime editor. Logic, runtime, data, HMI and library objects remain module-owned and the drawer
+  says explicitly that their final creation step continues in that module until a shared module
   command contract exists.
 - Light and dark themes. Every text colour meets WCAG 2.1 AA in both: `tokens.test.ts` checks the
   token pairs drawn as text. The browser e2e checks each screen it photographs with axe-core
@@ -258,6 +262,7 @@ retention management.
 | Write audit integrity | Operator write attempts and outcomes are persisted in a durable SHA-256 hash chain and exposed through REST, MCP and the Audit ledger editor. The chain is tamper-evident but unsigned, bounded to 16 MiB or 100,000 records, and has incomplete lifecycle coverage. New audited actions fail closed at the quota. Engineers can archive and rotate the validated ledger through `POST /api/v1/system/audit/rotate`, which preserves a byte-for-byte archive and starts a continuity record. | Add external signature or trust anchor and lifecycle coverage |
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
+| Project Add taxonomy | The shared drawer distinguishes executable PRG from library FC/FB declarations and keeps runtime tasks nested in Runtime. Final module-owned creation is still pending. Device catalog/type selection, connection simulation-mode editing, HMI sub-screen/faceplate-kind choices, data alias/FB-instance choices, and library package import are not exposed there. | Add shared creation commands and complete the owning module forms |
 
 ## Not started for the supported product profile
 

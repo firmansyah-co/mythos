@@ -15,11 +15,14 @@ import {
 } from 'lucide-react';
 
 export type ProjectAddCategory = 'logic' | 'hardware' | 'runtime' | 'data' | 'hmi' | 'library';
+export type ProgramLanguage = 'st' | 'ld' | 'fbd' | 'sfc';
 
 export interface ProjectAddSelection {
   category: ProjectAddCategory;
   type: string;
   name: string;
+  /** The editor language for an executable PRG. FC and FB are library declaration kinds. */
+  language?: ProgramLanguage;
 }
 
 interface AddType {
@@ -35,19 +38,21 @@ interface AddCategory {
   description: string;
   icon: LucideIcon;
   types: AddType[];
+  languages?: { id: ProgramLanguage; label: string; description: string; badge: string }[];
 }
 
 const CATEGORIES: AddCategory[] = [
   {
     id: 'logic',
     label: 'Logic',
-    description: 'Control programs and executable logic',
+    description: 'Executable control programs',
     icon: Cpu,
-    types: [
-      { id: 'st', label: 'Structured Text', description: 'Text-based IEC 61131-3 program', badge: 'ST' },
-      { id: 'ld', label: 'Ladder Diagram', description: 'Relay-style logic with contacts and coils', badge: 'LD' },
-      { id: 'fbd', label: 'Function Block Diagram', description: 'Graphical blocks connected by signals', badge: 'FBD' },
-      { id: 'sfc', label: 'Sequential Function Chart', description: 'Steps and transitions for sequences', badge: 'SFC' },
+    types: [{ id: 'program', label: 'Executable program (PRG)', description: 'One runnable IEC 61131-3 program', badge: 'PRG' }],
+    languages: [
+      { id: 'st', label: 'Structured Text', description: 'Text-based program', badge: 'ST' },
+      { id: 'ld', label: 'Ladder Diagram', description: 'Contacts and coils', badge: 'LD' },
+      { id: 'fbd', label: 'Function Block Diagram', description: 'Blocks connected by signals', badge: 'FBD' },
+      { id: 'sfc', label: 'Sequential Function Chart', description: 'Steps and transitions', badge: 'SFC' },
     ],
   },
   {
@@ -65,10 +70,7 @@ const CATEGORIES: AddCategory[] = [
     label: 'Runtime',
     description: 'Execution targets and scheduling',
     icon: Layers,
-    types: [
-      { id: 'runtime', label: 'Runtime', description: 'Create an execution target for one or more programs' },
-      { id: 'task', label: 'Runtime task', description: 'Define a cyclic, startup or event task' },
-    ],
+    types: [{ id: 'runtime', label: 'Runtime', description: 'Create an execution target and configure its tasks in the Runtime editor' }],
   },
   {
     id: 'data',
@@ -94,9 +96,13 @@ const CATEGORIES: AddCategory[] = [
   {
     id: 'library',
     label: 'Library',
-    description: 'Reusable structured text sources',
+    description: 'Reusable declarations and source packages',
     icon: FileCode2,
-    types: [{ id: 'source', label: 'Library source', description: 'Add a reusable Structured Text source' }],
+    types: [
+      { id: 'function', label: 'Function (FC)', description: 'A reusable function declaration inside a library source', badge: 'FC' },
+      { id: 'function-block', label: 'Function block (FB)', description: 'A reusable stateful block declaration inside a library source', badge: 'FB' },
+      { id: 'source', label: 'Library source', description: 'A Structured Text source that contains reusable declarations' },
+    ],
   },
 ];
 
@@ -115,7 +121,8 @@ export function AddProjectDrawer({
   const wasOpenRef = useRef(false);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const [categoryId, setCategoryId] = useState<ProjectAddCategory>('logic');
-  const [typeId, setTypeId] = useState('st');
+  const [typeId, setTypeId] = useState('program');
+  const [language, setLanguage] = useState<ProgramLanguage>('st');
   const [name, setName] = useState('');
   const [query, setQuery] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -177,6 +184,7 @@ export function AddProjectDrawer({
   const chooseCategory = (next: AddCategory) => {
     setCategoryId(next.id);
     setTypeId(next.types[0]!.id);
+    setLanguage(next.languages?.[0]?.id ?? 'st');
     setFeedback(null);
   };
 
@@ -184,7 +192,12 @@ export function AddProjectDrawer({
     event.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
-    const completed = onCreate({ category: category.id, type: selectedType.id, name: trimmed });
+    const completed = onCreate({
+      category: category.id,
+      type: selectedType.id,
+      name: trimmed,
+      ...(category.id === 'logic' ? { language } : {}),
+    });
     setFeedback(completed === false
       ? 'This module owns the final creation step. Use its editor after the module is ready.'
       : null);
@@ -262,7 +275,7 @@ export function AddProjectDrawer({
                   <p className="add-drawer__section-label">Object type</p>
                   <h3>{category.label}</h3>
                 </div>
-                <span className="add-drawer__count">{category.types.length} options</span>
+                <span className="add-drawer__count">{category.types.length} {category.types.length === 1 ? 'option' : 'options'}</span>
               </div>
               <div className="add-drawer__type-list" role="radiogroup" aria-label={`${category.label} object type`}>
                 {category.types.map((type) => (
@@ -280,6 +293,29 @@ export function AddProjectDrawer({
                   </label>
                 ))}
               </div>
+
+              {category.languages && (
+                <div className="add-drawer__languages" role="radiogroup" aria-label="Program language">
+                  <div className="add-drawer__subheading">
+                    <span className="add-drawer__section-label">Language</span>
+                    <span className="add-drawer__subhint">The PRG editor opens in this language.</span>
+                  </div>
+                  <div className="add-drawer__language-list">
+                    {category.languages.map((option) => (
+                      <label key={option.id} className={`add-drawer__language${option.id === language ? ' is-selected' : ''}`}>
+                        <input
+                          type="radio"
+                          name="project-program-language"
+                          value={option.id}
+                          checked={option.id === language}
+                          onChange={() => setLanguage(option.id)}
+                        />
+                        <span><strong>{option.badge}</strong><small>{option.label}</small></span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="add-drawer__identity">
                 <label className="field">
@@ -302,7 +338,7 @@ export function AddProjectDrawer({
           </div>
 
           <footer className="add-drawer__footer">
-            <span className="add-drawer__summary">{selectedType.label} <span aria-hidden>·</span> {name.trim() || 'Name required'}</span>
+            <span className="add-drawer__summary">{selectedType.label}{category.id === 'logic' ? ` · ${language.toUpperCase()}` : ''} <span aria-hidden>·</span> {name.trim() || 'Name required'}</span>
             <div className="add-drawer__actions">
               <button type="button" className="btn" onClick={onClose}>Cancel</button>
               <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
