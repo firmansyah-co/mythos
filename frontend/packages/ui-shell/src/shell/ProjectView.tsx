@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, type WheelEvent as ReactWheelEvent } from 'react';
-import { ChevronLeft, ChevronRight, LayoutGrid, MonitorPlay, Moon, Plug, Sun, Unplug, X } from 'lucide-react';
+import { useLayoutEffect, useRef, useState, type WheelEvent as ReactWheelEvent } from 'react';
+import { ChevronLeft, ChevronRight, LayoutGrid, MonitorPlay, Moon, Plug, Plus, Sun, Unplug, X } from 'lucide-react';
 import { editorTitle } from '../data/derive';
 import { isDirty, useIoConfig } from '../data/ioConfig';
-import { useLog } from '../data/log';
+import { log, useLog } from '../data/log';
 import { useRuntimeScope } from '../data/scope';
 import { goOffline, goOnline, useTelemetry } from '../data/telemetry';
 import { useWorkbench } from '../data/workbench';
@@ -17,6 +17,7 @@ import { useResizable } from './useResizable';
 import { WorkArea } from './WorkArea';
 import { useConfirmDialog } from './ConfirmDialog';
 import { AlarmBanner } from './AlarmBanner';
+import { AddProjectDrawer, type ProjectAddSelection } from './AddProjectDrawer';
 
 const STREAM_WORDS = {
   IDLE: { label: 'OFFLINE', tone: 'neutral' },
@@ -57,6 +58,7 @@ function scrollTabs(event: ReactWheelEvent<HTMLDivElement>) {
 
 export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const shell = useRef<HTMLDivElement>(null);
+  const [addOpen, setAddOpen] = useState(false);
   const setPaneLayout = useWorkbench((state) => state.setPaneLayout);
   const layout = useWorkbench((state) => state.paneLayout);
   useLayoutEffect(() => {
@@ -107,6 +109,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   }, [activeEditorId, layout]);
 
   const focusEditor = useWorkbench((state) => state.focusEditor);
+  const openEditor = useWorkbench((state) => state.openEditor);
   const closeEditor = useWorkbench((state) => state.closeEditor);
   const closeProject = useWorkbench((state) => state.closeProject);
   const showPortal = useWorkbench((state) => state.showPortal);
@@ -117,6 +120,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const lastLog = useLog((state) => state.entries[state.entries.length - 1]);
   const running = useRuntimeScope().kind === 'active';
   const ioDirty = useIoConfig(isDirty);
+  const addConnection = useIoConfig((state) => state.addConnection);
   const modulesDirty = useModuleUi((state) => Object.keys(state.unsaved).length > 0);
   const dirty = ioDirty || modulesDirty;
   const names = useEditorNames();
@@ -124,6 +128,20 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const theme = useWorkbench((state) => state.theme);
   const setTheme = useWorkbench((state) => state.setTheme);
   const { ask, dialog } = useConfirmDialog();
+
+  const createProjectItem = (selection: ProjectAddSelection) => {
+    // Connections have a core-owned draft and can be created immediately. Module-owned
+    // objects keep their existing creation contract until the module exposes a shared command.
+    if (selection.type === 'connection') {
+      const key = addConnection();
+      openEditor('connection', key);
+      log.info(`Created ${selection.name} as a new field connection draft.`);
+      setAddOpen(false);
+      return true;
+    }
+    log.info(`${selection.name} was not created yet. The ${selection.category} module owns its creation step.`);
+    return false;
+  };
 
   /** Close the project, unless there are unsaved changes the engineer wants to keep. */
   const close = async () => {
@@ -150,6 +168,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
       label: 'Project',
       items: [
         { label: 'Open or create a project…', run: showPortal },
+        { label: 'Add project item…', run: () => setAddOpen(true) },
         { label: 'Close project', run: close },
         { label: 'Settings…', run: () => showSettings() },
       ],
@@ -207,7 +226,18 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
 
       <MenuBar menus={menus} />
 
-      <div className="toolbar" role="toolbar" aria-label="Online">
+      <div className="toolbar" role="toolbar" aria-label="Project tools">
+        <button
+          type="button"
+          className="btn btn--primary pv__add-trigger"
+          aria-haspopup="dialog"
+          aria-expanded={addOpen}
+          data-testid="project-add-trigger-toolbar"
+          onClick={() => setAddOpen(true)}
+        >
+          <Plus size={14} aria-hidden /> Add
+        </button>
+        <span className="toolbar__sep" aria-hidden />
         <button
           type="button"
           className="btn btn--flat"
@@ -273,7 +303,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
             aria-label={`${panes.taskCards ? 'Hide' : 'Show'} task cards`}
             onClick={() => togglePane('taskCards')}
           >
-            Tasks
+            Task cards
           </button>
         </span>
       </div>
@@ -286,6 +316,17 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
             <aside className="pane pane--tree" aria-label="Project tree" style={{ width: tree.size }}>
               <header className="pane__header">
                 <span className="pane__title">Project tree</span>
+                <button
+                  type="button"
+                  className="icon-btn pane__add"
+                  aria-label="Add project item"
+                  aria-haspopup="dialog"
+                  aria-expanded={addOpen}
+                  data-testid="project-add-trigger-tree"
+                  onClick={() => setAddOpen(true)}
+                >
+                  <Plus size={15} aria-hidden />
+                </button>
                 <button
                   type="button"
                   className="icon-btn"
@@ -409,6 +450,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
           {lastLog?.text ?? ''}
         </span>
       </footer>
+      <AddProjectDrawer open={addOpen} onClose={() => setAddOpen(false)} onCreate={createProjectItem} />
       {dialog}
     </div>
   );

@@ -1,0 +1,72 @@
+import { act, useRef, useState } from 'react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { AddProjectDrawer, type ProjectAddSelection } from '../shell/AddProjectDrawer';
+import { render, typeInto, unmountAll } from './harness';
+
+afterEach(() => {
+  unmountAll();
+  document.body.style.overflow = '';
+});
+
+function Fixture({ onCreate }: { onCreate: (selection: ProjectAddSelection) => void }) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button ref={triggerRef} type="button" onClick={() => setOpen(true)}>Add</button>
+      <AddProjectDrawer open={open} onClose={() => setOpen(false)} onCreate={onCreate} />
+    </>
+  );
+}
+
+describe('Project Add drawer', () => {
+  it('opens as a modal drawer, focuses search, and locks page scrolling', () => {
+    const view = render(<Fixture onCreate={() => undefined} />);
+    const trigger = view.querySelector('button') as HTMLButtonElement;
+    act(() => { trigger.focus(); trigger.click(); });
+    const dialog = view.querySelector('[data-testid="project-add-drawer"]') as HTMLElement;
+    expect(dialog.hidden).toBe(false);
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(view.querySelector('[aria-label="Search object types"]')).toBe(document.activeElement);
+    expect(document.body.style.overflow).toBe('hidden');
+  });
+
+  it('lets the engineer choose a category, type and name before creating', () => {
+    let created: ProjectAddSelection | null = null;
+    const view = render(<Fixture onCreate={(selection) => { created = selection; }} />);
+    const trigger = view.querySelector('button') as HTMLButtonElement;
+    act(() => { trigger.focus(); trigger.click(); });
+    const category = [...view.querySelectorAll<HTMLButtonElement>('.add-drawer__category')]
+      .find((button) => button.textContent?.includes('HMI'));
+    act(() => category?.click());
+    const type = [...view.querySelectorAll<HTMLLabelElement>('.add-drawer__type')]
+      .find((label) => label.textContent?.includes('Faceplate type'));
+    act(() => type?.click());
+    typeInto(view.querySelector('input[aria-required="true"]'), 'PumpFaceplate');
+    const submit = view.querySelector<HTMLButtonElement>('[type="submit"]');
+    expect(submit?.disabled).toBe(false);
+    act(() => submit?.click());
+    expect(created).toEqual({ category: 'hmi', type: 'faceplate-type', name: 'PumpFaceplate' });
+  });
+
+  it('closes on Escape and restores focus to the trigger', () => {
+    const view = render(<Fixture onCreate={() => undefined} />);
+    const trigger = view.querySelector('button') as HTMLButtonElement;
+    act(() => { trigger.focus(); trigger.click(); });
+    act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect((view.querySelector('[data-testid="project-add-drawer-layer"]') as HTMLElement).hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  it('keeps module-owned creation explicit instead of claiming persistence', () => {
+    const view = render(<Fixture onCreate={() => false} />);
+    const trigger = view.querySelector('button') as HTMLButtonElement;
+    act(() => trigger.click());
+    typeInto(view.querySelector('input[aria-required="true"]'), 'MainProgram');
+    act(() => view.querySelector<HTMLButtonElement>('[type="submit"]')?.click());
+    expect(view.querySelector('[role="status"]')?.textContent).toContain('module owns the final creation step');
+    expect((view.querySelector('[data-testid="project-add-drawer"]') as HTMLElement).hidden).toBe(false);
+  });
+});
+
