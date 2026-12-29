@@ -49,6 +49,28 @@ describe('Project Add drawer', () => {
     expect(created).toEqual({ category: 'hmi', type: 'faceplate-type', name: 'PumpFaceplate' });
   });
 
+  it('keeps PRG kind separate from its language and exposes FC/FB as library declarations', () => {
+    let created: ProjectAddSelection | null = null;
+    const view = render(<Fixture onCreate={(selection) => { created = selection; }} />);
+    const trigger = view.querySelector('button') as HTMLButtonElement;
+    act(() => { trigger.click(); });
+
+    expect(view.textContent).toContain('Executable program (PRG)');
+    expect(view.textContent).not.toContain('Runtime task');
+    const fbd = [...view.querySelectorAll<HTMLLabelElement>('.add-drawer__language')]
+      .find((label) => label.textContent?.includes('FBD'));
+    act(() => fbd?.click());
+    typeInto(view.querySelector('input[aria-required="true"]'), 'MainProgram');
+    act(() => view.querySelector<HTMLButtonElement>('[type="submit"]')?.click());
+    expect(created).toEqual({ category: 'logic', type: 'program', name: 'MainProgram', language: 'fbd' });
+
+    const library = [...view.querySelectorAll<HTMLButtonElement>('.add-drawer__category')]
+      .find((button) => button.textContent?.includes('Library'));
+    act(() => library?.click());
+    expect(view.textContent).toContain('Function (FC)');
+    expect(view.textContent).toContain('Function block (FB)');
+  });
+
   it('closes on Escape and restores focus to the trigger', () => {
     const view = render(<Fixture onCreate={() => undefined} />);
     const trigger = view.querySelector('button') as HTMLButtonElement;

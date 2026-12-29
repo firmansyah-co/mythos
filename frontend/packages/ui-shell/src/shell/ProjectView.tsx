@@ -121,6 +121,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const running = useRuntimeScope().kind === 'active';
   const ioDirty = useIoConfig(isDirty);
   const addConnection = useIoConfig((state) => state.addConnection);
+  const updateConnection = useIoConfig((state) => state.updateConnection);
   const modulesDirty = useModuleUi((state) => Object.keys(state.unsaved).length > 0);
   const dirty = ioDirty || modulesDirty;
   const names = useEditorNames();
@@ -134,6 +135,9 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
     // objects keep their existing creation contract until the module exposes a shared command.
     if (selection.type === 'connection') {
       const key = addConnection();
+      if (selection.name.trim()) {
+        updateConnection(key, (connection) => ({ ...connection, id: selection.name.trim() }));
+      }
       openEditor('connection', key);
       log.info(`Created ${selection.name} as a new field connection draft.`);
       setAddOpen(false);
