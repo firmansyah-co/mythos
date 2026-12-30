@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ProgramEditor } from '../ProgramEditor';
 import { usePrograms } from '../programs';
-import { byLabel, byTestId, button, click, entryOf, project, render, resetStores, server, settle, type Backend, typeInto, useController, useShell } from './harness';
+import { byLabel, byTestId, button, click, entryOf, project, render, resetStores, runtimesOf, server, settle, type Backend, typeInto, useController, useShell } from './harness';
 import type { CheckResult } from '../bridge';
 
 const SOURCE = 'PROGRAM Mixer\nVAR_INPUT\n  Enable : BOOL;\nEND_VAR\nVAR_OUTPUT\n  Active : BOOL;\nEND_VAR\n  Active := Enable;\nEND_PROGRAM\n';
@@ -14,7 +14,7 @@ let container: HTMLElement;
 
 beforeEach(async () => {
   resetStores();
-  const backend: Backend = { programs: [{ entry: entryOf('Mixer'), source: SOURCE }], check: () => RESULT, runtimes: { runtimes: [] } };
+  const backend: Backend = { programs: [{ entry: entryOf('Mixer'), source: SOURCE }], check: () => RESULT, runtimes: runtimesOf() };
   server(backend);
   useShell.setState({ project: project('plant'), view: 'project' });
   useController.setState({ activeProjectId: 'plant' });

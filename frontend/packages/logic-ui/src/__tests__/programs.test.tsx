@@ -128,7 +128,7 @@ describe('reading the programs', () => {
     const { calls, container } = await opened(tank());
 
     // ST declarations live in the Variables panel. The program editor starts at executable body.
-    expect(container.querySelector('[data-testid="source-editor"] textarea')?.value).toBe('');
+    expect((container.querySelector('[data-testid="source-editor"] textarea') as HTMLTextAreaElement | null)?.value).toBe('');
     expect(byTestId(container, 'variable-script')).toBeNull();
     expect(texts(container, 'variable-declaration-row')).toHaveLength(4);
     expect(isDirty(doc())).toBe(false);
@@ -214,7 +214,7 @@ describe('editing, checking and saving', () => {
     typeInto(byLabel(container, 'Target profile'), 'rp2040');
     click(button(container, 'Discard'));
 
-    expect(container.querySelector('[data-testid="source-editor"] textarea')?.value).toBe('');
+    expect((container.querySelector('[data-testid="source-editor"] textarea') as HTMLTextAreaElement | null)?.value).toBe('');
     expect((byLabel(container, 'Target profile') as HTMLInputElement).value).toBe('pc');
     expect(isDirty(doc())).toBe(false);
   });
