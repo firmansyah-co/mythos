@@ -86,6 +86,17 @@ tree that was tested. The follow-up documentation-only commit records this recei
   and rollback are not implemented.
 - Legacy MLBC payloads remain accepted as a migration path
 
+### Product profiles and deployment
+
+- The target product split is documented as IDE, Logic Runtime, HMI Runtime, connector packs,
+  optional local simulation, controller convenience profile and device tools.
+- The IDE is intended to be runtime-free by default. A Deployment Center and a shared headless
+  `mythosctl` path are design decisions, not implemented installer behavior yet.
+- RP2040 and ESP32 target profiles, no-std VM checks and MLAR validation exist. Physical-board
+  firmware, device agent, flash transport, firmware lifecycle and rollback remain incomplete.
+- The current Tauri host still embeds the server and the release bundle remains monolithic. Do not
+  describe the current installer as IDE-only until the product-profile migration lands.
+
 ### Alarms
 
 - Durable alarm definitions and bounded event history
@@ -271,6 +282,8 @@ retention management.
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 | Project Add taxonomy | The shared drawer creates executable PRG objects and FC/FB library declarations in ST, LD, FBD or SFC. Graphical library declarations persist as PLCopen TC6 XML, are checked with the compiler, and open the editable LD, FBD or SFC canvas with undo, palettes, network/chart editing and a collapsible XML source. ST program and FC/FB library declarations use Variables panels with Table and Script modes, while the executable or graphical body remains separate. The graphical editor supports `VAR_INPUT`, `VAR_OUTPUT`, `VAR` and FC return rows, and preserves unsupported `VAR_IN_OUT` or `VAR_TEMP` rows read-only. Device catalog/type selection, connection simulation-mode editing, HMI sub-screen/faceplate-kind choices, data alias/FB-instance choices, and library package import are not exposed there. | Complete the remaining owning-module forms and extend graphic compiler support for `VAR_IN_OUT` and `VAR_TEMP` |
+| Product profiles and installer split | Design defines IDE, Logic Runtime, HMI Runtime, connector, simulation and device-tools profiles with one signed manifest and shared GUI/TUI deployment core. The current Tauri host, release bundle and bootstrap installers remain monolithic. | Separate the desktop host from runtime bootstrap, add profile packaging and implement Deployment Center plus `mythosctl` |
+| Microcontroller provisioning | Target profiles, no-std logic VM and artifact envelope validation exist. No physical-board firmware, device agent, flash transport or embedded rollback is verified. | Add a target capability handshake, signed artifact transfer and board conformance before claiming provisioning |
 
 ## Not started for the supported product profile
 
