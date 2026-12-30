@@ -25,6 +25,7 @@ CDN_URL="https://releases.mythos.firmansyah.co"
 # Defaults
 CHANNEL="${CHANNEL:-release}"
 VERSION="${VERSION:-}"
+PROFILE="${MYTHOS_PROFILE:-controller}"
 INSTALL_DIR="${MYTHOS_INSTALL_DIR:-$HOME/.mythos}"
 DATA_DIR=""
 DRY_RUN=0
@@ -81,6 +82,7 @@ Usage:
 Options:
   -c, --channel <channel>  Release channel to install: release (default), rc, dev
   -v, --version <semver>   Explicit SemVer version to pin (e.g. 1.0.0, 1.2.0-rc.1)
+  -p, --profile <profile>  Product profile: controller, logic-runtime, hmi-runtime, connector-modbus
   -d, --dir <path>         Base installation directory (default: ~/.mythos)
   --dry-run                Simulate detection and installation without writing changes
   --no-launcher            Skip desktop launcher registration
@@ -114,6 +116,14 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             VERSION="$2"
+            shift 2
+            ;;
+        -p|--profile)
+            if [[ $# -lt 2 ]]; then
+                log_err "--profile requires a product profile"
+                exit 1
+            fi
+            PROFILE="$2"
             shift 2
             ;;
         -d|--dir)
@@ -166,9 +176,33 @@ case "${CHANNEL}" in
         ;;
 esac
 
+case "${PROFILE}" in
+    controller)
+        PROFILE_BINARIES=(mythos mythos-server mythos-module-modbus mythos-module-hmi mythos-module-discovery mythos-module-runtime-vm mythos-module-logic mythos-module-data)
+        PROFILE_SERVICE=1
+        ;;
+    logic-runtime)
+        PROFILE_BINARIES=(mythos mythos-server mythos-module-runtime-vm mythos-module-logic)
+        PROFILE_SERVICE=1
+        ;;
+    hmi-runtime)
+        PROFILE_BINARIES=(mythos mythos-server mythos-module-hmi mythos-module-discovery mythos-module-data)
+        PROFILE_SERVICE=1
+        ;;
+    connector-modbus)
+        PROFILE_BINARIES=(mythos-module-modbus)
+        PROFILE_SERVICE=0
+        ;;
+    *)
+        log_err "Invalid profile '${PROFILE}'. Supported profiles: controller, logic-runtime, hmi-runtime, connector-modbus."
+        exit 1
+        ;;
+esac
+
 log_banner
 log_info "Starting MythOS bootstrap installer..."
 log_info "Target Channel: ${BOLD}${CHANNEL}${NC}"
+log_info "Product Profile: ${BOLD}${PROFILE}${NC}"
 if [[ -n "${VERSION}" ]]; then
     log_info "Target Version: ${BOLD}${VERSION}${NC}"
 else
@@ -245,22 +279,27 @@ log_info "Data Directory:   ${BOLD}${DATA_DIR}${NC}"
 if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "${CYAN}=== DRY-RUN MODE ACTIVE ===${NC}"
     log_info "[DRY-RUN] Would query CDN manifest at: ${CDN_URL}/manifests/${CHANNEL}.json"
-    log_info "[DRY-RUN] Target platform package: mythos-<version>-${PLATFORM_TARGET}.zip"
+    if [[ "${PROFILE}" == "controller" ]]; then
+        DRY_PACKAGE="mythos-<version>-${PLATFORM_TARGET}.zip"
+    else
+        DRY_PACKAGE="mythos-${PROFILE}-<version>-${PLATFORM_TARGET}.zip"
+    fi
+    log_info "[DRY-RUN] Target product package: ${DRY_PACKAGE}"
     log_info "[DRY-RUN] Would create directory hierarchy:"
     log_info "  - ${INSTALL_DIR}/bin"
     log_info "  - ${INSTALL_DIR}/versions"
     log_info "  - ${DATA_DIR}"
     log_info "[DRY-RUN] Would verify SHA-256 with: ${SHA_CMD:-none}"
-    log_info "[DRY-RUN] Would link binaries into ${INSTALL_DIR}/bin/ (mythos, mythos-server)"
+    log_info "[DRY-RUN] Would link profile binaries into ${INSTALL_DIR}/bin/: ${PROFILE_BINARIES[*]}"
     log_info "[DRY-RUN] Would append ${INSTALL_DIR}/bin to user PATH in shell profiles"
-    if [[ "${OS_NAME}" == "linux" && "${SKIP_SERVICE}" -eq 0 ]]; then
+    if [[ "${OS_NAME}" == "linux" && "${SKIP_SERVICE}" -eq 0 && "${PROFILE_SERVICE}" -eq 1 ]]; then
         log_info "[DRY-RUN] Would configure user systemd service at ~/.config/systemd/user/mythos.service"
         log_info "[DRY-RUN] Real-time capabilities to configure: AmbientCapabilities=CAP_NET_RAW CAP_SYS_NICE"
     fi
     if [[ "${OS_NAME}" == "darwin" ]]; then
         log_info "[DRY-RUN] Would clear macOS quarantine: xattr -dr com.apple.quarantine ${INSTALL_DIR}"
     fi
-    if [[ "${SKIP_LAUNCHER}" -eq 0 ]]; then
+    if [[ "${SKIP_LAUNCHER}" -eq 0 && "${PROFILE_SERVICE}" -eq 1 ]]; then
         log_info "[DRY-RUN] Would register desktop application launcher"
     fi
     log_ok "${GREEN}[DRY-RUN SUCCESS]${NC} All platform checks, options, and parameters validated successfully."
@@ -312,7 +351,11 @@ if [[ -z "${RESOLVED_VERSION}" ]]; then
 fi
 log_info "Installing MythOS version: ${BOLD}${RESOLVED_VERSION}${NC} (Channel: ${CHANNEL})"
 
-PACKAGE_ZIP="mythos-${RESOLVED_VERSION}-${PLATFORM_TARGET}.zip"
+if [[ "${PROFILE}" == "controller" ]]; then
+    PACKAGE_ZIP="mythos-${RESOLVED_VERSION}-${PLATFORM_TARGET}.zip"
+else
+    PACKAGE_ZIP="mythos-${PROFILE}-${RESOLVED_VERSION}-${PLATFORM_TARGET}.zip"
+fi
 PACKAGE_URL="${CDN_URL}/channels/${CHANNEL}/${PACKAGE_ZIP}"
 
 TARGET_VERSION_DIR="${INSTALL_DIR}/versions/${RESOLVED_VERSION}"
@@ -351,16 +394,21 @@ if [[ "${DOWNLOADED}" -eq 0 ]]; then
     exit 1
 fi
 
-for binary in mythos mythos-server; do
+if [[ ! -f "${TARGET_VERSION_DIR}/profile.json" ]]; then
+    log_err "Downloaded package does not contain profile.json; installation stopped."
+    exit 1
+fi
+if ! grep -q '"profile": "'"${PROFILE}"'"' "${TARGET_VERSION_DIR}/profile.json"; then
+    log_err "Downloaded package profile does not match requested profile '${PROFILE}'; installation stopped."
+    exit 1
+fi
+for binary in "${PROFILE_BINARIES[@]}"; do
     if [[ ! -f "${TARGET_VERSION_DIR}/bin/${binary}" ]]; then
-        log_err "Downloaded package does not contain bin/${binary}; installation stopped."
+        log_err "Downloaded package '${PROFILE}' does not contain bin/${binary}; installation stopped."
         exit 1
     fi
+    ln -sf "${TARGET_VERSION_DIR}/bin/${binary}" "${INSTALL_DIR}/bin/${binary}"
 done
-
-# Link active binaries atomically
-ln -sf "${TARGET_VERSION_DIR}/bin/mythos" "${INSTALL_DIR}/bin/mythos"
-ln -sf "${TARGET_VERSION_DIR}/bin/mythos-server" "${INSTALL_DIR}/bin/mythos-server"
 
 # Save state in current.json
 cat > "${INSTALL_DIR}/current.json" << EOF
@@ -368,6 +416,7 @@ cat > "${INSTALL_DIR}/current.json" << EOF
   "channel": "${CHANNEL}",
   "version": "${RESOLVED_VERSION}",
   "platform": "${PLATFORM_TARGET}",
+  "profile": "${PROFILE}",
   "installed_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
   "data_dir": "${DATA_DIR}"
 }
@@ -399,7 +448,7 @@ for profile in "${SHELL_PROFILES[@]}"; do
 done
 
 # Configure Systemd User Service (Linux)
-if [[ "${OS_NAME}" == "linux" && "${SKIP_SERVICE}" -eq 0 ]]; then
+if [[ "${OS_NAME}" == "linux" && "${SKIP_SERVICE}" -eq 0 && "${PROFILE_SERVICE}" -eq 1 ]]; then
     log_info "Configuring systemd user service..."
     SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
     mkdir -p "${SYSTEMD_USER_DIR}"
@@ -436,7 +485,7 @@ EOF
 fi
 
 # Register Desktop Launcher
-if [[ "${SKIP_LAUNCHER}" -eq 0 ]]; then
+if [[ "${SKIP_LAUNCHER}" -eq 0 && "${PROFILE_SERVICE}" -eq 1 ]]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     LAUNCHER_SCRIPT="${SCRIPT_DIR}/register-launcher.sh"
     if [[ -f "${LAUNCHER_SCRIPT}" ]]; then
@@ -451,9 +500,15 @@ printf "${GREEN}  MythOS successfully installed!${NC}\n"
 printf "${GREEN}================================================================${NC}\n"
 printf "  Channel:     ${BOLD}%s${NC}\n" "${CHANNEL}"
 printf "  Version:     ${BOLD}%s${NC}\n" "${RESOLVED_VERSION}"
+printf "  Profile:     ${BOLD}%s${NC}\n" "${PROFILE}"
 printf "  Binary Dir:  ${BOLD}%s/bin${NC}\n" "${INSTALL_DIR}"
 printf "  Data Dir:    ${BOLD}%s${NC}\n" "${DATA_DIR}"
 printf "\nTo get started right away in your current terminal session:\n"
 printf "  ${BOLD}export PATH="%s/bin:\$PATH"${NC}\n" "${INSTALL_DIR}"
-printf "  ${BOLD}mythos --help${NC}\n"
-printf "  ${BOLD}mythos-server${NC} (launches Web HMI on http://localhost:8080)\n\n"
+if [[ -x "${INSTALL_DIR}/bin/mythos" ]]; then
+    printf "  ${BOLD}mythos --help${NC}\n"
+fi
+if [[ -x "${INSTALL_DIR}/bin/mythos-server" ]]; then
+    printf "  ${BOLD}mythos-server${NC} (launches the selected runtime host)\n"
+fi
+printf "\n"
