@@ -343,9 +343,9 @@ if command -v curl >/dev/null 2>&1; then
             # Extract SHA-256 from the selected profile. Non-controller profiles must use
             # a profile-scoped hash so a controller package can never be trusted accidentally.
             if [[ "${PROFILE}" == "controller" ]]; then
-                EXPECTED_SHA=$(grep -A 5 ""${PLATFORM_TARGET}"" "${TMP_DIR}/manifest.json" 2>/dev/null | grep -o '"sha256"[^,]*' | head -n1 | sed -E 's/.*"sha256"[[:space:]]*:[[:space:]]*"([^"]+)".*//' || true)
+                EXPECTED_SHA=$(grep -A 5 ""${PLATFORM_TARGET}"" "${TMP_DIR}/manifest.json" 2>/dev/null | grep -o '"sha256"[^,]*' | head -n1 | sed -E 's/.*"sha256"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true)
             else
-                EXPECTED_SHA=$(grep -A 30 ""${PROFILE}"" "${TMP_DIR}/manifest.json" 2>/dev/null | grep -A 5 ""${PLATFORM_TARGET}"" | grep -o '"sha256"[^,]*' | head -n1 | sed -E 's/.*"sha256"[[:space:]]*:[[:space:]]*"([^"]+)".*//' || true)
+                EXPECTED_SHA=$(grep -A 30 ""${PROFILE}"" "${TMP_DIR}/manifest.json" 2>/dev/null | grep -A 5 ""${PLATFORM_TARGET}"" | grep -o '"sha256"[^,]*' | head -n1 | sed -E 's/.*"sha256"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true)
             fi
         fi
     fi
