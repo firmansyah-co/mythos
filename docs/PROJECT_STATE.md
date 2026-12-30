@@ -143,11 +143,11 @@ retention management.
   the flow responsive at phone widths with keyboard focus trapping, Escape, backdrop close and
   focus restoration. Field connections create a core-owned draft, retain the requested name, and
   open their editor from the drawer. Logic presents one executable **Program (PRG)** with ST, LD,
-  FBD or SFC as its language. **Function (FC)** and **Function Block (FB)** are created from the
-  same Logic drawer command as seeded Structured Text declarations in the Logic library, saved
-  through the library route, and opened in the existing Library editor. They are not standalone
-  `ProgramEntry` objects. Runtime tasks remain nested in the Runtime editor. Final creation for
-  runtime, data and HMI objects remains module-owned and the drawer says so explicitly.
+  FBD or SFC as its language. **Function (FC)** and **Function Block (FB)** use the same Logic
+  drawer command and support ST, LD, FBD and SFC library sources. ST declarations are stored as
+  `.st`, graphical declarations as PLCopen TC6 `.xml`, then opened in the Library editor. They are
+  not standalone `ProgramEntry` objects. Runtime tasks remain nested in the Runtime editor. Final
+  creation for runtime, data and HMI objects remains module-owned and the drawer says so explicitly.
 - Light and dark themes. Every text colour meets WCAG 2.1 AA in both: `tokens.test.ts` checks the
   token pairs drawn as text. The browser e2e checks each screen it photographs with axe-core
   (WCAG 2.1 A and AA), in each theme the screen can be drawn in (the sign-in page has only the
@@ -261,7 +261,7 @@ retention management.
 | Write audit integrity | Operator write attempts and outcomes are persisted in a durable SHA-256 hash chain and exposed through REST, MCP and the Audit ledger editor. The chain is tamper-evident but unsigned, bounded to 16 MiB or 100,000 records, and has incomplete lifecycle coverage. New audited actions fail closed at the quota. Engineers can archive and rotate the validated ledger through `POST /api/v1/system/audit/rotate`, which preserves a byte-for-byte archive and starts a continuity record. | Add external signature or trust anchor and lifecycle coverage |
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
-| Project Add taxonomy | The shared drawer creates executable PRG objects and creates FC/FB Structured Text declarations in the Logic library. FC/FB persistence in LD, FBD or SFC is not supported by the current library route or source format. Device catalog/type selection, connection simulation-mode editing, HMI sub-screen/faceplate-kind choices, data alias/FB-instance choices, and library package import are not exposed there. | Define a graphical library source contract, then complete the remaining owning-module forms |
+| Project Add taxonomy | The shared drawer creates executable PRG objects and FC/FB library declarations in ST, LD, FBD or SFC. Graphical library declarations persist as PLCopen TC6 XML and are checked with the compiler. Device catalog/type selection, connection simulation-mode editing, HMI sub-screen/faceplate-kind choices, data alias/FB-instance choices, and library package import are not exposed there. | Add visual editing for graphical library declarations and complete the remaining owning-module forms |
 
 ## Not started for the supported product profile
 

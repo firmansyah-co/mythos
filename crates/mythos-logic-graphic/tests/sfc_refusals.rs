@@ -773,13 +773,14 @@ fn a_network_drawn_in_the_chart_connected_to_a_step_is_refused() {
 
 #[test]
 fn a_chart_in_a_function_and_actions_in_another_body_are_refused() {
-    // §6.7.1: only a program or a function block is a chart.
+    // MythOS permits a function chart as a product extension. The empty function still has
+    // whatever ordinary function diagnostics its body gives it, but the language restriction is gone.
     let f = Pou::function("F", "BOOL")
         .sfc()
         .step(1, 0, 0, "S", true, &[]);
     let d = refused(&[f]);
     assert!(
-        d.iter()
+        !d.iter()
             .any(|d| d.message.starts_with("the function F has a body in SFC")),
         "{d:#?}"
     );

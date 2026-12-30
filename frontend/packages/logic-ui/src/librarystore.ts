@@ -4,11 +4,12 @@
 // an older text than the last one sent is dropped.
 
 import { create } from 'zustand';
-import { libraryApi as api, refusalOf, sameName, sameText, type LibraryChanged, type LibraryCheck, type Refusal } from './library';
+import { libraryApi as api, refusalOf, sameName, sameText, type LibraryChanged, type LibraryCheck, type LibraryLanguage, type Refusal } from './library';
 
 /** A library source opened in an editor. */
 export interface LibraryDoc {
   name: string;
+  language: LibraryLanguage;
   /** `reading`: its text is being read; `ready`: read, or new; `unreadable`: the read failed. */
   phase: 'reading' | 'ready' | 'unreadable';
   /** Why the read failed. A 500 is a file that is not text (or not readable), which a save may replace. */
@@ -70,6 +71,7 @@ export interface LibraryState {
   projectId: string | null;
   /** The sources the module listed, in its order; `null` while not read, or when the read failed. */
   names: string[] | null;
+  languages: Record<string, LibraryLanguage>;
   namesError: string | null;
   docs: Record<string, LibraryDoc>;
   /**
@@ -89,7 +91,7 @@ export interface LibraryState {
   /** Read source `name` into an editor, unless it is open with changes. */
   open(name: string): Promise<void>;
   /** An editor on a source the module has not stored, with an empty text. Writes nothing. */
-  openNew(name: string): void;
+  openNew(name: string, language?: LibraryLanguage): void;
   edit(name: string, text: string): void;
   /**
    * The draft back to the stored text. A new source is dropped, and so is one deleted elsewhere:
@@ -124,8 +126,9 @@ export function isDirty(doc: LibraryDoc): boolean {
 
 export const anyDirty = (state: Pick<LibraryState, 'docs'>): boolean => Object.values(state.docs).some(isDirty);
 
-const fresh = (name: string): LibraryDoc => ({
+const fresh = (name: string, language: LibraryLanguage = 'st'): LibraryDoc => ({
   name,
+  language,
   phase: 'reading',
   readError: null,
   isNew: false,
@@ -163,7 +166,7 @@ let storedAsked = 0;
 // last change is of earlier ones.
 let dataChanges = 0;
 
-const EMPTY = { projectId: null, names: null, namesError: null, docs: {}, pending: null, stored: null };
+const EMPTY = { projectId: null, names: null, languages: {}, namesError: null, docs: {}, pending: null, stored: null };
 
 export const useLibrary = create<LibraryState>((set, get) => {
   const patch = (name: string, change: Partial<LibraryDoc>) =>
@@ -198,6 +201,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         readError: null,
         isNew: false,
         saved: stored.source,
+        language: stored.language ?? doc.language,
         readBack: null,
         draft: keep ? doc.draft : stored.source,
       });
@@ -263,7 +267,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
     unanswered.add(name);
     let answer;
     try {
-      answer = await api.save(projectId, name, sent);
+      answer = await api.save(projectId, name, sent, get().docs[name]?.language ?? 'st');
     } catch (cause) {
       if (opening !== at) return false;
       unanswered.delete(name);
@@ -287,6 +291,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         phase: 'ready',
         readError: null,
         saved: back.source,
+        language: back.language ?? now?.language ?? 'st',
         readBack: null,
         draft: now && now.draft !== sent ? now.draft : back.source,
       });
@@ -326,7 +331,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       try {
         const answer = await api.list(projectId);
         if (seq !== listRead || get().projectId !== projectId) return;
-        set({ names: answer.sources.map((s) => s.name), namesError: null });
+        set({ names: answer.sources.map((s) => s.name), languages: Object.fromEntries(answer.sources.map((s) => [s.name, s.language ?? 'st'])), namesError: null });
       } catch (cause) {
         if (seq !== listRead || get().projectId !== projectId) return;
         // Not read is not "none": nothing is listed, and why is said.
@@ -342,9 +347,9 @@ export const useLibrary = create<LibraryState>((set, get) => {
       await reread(name);
     },
 
-    openNew: (name) => {
+    openNew: (name, language = 'st') => {
       if (get().projectId === null || get().docs[name]) return;
-      set((state) => ({ docs: { ...state.docs, [name]: { ...fresh(name), phase: 'ready', isNew: true } } }));
+      set((state) => ({ docs: { ...state.docs, [name]: { ...fresh(name, language), phase: 'ready', isNew: true } } }));
     },
 
     edit: (name, text) => {
@@ -384,7 +389,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
       // An answer for an older text than the last one sent, or of another opening, is not this text's.
       const stale = () => opening !== at || get().docs[name]?.checkSeq !== seq;
       try {
-        const answer = await api.check(projectId, name, text);
+        const answer = await api.check(projectId, name, text, doc.language);
         if (stale()) return;
         const now = get().docs[name];
         const earlierLibrary = now?.libraryEpoch !== library;
@@ -423,7 +428,7 @@ export const useLibrary = create<LibraryState>((set, get) => {
         patch(name, { checkSeq: seq, checking: true });
         let checked: LibraryCheck;
         try {
-          checked = await api.check(projectId, name, sent);
+          checked = await api.check(projectId, name, sent, doc.language);
         } catch (cause) {
           if (opening !== at) return false;
           // Said once, as the save's refusal: the check was asked for by the save.

@@ -5,7 +5,7 @@
 import { useState } from 'react';
 import { FileCode2, Plus } from 'lucide-react';
 import { mayEngineer, useProject } from './bridge';
-import { sameName } from './library';
+import { sameName, type LibraryLanguage } from './library';
 import { anyDirty, isDirty, useLibrary, type StoredCheck } from './librarystore';
 import { TreeNode } from './ProgramsTree';
 
@@ -15,9 +15,9 @@ const unsavedMark = (
   </span>
 );
 
-const stMark = (
-  <span className="tree__mark" data-testid="tree-library-language" title="Structured Text">
-    ST
+const languageMark = (language: LibraryLanguage = 'st') => (
+  <span className="tree__mark" data-testid="tree-library-language" title={language === 'st' ? 'Structured Text' : `${language.toUpperCase()} graphical source`}>
+    {language.toUpperCase()}
   </span>
 );
 
@@ -110,6 +110,7 @@ function AddSource({ onName }: { onName: (name: string) => void }) {
 export function LibraryTree({ openEditor }: { openEditor: (name: string) => void }) {
   const project = useProject((state) => state.project);
   const names = useLibrary((state) => state.names);
+  const languages = useLibrary((state) => state.languages);
   const namesError = useLibrary((state) => state.namesError);
   const docs = useLibrary((state) => state.docs);
   const openNew = useLibrary((state) => state.openNew);
@@ -165,7 +166,7 @@ export function LibraryTree({ openEditor }: { openEditor: (name: string) => void
               mark={
                 <>
                   {doc && isDirty(doc) && unsavedMark}
-                  {stMark}
+                  {languageMark(languages[name])}
                 </>
               }
             />
@@ -193,7 +194,7 @@ export function LibraryTree({ openEditor }: { openEditor: (name: string) => void
             mark={
               <>
                 {unsavedMark}
-                {stMark}
+                {languageMark(doc.language)}
               </>
             }
           />

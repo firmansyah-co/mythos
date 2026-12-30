@@ -72,7 +72,8 @@ describe('Project Add drawer', () => {
     act(() => functionType?.click());
     expect(view.textContent).toContain('Function (FC)');
     expect(view.textContent).toContain('Function block (FB)');
-    expect(view.textContent).toContain('saved as Structured Text library declarations today');
+    expect(view.textContent).toContain('saved in this language and opened in the Logic library editor');
+    expect(view.querySelectorAll('.add-drawer__language')).toHaveLength(4);
     expect(view.textContent).not.toContain('Library source');
   });
 

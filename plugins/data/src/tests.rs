@@ -1942,6 +1942,29 @@ async fn a_block_named_as_a_function_block_of_the_library_is_refused_whoever_use
     ok(&put_block(&data, &p, "Recipe", "RecipeData", false).await);
 }
 
+#[tokio::test]
+async fn a_graphical_library_function_block_is_offered_as_an_instance_without_a_layout() {
+    const GRAPHIC: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <types><dataTypes/><pous>
+    <pou name="Valve" pouType="functionBlock">
+      <interface><inputVars><variable name="Enable"><type><BOOL/></type></variable></inputVars><outputVars><variable name="Active"><type><BOOL/></type></variable></outputVars></interface>
+      <body><FBD><inVariable localId="1"><position x="0" y="0"/><connectionPointOut/><expression>Enable</expression></inVariable><outVariable localId="2"><position x="200" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><expression>Active</expression></outVariable></FBD></body>
+    </pou>
+  </pous></types>
+</project>"#;
+    let (data, p) = (Data::default(), project());
+    write_library(&p, "Visual.xml", GRAPHIC);
+
+    let answer = put_block(&data, &p, "Valve1", "Valve", false).await;
+    let created = ok(&answer);
+    assert_eq!(
+        created["blocks"][0],
+        json!({"name": "Valve1", "type": "Valve", "retain": false, "instance": {"source": "Visual"}})
+    );
+    assert_eq!(created["changed"], json!(["Valve1"]));
+}
+
 #[test]
 fn a_library_source_is_a_file_named_by_the_logic_modules_rule() {
     for (file, stem) in [

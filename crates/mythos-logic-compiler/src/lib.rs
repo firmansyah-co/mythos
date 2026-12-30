@@ -48,6 +48,9 @@ pub struct Sources<'a> {
     /// `(name, text)` of each TC6 document: its POUs' bodies are in LD, FBD or SFC, one
     /// document may hold all three, and a POU of any may call one of the others.
     pub tc6: &'a [(&'a str, &'a str)],
+    /// `(name, text)` of TC6 documents that declare library FUNCTION or FUNCTION_BLOCK POUs.
+    /// These are checked and compiled with every program, alongside [`Sources::library`].
+    pub tc6_library: &'a [(&'a str, &'a str)],
     /// `(name, text)` of each Structured Text source of the project's types and library:
     /// TYPE blocks, functions and function block types, no PROGRAM. Every one is checked
     /// whole; what the program does not use of them adds nothing to what is compiled.
@@ -177,8 +180,9 @@ fn lower_sources_with_probes(
     sources: &Sources,
 ) -> Result<(mythos_logic_ir::Unit, Vec<Probe>), Vec<Diagnostic>> {
     let ld: Vec<mythos_logic_graphic::Source> = sources
-        .tc6
+        .tc6_library
         .iter()
+        .chain(sources.tc6.iter())
         .map(|(name, text)| mythos_logic_graphic::Source { name, text })
         .collect();
     let st = sources
@@ -207,7 +211,7 @@ fn lower_sources_with_probes(
 /// what it is alone ([`mythos_logic_backend_vm::data_layouts`]). A program compiled in the
 /// project is refused for whatever this refuses ([`compile_sources`]).
 pub fn check_project(sources: &Sources) -> Result<Vec<DataLayout>, Vec<Diagnostic>> {
-    let unit = mythos_logic_st::check_project(&sources.project())?;
+    let unit = check_project_unit(sources)?;
     let externals = mythos_logic_backend_vm::data_layouts(&unit).map_err(|d| vec![d])?;
     let data = data_uses(&unit, &externals, sources.data);
     Ok(data
@@ -253,9 +257,41 @@ pub struct LibraryBlock {
 /// PROGRAM is answered; a variable the front-end made ([`mythos_logic_ir::Var::hidden`]) is
 /// not a pin.
 pub fn library_blocks(sources: &Sources) -> Result<Vec<LibraryBlock>, Vec<Diagnostic>> {
-    let unit = mythos_logic_st::check_project(&sources.project())?;
+    let unit = check_project_unit(sources)?;
     mythos_logic_backend_vm::data_layouts(&unit).map_err(|d| vec![d])?;
     Ok(blocks_of(&unit))
+}
+
+/// Check the project's library when it contains graphical TC6 declarations. The ST checker
+/// already has a synthetic PROGRAM for this purpose. The graphic front-end needs the same
+/// entry point, so give it a synthetic ST PROGRAM that declares the project's data blocks.
+fn check_project_unit(sources: &Sources) -> Result<mythos_logic_ir::Unit, Vec<Diagnostic>> {
+    if sources.tc6_library.is_empty() {
+        return mythos_logic_st::check_project(&sources.project());
+    }
+    let mut st = String::from("PROGRAM ProjectCheck\nVAR_EXTERNAL\n");
+    for block in sources.data {
+        st.push_str("  ");
+        st.push_str(block.name);
+        st.push_str(" : ");
+        st.push_str(block.ty);
+        st.push_str(";\n");
+    }
+    st.push_str("END_VAR\nEND_PROGRAM\n");
+    let docs: Vec<mythos_logic_graphic::Source<'_>> = sources
+        .tc6_library
+        .iter()
+        .map(|(name, text)| mythos_logic_graphic::Source { name, text })
+        .collect();
+    mythos_logic_graphic::lower_project_with_probes(
+        &docs,
+        Some(&mythos_logic_graphic::Source {
+            name: "ProjectCheck.st",
+            text: &st,
+        }),
+        &sources.project(),
+    )
+    .map(|(unit, _)| unit)
 }
 
 /// The functions and function blocks of `unit` that are not the standard library's, with
@@ -346,7 +382,7 @@ pub fn compile_sources(
     target: &TargetProfile,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let (unit, probes) = lower_sources_with_probes(sources)?;
-    if !sources.project().is_empty() {
+    if !sources.project().is_empty() || !sources.tc6_library.is_empty() {
         // The project alone, laid out: a library type no program could hold is refused in
         // every program, used or not, as one in the program's own source is.
         check_project(sources)?;

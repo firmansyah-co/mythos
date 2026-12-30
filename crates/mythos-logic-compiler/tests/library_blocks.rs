@@ -169,3 +169,107 @@ fn a_library_of_types_alone_answers_an_empty_list() {
     assert_eq!(blocks(&[types]), vec![]);
     assert_eq!(blocks(&[]), vec![]);
 }
+
+#[test]
+fn graphical_function_and_function_block_sources_are_library_blocks() {
+    const TC6: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <fileHeader companyName="" productName="test" productVersion="1" creationDateTime="2026-12-30T00:00:00Z"/>
+  <contentHeader name="GraphicalLibrary"><coordinateInfo><fbd><scaling x="1" y="1"/></fbd></coordinateInfo></contentHeader>
+  <types><dataTypes/><pous>
+    <pou name="Scale" pouType="function">
+      <interface><returnType><REAL/></returnType><inputVars><variable name="raw"><type><REAL/></type></variable></inputVars></interface>
+      <body><FBD>
+        <inVariable localId="1"><position x="0" y="0"/><connectionPointOut/><expression>raw</expression></inVariable>
+        <outVariable localId="2"><position x="100" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><expression>Scale</expression></outVariable>
+      </FBD></body>
+    </pou>
+    <pou name="Valve" pouType="functionBlock">
+      <interface><inputVars><variable name="enable"><type><BOOL/></type></variable></inputVars><outputVars><variable name="active"><type><BOOL/></type></variable></outputVars></interface>
+      <body><FBD/></body>
+    </pou>
+  </pous></types>
+</project>"#;
+    let blocks = library_blocks(&Sources {
+        tc6_library: &[("logic/library/Graphical.xml", TC6)],
+        ..Default::default()
+    })
+    .unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(blocks[0].name, "Scale");
+    assert_eq!(blocks[0].result.as_deref(), Some("REAL"));
+    assert!(!blocks[0].function_block);
+    assert_eq!(blocks[1].name, "Valve");
+    assert!(blocks[1].function_block);
+}
+
+#[test]
+fn graphical_library_sources_support_ld_fbd_and_sfc_for_functions_and_function_blocks() {
+    fn source(name: &str, pou_type: &str, target: &str, body: &str, actions: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <types><dataTypes/><pous>
+    <pou name="{name}" pouType="{pou_type}">
+      <interface>{interface}</interface>{actions}
+      <body>{body}</body>
+    </pou>
+  </pous></types>
+</project>"#,
+            name = name,
+            pou_type = pou_type,
+            interface = if pou_type == "function" {
+                "<returnType><BOOL/></returnType><inputVars><variable name=\"Enable\"><type><BOOL/></type></variable></inputVars>"
+            } else {
+                "<inputVars><variable name=\"Enable\"><type><BOOL/></type></variable></inputVars><outputVars><variable name=\"Active\"><type><BOOL/></type></variable></outputVars>"
+            },
+            actions = actions,
+            body = body.replace("TARGET", target),
+        )
+    }
+
+    let bodies = [
+        (
+            "ld",
+            r#"<LD><leftPowerRail localId="1"><position x="0" y="0"/><connectionPointOut/></leftPowerRail><contact localId="2"><position x="100" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>Enable</variable></contact><coil localId="3"><position x="200" y="0"/><connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/><variable>TARGET</variable></coil><rightPowerRail localId="4"><position x="300" y="0"/><connectionPointIn><connection refLocalId="3"/></connectionPointIn></rightPowerRail></LD>"#,
+        ),
+        (
+            "fbd",
+            r#"<FBD><inVariable localId="1"><position x="0" y="0"/><connectionPointOut/><expression>Enable</expression></inVariable><outVariable localId="2"><position x="200" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><expression>TARGET</expression></outVariable></FBD>"#,
+        ),
+        (
+            "sfc",
+            r#"<SFC><step localId="1" name="Start" initialStep="true"><position x="0" y="0"/></step><actionBlock localId="2"><position x="200" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><action localId="3" qualifier="N"><relPosition x="0" y="0"/><reference name="Assign"/></action></actionBlock></SFC>"#,
+        ),
+    ];
+
+    for (language, body) in bodies {
+        let action_template = if language == "sfc" {
+            r#"<actions><action name="Assign"><body><ST><xhtml:p><![CDATA[TARGET := Enable;]]></xhtml:p></ST></body></action></actions>"#
+        } else {
+            ""
+        };
+        let mut found = Vec::new();
+        for (name, pou_type, target) in [
+            ("Scale", "function", "Scale"),
+            ("Valve", "functionBlock", "Active"),
+        ] {
+            let actions = action_template.replace("TARGET", target);
+            let text = source(name, pou_type, target, body, &actions);
+            let source_name = format!("logic/library/{language}_{name}.xml");
+            let blocks = library_blocks(&Sources {
+                tc6_library: &[(&source_name, &text)],
+                ..Default::default()
+            })
+            .unwrap_or_else(|d| panic!("{language} {name}: {d:?}"));
+            found.extend(blocks);
+        }
+        assert_eq!(
+            found.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
+            ["Scale", "Valve"],
+            "{language}"
+        );
+        assert_eq!(found[0].result.as_deref(), Some("BOOL"), "{language}");
+        assert!(!found[0].function_block, "{language}");
+        assert!(found[1].function_block, "{language}");
+    }
+}

@@ -352,16 +352,6 @@ fn read_pou(
             match lang {
                 Some(l) if l.name == "LD" => body = Some((Lang::Ld, l.clone())),
                 Some(l) if l.name == "FBD" => body = Some((Lang::Fbd, l.clone())),
-                // §6.7.1: SFC elements keep state, so only a function block or a program is
-                // structured with them.
-                Some(l) if l.name == "SFC" && kind == PouKind::Function => {
-                    diags.push(places.diag(
-                        line,
-                        format!(
-                            "the function {pou_name} has a body in SFC; a Sequential Function Chart keeps the state of its steps, so only a program or a function block has one (IEC 61131-3 ed. 3 §6.7.1)"
-                        ),
-                    ))
-                }
                 Some(l) if l.name == "SFC" => body = Some((Lang::Sfc, l.clone())),
                 Some(l) => diags.push(places.diag(
                     line,

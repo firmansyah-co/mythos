@@ -131,7 +131,7 @@ export function AddProjectDrawer({
 
   const category = CATEGORIES.find((candidate) => candidate.id === categoryId) ?? CATEGORIES[0]!;
   const selectedType = category.types.find((candidate) => candidate.id === typeId) ?? category.types[0]!;
-  const languages = category.languages?.filter((option) => category.id !== 'logic' || selectedType.id === 'program' || option.id === 'st') ?? [];
+  const languages = category.languages ?? [];
   const search = query.trim().toLowerCase();
   const visibleCategories = useMemo(
     () => CATEGORIES.filter((candidate) => {
@@ -298,10 +298,7 @@ export function AddProjectDrawer({
                       name="project-object-type"
                       value={type.id}
                       checked={type.id === selectedType.id}
-                      onChange={() => {
-                        setTypeId(type.id);
-                        if (category.id === 'logic' && type.id !== 'program') setLanguage('st');
-                      }}
+                      onChange={() => setTypeId(type.id)}
                     />
                     <span className="add-drawer__type-check"><Check size={13} aria-hidden /></span>
                     <span className="add-drawer__type-copy"><strong>{type.label}</strong><small>{type.description}</small></span>
@@ -317,7 +314,7 @@ export function AddProjectDrawer({
                     <span className="add-drawer__subhint">
                       {selectedType.id === 'program'
                         ? 'The PRG editor opens in this language.'
-                        : 'FC and FB are saved as Structured Text library declarations today.'}
+                        : 'The FC or FB declaration is saved in this language and opened in the Logic library editor.'}
                     </span>
                   </div>
                   <div className="add-drawer__language-list">
