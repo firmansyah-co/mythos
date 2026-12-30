@@ -96,6 +96,21 @@ describe('a project the controller is not running', () => {
     expect(container.querySelector('.badge--good, .badge--warn')).toBeNull();
   });
 
+  it('organizes the project tree into visual sections without adding keyboard stops', () => {
+    act(() => loadedIoConfig('water_intake', { connections: [modbusConnection('intake-plc', [OWN_TAG])] }));
+    const container = render(<ProjectTree />);
+
+    const sections = [...container.querySelectorAll<HTMLElement>('[data-testid^=\"tree-section-\"]')];
+    expect(sections.map((section) => section.textContent)).toEqual([
+      'Projectengineering',
+      'Connectivity1 configured',
+      'Runtime datastatus unknown',
+      'Assets & toolsno modules',
+    ]);
+    expect(sections.every((section) => section.getAttribute('role') === 'presentation')).toBe(true);
+    expect(container.querySelectorAll('[role=\"treeitem\"]').length).toBe(7);
+  });
+
   it('the project tree lists its configured connections and no runtime under them', () => {
     act(() => loadedIoConfig('water_intake', { connections: [modbusConnection('intake-plc', [OWN_TAG])] }));
     const container = render(<ProjectTree />);

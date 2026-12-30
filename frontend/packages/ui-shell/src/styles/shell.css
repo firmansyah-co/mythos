@@ -999,6 +999,52 @@
   white-space: nowrap;
 }
 
+/* Section labels keep a multi-runtime project scannable without adding extra keyboard
+   stops to the tree. They are visual landmarks, while every actionable object remains a
+   normal tree item. */
+.tree__section-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin: 8px 8px 2px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--c-chrome-border);
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.tree__section-heading:first-of-type {
+  margin-top: 4px;
+  border-top: 0;
+}
+
+.tree__section-icon {
+  display: inline-flex;
+  color: var(--c-accent);
+}
+
+.tree__section-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree__section-detail {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--c-text-faint);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  text-transform: none;
+  white-space: nowrap;
+}
+
 .tree__node:hover {
   background: var(--c-hover);
 }
