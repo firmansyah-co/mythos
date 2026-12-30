@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod install;
+pub mod profile;
 pub mod release;
 pub mod rollback;
 pub mod update;
