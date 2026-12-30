@@ -20,8 +20,9 @@
 //! library (below), which every program is compiled with.
 //!
 //! **The project's library and data (ADR-014 §2.7, §2.8).** Beside the programs, the module
-//! keeps the project's library: Structured Text sources of functions and function blocks,
-//! `library/<name>.st`, with no PROGRAM and no TYPE, compiled into every program. And it
+//! keeps the project's library: Structured Text sources of functions and function blocks in
+//! `library/<name>.st`, or PLCopen TC6 graphical sources in `library/<name>.xml`, with no
+//! PROGRAM and no TYPE, compiled into every program. And it
 //! *reads*, never writes, the data module's directory beside its own (`<project>/data/`): the
 //! project's user types (`types/<Name>.st`) and data blocks (`blocks.json`). Every check and
 //! build compiles the program with the types and the library, and with the data blocks; when
@@ -83,7 +84,8 @@ pub const LOCK_FILE: &str = ".lock.tmp";
 
 const PROGRAMS_FILE: &str = "programs.json";
 const SOURCES_DIR: &str = "programs";
-/// The project's library, in the module's own directory: `library/<name>.st`.
+/// The project's library, in the module's own directory: `library/<name>.st` or
+/// `library/<name>.xml`.
 const LIBRARY_DIR: &str = "library";
 /// The data module's directory beside this one (ADR-014 §2.8), read and never written.
 const DATA_DIR: &str = "data";
@@ -96,6 +98,7 @@ const PACKAGES_FILE: &str = "packages.json";
 const PACKAGES_DIR: &str = "packages";
 /// The extension of a library source or a type file, exactly.
 const SOURCE_EXTENSION: &str = ".st";
+const GRAPHIC_EXTENSION: &str = ".xml";
 /// Names that are a device on Windows whatever follows them: `CON.st` is the console there.
 /// Compared without regard to case, on every OS.
 const DEVICE_NAMES: &[&str] = &[
@@ -297,6 +300,13 @@ fn source_stem(file_name: &str, takes: fn(&str) -> bool) -> Option<&str> {
     takes(stem).then_some(stem)
 }
 
+fn graphic_source_stem(file_name: &str, takes: fn(&str) -> bool) -> Option<&str> {
+    let stem = file_name.strip_suffix(GRAPHIC_EXTENSION)?;
+    takes(stem).then_some(stem)
+}
+
+type SourceStem = for<'a> fn(&'a str, fn(&str) -> bool) -> Option<&'a str>;
+
 /// The data module's `blocks.json`: unknown keys refused, `retain` required, as it writes it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -321,6 +331,8 @@ struct Project {
     types: Vec<(String, String)>,
     /// `(source name, text)` of each library source: `logic/library/X.st`, by file name.
     library: Vec<(String, String)>,
+    /// `(source name, TC6 text)` of graphical library sources: `logic/library/X.xml`.
+    library_tc6: Vec<(String, String)>,
     blocks: Vec<BlockEntry>,
     /// Why the project's data cannot be read as it is: `blocks.json` is not the project's
     /// data blocks (or not a file), `data/types` is not a directory, a type file is not text.
@@ -346,6 +358,7 @@ impl Project {
     fn is_empty(&self) -> bool {
         self.types.is_empty()
             && self.library.is_empty()
+            && self.library_tc6.is_empty()
             && self.blocks.is_empty()
             && self.problems.is_empty()
             && self.unreadable_library.is_empty()
@@ -368,6 +381,14 @@ fn list_sources(
     dir: &Path,
     takes: fn(&str) -> bool,
 ) -> Result<Vec<(String, PathBuf)>, (PathBuf, std::io::Error)> {
+    list_sources_with(dir, takes, source_stem)
+}
+
+fn list_sources_with(
+    dir: &Path,
+    takes: fn(&str) -> bool,
+    stem_of: SourceStem,
+) -> Result<Vec<(String, PathBuf)>, (PathBuf, std::io::Error)> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -382,7 +403,7 @@ fn list_sources(
             continue;
         }
         let file_name = entry.file_name();
-        let Some(stem) = file_name.to_str().and_then(|n| source_stem(n, takes)) else {
+        let Some(stem) = file_name.to_str().and_then(|n| stem_of(n, takes)) else {
             continue;
         };
         sources.push((stem.to_string(), path));
@@ -404,6 +425,29 @@ fn read_sources(dir: &Path, takes: fn(&str) -> bool) -> Result<Read, (PathBuf, s
         unreadable: Vec::new(),
     };
     for (stem, path) in list_sources(dir, takes)? {
+        match std::fs::read(&path) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => read.texts.push((stem, text)),
+                Err(e) => read
+                    .unreadable
+                    .push((stem, format!("it is not UTF-8 text ({})", e.utf8_error()))),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => read.unreadable.push((stem, e.to_string())),
+        }
+    }
+    Ok(read)
+}
+
+fn read_graphic_sources(
+    dir: &Path,
+    takes: fn(&str) -> bool,
+) -> Result<Read, (PathBuf, std::io::Error)> {
+    let mut read = Read {
+        texts: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    for (stem, path) in list_sources_with(dir, takes, graphic_source_stem)? {
         match std::fs::read(&path) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => read.texts.push((stem, text)),
@@ -474,6 +518,8 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
     let types_dir = data.join(TYPES_DIR);
     let library = read_sources(&logic.join(LIBRARY_DIR), library_file)
         .map_err(|(path, e)| error(500, format!("{}: {e}", path.display())))?;
+    let graphic_library = read_graphic_sources(&logic.join(LIBRARY_DIR), library_file)
+        .map_err(|(path, e)| error(500, format!("{}: {e}", path.display())))?;
     let first = read_blocks(&blocks_path);
     let mut types = read_sources(&types_dir, type_name);
     let mut blocks = read_blocks(&blocks_path);
@@ -527,7 +573,7 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
             Vec::new()
         }
     };
-    let unreadable_library = library
+    let mut unreadable_library = library
         .unreadable
         .into_iter()
         .map(|(stem, why)| {
@@ -535,7 +581,12 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
             let message = format!("{name} cannot be read as a library source: {why}");
             of_source(name, message)
         })
-        .collect();
+        .collect::<Vec<_>>();
+    unreadable_library.extend(graphic_library.unreadable.into_iter().map(|(stem, why)| {
+        let name = format!("logic/library/{stem}{GRAPHIC_EXTENSION}");
+        let message = format!("{name} cannot be read as a library source: {why}");
+        of_source(name, message)
+    }));
     let (packages, unreadable_packages) = packages::of_project(logic);
     Ok(Project {
         types,
@@ -543,6 +594,11 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
             .texts
             .into_iter()
             .map(|(stem, text)| (named("logic/library", &stem), text))
+            .collect(),
+        library_tc6: graphic_library
+            .texts
+            .into_iter()
+            .map(|(stem, text)| (format!("logic/library/{stem}{GRAPHIC_EXTENSION}"), text))
             .collect(),
         blocks,
         problems,
@@ -612,12 +668,29 @@ fn declared_function_blocks(project: &Project) -> Vec<(String, &str)> {
     project
         .library
         .iter()
+        .chain(project.library_tc6.iter())
         .flat_map(|(source, text)| {
-            function_blocks_in(text)
+            function_blocks_in_source(source, text)
                 .into_iter()
                 .map(move |name| (name, source.as_str()))
         })
         .collect()
+}
+
+fn function_blocks_in_source(source: &str, text: &str) -> Vec<String> {
+    if source.ends_with(GRAPHIC_EXTENSION) {
+        let one = [(source, text)];
+        return mythos_logic_compiler::library_blocks(&Sources {
+            tc6_library: &one,
+            ..Default::default()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| b.function_block)
+        .map(|b| b.name)
+        .collect();
+    }
+    function_blocks_in(text)
 }
 
 /// The data blocks that are an instance of a function block of the project's own library
@@ -792,6 +865,7 @@ fn library_refusals(project: &Project) -> Vec<Diagnostic> {
 /// does not use.
 struct Given<'a> {
     library: Vec<(&'a str, &'a str)>,
+    tc6_library: Vec<(&'a str, &'a str)>,
     data: Vec<DataBlock<'a>>,
     problems: Option<Vec<Diagnostic>>,
 }
@@ -804,6 +878,7 @@ fn given(project: &Project) -> Given<'_> {
             library.extend(pairs(&project.library));
             Given {
                 library,
+                tc6_library: pairs(&project.library_tc6),
                 data: data_blocks(&project.blocks),
                 problems: None,
             }
@@ -821,6 +896,7 @@ fn given(project: &Project) -> Given<'_> {
             library.extend(pairs(&project.library));
             Given {
                 library,
+                tc6_library: pairs(&project.library_tc6),
                 data: Vec::new(),
                 problems: Some(problems),
             }
@@ -955,11 +1031,20 @@ fn temporary_path(path: &Path) -> Option<PathBuf> {
 
 /// The library sources' names, by file name; nothing is read but the directory.
 fn library_names(data: &Path) -> Result<Vec<String>, Refusal> {
-    Ok(list_sources(&data.join(LIBRARY_DIR), library_file)
+    let dir = data.join(LIBRARY_DIR);
+    let mut names = list_sources(&dir, library_file)
         .map_err(|(path, e)| error(500, format!("{}: {e}", path.display())))?
         .into_iter()
         .map(|(stem, _)| stem)
-        .collect())
+        .chain(
+            list_sources_with(&dir, library_file, graphic_source_stem)
+                .map_err(|(path, e)| error(500, format!("{}: {e}", path.display())))?
+                .into_iter()
+                .map(|(stem, _)| stem),
+        )
+        .collect::<Vec<_>>();
+    names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    Ok(names)
 }
 
 /// The stored spelling of library source `name`: the exact one when it is stored (two
@@ -974,9 +1059,55 @@ fn stored_library_name(data: &Path, name: &str) -> Result<Option<String>, Refusa
         .cloned())
 }
 
-fn library_path(data: &Path, stem: &str) -> PathBuf {
-    data.join(LIBRARY_DIR)
-        .join(format!("{stem}{SOURCE_EXTENSION}"))
+fn library_path_for(data: &Path, stem: &str, language: &str) -> Result<PathBuf, Refusal> {
+    let extension = match language {
+        "st" => SOURCE_EXTENSION,
+        "ld" | "fbd" | "sfc" => GRAPHIC_EXTENSION,
+        other => {
+            return Err(error(
+                400,
+                format!("'{other}' is not a library language: use st, ld, fbd or sfc"),
+            ))
+        }
+    };
+    Ok(data.join(LIBRARY_DIR).join(format!("{stem}{extension}")))
+}
+
+fn stored_library_file(data: &Path, name: &str) -> Result<Option<(String, PathBuf)>, Refusal> {
+    let dir = data.join(LIBRARY_DIR);
+    let mut files = list_sources(&dir, library_file)
+        .map_err(|(path, e)| error(500, format!("{}: {e}", path.display())))?;
+    files.extend(
+        list_sources_with(&dir, library_file, graphic_source_stem)
+            .map_err(|(path, e)| error(500, format!("{}: {e}", path.display())))?,
+    );
+    Ok(files
+        .iter()
+        .find(|(stem, _)| stem == name)
+        .or_else(|| {
+            files
+                .iter()
+                .find(|(stem, _)| stem.eq_ignore_ascii_case(name))
+        })
+        .map(|(stem, path)| (stem.clone(), path.clone())))
+}
+
+fn graphic_language(text: &str) -> Option<&'static str> {
+    // `<coordinateInfo>` contains one scaling entry for every graphical editor, so looking
+    // through the whole document would report SFC for every source. Only the POU body selects
+    // the stored language. The source is already validated when it is saved, and this fallback
+    // only labels files that were edited by hand.
+    let upper = text.to_ascii_uppercase();
+    let body = upper.find("<BODY").map(|at| &upper[at..]).unwrap_or(&upper);
+    if body.contains("<SFC") {
+        Some("sfc")
+    } else if body.contains("<FBD") {
+        Some("fbd")
+    } else if body.contains("<LD") {
+        Some("ld")
+    } else {
+        None
+    }
 }
 
 /// What a new program starts as. In Structured Text, every section a program may have, empty.
@@ -1444,6 +1575,7 @@ fn with_sources<T>(
         Sources {
             st: None,
             tc6: &own,
+            tc6_library: &given.tc6_library,
             library: &given.library,
             data: &given.data,
         }
@@ -1451,6 +1583,7 @@ fn with_sources<T>(
         Sources {
             st: Some(own[0]),
             tc6: &[],
+            tc6_library: &given.tc6_library,
             library: &given.library,
             data: &given.data,
         }
@@ -2097,25 +2230,29 @@ pub fn manifest() -> ModuleManifest {
                 &format!("Remove a library package from the project, by id (without regard to case): its entry in logic/packages.json, then its file. Refused (409) while another package depends on it ('dependents'), unless this one reaches that one through its own dependencies, directly or through other packages (a cycle made by hand: answered in 'dependents_in_a_cycle', and those packages are left with a dependency the project no longer has). A package whose file does not read, so that whether it depends on this one cannot be told, does not refuse it: it is answered in 'dependents_unknown'. Refused (409) while a program of the project that compiles uses a block of it, directly or through another block ('users': [{{program, blocks}}]: take them out of the programs first), and while a source of the project's library calls a block of it, the library checking today and not without the package ('library_users': [{{source, blocks}}], blocks being those of the package the source names: every program is compiled with the whole library, so none would compile after the remove; take them out of the library first); each key is there only when it names one. A program that does not compile does not refuse it: whether it uses the package is not known, and it is answered in 'unknown' ({{program, why}}; program null when logic/programs.json cannot be read, so which programs there are is not known, or when the library directory cannot be listed, so which programs and library sources use it is not known). A library that does not check today does not refuse it either: it is answered in 'unknown' as {{library: 'logic/library', why}}. A package whose own file is missing or changed can be removed (every program is then refused for it, so each is in 'unknown'). Answers 'removed': {{id, version}}, and 'left' with the stored file's path and why when the entry is gone and the file could not be deleted. {COMPILED_WITH}"),
                 None, &[]),
             route("GET", "/library", "viewer", "list_logic_library",
-                "The project's library: Structured Text sources of functions and function blocks shared by every program, by name. Reads only; nothing is written, compiled or loaded.", None, &[]),
+                "The project's library: Structured Text sources in .st files and PLCopen TC6 graphical sources in .xml files, holding functions and function blocks shared by every program, by name. Reads only; nothing is written, compiled or loaded.", None, &[]),
             route("GET", "/library/:name", "viewer", "get_logic_library_source",
-                "A source of the project's library, by name (without regard to case; answered with its stored spelling): Structured Text holding functions and function blocks. Reads only.", None, &[]),
+                "A source of the project's library, by name (without regard to case; answered with its stored spelling): Structured Text in .st or PLCopen TC6 graphical LD, FBD or SFC in .xml, holding functions and function blocks. Reads only.", None, &[]),
             route("PUT", "/library/:name", "engineer", "save_logic_library_source",
-                "Make or replace a source of the project's library: Structured Text holding FUNCTIONs and FUNCTION_BLOCKs, no PROGRAM and no TYPE (the project's types are made in the data module). Every program is compiled with every library source, and a mistake in one refuses every program, so check it first with check_logic_library. Nothing is compiled or loaded by this call; a name that differs only in case from a stored one is refused.",
+                "Make or replace a source of the project's library: Structured Text in .st, or PLCopen TC6 Ladder Diagram, Function Block Diagram or Sequential Function Chart in .xml, holding FUNCTIONs and FUNCTION_BLOCKs, no PROGRAM and no TYPE (the project's types are made in the data module). Every program is compiled with every library source, and a mistake in one refuses every program, so check it first with check_logic_library. Nothing is compiled or loaded by this call; a name that differs only in case from a stored one is refused.",
                 Some(json!({
                     "type": "object",
                     "required": ["source"],
-                    "properties": { "source": { "type": "string", "description": "Structured Text: FUNCTION … END_FUNCTION and FUNCTION_BLOCK … END_FUNCTION_BLOCK" } }
+                    "properties": {
+                        "source": { "type": "string", "description": "Structured Text, or PLCopen TC6 XML for LD, FBD or SFC" },
+                        "language": { "type": "string", "enum": ["st", "ld", "fbd", "sfc"], "default": "st", "description": "The source language. st writes .st, graphical languages write .xml" }
+                    }
                 })), &[]),
             route("DELETE", "/library/:name", "engineer", "delete_logic_library_source",
                 "Remove a source from the project's library. Every program is then compiled without it: one that uses what it held no longer compiles. Refused, with nothing removed, while a data block of the project is an instance of a function block that only this source declares. Nothing is built or loaded.", None, &[]),
             route("POST", "/library/check", "viewer", "check_logic_library",
-                "Check the project's library with the compiler, with the project's library packages, user types and data blocks, without saving or building anything: the stored sources, or with 'name' and 'source' (both or neither) that one source's text put in, new or replacing. Answers 'ok' and the diagnostics, each with 'source' naming its file when it is about one: a library source (logic/library/<name>.st), a type of the data module (data/types/<Name>.st), a source of a library package (logic/packages/<id>/<version>/src/<name>.st), a package's stored file (logic/packages/<id>/<version>.zip: missing, changed since it was added, no longer read as a package, or depending on a package logic/packages.json no longer lists) or logic/packages.json; when the project's types and data blocks do not check, the library is checked without them and 'project_problems' says why. Only when 'ok' is true it also answers 'blocks': each FUNCTION and FUNCTION_BLOCK the library declares, in the order the library is compiled: first the packages' blocks, package by package in the order of their ids without regard to case and in each by the path of its source, then the project's own library sources by file name; in each source in the order of its declarations; as {name, kind: 'function' or 'function_block', inputs: [{name, type}], outputs: [{name, type}], result}: inputs are the VAR_INPUT variables and outputs the VAR_OUTPUT ones in declaration order, names as declared and types as a program writes them, outputs empty for a function, and result the function's type or null for a function block, and 'package', the package's id, for a block a library package of the project declares (the library is checked with the packages); no block of the standard library and no PROGRAM is in it. A library that does not check answers no 'blocks'.",
+                "Check the project's library with the compiler, with the project's library packages, user types and data blocks, without saving or building anything: the stored sources, or with 'name', 'source' and optional 'language' (all three for a draft, or none) that one source's text put in, new or replacing. Answers 'ok' and the diagnostics, each with 'source' naming its file when it is about one: a library source (logic/library/<name>.st or .xml), a type of the data module (data/types/<Name>.st), a source of a library package (logic/packages/<id>/<version>/src/<name>.st), a package's stored file (logic/packages/<id>/<version>.zip: missing, changed since it was added, no longer read as a package, or depending on a package logic/packages.json no longer lists) or logic/packages.json; when the project's types and data blocks do not check, the library is checked without them and 'project_problems' says why. Only when 'ok' is true it also answers 'blocks': each FUNCTION and FUNCTION_BLOCK the library declares, in the order the library is compiled: first the packages' blocks, package by package in the order of their ids without regard to case and in each by the path of its source, then the project's own library sources by file name; in each source in the order of its declarations; as {name, kind: 'function' or 'function_block', inputs: [{name, type}], outputs: [{name, type}], result}: inputs are the VAR_INPUT variables and outputs the VAR_OUTPUT ones in declaration order, names as declared and types as a program writes them, outputs empty for a function, and result the function's type or null for a function block, and 'package', the package's id, for a block a library package of the project declares (the library is checked with the packages); no block of the standard library and no PROGRAM is in it. A library that does not check answers no 'blocks'.",
                 Some(json!({
                     "type": "object",
                     "properties": {
                         "name": { "type": "string", "description": "A library source's name; give source with it" },
-                        "source": { "type": "string", "description": "That source's text; give name with it" }
+                        "source": { "type": "string", "description": "That source's text; give name with it" },
+                        "language": { "type": "string", "enum": ["st", "ld", "fbd", "sfc"], "default": "st", "description": "The draft source language" }
                     }
                 })), &[]),
             route("GET", "/runtimes", "viewer", "list_logic_runtimes",
@@ -2161,6 +2298,8 @@ struct Create {
 #[derive(Deserialize)]
 struct SourceBody {
     source: String,
+    #[serde(default)]
+    language: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -2469,6 +2608,8 @@ struct LibraryCheckBody {
     name: Option<String>,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
 }
 
 /// The routes of the project's library: the reply, and the data of the event to send when a
@@ -2479,21 +2620,42 @@ fn library(call: &HttpCall, data: &Path) -> (HttpReply, Option<Value>) {
     let mut event = None;
     let result = match (call.method.as_str(), call.route.as_str()) {
         ("GET", "/library") => library_names(data).map(|names| {
-            json!({ "sources": names.iter().map(|stem| json!({ "name": stem })).collect::<Vec<_>>() })
+            json!({ "sources": names.iter().map(|stem| {
+                let language = stored_library_file(data, stem).ok().flatten().and_then(|(_, path)| {
+                    if path.extension().and_then(|e| e.to_str()) == Some("st") {
+                        Some("st")
+                    } else {
+                        std::fs::read_to_string(path).ok().and_then(|text| graphic_language(&text))
+                    }
+                });
+                let mut item = json!({ "name": stem });
+                if let Some(language) = language.filter(|language| *language != "st") { item["language"] = json!(language); }
+                item
+            }).collect::<Vec<_>>() })
         }),
         ("GET", "/library/:name") => (|| {
-            let stem = stored_library_name(data, name)?.ok_or_else(|| no_library_source(name))?;
-            let path = library_path(data, &stem);
+            let (stem, path) = stored_library_file(data, name)?.ok_or_else(|| no_library_source(name))?;
             let source = std::fs::read_to_string(&path)
                 .map_err(|e| error(500, format!("{}: {e}", path.display())))?;
-            Ok(json!({ "name": stem, "source": source }))
+            let language = if path.extension().and_then(|e| e.to_str()) == Some("st") { "st" } else { graphic_language(&source).unwrap_or("ld") };
+            let mut answer = json!({ "name": stem, "source": source });
+            if language != "st" { answer["language"] = json!(language); }
+            Ok(answer)
         })(),
         ("PUT", "/library/:name") => body::<SourceBody>(call).and_then(|b| {
             let stored = stored_library_name(data, name)?;
             if let Some(other) = stored.as_deref().filter(|s| *s != name) {
                 return Err(other_spelling(other));
             }
-            write_synced(&library_path(data, name), b.source.as_bytes())?;
+            let language = b.language.as_deref().unwrap_or("st");
+            let path = library_path_for(data, name, language)?;
+            let old = stored_library_file(data, name)?;
+            write_synced(&path, b.source.as_bytes())?;
+            if let Some((_, old_path)) = old {
+                if old_path != path {
+                    remove_written(&old_path)?;
+                }
+            }
             event = Some(json!({ "project": project, "name": name, "what": "saved" }));
             Ok(json!({ "name": name, "created": stored.is_none() }))
         }),
@@ -2503,14 +2665,15 @@ fn library(call: &HttpCall, data: &Path) -> (HttpReply, Option<Value>) {
             // would be left with no type: as the data module refuses to delete a type a block
             // has, this is refused.
             let held = read_project(data)?;
-            let source = format!("logic/library/{stem}{SOURCE_EXTENSION}");
+            let (_, path) = stored_library_file(data, &stem)?.ok_or_else(|| no_library_source(&stem))?;
+            let source = format!("logic/library/{stem}{}", path.extension().and_then(|e| e.to_str()).map(|e| format!(".{e}")).unwrap_or_else(|| SOURCE_EXTENSION.to_string()));
             let users: Vec<String> = instance_blocks(&held)
                 .into_iter()
                 .filter(|(_, _, declared_in)| *declared_in == source)
                 .filter(|(_, fb, _)| {
-                    !held.library.iter().any(|(other, text)| {
+                    !held.library.iter().chain(held.library_tc6.iter()).any(|(other, text)| {
                         *other != source
-                            && function_blocks_in(text)
+                            && function_blocks_in_source(other, text)
                                 .iter()
                                 .any(|n| n.eq_ignore_ascii_case(fb))
                     })
@@ -2528,7 +2691,6 @@ fn library(call: &HttpCall, data: &Path) -> (HttpReply, Option<Value>) {
             }
             // The listed spelling's file, never the request's: on Linux another spelling is
             // another file.
-            let path = library_path(data, &stem);
             remove_written(&path)?;
             event = Some(json!({ "project": project, "name": stem, "what": "deleted" }));
             Ok(json!({ "deleted": stem }))
@@ -2549,7 +2711,11 @@ fn library(call: &HttpCall, data: &Path) -> (HttpReply, Option<Value>) {
                     {
                         return Err(other_spelling(&other));
                     }
-                    Some((n, t))
+                    let language = given.language.unwrap_or_else(|| "st".into());
+                    if !matches!(language.as_str(), "st" | "ld" | "fbd" | "sfc") {
+                        return Err(error(400, format!("'{language}' is not a library language: use st, ld, fbd or sfc")));
+                    }
+                    Some((n, t, language))
                 }
                 _ => return Err(error(400, "give both name and source, or neither")),
             };
@@ -2578,21 +2744,37 @@ fn other_spelling(existing: &str) -> Refusal {
 
 /// The project's library checked with the compiler, with `draft` (a source's name and text)
 /// put in, new or replacing: what every program would be refused for.
-fn check_library(mut project: Project, draft: Option<(String, String)>) -> Value {
-    if let Some((name, text)) = draft {
-        let source = format!("logic/library/{name}{SOURCE_EXTENSION}");
+fn check_library(mut project: Project, draft: Option<(String, String, String)>) -> Value {
+    if let Some((name, text, language)) = draft {
+        let extension = if language == "st" {
+            SOURCE_EXTENSION
+        } else {
+            GRAPHIC_EXTENSION
+        };
+        let source = format!("logic/library/{name}{extension}");
+        let prefix = format!("logic/library/{name}.");
         // A stored file that is not text is replaced like any other.
         project
             .unreadable_library
-            .retain(|d| d.source.as_deref() != Some(source.as_str()));
-        match project.library.iter_mut().find(|(n, _)| *n == source) {
-            Some(stored) => stored.1 = text,
-            None => {
-                project.library.push((source, text));
-                project
-                    .library
-                    .sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
+            .retain(|d| !d.source.as_deref().is_some_and(|s| s.starts_with(&prefix)));
+        project.library.retain(|(n, _)| !n.starts_with(&prefix));
+        project.library_tc6.retain(|(n, _)| !n.starts_with(&prefix));
+        if language == "st" {
+            match project.library.iter_mut().find(|(n, _)| *n == source) {
+                Some(stored) => stored.1 = text,
+                None => project.library.push((source, text)),
             }
+            project
+                .library
+                .sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
+        } else {
+            match project.library_tc6.iter_mut().find(|(n, _)| *n == source) {
+                Some(stored) => stored.1 = text,
+                None => project.library_tc6.push((source, text)),
+            }
+            project
+                .library_tc6
+                .sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
         }
     }
     let given = given(&project);
@@ -2600,6 +2782,7 @@ fn check_library(mut project: Project, draft: Option<(String, String)>) -> Value
     let checked = if diagnostics.is_empty() {
         mythos_logic_compiler::library_blocks(&Sources {
             library: &given.library,
+            tc6_library: &given.tc6_library,
             data: &given.data,
             ..Default::default()
         })
@@ -4691,6 +4874,82 @@ END_PROGRAM";
     }
 
     #[test]
+    fn a_graphical_library_source_is_saved_as_xml_and_checked_with_its_language() {
+        const GRAPHIC: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <contentHeader><coordinateInfo><ld><scaling x="1" y="1"/></ld><fbd><scaling x="1" y="1"/></fbd><sfc><scaling x="1" y="1"/></sfc></coordinateInfo></contentHeader>
+  <types><dataTypes/><pous>
+    <pou name="Scale" pouType="function">
+      <interface><returnType><BOOL/></returnType><inputVars><variable name="Enable"><type><BOOL/></type></variable></inputVars></interface>
+      <body><FBD><inVariable localId="1"><position x="0" y="0"/><connectionPointOut/><expression>Enable</expression></inVariable><outVariable localId="2"><position x="200" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><expression>Scale</expression></outVariable></FBD></body>
+    </pou>
+    <pou name="Valve" pouType="functionBlock">
+      <interface><inputVars><variable name="Enable"><type><BOOL/></type></variable></inputVars><outputVars><variable name="Active"><type><BOOL/></type></variable></outputVars></interface>
+      <body><FBD><inVariable localId="1"><position x="0" y="0"/><connectionPointOut/><expression>Enable</expression></inVariable><outVariable localId="2"><position x="200" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><expression>Active</expression></outVariable></FBD></body>
+    </pou>
+  </pous></types>
+</project>"#;
+        let dir = project_dir();
+        let logic = &dir.logic;
+        let (reply, event) = library(
+            &call(
+                "PUT",
+                "/library/:name",
+                Some("Visual"),
+                Some(json!({"source": GRAPHIC, "language": "fbd"})),
+                logic,
+            ),
+            logic,
+        );
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(event.unwrap()["what"], "saved");
+        assert!(logic.join("library/Visual.xml").is_file());
+        assert!(!logic.join("library/Visual.st").exists());
+
+        let (reply, _) = library(&call("GET", "/library", None, None, logic), logic);
+        assert_eq!(
+            reply.body,
+            json!({"sources": [{"name": "Visual", "language": "fbd"}]})
+        );
+        let (reply, _) = library(
+            &call("GET", "/library/:name", Some("visual"), None, logic),
+            logic,
+        );
+        assert_eq!(
+            reply.body,
+            json!({"name": "Visual", "source": GRAPHIC, "language": "fbd"})
+        );
+        let (reply, _) = library(
+            &call(
+                "POST",
+                "/library/check",
+                None,
+                Some(json!({"name": "Visual", "source": GRAPHIC, "language": "fbd"})),
+                logic,
+            ),
+            logic,
+        );
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(reply.body["ok"], true, "{}", reply.body);
+        assert_eq!(reply.body["blocks"][0]["name"], "Scale");
+        assert_eq!(reply.body["blocks"][1]["kind"], "function_block");
+
+        let (reply, _) = library(
+            &call(
+                "PUT",
+                "/library/:name",
+                Some("Visual"),
+                Some(json!({"source": MOTORS})),
+                logic,
+            ),
+            logic,
+        );
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert!(logic.join("library/Visual.st").is_file());
+        assert!(!logic.join("library/Visual.xml").exists());
+    }
+
+    #[test]
     fn a_library_that_checks_answers_each_block_with_its_inputs_and_outputs_in_declaration_order() {
         let dir = project_dir();
         dir.types("TYPE Point : STRUCT x : INT; y : INT; END_STRUCT; END_TYPE\n");
@@ -4808,7 +5067,10 @@ END_FUNCTION
         let before = snapshot();
         super::check(&writer_entry(), WRITER, &dir.project());
         super::build(&writer_entry(), WRITER, None, &dir.project()).unwrap();
-        check_library(dir.project(), Some(("Motors".into(), MOTORS.into())));
+        check_library(
+            dir.project(),
+            Some(("Motors".into(), MOTORS.into(), "st".into())),
+        );
         assert_eq!(snapshot(), before);
         // A project whose data directory is not there is not given one.
         let bare = project_dir();

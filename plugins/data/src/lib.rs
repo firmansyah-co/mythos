@@ -72,6 +72,7 @@ const LIBRARY_NAME: &str = "logic/library";
 const BLOCKS_FILE: &str = "blocks.json";
 /// The extension of a type file, exactly.
 const TYPE_EXTENSION: &str = ".st";
+const GRAPHIC_EXTENSION: &str = ".xml";
 /// In the data directory, the file whose lock every write holds, so that two processes serving
 /// one project (a hot swap starts the new one before the old one stops) never check and write
 /// at the same time: each would check the state it read, write a different file, and leave
@@ -359,6 +360,7 @@ fn read_function_blocks(data: &Path) -> Result<LibraryRead, String> {
     };
     let mut sources = Vec::new();
     let mut unread = Vec::new();
+    let mut found: Vec<(String, String)> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         // Not followed: a link is not a regular file directly in the library.
@@ -366,17 +368,46 @@ fn read_function_blocks(data: &Path) -> Result<LibraryRead, String> {
             continue;
         }
         let file_name = entry.file_name();
-        let Some(stem) = file_name.to_str().and_then(library_source_stem) else {
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let (stem, graphic) = if let Some(stem) = library_source_stem(file_name) {
+            (stem, false)
+        } else if let Some(stem) = file_name
+            .strip_suffix(GRAPHIC_EXTENSION)
+            .filter(|s| library_name(s))
+        {
+            (stem, true)
+        } else {
             continue;
         };
         match std::fs::read_to_string(entry.path()) {
-            Ok(text) => sources.push((stem.to_string(), text)),
+            Ok(text) => {
+                if graphic {
+                    let one = [(file_name, text.as_str())];
+                    let blocks =
+                        mythos_logic_compiler::library_blocks(&mythos_logic_compiler::Sources {
+                            tc6_library: &one,
+                            ..Default::default()
+                        })
+                        .map_err(|d| format!("{}: {d:?}", file_name))?;
+                    for block in blocks.into_iter().filter(|b| b.function_block) {
+                        if !found
+                            .iter()
+                            .any(|(n, _)| n.eq_ignore_ascii_case(&block.name))
+                        {
+                            found.push((block.name, stem.to_string()));
+                        }
+                    }
+                } else {
+                    sources.push((stem.to_string(), text));
+                }
+            }
             Err(e) => unread.push((stem.to_string(), e.to_string())),
         }
     }
     sort_types(&mut sources);
     sort_types(&mut unread);
-    let mut found: Vec<(String, String)> = Vec::new();
     for (stem, text) in sources {
         let (read, _) =
             mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(&text)).source();

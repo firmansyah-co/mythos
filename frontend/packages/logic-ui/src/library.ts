@@ -11,6 +11,7 @@ import { host, type Diagnostic } from './bridge';
 export const LIBRARY_EDITOR = 'logic-library';
 /** Sent by the logic module after a library source was saved or deleted. */
 export const LIBRARY_CHANGED_EVENT = 'LOGIC_LIBRARY_CHANGED';
+export type LibraryLanguage = 'st' | 'ld' | 'fbd' | 'sfc';
 /**
  * Sent by the data module after each write of a user type or a data block (plugins/data,
  * `DATA_CHANGED_EVENT`). Followed here by its name: every program and the library are compiled
@@ -67,6 +68,22 @@ export function libraryDeclarationTemplate(name: string, kind: LibraryDeclaratio
   return `FUNCTION_BLOCK ${name}\nVAR_INPUT\n  Enable : BOOL;\nEND_VAR\nVAR_OUTPUT\n  Active : BOOL;\nEND_VAR\n\n  Active := Enable;\nEND_FUNCTION_BLOCK\n`;
 }
 
+/** A minimal PLCopen TC6 declaration for a graphical FC or FB library source. */
+export function graphicalLibraryDeclarationTemplate(name: string, kind: LibraryDeclarationKind, language: Exclude<LibraryLanguage, 'st'>): string {
+  const pouType = kind === 'function' ? 'function' : 'functionBlock';
+  const interfaceXml = kind === 'function'
+    ? '<returnType><BOOL/></returnType><inputVars><variable name="Enable"><type><BOOL/></type></variable></inputVars>'
+    : '<inputVars><variable name="Enable"><type><BOOL/></type></variable></inputVars><outputVars><variable name="Active"><type><BOOL/></type></variable></outputVars>';
+  const target = kind === 'function' ? name : 'Active';
+  const body = language === 'ld'
+    ? `<LD><leftPowerRail localId="1"><position x="0" y="0"/><connectionPointOut formalParameter=""/></leftPowerRail><contact localId="2"><position x="100" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>Enable</variable></contact><coil localId="3"><position x="200" y="0"/><connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/><variable>${target}</variable></coil><rightPowerRail localId="4"><position x="300" y="0"/><connectionPointIn><connection refLocalId="3"/></connectionPointIn></rightPowerRail></LD>`
+    : language === 'fbd'
+      ? `<FBD><inVariable localId="1"><position x="0" y="0"/><connectionPointOut/><expression>Enable</expression></inVariable><outVariable localId="2"><position x="200" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><expression>${target}</expression></outVariable></FBD>`
+      : `<SFC><step localId="1" name="Start" initialStep="true"><position x="0" y="0"/><connectionPointOut formalParameter=""/><connectionPointOutAction formalParameter=""/></step><actionBlock localId="2"><position x="200" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><action localId="3" qualifier="N"><relPosition x="0" y="0"/><reference name="Assign"/></action></actionBlock></SFC>`;
+  const actions = language === 'sfc' ? `<actions><action name="Assign"><body><ST><xhtml:p><![CDATA[${target} := Enable;]]></xhtml:p></ST></body></action></actions>` : '';
+  return `<?xml version="1.0" encoding="utf-8"?>\n<project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n  <fileHeader companyName="" productName="MythOS" productVersion="1" creationDateTime="2026-12-30T00:00:00Z"/>\n  <contentHeader name="${name}"><coordinateInfo><ld><scaling x="1" y="1"/></ld><fbd><scaling x="1" y="1"/></fbd><sfc><scaling x="1" y="1"/></sfc></coordinateInfo></contentHeader>\n  <types><dataTypes/><pous><pou name="${name}" pouType="${pouType}"><interface>${interfaceXml}</interface>${actions}<body>${body}</body></pou></pous></types>\n</project>\n`;
+}
+
 /** `LOGIC_LIBRARY_CHANGED`'s data. */
 export interface LibraryChanged {
   project: string;
@@ -85,14 +102,15 @@ export function libraryEventOf(data: unknown): LibraryChanged | null {
 }
 
 /** Whether a diagnostic is about the text of library source `name`, so its line is a line of that text. */
-export const isOfThisSource = (d: Diagnostic, name: string): boolean => d.source === `logic/library/${name}.st`;
+export const isOfThisSource = (d: Diagnostic, name: string): boolean =>
+  d.source === `logic/library/${name}.st` || d.source === `logic/library/${name}.xml`;
 
 /**
  * The library source a diagnostic is about, when it is one the module listed last (`listed`);
  * `null` for any other (a type's file, a program's, a source not listed, or no list read).
  */
 export function librarySourceOf(d: Diagnostic, listed: readonly string[] | null): string | null {
-  const m = /^logic\/library\/(.+)\.st$/.exec(d.source ?? '');
+  const m = /^logic\/library\/(.+)\.(?:st|xml)$/.exec(d.source ?? '');
   if (m === null || listed === null) return null;
   return listed.find((n) => n === m[1]) ?? null;
 }
@@ -157,18 +175,24 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 export const libraryApi = {
-  list: (projectId: string) => host().api<{ sources: Array<{ name: string }> }>(libraryOf(projectId)),
+  list: (projectId: string) => host().api<{ sources: Array<{ name: string; language?: LibraryLanguage }> }>(libraryOf(projectId)),
   /** The stored text, with the stored spelling of its name. */
   readSource: (projectId: string, name: string) =>
-    host().api<{ name: string; source: string }>(`${libraryOf(projectId)}/${encodeURIComponent(name)}`),
+    host().api<{ name: string; language?: LibraryLanguage; source: string }>(`${libraryOf(projectId)}/${encodeURIComponent(name)}`),
   /** Make or replace a source. The module checks nothing of the text. */
-  save: (projectId: string, name: string, source: string) =>
-    host().api<{ name: string; created: boolean }>(`${libraryOf(projectId)}/${encodeURIComponent(name)}`, json('PUT', { source })),
+  save: (projectId: string, name: string, source: string, language: LibraryLanguage = 'st') =>
+    host().api<{ name: string; created: boolean }>(
+      `${libraryOf(projectId)}/${encodeURIComponent(name)}`,
+      json('PUT', language === 'st' ? { source } : { source, language })
+    ),
   remove: (projectId: string, name: string) =>
     host().api<{ deleted: string }>(`${libraryOf(projectId)}/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   /** Check the library with source `name`'s text as `source`, which need not be saved. Writes nothing. */
-  check: (projectId: string, name: string, source: string) =>
-    host().api<LibraryCheck>(`${libraryOf(projectId)}/check`, json('POST', { name, source })),
+  check: (projectId: string, name: string, source: string, language: LibraryLanguage = 'st') =>
+    host().api<LibraryCheck>(
+      `${libraryOf(projectId)}/check`,
+      json('POST', language === 'st' ? { name, source } : { name, source, language })
+    ),
   /** Check the library as it is stored. Writes nothing. */
   checkStored: (projectId: string) => host().api<LibraryCheck>(`${libraryOf(projectId)}/check`, json('POST', {})),
 };

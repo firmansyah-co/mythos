@@ -6,7 +6,7 @@
 import type { Dispose, ProjectItemCreationResult, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
 import { bind, type Language } from './bridge';
 import { draw } from './draw';
-import { DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, LIBRARY_EDITOR, libraryDeclarationTemplate, libraryEventOf, sameName, projectOf } from './library';
+import { DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, LIBRARY_EDITOR, graphicalLibraryDeclarationTemplate, libraryDeclarationTemplate, libraryEventOf, sameName, projectOf, type LibraryLanguage } from './library';
 import { LibraryEditor } from './LibraryEditor';
 import { anyDirty as anyLibraryDirty, useLibrary } from './librarystore';
 import { LibraryTree } from './LibraryTree';
@@ -201,16 +201,16 @@ export function activate(host: WorkbenchHost): Dispose {
           return { created: true };
         }
 
-        if (request.language !== undefined && request.language !== 'st') {
-          return { created: false, message: 'FC and FB declarations are currently persisted as Structured Text library sources.' };
-        }
+        const language: LibraryLanguage = request.language === 'ld' || request.language === 'fbd' || request.language === 'sfc' ? request.language : 'st';
         const library = useLibrary.getState();
         const listed = library.names?.find((candidate) => sameName(candidate, name));
         if (listed !== undefined || library.docs[name]) {
           return { created: false, message: `The Logic library already has a source named '${listed ?? name}'.` };
         }
-        library.openNew(name);
-        library.edit(name, libraryDeclarationTemplate(name, request.type === 'function' ? 'function' : 'function-block'));
+        library.openNew(name, language);
+        library.edit(name, language === 'st'
+          ? libraryDeclarationTemplate(name, request.type === 'function' ? 'function' : 'function-block')
+          : graphicalLibraryDeclarationTemplate(name, request.type === 'function' ? 'function' : 'function-block', language));
         const saved = await useLibrary.getState().save(name);
         if (!saved) {
           const refusal = useLibrary.getState().docs[name]?.refusal?.refusal.error;

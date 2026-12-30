@@ -256,8 +256,9 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
   const drawn = current === null || current.ok ? NONE : current.diagnostics.filter((d) => d.line > 0 && isOfThisSource(d, name));
 
   return (
-    <div className="editor__column" data-testid="library-editor">
+    <div className="editor__column" data-testid="library-editor" data-library-language={doc.language}>
       <div className="editor__tools">
+        <span className="badge badge--neutral" data-testid="library-language">{doc.language.toUpperCase()}</span>
         {may && (
           <button
             type="button"
