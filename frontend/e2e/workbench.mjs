@@ -116,6 +116,9 @@ try {
       for (const c of document.querySelectorAll('button, input, select, textarea, a, [role="tab"]')) {
         const r = c.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue;
         if (getComputedStyle(c).visibility === 'hidden') continue;
+        // Collapsed source disclosures keep their controls in the DOM but do not expose them on
+        // the photographed screen. Do not report their off-screen text editor as a layout fault.
+        if (c.closest('details:not([open])')) continue;
         // A row of tabs that scrolls keeps its selected tab in view and reaches the others by
         // scrolling (HIG §3.2): those, and their close buttons, may lie past its edge.
         const row = c.closest('[role="tablist"]');
@@ -3309,8 +3312,8 @@ END_FUNCTION_BLOCK
     check('the visual set was compared with its pictures', false,
       `MYTHOS_E2E_VISUALS=write drew ${visualsWritten} pictures into frontend/e2e/visual/ instead: look at them, then run without it`);
   }
-  await evaluate(`__t.click('Sign out')`); await sleep(600);
-  check('signing out returns to the sign-in page', await evaluate(`__t.has('[data-testid="sign-in"]')`));
+  await evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((el) => el.textContent.trim().includes('Sign out')); if (!b) throw new Error('no button: Sign out'); b.click(); return true; })()`); await sleep(600);
+  check('signing out returns to the sign-in page', await evaluate(`Boolean(document.querySelector('[data-testid="sign-in"]'))`));
   ws.close();
 } catch (e) {
   console.log('FAIL  the script itself failed —', e.message); failures++;
