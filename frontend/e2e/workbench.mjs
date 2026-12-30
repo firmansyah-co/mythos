@@ -3312,7 +3312,7 @@ END_FUNCTION_BLOCK
     check('the visual set was compared with its pictures', false,
       `MYTHOS_E2E_VISUALS=write drew ${visualsWritten} pictures into frontend/e2e/visual/ instead: look at them, then run without it`);
   }
-  await evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((el) => el.textContent.trim().includes('Sign out')); if (!b) throw new Error('no button: Sign out'); b.click(); return true; })()`); await sleep(600);
+  await evaluate(`(() => { const b = [...document.querySelectorAll('button, a, [role="button"]')].find((el) => el.textContent.trim().includes('Sign out')); if (!b) throw new Error('no sign-out control'); b.click(); return true; })()`); await sleep(600);
   check('signing out returns to the sign-in page', await evaluate(`Boolean(document.querySelector('[data-testid="sign-in"]'))`));
   ws.close();
 } catch (e) {
