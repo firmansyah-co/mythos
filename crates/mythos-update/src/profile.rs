@@ -38,6 +38,8 @@ pub struct ProfileManifest {
     pub limitations: Vec<String>,
 }
 
+type ProfileArchiveEntry = (String, Vec<u8>, Option<u32>);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileInstallResult {
     pub profile: String,
@@ -52,6 +54,113 @@ pub struct ProfileInstallResult {
 }
 
 pub type ProfileInstallRecord = ProfileInstallResult;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileActivationResult {
+    pub modules: Vec<String>,
+    pub module_uis: Vec<String>,
+}
+
+/// Copy module components and their workbench UIs from an installed profile into the target's
+/// supervised directories. Each copy is staged and renamed so a running controller never sees a
+/// partially written executable or UI. The caller decides whether a running controller should
+/// rescan.
+pub fn activate_profile_modules(
+    root: &Path,
+    record: &ProfileInstallResult,
+) -> Result<ProfileActivationResult, ProfileInstallError> {
+    let modules_dir = root.join("modules");
+    fs::create_dir_all(&modules_dir)?;
+    let mut modules = Vec::new();
+    for component in &record.components {
+        if !component.starts_with("mythos-module-") {
+            continue;
+        }
+        let executable = crate::install::exe(component);
+        let source = record.directory.join("bin").join(&executable);
+        if !source.is_file() {
+            return Err(ProfileInstallError::MissingEntry(format!(
+                "bin/{executable}"
+            )));
+        }
+        let staging = modules_dir.join(format!(
+            ".profile-{}-{}-{}",
+            std::process::id(),
+            unique_suffix(),
+            executable
+        ));
+        let destination = modules_dir.join(&executable);
+        if let Err(error) =
+            fs::copy(&source, &staging).and_then(|_| fs::rename(&staging, &destination))
+        {
+            let _ = fs::remove_file(&staging);
+            return Err(ProfileInstallError::Io(error));
+        }
+        modules.push(component.clone());
+    }
+    let module_ui_root = root.join("modules-ui");
+    fs::create_dir_all(&module_ui_root)?;
+    let mut module_uis = Vec::new();
+    for module in &record.module_uis {
+        let source = record.directory.join("modules-ui").join(module);
+        if !source.join("entry.js").is_file() {
+            return Err(ProfileInstallError::MissingEntry(format!(
+                "modules-ui/{module}/entry.js"
+            )));
+        }
+        let staging = module_ui_root.join(format!(
+            ".profile-{}-{}-{}",
+            std::process::id(),
+            unique_suffix(),
+            module
+        ));
+        let destination = module_ui_root.join(module);
+        let copy_result = (|| {
+            fs::create_dir_all(&staging)?;
+            copy_profile_tree(&source, &staging)?;
+            if destination.exists() {
+                fs::remove_dir_all(&destination)?;
+            }
+            fs::rename(&staging, &destination)
+        })();
+        if let Err(error) = copy_result {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(ProfileInstallError::Io(error));
+        }
+        module_uis.push(module.clone());
+    }
+    Ok(ProfileActivationResult {
+        modules,
+        module_uis,
+    })
+}
+
+fn copy_profile_tree(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        if file_type.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("symbolic link in module UI: {}", source_path.display()),
+            ));
+        }
+        if file_type.is_dir() {
+            fs::create_dir_all(&destination_path)?;
+            copy_profile_tree(&source_path, &destination_path)?;
+        } else if file_type.is_file() {
+            fs::copy(source_path, destination_path)?;
+        } else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("unsupported module UI entry: {}", source_path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Error)]
 pub enum ProfileInstallError {
@@ -211,7 +320,7 @@ fn read_source(source: &str) -> Result<Vec<u8>, ProfileInstallError> {
 }
 
 fn validate_entries(
-    entries: &[(String, Vec<u8>, Option<u32>)],
+    entries: &[ProfileArchiveEntry],
     manifest: &ProfileManifest,
 ) -> Result<(), ProfileInstallError> {
     let has = |name: &str| entries.iter().any(|(entry, _, _)| entry == name);
@@ -252,7 +361,7 @@ fn read_archive(
     bytes: &[u8],
     expected_profile: &str,
     expected_target: &str,
-) -> Result<(ProfileManifest, Vec<(String, Vec<u8>, Option<u32>)>), ProfileInstallError> {
+) -> Result<(ProfileManifest, Vec<ProfileArchiveEntry>), ProfileInstallError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| ProfileInstallError::InvalidArchive(error.to_string()))?;
     let mut manifest = None;
@@ -399,6 +508,55 @@ mod tests {
         assert!(root
             .path()
             .join("profiles/connector-modbus/current.json")
+            .is_file());
+    }
+
+    #[test]
+    fn activates_module_binaries_and_uis_from_the_installed_profile() {
+        let root = tempdir().unwrap();
+        let mut bytes = Cursor::new(Vec::new());
+        let mut archive = zip::ZipWriter::new(&mut bytes);
+        let options = FileOptions::default();
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "profile": "hmi-runtime",
+            "version": "1.2.3",
+            "target": "x86_64-unknown-linux-gnu",
+            "components": ["mythos-module-hmi"],
+            "module_uis": ["org.mythos.hmi"]
+        });
+        archive.start_file("profile.json", options).unwrap();
+        archive
+            .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
+            .unwrap();
+        archive
+            .start_file("bin/mythos-module-hmi", options)
+            .unwrap();
+        archive.write_all(b"module").unwrap();
+        archive
+            .start_file("modules-ui/org.mythos.hmi/entry.js", options)
+            .unwrap();
+        archive.write_all(b"export default {}").unwrap();
+        archive.finish().unwrap();
+        drop(archive);
+        let bytes = bytes.into_inner();
+        let source = root.path().join("bundle.zip");
+        fs::write(&source, &bytes).unwrap();
+        let record = install_profile_bundle(
+            root.path(),
+            "hmi-runtime",
+            Some("x86_64-unknown-linux-gnu"),
+            source.to_str().unwrap(),
+            &hash(&bytes),
+            true,
+        )
+        .unwrap();
+        let activation = activate_profile_modules(root.path(), &record).unwrap();
+        assert_eq!(activation.modules, vec!["mythos-module-hmi".to_string()]);
+        assert_eq!(activation.module_uis, vec!["org.mythos.hmi".to_string()]);
+        assert!(root
+            .path()
+            .join("modules-ui/org.mythos.hmi/entry.js")
             .is_file());
     }
 

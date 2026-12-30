@@ -178,15 +178,15 @@ esac
 
 case "${PROFILE}" in
     controller)
-        PROFILE_BINARIES=(mythos mythos-server mythos-module-modbus mythos-module-hmi mythos-module-discovery mythos-module-runtime-vm mythos-module-logic mythos-module-data)
+        PROFILE_BINARIES=(mythos mythosctl mythos-server mythos-module-modbus mythos-module-hmi mythos-module-discovery mythos-module-runtime-vm mythos-module-logic mythos-module-data)
         PROFILE_SERVICE=1
         ;;
     logic-runtime)
-        PROFILE_BINARIES=(mythos mythos-server mythos-module-runtime-vm mythos-module-logic)
+        PROFILE_BINARIES=(mythos mythosctl mythos-server mythos-module-runtime-vm mythos-module-logic)
         PROFILE_SERVICE=1
         ;;
     hmi-runtime)
-        PROFILE_BINARIES=(mythos mythos-server mythos-module-hmi mythos-module-discovery mythos-module-data)
+        PROFILE_BINARIES=(mythos mythosctl mythos-server mythos-module-hmi mythos-module-discovery mythos-module-data)
         PROFILE_SERVICE=1
         ;;
     connector-modbus)

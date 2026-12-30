@@ -602,8 +602,13 @@ export interface DeploymentInstallRequest {
 export interface DeploymentInstallResult {
   profile: string;
   target: string | null;
+  target_triple?: string | null;
   status: 'installed' | 'unsupported' | 'refused' | 'unavailable';
   version?: string | null;
+  directory?: string | null;
+  current?: boolean;
+  restart_required?: boolean;
+  module_activation?: { status: string; activated?: string[]; module_uis?: string[]; error?: string };
   message?: string;
   error?: string;
   support?: string;

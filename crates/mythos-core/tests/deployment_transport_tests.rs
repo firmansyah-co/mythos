@@ -1,0 +1,170 @@
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use mythos_core::api::{create_router, ApiState};
+use mythos_core::node::{Node, NodeRole};
+use mythos_core::storage::ControllerStorage;
+use mythos_core::tag::TagCatalog;
+use mythos_update::release::TARGET;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use tempfile::tempdir;
+use tower::util::ServiceExt;
+
+fn profile_bundle() -> Vec<u8> {
+    let mut output = std::io::Cursor::new(Vec::new());
+    {
+        let mut archive = zip::ZipWriter::new(&mut output);
+        let options = zip::write::FileOptions::default().unix_permissions(0o755);
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "profile": "logic-runtime",
+            "version": "0.1.0",
+            "target": TARGET,
+            "description": "test logic runtime",
+            "components": ["mythosctl", "mythos-module-logic"],
+            "module_uis": [],
+            "service": "mythos-server",
+            "web": false,
+            "status": "implemented",
+            "limitations": []
+        });
+        archive.start_file("profile.json", options).unwrap();
+        archive
+            .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
+            .unwrap();
+        for name in ["mythosctl", "mythos-module-logic"] {
+            archive.start_file(format!("bin/{name}"), options).unwrap();
+            archive.write_all(name.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+    }
+    output.into_inner()
+}
+
+fn checksum(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn test_app(root: &Path) -> (axum::Router, Arc<ControllerStorage>, String) {
+    let storage = Arc::new(ControllerStorage::new(root.join("projects")).unwrap());
+    let node = Arc::new(Node::open(&storage.system_dir(), NodeRole::Edge).unwrap());
+    let node_id = node.identity().id;
+    let state = ApiState::<mythos_pal::MemoryShm>::new(
+        storage.clone(),
+        Arc::new(tokio::sync::RwLock::new(TagCatalog::new())),
+        None,
+    )
+    .with_node(node);
+    (create_router(state), storage, node_id)
+}
+
+#[tokio::test]
+async fn deployment_api_installs_and_activates_a_verified_local_profile() {
+    let root = tempdir().unwrap();
+    let (app, storage, node_id) = test_app(root.path());
+    let source = root.path().join("logic-runtime.zip");
+    let bytes = profile_bundle();
+    std::fs::write(&source, &bytes).unwrap();
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/deployment/install")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "profile": "logic-runtime",
+                "target": node_id,
+                "source": source,
+                "sha256": checksum(&bytes)
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(answer["status"], "installed");
+    assert_eq!(answer["restart_required"], true);
+    assert_eq!(answer["module_activation"]["status"], "activated");
+    assert!(storage
+        .system_dir()
+        .join("profiles/logic-runtime/0.1.0/profile.json")
+        .is_file());
+    assert!(storage
+        .system_dir()
+        .join("modules/mythos-module-logic")
+        .is_file());
+}
+
+#[tokio::test]
+async fn deployment_api_rejects_a_profile_for_another_node_before_reading_source() {
+    let root = tempdir().unwrap();
+    let (app, _storage, _node_id) = test_app(root.path());
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/deployment/install")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "profile": "logic-runtime",
+                "target": "another-node",
+                "source": "/does/not/exist.zip",
+                "sha256": "0".repeat(64)
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn deployment_api_rejects_unsupported_profiles_and_bad_checksums() {
+    let root = tempdir().unwrap();
+    let (app, storage, node_id) = test_app(root.path());
+
+    let unsupported = Request::builder()
+        .method("POST")
+        .uri("/api/v1/deployment/install")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"profile": "ide"}).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(unsupported).await.unwrap().status(),
+        StatusCode::NOT_IMPLEMENTED
+    );
+
+    let source = root.path().join("logic-runtime.zip");
+    let bytes = profile_bundle();
+    std::fs::write(&source, &bytes).unwrap();
+    let bad_checksum = Request::builder()
+        .method("POST")
+        .uri("/api/v1/deployment/install")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "profile": "logic-runtime",
+                "target": node_id,
+                "source": source,
+                "sha256": "0".repeat(64)
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.oneshot(bad_checksum).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert!(!storage.system_dir().join("profiles").exists());
+}

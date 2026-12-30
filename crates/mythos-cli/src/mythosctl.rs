@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use mythos_update::config::CliConfig;
-use mythos_update::profile::install_profile_bundle;
+use mythos_update::profile::{activate_profile_modules, install_profile_bundle};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -76,6 +76,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 &sha256,
                 !no_activate,
             )?;
+            let activation = if no_activate {
+                mythos_update::profile::ProfileActivationResult {
+                    modules: Vec::new(),
+                    module_uis: Vec::new(),
+                }
+            } else {
+                activate_profile_modules(&target_dir, &result)?
+            };
             if cli.json {
                 println!(
                     "{}",
@@ -87,6 +95,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         "directory": result.directory,
                         "current": result.current,
                         "components": result.components,
+                        "module_activation": {
+                            "status": if no_activate { "skipped" } else { "activated" },
+                            "activated": activation.modules,
+                            "module_uis": activation.module_uis,
+                        },
                     }))?
                 );
             } else {
@@ -101,6 +114,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     println!("The profile is now current for this target.");
                 } else {
                     println!("The profile was verified without changing the current profile.");
+                }
+                if activation.modules.is_empty() && activation.module_uis.is_empty() {
+                    println!("No module components were activated.");
+                } else {
+                    println!(
+                        "Activated module components: {} and module UIs: {}.",
+                        activation.modules.join(", "),
+                        activation.module_uis.join(", ")
+                    );
                 }
             }
         }

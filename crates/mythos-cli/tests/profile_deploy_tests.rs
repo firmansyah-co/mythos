@@ -69,6 +69,8 @@ fn mythosctl_deploys_a_verified_local_profile_and_returns_json() {
         .path()
         .join("profiles/connector-modbus/0.1.0/profile.json")
         .is_file());
+    assert!(target.path().join("modules/mythos-module-modbus").is_file());
+    assert_eq!(body["module_activation"]["status"], "activated");
 }
 
 #[test]

@@ -116,9 +116,9 @@ Log-Info "Installation Target: $BinDir"
 Log-Info "Data Directory:      $DataDir"
 
 $ProfileBinaries = switch ($Profile) {
-    'controller' { @('mythos.exe', 'mythos-server.exe', 'mythos-module-modbus.exe', 'mythos-module-hmi.exe', 'mythos-module-discovery.exe', 'mythos-module-runtime-vm.exe', 'mythos-module-logic.exe', 'mythos-module-data.exe'); break }
-    'logic-runtime' { @('mythos.exe', 'mythos-server.exe', 'mythos-module-runtime-vm.exe', 'mythos-module-logic.exe'); break }
-    'hmi-runtime' { @('mythos.exe', 'mythos-server.exe', 'mythos-module-hmi.exe', 'mythos-module-discovery.exe', 'mythos-module-data.exe'); break }
+    'controller' { @('mythos.exe', 'mythosctl.exe', 'mythos-server.exe', 'mythos-module-modbus.exe', 'mythos-module-hmi.exe', 'mythos-module-discovery.exe', 'mythos-module-runtime-vm.exe', 'mythos-module-logic.exe', 'mythos-module-data.exe'); break }
+    'logic-runtime' { @('mythos.exe', 'mythosctl.exe', 'mythos-server.exe', 'mythos-module-runtime-vm.exe', 'mythos-module-logic.exe'); break }
+    'hmi-runtime' { @('mythos.exe', 'mythosctl.exe', 'mythos-server.exe', 'mythos-module-hmi.exe', 'mythos-module-discovery.exe', 'mythos-module-data.exe'); break }
     'connector-modbus' { @('mythos-module-modbus.exe'); break }
     default { Log-Err "Unsupported product profile: $Profile"; exit 1 }
 }

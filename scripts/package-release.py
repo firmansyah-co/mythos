@@ -2,6 +2,7 @@
 """Pack one platform's release bundle: mythos-<version>-<target>.zip.
 
     bin/mythos[.exe]                 the CLI (update, rollback, plugins)
+    bin/mythosctl[.exe]              the headless profile deployment CLI
     bin/mythos-server[.exe]          the controller
     bin/mythos-module-modbus[.exe]   modules, found beside the server: the Modbus driver
     bin/mythos-module-hmi[.exe]      the HMI service module (ADR-011)
@@ -37,6 +38,7 @@ PROFILES = {
         "description": "Compatibility controller profile with the current server and modules",
         "executables": [
             "mythos",
+            "mythosctl",
             "mythos-server",
             "mythos-module-modbus",
             "mythos-module-hmi",
@@ -51,14 +53,14 @@ PROFILES = {
     },
     "logic-runtime": {
         "description": "Headless logic runtime host and logic runtime module",
-        "executables": ["mythos", "mythos-server", "mythos-module-runtime-vm", "mythos-module-logic"],
+        "executables": ["mythos", "mythosctl", "mythos-server", "mythos-module-runtime-vm", "mythos-module-logic"],
         "uis": [],
         "web": False,
         "service": "mythos-server",
     },
     "hmi-runtime": {
         "description": "HMI runtime host and HMI service modules",
-        "executables": ["mythos", "mythos-server", "mythos-module-hmi", "mythos-module-discovery", "mythos-module-data"],
+        "executables": ["mythos", "mythosctl", "mythos-server", "mythos-module-hmi", "mythos-module-discovery", "mythos-module-data"],
         "uis": ["org.mythos.hmi", "org.mythos.discovery", "org.mythos.data"],
         "web": True,
         "service": "mythos-server",
@@ -74,6 +76,7 @@ PROFILES = {
 
 EXECUTABLES = [
     "mythos",
+    "mythosctl",
     "mythos-server",
     "mythos-module-modbus",
     "mythos-module-hmi",

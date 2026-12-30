@@ -32,12 +32,20 @@ const LOGIC_COMPONENTS: &[&str] = &[
     "mythos-module-runtime-vm",
     "mythos-module-logic",
 ];
-const HMI_COMPONENTS: &[&str] = &["mythos-server", "mythos-module-hmi"];
+const HMI_COMPONENTS: &[&str] = &[
+    "mythos-server",
+    "mythos-module-hmi",
+    "mythos-module-discovery",
+    "mythos-module-data",
+];
 const CONTROLLER_COMPONENTS: &[&str] = &[
     "mythos-server",
+    "mythos-module-modbus",
+    "mythos-module-hmi",
+    "mythos-module-discovery",
     "mythos-module-runtime-vm",
     "mythos-module-logic",
-    "mythos-module-hmi",
+    "mythos-module-data",
 ];
 const MODBUS_COMPONENTS: &[&str] = &["mythos-module-modbus"];
 const EMPTY_COMPONENTS: &[&str] = &[];
@@ -84,7 +92,7 @@ pub const PROFILES: &[ProductProfile] = &[
     ProductProfile {
         id: "connector-modbus",
         title: "Modbus connector",
-        description: "Modbus TCP and RTU connector module",
+        description: "Modbus TCP connector module",
         kind: "connector",
         support: "ready",
         components: MODBUS_COMPONENTS,
@@ -220,12 +228,14 @@ pub async fn discovery<S: PlatformShm + 'static>(State(state): State<ApiState<S>
     }))
 }
 
-/// `POST /api/v1/deployment/install` — shared validation for GUI, CLI and MCP.
+/// `POST /api/v1/deployment/install` — install a verified profile on this node.
 ///
-/// OS profile installation is performed by the release installer after checksum verification. The HTTP endpoint is
-/// intentionally fail-closed until a target-specific installer transport is available, while
-/// returning a machine-readable reason that the Deployment Center can display.
+/// The API and `mythosctl` use the same archive verifier. Installation is atomic and writes to
+/// the controller's profile root, then marks the selected version current. The running process is
+/// left untouched, so callers receive `restart_required` instead of a false claim that the new
+/// runtime is already executing.
 pub async fn install<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
     Json(request): Json<InstallRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(profile) = PROFILES
@@ -247,7 +257,29 @@ pub async fn install<S: PlatformShm + 'static>(
             })),
         ));
     }
-    if request.source.is_none() {
+    let Some(node) = state.node.as_ref() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "this node has no deployment identity",
+                "profile": profile.id
+            })),
+        ));
+    };
+    let node_id = node.identity().id;
+    if let Some(target) = request.target.as_deref() {
+        if target != node_id {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "deployment target is not this node",
+                    "target": target,
+                    "node": node_id
+                })),
+            ));
+        }
+    }
+    let Some(source) = request.source.as_deref() else {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({
@@ -256,25 +288,92 @@ pub async fn install<S: PlatformShm + 'static>(
                 "required": ["source", "sha256"]
             })),
         ));
-    }
-    if request.sha256.as_deref().unwrap_or_default().trim().len() != 64 {
+    };
+    let Some(sha256) = request.sha256.as_deref() else {
         return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
+            StatusCode::BAD_REQUEST,
             Json(json!({
-                "error": "source must include a 64-character SHA-256",
-                "profile": profile.id
+                "error": "a release profile SHA-256 is required",
+                "profile": profile.id,
+                "required": ["source", "sha256"]
             })),
         ));
+    };
+    let record = mythos_update::profile::install_profile_bundle(
+        &state.storage.system_dir(),
+        profile.id,
+        Some(mythos_update::release::TARGET),
+        source,
+        sha256,
+        true,
+    )
+    .map_err(|error| {
+        let status = match &error {
+            mythos_update::profile::ProfileInstallError::SourceRead(_)
+            | mythos_update::profile::ProfileInstallError::SourceTooLarge(_) => {
+                StatusCode::BAD_GATEWAY
+            }
+            mythos_update::profile::ProfileInstallError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            mythos_update::profile::ProfileInstallError::MissingSource
+            | mythos_update::profile::ProfileInstallError::InvalidSource
+            | mythos_update::profile::ProfileInstallError::InvalidChecksum
+            | mythos_update::profile::ProfileInstallError::ChecksumMismatch { .. }
+            | mythos_update::profile::ProfileInstallError::InvalidManifest(_)
+            | mythos_update::profile::ProfileInstallError::WrongTarget { .. }
+            | mythos_update::profile::ProfileInstallError::WrongProfile { .. }
+            | mythos_update::profile::ProfileInstallError::UnsafeArchiveEntry(_)
+            | mythos_update::profile::ProfileInstallError::InvalidArchive(_)
+            | mythos_update::profile::ProfileInstallError::MissingEntry(_)
+            | mythos_update::profile::ProfileInstallError::UnsafePath(_) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+        };
+        (
+            status,
+            Json(json!({
+                "error": error.to_string(),
+                "profile": profile.id,
+                "target": node_id
+            })),
+        )
+    })?;
+    let module_activation = activate_profile_modules(&state, &record).await;
+    Ok(Json(json!({
+        "status": "installed",
+        "profile": record.profile,
+        "target": node_id,
+        "target_triple": record.target,
+        "version": record.version,
+        "directory": record.directory,
+        "current": record.current,
+        "restart_required": true,
+        "components": record.components,
+        "module_uis": record.module_uis,
+        "module_activation": module_activation,
+        "message": "Profile installed and activated for the next controller restart."
+    })))
+}
+
+/// Make module components available to the running controller's supervised module directory.
+/// The server executable itself remains untouched and is reported through `restart_required`.
+async fn activate_profile_modules<S: PlatformShm + 'static>(
+    state: &ApiState<S>,
+    record: &mythos_update::profile::ProfileInstallResult,
+) -> Value {
+    let activation =
+        match mythos_update::profile::activate_profile_modules(&state.storage.system_dir(), record)
+        {
+            Ok(activation) => activation,
+            Err(error) => return json!({"status": "pending", "error": error.to_string()}),
+        };
+    if let Some(io) = &state.io_manager {
+        let _ = io.rescan().await;
     }
-    Err((
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "error": "target installer transport is not available on this node",
-            "profile": profile.id,
-            "target": request.target,
-            "support": "signed_manifest_ready_transport_pending"
-        })),
-    ))
+    json!({
+        "status": "activated",
+        "activated": activation.modules,
+        "module_uis": activation.module_uis
+    })
 }
 
 #[cfg(test)]

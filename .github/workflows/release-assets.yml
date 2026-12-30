@@ -26,6 +26,7 @@ on:
       - scripts/install.ps1
       - scripts/release-smoke.py
       - crates/mythos-cli/**
+      - crates/mythos-update/**
   workflow_dispatch:
     inputs:
       tag:
@@ -128,7 +129,7 @@ jobs:
           -p mythos-runtime-vm -p mythos-logic -p mythos-data
           --bin mythos --bin mythos-server --bin mythos-module-modbus --bin mythos-module-hmi
           --bin mythos-module-discovery --bin mythos-module-runtime-vm --bin mythos-module-logic
-          --bin mythos-module-data
+          --bin mythos-module-data --bin mythosctl
       - name: Pack product profiles
         shell: bash
         run: |

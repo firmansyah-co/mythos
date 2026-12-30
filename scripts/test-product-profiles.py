@@ -15,6 +15,7 @@ PROFILES = {
     "controller": {
         "bins": [
             "mythos",
+            "mythosctl",
             "mythos-server",
             "mythos-module-modbus",
             "mythos-module-hmi",
@@ -27,12 +28,12 @@ PROFILES = {
         "web": True,
     },
     "logic-runtime": {
-        "bins": ["mythos", "mythos-server", "mythos-module-runtime-vm", "mythos-module-logic"],
+        "bins": ["mythos", "mythosctl", "mythos-server", "mythos-module-runtime-vm", "mythos-module-logic"],
         "uis": [],
         "web": False,
     },
     "hmi-runtime": {
-        "bins": ["mythos", "mythos-server", "mythos-module-hmi", "mythos-module-discovery", "mythos-module-data"],
+        "bins": ["mythos", "mythosctl", "mythos-server", "mythos-module-hmi", "mythos-module-discovery", "mythos-module-data"],
         "uis": ["org.mythos.hmi", "org.mythos.discovery", "org.mythos.data"],
         "web": True,
     },
