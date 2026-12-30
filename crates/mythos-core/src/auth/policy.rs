@@ -94,6 +94,10 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     ("PUT", "/api/v1/updates/follow", A),
     ("POST", "/api/v1/updates/install", A),
     ("POST", "/api/v1/updates/rollback", A),
+    // Deployment Center: inventory is readable by engineers; installation changes the host.
+    ("GET", "/api/v1/deployment/profiles", V),
+    ("GET", "/api/v1/deployment/discovery", V),
+    ("POST", "/api/v1/deployment/install", A),
     // Reading the controller
     ("GET", "/api/v1/tags", V),
     ("GET", "/api/v1/tags/values", V),

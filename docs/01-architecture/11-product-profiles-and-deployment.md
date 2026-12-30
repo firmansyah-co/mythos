@@ -1,7 +1,8 @@
 # Product profiles and deployment
 
-> **Status: Design adopted, implementation pending.** This document defines the target product
-> split. It does not prove that the current installers or desktop host implement these profiles.
+> **Status: Partial implementation.** Profile-aware packaging, one-line profile selection,
+> Deployment Center inventory and REST/MCP discovery contracts are implemented. The desktop host
+> split and target installer transport remain open.
 
 ## Decision
 
@@ -135,8 +136,10 @@ migration steps are:
 2. Make the desktop host an IDE product that does not call `bootstrap_as` for runtime services by
    default.
 3. Move headless runtime startup into the Logic Runtime and HMI Runtime profiles.
-4. Make `package-release.py`, `install.sh`, `install.ps1` and Tauri bundles consume profiles.
-5. Add Deployment Center and the shared `mythosctl` command.
+4. Make `package-release.py`, `install.sh` and `install.ps1` consume profiles. Tauri bundles and
+   the IDE artifact still need their own profile.
+5. Add Deployment Center and the shared `mythosctl` command. Deployment Center inventory and
+   discovery are now present, while installation remains fail-closed without a target transport.
 6. Add target capability negotiation and signed artifact deployment.
 
 Until these steps land, the existing bundle and installer must not be described as IDE-only or as

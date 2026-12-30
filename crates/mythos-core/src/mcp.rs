@@ -455,6 +455,19 @@ fn install_url_body() -> Value {
     })
 }
 
+fn deployment_install_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["profile"],
+        "properties": {
+            "profile": { "type": "string", "description": "A profile from list_deployment_profiles" },
+            "target": { "type": "string", "description": "OS, node id, or embedded target profile" },
+            "source": { "type": "string", "description": "Signed release manifest or package URL" },
+            "sha256": { "type": "string", "description": "SHA-256 of the signed package when source is a package URL" }
+        }
+    })
+}
+
 fn create_project_body() -> Value {
     json!({
         "type": "object",
@@ -999,6 +1012,39 @@ pub const TOOLS: &[Tool] = &[
         body: None,
         read_only: false,
         destructive: false,
+    },
+    Tool {
+        name: "list_deployment_profiles",
+        title: "List deployment profiles",
+        description: "The signed product profiles this release knows how to package, including explicit planned states. Use this before offering an install action.",
+        method: "GET",
+        path: "/api/v1/deployment/profiles",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "discover_deployment_targets",
+        title: "Discover runtimes and connectors",
+        description: "One inventory for the local node, installed runtime modules, connector drivers, active connections and profile support. Network discovery reports an explicit unsupported state when it is not attached.",
+        method: "GET",
+        path: "/api/v1/deployment/discovery",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "install_deployment_profile",
+        title: "Install a deployment profile",
+        description: "Validate and hand off a signed product profile installation request. The answer refuses explicitly when this node has no target installer transport, so an agent must not claim that a runtime was installed.",
+        method: "POST",
+        path: "/api/v1/deployment/install",
+        query: &[],
+        body: Some(deployment_install_body),
+        read_only: false,
+        destructive: true,
     },
     Tool {
         name: "set_module_enabled",

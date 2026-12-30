@@ -33,12 +33,17 @@ const PROFILES: DeploymentProfile[] = [
 ];
 
 const DISCOVERY: DeploymentDiscovery = {
+  target: { id: 'node-01', name: 'Engineering PC', role: 'workstation', version: '0.9.0', platform: 'linux', architecture: 'x86_64', reachable: true },
   node: { id: 'node-01', name: 'Engineering PC', role: 'workstation', version: '0.9.0', site: '', module_protocol: 1, listening: null, listen_address: null, restart_required: false, field_io: { on: false, from_role: false }, announce: { on: false, from_role: false }, field_io_off: null, http_on_network: false, https: { listening: null, listen_address: null, fingerprint: null, fingerprint_spoken: null } },
   modules: [{ id: 'logic-01', name: 'PLC runtime', version: '0.9.0', kind: 'runtime', provides: 'logic', description: '', path: '', enabled: true, removable: false }],
   drivers: ['modbus-01'],
   connections: [],
   io: {},
   profiles: PROFILES,
+  runtimes: [{ id: 'logic-01', name: 'PLC runtime', version: '0.9.0', state: 'run' }],
+  connectors: [{ id: 'modbus-01', name: 'Modbus TCP', version: '0.9.0', state: 'enabled', protocol: 'modbus-tcp' }],
+  capabilities: ['local_inventory'],
+  problem: null,
   discovery: { local: true, network: 'unsupported', protocol: 'mdns_dns_sd', reason: null },
 };
 
@@ -86,6 +91,8 @@ describe('Settings → Deployment Center', () => {
     expect(view.textContent).toContain('MQTT Connector');
     expect(view.textContent).toContain('Unsupported');
     expect(view.textContent).toContain('PLC runtime');
+    expect(view.textContent).toContain('linux');
+    expect(view.textContent).toContain('x86_64');
     expect(view.textContent).toContain('modbus-01');
     expect(view.querySelectorAll('[data-testid="deployment-profile-card"]')).toHaveLength(2);
   });
@@ -98,11 +105,13 @@ describe('Settings → Deployment Center', () => {
     act(() => install.click());
     const source = view.querySelector('input[aria-label="Signed artifact URL"]') as HTMLInputElement;
     typeInto(source, 'https://example.invalid/logic-runtime.zip');
+    const checksum = view.querySelector('input[aria-label="Deployment artifact SHA-256"]') as HTMLInputElement;
+    typeInto(checksum, 'a'.repeat(64));
     act(() => (view.querySelector('[data-testid="deployment-install-drawer"] button.btn--primary') as HTMLButtonElement).click());
     await settle();
     expect(calls.find((call) => call.path === '/api/v1/deployment/install')).toMatchObject({
       method: 'POST',
-      body: { profile: 'logic-runtime', target: 'node-01', source: 'https://example.invalid/logic-runtime.zip' },
+      body: { profile: 'logic-runtime', target: 'node-01', source: 'https://example.invalid/logic-runtime.zip', sha256: 'a'.repeat(64) },
     });
     expect(view.textContent).toContain('Profile installation completed');
   });
