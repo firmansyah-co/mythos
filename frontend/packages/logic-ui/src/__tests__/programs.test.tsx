@@ -127,7 +127,10 @@ describe('reading the programs', () => {
   it('shows an opened program as it is saved, checks it once, and lists its variables', async () => {
     const { calls, container } = await opened(tank());
 
-    expect(container.querySelector('textarea')?.value).toBe(TANK);
+    // ST declarations live in the Variables panel. The program editor starts at executable body.
+    expect(container.querySelector('[data-testid="source-editor"] textarea')?.value).toBe('');
+    expect(byTestId(container, 'variable-script')).toBeNull();
+    expect(texts(container, 'variable-declaration-row')).toHaveLength(4);
     expect(isDirty(doc())).toBe(false);
     expect(byTestId(container, 'program-unsaved')).toBeNull();
     expect(byTestId(container, 'check-ok')?.textContent).toBe('COMPILES');
@@ -211,7 +214,7 @@ describe('editing, checking and saving', () => {
     typeInto(byLabel(container, 'Target profile'), 'rp2040');
     click(button(container, 'Discard'));
 
-    expect(container.querySelector('textarea')?.value).toBe(TANK);
+    expect(container.querySelector('[data-testid="source-editor"] textarea')?.value).toBe('');
     expect((byLabel(container, 'Target profile') as HTMLInputElement).value).toBe('pc');
     expect(isDirty(doc())).toBe(false);
   });
@@ -229,7 +232,7 @@ describe('editing, checking and saving', () => {
     expect(calls.filter((c) => c.path.endsWith('/check')).map((c) => c.body)).toEqual([{ source: wrong }]);
     expect(backend.programs[0]?.source).toBe(TANK);
     expect(texts(container, 'diagnostic')).toEqual(['3:8oops is not declared']);
-    expect(byTestId(container, 'source-error-line')?.textContent).toBe('3');
+    expect(byTestId(container, 'source-error-line')?.textContent).toBe('1');
     expect(byTestId(container, 'source-error-mark')?.textContent).toBe('oops');
     expect(byTestId(container, 'check-ok')).toBeNull();
     // What the compiler said is in the inspector's Diagnostics tab, counted there, and the Check
@@ -246,7 +249,7 @@ describe('editing, checking and saving', () => {
     // Clicking a diagnostic puts the caret there.
     click(byTestId(container, 'diagnostic'));
     const area = container.querySelector('textarea') as HTMLTextAreaElement;
-    expect(area.selectionStart).toBe(wrong.indexOf('oops'));
+    expect(area.selectionStart).toBe(area.value.indexOf('oops'));
 
     // Once the text changes, the diagnostics are of another text: said, and no longer marked,
     // nor counted: what the text now holds is not known until it is checked.
@@ -294,9 +297,9 @@ describe('editing, checking and saving', () => {
     // Each underlined piece is the source's own text: the range across a keyword and a line
     // break comes in more than one piece, and nothing else is underlined.
     const marks = [...container.querySelectorAll('[data-testid="source-error-mark"]')].map((m) => m.textContent);
-    expect(marks.join('|')).toBe('a|(oops +\n    |NOT| |1|)');
-    expect(marks.slice(1).join('')).toBe(wrong.slice(wrong.indexOf('('), wrong.indexOf(')') + 1));
-    expect([...container.querySelectorAll('[data-testid="source-error-line"]')].map((l) => l.textContent)).toEqual(['2', '3']);
+    expect(marks.join('|')).toBe('(oops +\n    |NOT| |1|)');
+    expect(marks.join('')).toBe(wrong.slice(wrong.indexOf('('), wrong.indexOf(')') + 1));
+    expect([...container.querySelectorAll('[data-testid="source-error-line"]')].map((l) => l.textContent)).toEqual(['1']);
   });
 
   it('paints the text once where diagnostics share a word or a stretch of it', async () => {
@@ -320,7 +323,7 @@ describe('editing, checking and saving', () => {
     const marks = [...container.querySelectorAll('[data-testid="source-error-mark"]')].map((m) => m.textContent);
     expect(marks).toEqual(['a := oops', 'oops2']);
     // What is painted under the text area is the text, each character once.
-    expect(container.querySelector('.logic-source__paint')?.textContent).toBe(`${wrong}\n`);
+    expect(container.querySelector('.logic-source__paint')?.textContent).toBe('  a := oops + oops2;\n');
   });
 
   it('keeps no result of a check that failed, rather than one of an earlier text', async () => {
