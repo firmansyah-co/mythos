@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Boxes, CheckCircle2, CircleAlert, Download, Network, RefreshCw, ServerCog, X } from 'lucide-react';
-import { ApiError, api, hasRole, type DeploymentDiscovery, type DeploymentProfile, type ModuleList, type NodeInfo, type RuntimeList } from '../../api/client';
+import { ApiError, api, hasRole, type DeploymentCatalog, type DeploymentDiscovery, type DeploymentProfile, type ModuleList, type NodeInfo, type RuntimeList } from '../../api/client';
 import { useSession } from '../../data/session';
 import { describeError } from './format';
 import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 type ReadState = {
   profiles: DeploymentProfile[] | null;
+  installer: DeploymentCatalog['installer'] | null;
   discovery: DeploymentDiscovery | null;
   modules: ModuleList | null;
   runtimes: RuntimeList | null;
@@ -160,7 +161,7 @@ function InstallDrawer({
       triggerRef={triggerRef}
       eyebrow="Deployment Center"
       title={profile ? `Install ${profile.title}` : 'Install profile'}
-      description="Install a signed component profile on the selected target. Installation never starts a service silently."
+      description="Install a checksum-verified component profile on the selected target. Installation never starts a service silently."
       testId="deployment-install-drawer"
       footer={<button type="button" className="btn btn--flat" onClick={onClose}><X size={14} aria-hidden /> Close</button>}
     >
@@ -169,7 +170,7 @@ function InstallDrawer({
           <div><dt>Profile</dt><dd>{profile?.title ?? UNKNOWN} <span className="mono">{profile?.id ?? UNKNOWN}</span></dd></div>
           <div><dt>Target</dt><dd className="mono">{valueOrUnknown(target)}</dd></div>
         </dl>
-        <p className="muted">The controller verifies the package manifest and checksum before it changes anything. A missing Deployment API is shown as unavailable, never as a successful install.</p>
+          <p className="muted">The controller verifies the package manifest and checksum before it changes anything. A missing Deployment API is shown as unavailable, never as a successful install.</p>
         <label className="form__row">
           <span>Signed artifact URL</span>
           <input aria-label="Signed artifact URL" placeholder="https://…/mythos-logic-runtime.zip" value={source} onChange={(event) => setSource(event.target.value)} />
@@ -196,7 +197,7 @@ function InstallDrawer({
 export function DeploymentCenterSettings() {
   const user = useSession((state) => state.user);
   const mayChange = !user || hasRole(user.role, 'admin');
-  const [state, setState] = useState<ReadState>({ profiles: null, discovery: null, modules: null, runtimes: null, node: null, errors: [] });
+  const [state, setState] = useState<ReadState>({ profiles: null, installer: null, discovery: null, modules: null, runtimes: null, node: null, errors: [] });
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<DeploymentProfile | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -220,6 +221,7 @@ export function DeploymentCenterSettings() {
     const profileAnswer = take(profiles, 'Profiles');
     setState({
       profiles: profileAnswer?.profiles ?? null,
+      installer: profileAnswer?.installer ?? null,
       discovery: take(discovery, 'Target discovery'),
       modules: take(modules, 'Installed components'),
       runtimes: take(runtimes, 'Logic runtimes'),
@@ -241,7 +243,7 @@ export function DeploymentCenterSettings() {
       <div className="settings__heading deployment__heading">
         <div>
           <h2>Deployment Center</h2>
-          <p className="muted">Discover runtime and connector components, inspect target capabilities, and install signed profiles from one place.</p>
+          <p className="muted">Discover runtime and connector components, inspect target capabilities, and install verified profiles from one place.</p>
         </div>
         <button type="button" className="btn btn--flat" onClick={() => setLoadVersion((version) => version + 1)} disabled={loading}>
           <RefreshCw size={13} aria-hidden /> {loading ? 'Scanning…' : 'Scan again'}
@@ -257,7 +259,7 @@ export function DeploymentCenterSettings() {
       )}
       <section className="deployment__section" aria-labelledby="deployment-profiles-title">
         <div className="deployment__section-heading"><div><p className="deployment__eyebrow">Product profiles</p><h3 id="deployment-profiles-title">Installable products</h3></div><Boxes size={19} aria-hidden /></div>
-        {loading && <p className="muted">Reading the signed component catalog…</p>}
+        {loading && <p className="muted">Reading the release component catalog…</p>}
         {!loading && profileUnavailable && <p className="deployment__empty"><CircleAlert size={16} aria-hidden /> The controller did not expose a Deployment profile catalog. Profile installation is unavailable here.</p>}
         {!loading && state.profiles && state.profiles.length === 0 && <p className="deployment__empty">The controller reported no installable profile.</p>}
         {state.profiles && state.profiles.length > 0 && (
@@ -285,7 +287,7 @@ export function DeploymentCenterSettings() {
         {state.modules?.problems && state.modules.problems.length > 0 && <p className="muted deployment__problem-line">{state.modules.problems.length} installed component(s) could not be used. Open Settings → Modules for details.</p>}
       </section>
       <section className="deployment__section deployment__next-step" aria-label="Deployment workflow">
-        <div><p className="deployment__eyebrow">Workflow</p><h3>One deployment door</h3><p className="muted">Use this GUI for signed profile installation. Headless environments use <span className="mono">mythosctl</span> against the same component manifest. Microcontrollers require a target adapter and signed artifact, not an OS installer.</p></div>
+        <div><p className="deployment__eyebrow">Workflow</p><h3>One deployment door</h3><p className="muted">Use this GUI for verified profile installation. Headless environments use <span className="mono">mythosctl</span> against the same component manifest. Microcontrollers require a target adapter and signed artifact, not an OS installer.</p>{state.installer?.one_line && <code className="deployment__command">{state.installer.command}</code>}</div>
         <div className="deployment__workflow-pills"><span><CheckCircle2 size={14} aria-hidden /> HTTPS management</span><span><CheckCircle2 size={14} aria-hidden /> Capability negotiation</span><span><CheckCircle2 size={14} aria-hidden /> Explicit service start</span></div>
       </section>
       <InstallDrawer open={selected !== null} profile={selected} target={targetId} mayChange={mayChange} onClose={() => setSelected(null)} onInstalled={() => { setNotice('Profile installation completed. Scan again to refresh target state.'); setSelected(null); setLoadVersion((version) => version + 1); }} />

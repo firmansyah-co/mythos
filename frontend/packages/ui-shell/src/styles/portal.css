@@ -1205,6 +1205,20 @@
   min-width: 240px;
 }
 
+.deployment__command {
+  display: block;
+  margin-top: 12px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: 8px;
+  background: var(--c-chrome);
+  color: var(--c-text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
 .deployment__workflow-pills span {
   color: var(--c-good);
 }

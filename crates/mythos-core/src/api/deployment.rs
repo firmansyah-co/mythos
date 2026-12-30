@@ -136,7 +136,7 @@ pub async fn profiles<S: PlatformShm + 'static>() -> Json<Value> {
             "one_line": true,
             "command": "curl -fsSL https://get.mythos.firmansyah.co/install.sh | sh -s -- --profile <profile>",
             "profile_flag": "--profile",
-            "source": "signed_release_manifest"
+            "source": "release_manifest_and_sha256"
         }
     }))
 }
@@ -204,7 +204,7 @@ pub async fn discovery<S: PlatformShm + 'static>(State(state): State<ApiState<S>
         "profiles": PROFILES,
         "runtimes": runtimes,
         "connectors": connectors,
-        "capabilities": ["local_inventory", "signed_profile_manifest", "mdns_dns_sd"],
+        "capabilities": ["local_inventory", "release_profile_checksum", "mdns_dns_sd"],
         "problem": if node.is_none() { Some("node identity is unavailable") } else { None::<&str> },
         "node": node,
         "modules": modules,
@@ -222,7 +222,7 @@ pub async fn discovery<S: PlatformShm + 'static>(State(state): State<ApiState<S>
 
 /// `POST /api/v1/deployment/install` — shared validation for GUI, CLI and MCP.
 ///
-/// OS profile installation is performed by the signed release installer. The HTTP endpoint is
+/// OS profile installation is performed by the release installer after checksum verification. The HTTP endpoint is
 /// intentionally fail-closed until a target-specific installer transport is available, while
 /// returning a machine-readable reason that the Deployment Center can display.
 pub async fn install<S: PlatformShm + 'static>(
@@ -251,7 +251,7 @@ pub async fn install<S: PlatformShm + 'static>(
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({
-                "error": "a signed profile source is required",
+                "error": "a release profile source is required",
                 "profile": profile.id,
                 "required": ["source", "sha256"]
             })),

@@ -388,7 +388,7 @@ elif [[ "${FETCH_SUCCESS}" -eq 1 ]]; then
             log_err "Actual:   ${ACTUAL_SHA}"
             exit 1
         fi
-        log_ok "SHA-256 cryptographic signature verified."
+        log_ok "SHA-256 checksum verified."
         unzip -q "${TMP_DIR}/package.zip" -d "${TARGET_VERSION_DIR}"
     fi
 fi

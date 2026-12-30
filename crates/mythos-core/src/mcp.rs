@@ -1016,7 +1016,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "list_deployment_profiles",
         title: "List deployment profiles",
-        description: "The signed product profiles this release knows how to package, including explicit planned states. Use this before offering an install action.",
+        description: "The product profiles this release knows how to package, including explicit planned states. Use this before offering an install action.",
         method: "GET",
         path: "/api/v1/deployment/profiles",
         query: &[],
@@ -1038,7 +1038,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "install_deployment_profile",
         title: "Install a deployment profile",
-        description: "Validate and hand off a signed product profile installation request. The answer refuses explicitly when this node has no target installer transport, so an agent must not claim that a runtime was installed.",
+        description: "Validate and hand off a checksum-verified product profile installation request. The answer refuses explicitly when this node has no target installer transport, so an agent must not claim that a runtime was installed.",
         method: "POST",
         path: "/api/v1/deployment/install",
         query: &[],

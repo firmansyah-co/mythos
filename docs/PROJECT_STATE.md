@@ -91,7 +91,7 @@ tree that was tested. The follow-up documentation-only commit records this recei
 - The target product split is documented as IDE, Logic Runtime, HMI Runtime, connector packs,
   optional local simulation, controller convenience profile and device tools.
 - A first product-profile slice is implemented. `package-release.py`, `install.sh` and
-  `install.ps1` emit and consume signed-profile metadata for controller, Logic Runtime, HMI
+  `install.ps1` emit and consume profile metadata plus release SHA-256 checksums for controller, Logic Runtime, HMI
   Runtime and Modbus connector packages. The controller profile remains the compatibility bundle.
 - The IDE now exposes a Deployment Center with profile inventory, local runtime/connector
   discovery, capability states and a fail-closed install drawer. The same discovery and profile

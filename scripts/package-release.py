@@ -29,7 +29,7 @@ import sys
 import json
 import zipfile
 
-# A profile is a signed-release composition. The controller profile preserves the legacy
+# A profile is a release composition whose archive checksum is verified by the installer. The controller profile preserves the legacy
 # bundle name and contents. Other profiles are deliberately explicit so an installer cannot
 # silently pull the whole controller into an IDE or connector installation.
 PROFILES = {

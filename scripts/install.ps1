@@ -207,7 +207,7 @@ if ($Downloaded -and (Test-Path $TempZip)) {
         Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
         exit 1
     }
-    Log-Ok "Cryptographic SHA-256 signature verified."
+    Log-Ok "SHA-256 checksum verified."
 
     # Extract Archive
     Log-Info "Extracting the verified release archive into $BaseDir..."

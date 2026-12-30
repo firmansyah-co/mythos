@@ -552,6 +552,16 @@ export interface DeploymentProfile {
   targets: string[];
 }
 
+export interface DeploymentCatalog {
+  profiles: DeploymentProfile[];
+  installer?: {
+    one_line: boolean;
+    command: string;
+    profile_flag: string;
+    source: string;
+  };
+}
+
 /** The target and capabilities discovered by the deployment service. */
 export interface DeploymentDiscovery {
   /** Current target inventory. Older controllers may omit this and return `node` instead. */
@@ -783,7 +793,7 @@ export const api = {
   getIoStatus: () => request<IoStatus>('/api/v1/io/status'),
   listDrivers: () => request<string[]>('/api/v1/io/drivers'),
   listModules: () => request<ModuleList>('/api/v1/modules'),
-  getDeploymentProfiles: () => request<{ profiles: DeploymentProfile[] }>('/api/v1/deployment/profiles'),
+  getDeploymentProfiles: () => request<DeploymentCatalog>('/api/v1/deployment/profiles'),
   getDeploymentDiscovery: () => request<DeploymentDiscovery>('/api/v1/deployment/discovery'),
   installDeploymentProfile: (input: DeploymentInstallRequest) =>
     request<DeploymentInstallResult>('/api/v1/deployment/install', json('POST', input)),
