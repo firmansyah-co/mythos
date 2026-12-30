@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { LucideIcon } from 'lucide-react';
+import type { ProjectItemCreationResult } from '@mythos/workbench-sdk';
 import {
   Check,
   ChevronRight,
@@ -45,9 +46,13 @@ const CATEGORIES: AddCategory[] = [
   {
     id: 'logic',
     label: 'Logic',
-    description: 'Executable control programs',
+    description: 'Programs and reusable logic units',
     icon: Cpu,
-    types: [{ id: 'program', label: 'Executable program (PRG)', description: 'One runnable IEC 61131-3 program', badge: 'PRG' }],
+    types: [
+      { id: 'program', label: 'Executable program (PRG)', description: 'One runnable IEC 61131-3 program', badge: 'PRG' },
+      { id: 'function', label: 'Function (FC)', description: 'Reusable declaration saved in the Logic library', badge: 'FC' },
+      { id: 'function-block', label: 'Function block (FB)', description: 'Reusable stateful declaration saved in the Logic library', badge: 'FB' },
+    ],
     languages: [
       { id: 'st', label: 'Structured Text', description: 'Text-based program', badge: 'ST' },
       { id: 'ld', label: 'Ladder Diagram', description: 'Contacts and coils', badge: 'LD' },
@@ -96,13 +101,9 @@ const CATEGORIES: AddCategory[] = [
   {
     id: 'library',
     label: 'Library',
-    description: 'Reusable declarations and source packages',
+    description: 'Reusable Structured Text source packages',
     icon: FileCode2,
-    types: [
-      { id: 'function', label: 'Function (FC)', description: 'A reusable function declaration inside a library source', badge: 'FC' },
-      { id: 'function-block', label: 'Function block (FB)', description: 'A reusable stateful block declaration inside a library source', badge: 'FB' },
-      { id: 'source', label: 'Library source', description: 'A Structured Text source that contains reusable declarations' },
-    ],
+    types: [{ id: 'source', label: 'Library source', description: 'A Structured Text source that contains reusable declarations' }],
   },
 ];
 
@@ -115,7 +116,7 @@ export function AddProjectDrawer({
 }: {
   open: boolean;
   onClose: () => void;
-  onCreate: (selection: ProjectAddSelection) => boolean | void;
+  onCreate: (selection: ProjectAddSelection) => boolean | void | ProjectItemCreationResult | Promise<boolean | void | ProjectItemCreationResult>;
 }) {
   const drawerRef = useRef<HTMLElement>(null);
   const wasOpenRef = useRef(false);
@@ -126,9 +127,11 @@ export function AddProjectDrawer({
   const [name, setName] = useState('');
   const [query, setQuery] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const category = CATEGORIES.find((candidate) => candidate.id === categoryId) ?? CATEGORIES[0]!;
   const selectedType = category.types.find((candidate) => candidate.id === typeId) ?? category.types[0]!;
+  const languages = category.languages?.filter((option) => category.id !== 'logic' || selectedType.id === 'program' || option.id === 'st') ?? [];
   const search = query.trim().toLowerCase();
   const visibleCategories = useMemo(
     () => CATEGORIES.filter((candidate) => {
@@ -188,19 +191,29 @@ export function AddProjectDrawer({
     setFeedback(null);
   };
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed) return;
-    const completed = onCreate({
-      category: category.id,
-      type: selectedType.id,
-      name: trimmed,
-      ...(category.id === 'logic' ? { language } : {}),
-    });
-    setFeedback(completed === false
-      ? 'This module owns the final creation step. Use its editor after the module is ready.'
-      : null);
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    try {
+      const completed = await onCreate({
+        category: category.id,
+        type: selectedType.id,
+        name: trimmed,
+        ...(category.id === 'logic' ? { language } : {}),
+      });
+      const refused = completed === false || (completed !== null && typeof completed === 'object' && completed.created === false);
+      setFeedback(refused
+        ? (completed === false
+          ? 'This module owns the final creation step. Use its editor after the module is ready.'
+          : typeof completed === 'object' && completed && 'message' in completed && completed.message
+          ? completed.message
+          : 'The owning module could not create this item.')
+        : null);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -285,7 +298,10 @@ export function AddProjectDrawer({
                       name="project-object-type"
                       value={type.id}
                       checked={type.id === selectedType.id}
-                      onChange={() => setTypeId(type.id)}
+                      onChange={() => {
+                        setTypeId(type.id);
+                        if (category.id === 'logic' && type.id !== 'program') setLanguage('st');
+                      }}
                     />
                     <span className="add-drawer__type-check"><Check size={13} aria-hidden /></span>
                     <span className="add-drawer__type-copy"><strong>{type.label}</strong><small>{type.description}</small></span>
@@ -298,10 +314,14 @@ export function AddProjectDrawer({
                 <div className="add-drawer__languages" role="radiogroup" aria-label="Program language">
                   <div className="add-drawer__subheading">
                     <span className="add-drawer__section-label">Language</span>
-                    <span className="add-drawer__subhint">The PRG editor opens in this language.</span>
+                    <span className="add-drawer__subhint">
+                      {selectedType.id === 'program'
+                        ? 'The PRG editor opens in this language.'
+                        : 'FC and FB are saved as Structured Text library declarations today.'}
+                    </span>
                   </div>
                   <div className="add-drawer__language-list">
-                    {category.languages.map((option) => (
+                    {languages.map((option) => (
                       <label key={option.id} className={`add-drawer__language${option.id === language ? ' is-selected' : ''}`}>
                         <input
                           type="radio"
@@ -341,8 +361,8 @@ export function AddProjectDrawer({
             <span className="add-drawer__summary">{selectedType.label}{category.id === 'logic' ? ` · ${language.toUpperCase()}` : ''} <span aria-hidden>·</span> {name.trim() || 'Name required'}</span>
             <div className="add-drawer__actions">
               <button type="button" className="btn" onClick={onClose}>Cancel</button>
-              <button type="submit" className="btn btn--primary" disabled={!name.trim()}>
-                Continue setup <ChevronRight size={14} aria-hidden />
+              <button type="submit" className="btn btn--primary" disabled={!name.trim() || submitting} aria-busy={submitting}>
+                {submitting ? 'Creating…' : 'Continue setup'} {!submitting && <ChevronRight size={14} aria-hidden />}
               </button>
             </div>
           </footer>

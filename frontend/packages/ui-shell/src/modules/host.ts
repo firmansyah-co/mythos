@@ -7,6 +7,7 @@ import type {
   Editor,
   Identity,
   PortalSection,
+  ProjectItemCommand,
   Project,
   TelemetrySnapshot,
   TreeSection,
@@ -31,7 +32,7 @@ function asProject(project: ProjectConfig | null): Project | null {
 }
 
 /** Add `entry` to the list `key`, refusing a second claim on the same name. */
-function claim<K extends 'treeSections' | 'editors' | 'views' | 'portalSections'>(
+function claim<K extends 'treeSections' | 'editors' | 'views' | 'portalSections' | 'projectItemCommands'>(
   key: K,
   entry: ModuleUiState[K][number],
   name: (item: ModuleUiState[K][number]['item']) => string
@@ -288,6 +289,8 @@ export function createHost(module: string): WorkbenchHost {
         }
         return claim('portalSections', { module, item: section }, (item) => item.id);
       },
+      projectItemCommand: (command: ProjectItemCommand) =>
+        claim('projectItemCommands', { module, item: command }, (item) => item.id),
     },
   };
 }

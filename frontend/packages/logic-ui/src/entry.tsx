@@ -3,10 +3,10 @@
 // C8d) and the library source editor (ADR-014 D4c). Built into `entry.js` (see vite.config.ts)
 // and served by the controller beside the module.
 
-import type { Dispose, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
-import { bind } from './bridge';
+import type { Dispose, ProjectItemCreationResult, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
+import { bind, type Language } from './bridge';
 import { draw } from './draw';
-import { DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, LIBRARY_EDITOR, libraryEventOf, projectOf } from './library';
+import { DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, LIBRARY_EDITOR, libraryDeclarationTemplate, libraryEventOf, sameName, projectOf } from './library';
 import { LibraryEditor } from './LibraryEditor';
 import { anyDirty as anyLibraryDirty, useLibrary } from './librarystore';
 import { LibraryTree } from './LibraryTree';
@@ -179,6 +179,46 @@ export function activate(host: WorkbenchHost): Dispose {
       id: 'logic-programs',
       order: 20,
       mount: (container) => draw(container, <ProgramsTree openEditor={(name) => host.openEditor(EDITOR, name)} />),
+    })
+  );
+
+  stops.push(
+    host.register.projectItemCommand({
+      id: 'logic-pou',
+      canHandle: (request) =>
+        request.category === 'logic' && ['program', 'function', 'function-block'].includes(request.type),
+      create: async (request): Promise<ProjectItemCreationResult> => {
+        const name = request.name.trim();
+        if (request.type === 'program') {
+          const language: Language = request.language === 'ld' || request.language === 'fbd' || request.language === 'sfc'
+            ? request.language
+            : 'st';
+          const made = await usePrograms.getState().create(name, language);
+          if (made === null) {
+            return { created: false, message: usePrograms.getState().error ?? `Program ${name} could not be created.` };
+          }
+          host.openEditor(EDITOR, made);
+          return { created: true };
+        }
+
+        if (request.language !== undefined && request.language !== 'st') {
+          return { created: false, message: 'FC and FB declarations are currently persisted as Structured Text library sources.' };
+        }
+        const library = useLibrary.getState();
+        const listed = library.names?.find((candidate) => sameName(candidate, name));
+        if (listed !== undefined || library.docs[name]) {
+          return { created: false, message: `The Logic library already has a source named '${listed ?? name}'.` };
+        }
+        library.openNew(name);
+        library.edit(name, libraryDeclarationTemplate(name, request.type === 'function' ? 'function' : 'function-block'));
+        const saved = await useLibrary.getState().save(name);
+        if (!saved) {
+          const refusal = useLibrary.getState().docs[name]?.refusal?.refusal.error;
+          return { created: false, message: refusal ?? `The Logic library source '${name}' could not be saved.` };
+        }
+        host.openEditor(LIBRARY_EDITOR, name);
+        return { created: true };
+      },
     })
   );
 

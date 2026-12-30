@@ -57,6 +57,16 @@ export interface Pin {
  */
 export type LibraryBlock = { name: string; kind: 'function' | 'function_block'; inputs: Pin[]; outputs: Pin[]; result: string | null };
 
+export type LibraryDeclarationKind = 'function' | 'function-block';
+
+/** A valid editable ST declaration used by the central Project Add command. */
+export function libraryDeclarationTemplate(name: string, kind: LibraryDeclarationKind): string {
+  if (kind === 'function') {
+    return `FUNCTION ${name} : BOOL\nVAR_INPUT\n  Enable : BOOL;\nEND_VAR\n\n  ${name} := Enable;\nEND_FUNCTION\n`;
+  }
+  return `FUNCTION_BLOCK ${name}\nVAR_INPUT\n  Enable : BOOL;\nEND_VAR\nVAR_OUTPUT\n  Active : BOOL;\nEND_VAR\n\n  Active := Enable;\nEND_FUNCTION_BLOCK\n`;
+}
+
 /** `LOGIC_LIBRARY_CHANGED`'s data. */
 export interface LibraryChanged {
   project: string;

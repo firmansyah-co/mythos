@@ -158,6 +158,28 @@ export interface ViewContext {
   target?: string;
 }
 
+/** A request from the shell's project-item creation flow to the owning module. */
+export interface ProjectItemRequest {
+  category: string;
+  type: string;
+  name: string;
+  language?: string;
+}
+
+/** The result a module gives after it handles a project-item creation request. */
+export interface ProjectItemCreationResult {
+  created: boolean;
+  /** Human-facing refusal or validation words, when the module could not create it. */
+  message?: string;
+}
+
+/** A module-owned project-item creation command exposed to the central shell drawer. */
+export interface ProjectItemCommand {
+  id: string;
+  canHandle(request: ProjectItemRequest): boolean;
+  create(request: ProjectItemRequest): Promise<ProjectItemCreationResult> | ProjectItemCreationResult;
+}
+
 /** A section of the project tree. */
 export interface TreeSection {
   id: string;
@@ -346,6 +368,7 @@ export interface WorkbenchHost {
     editor(editor: Editor): Dispose;
     view(view: View): Dispose;
     portalSection(section: PortalSection): Dispose;
+    projectItemCommand(command: ProjectItemCommand): Dispose;
   };
 }
 

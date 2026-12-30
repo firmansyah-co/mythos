@@ -31,7 +31,7 @@ describe('Project Add drawer', () => {
     expect(document.body.style.overflow).toBe('hidden');
   });
 
-  it('lets the engineer choose a category, type and name before creating', () => {
+  it('lets the engineer choose a category, type and name before creating', async () => {
     let created: ProjectAddSelection | null = null;
     const view = render(<Fixture onCreate={(selection) => { created = selection; }} />);
     const trigger = view.querySelector('button') as HTMLButtonElement;
@@ -45,11 +45,11 @@ describe('Project Add drawer', () => {
     typeInto(view.querySelector('input[aria-required="true"]'), 'PumpFaceplate');
     const submit = view.querySelector<HTMLButtonElement>('[type="submit"]');
     expect(submit?.disabled).toBe(false);
-    act(() => submit?.click());
+    await act(async () => { submit?.click(); await Promise.resolve(); });
     expect(created).toEqual({ category: 'hmi', type: 'faceplate-type', name: 'PumpFaceplate' });
   });
 
-  it('keeps PRG kind separate from its language and exposes FC/FB as library declarations', () => {
+  it('keeps PRG kind separate from its language and exposes FC/FB in the Logic taxonomy', () => {
     let created: ProjectAddSelection | null = null;
     const view = render(<Fixture onCreate={(selection) => { created = selection; }} />);
     const trigger = view.querySelector('button') as HTMLButtonElement;
@@ -64,11 +64,16 @@ describe('Project Add drawer', () => {
     act(() => view.querySelector<HTMLButtonElement>('[type="submit"]')?.click());
     expect(created).toEqual({ category: 'logic', type: 'program', name: 'MainProgram', language: 'fbd' });
 
-    const library = [...view.querySelectorAll<HTMLButtonElement>('.add-drawer__category')]
-      .find((button) => button.textContent?.includes('Library'));
-    act(() => library?.click());
+    const logic = [...view.querySelectorAll<HTMLButtonElement>('.add-drawer__category')]
+      .find((button) => button.textContent?.includes('Logic'));
+    act(() => logic?.click());
+    const functionType = [...view.querySelectorAll<HTMLLabelElement>('.add-drawer__type')]
+      .find((label) => label.textContent?.includes('Function (FC)'));
+    act(() => functionType?.click());
     expect(view.textContent).toContain('Function (FC)');
     expect(view.textContent).toContain('Function block (FB)');
+    expect(view.textContent).toContain('saved as Structured Text library declarations today');
+    expect(view.textContent).not.toContain('Library source');
   });
 
   it('closes on Escape and restores focus to the trigger', () => {
@@ -81,12 +86,12 @@ describe('Project Add drawer', () => {
     expect(document.body.style.overflow).toBe('');
   });
 
-  it('keeps module-owned creation explicit instead of claiming persistence', () => {
+  it('keeps module-owned creation explicit instead of claiming persistence', async () => {
     const view = render(<Fixture onCreate={() => false} />);
     const trigger = view.querySelector('button') as HTMLButtonElement;
     act(() => trigger.click());
     typeInto(view.querySelector('input[aria-required="true"]'), 'MainProgram');
-    act(() => view.querySelector<HTMLButtonElement>('[type="submit"]')?.click());
+    await act(async () => { view.querySelector<HTMLButtonElement>('[type="submit"]')?.click(); await Promise.resolve(); });
     expect(view.querySelector('[role="status"]')?.textContent).toContain('module owns the final creation step');
     expect((view.querySelector('[data-testid="project-add-drawer"]') as HTMLElement).hidden).toBe(false);
   });
