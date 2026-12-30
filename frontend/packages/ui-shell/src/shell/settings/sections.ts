@@ -5,10 +5,11 @@
 // entry here and a component.
 
 import type { ComponentType } from 'react';
-import { Cpu, Link2, Network, Puzzle, RefreshCcw, Server, UserRound, Users } from 'lucide-react';
+import { Boxes, Cpu, Link2, Network, Puzzle, RefreshCcw, Server, UserRound, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Role } from '../../api/client';
 import { AccountSettings } from './AccountSettings';
+import { DeploymentCenterSettings } from './DeploymentCenterSettings';
 import { FleetSettings } from './FleetSettings';
 import { ModulesSettings } from './ModulesSettings';
 import { NodeSettings } from './NodeSettings';
@@ -38,6 +39,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: 'fleet', label: 'Fleet', group: 'connectivity', description: 'Paired nodes and their reachability', icon: Network, minRole: null, component: FleetSettings },
   // Anyone may see what this node executes; only an engineer runs or stops a program (ADR-013 §2.5).
   { id: 'runtimes', label: 'Runtimes', group: 'runtime', description: 'Loaded programs and measured tasks', icon: Cpu, minRole: null, component: RuntimesSettings },
+  { id: 'deployment', label: 'Deployment Center', group: 'runtime', description: 'Discover and install product profiles', icon: Boxes, minRole: null, component: DeploymentCenterSettings },
   { id: 'modules', label: 'Modules', group: 'runtime', description: 'Installed services and drivers', icon: Puzzle, minRole: null, component: ModulesSettings },
   { id: 'users', label: 'Users', group: 'system', description: 'Accounts, roles and access', icon: Users, minRole: 'admin', component: UsersSettings },
   // Anyone may see the versions; only an administrator changes them (the section says so).
