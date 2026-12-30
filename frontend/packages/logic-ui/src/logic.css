@@ -63,6 +63,46 @@
   background: var(--c-surface);
 }
 
+/* Graphical FC/FB declarations use the same canvas editors as programs, while keeping the
+   PLCopen document available below the canvas for diagnostics and interoperability. */
+.library-graphical-editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  background: var(--c-surface);
+}
+
+.library-graphical-editor > .ld-editor {
+  flex: 1;
+  min-height: 0;
+}
+
+.library-graphical-source {
+  flex: none;
+  border-top: 1px solid var(--c-chrome-border);
+  background: var(--c-surface-alt);
+}
+
+.library-graphical-source > summary {
+  cursor: pointer;
+  padding: 7px 10px;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.library-graphical-source[open] > summary {
+  border-bottom: 1px solid var(--c-rule);
+  color: var(--c-text);
+}
+
+.library-graphical-source .logic-editor {
+  height: min(32vh, 320px);
+  min-height: 160px;
+}
+
 /* The source: a text area over the same text painted in colour. Both use one font and one line
    height, or the caret would not sit on the letters. */
 
