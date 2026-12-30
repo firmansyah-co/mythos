@@ -189,7 +189,13 @@ if ($Downloaded -and (Test-Path $TempZip)) {
     $fileHash = (Get-FileHash -Path $TempZip -Algorithm SHA256).Hash.ToLower()
     Log-Ok "Calculated SHA-256: $fileHash"
 
-    $ManifestPlatform = $Manifest.platforms."$PlatformTarget"
+    $ManifestPlatform = if ($Profile -eq 'controller') {
+        $Manifest.platforms."$PlatformTarget"
+    } elseif ($Manifest.profiles -and $Manifest.profiles."$Profile") {
+        $Manifest.profiles."$Profile".platforms."$PlatformTarget"
+    } else {
+        $null
+    }
     if (-not ($ManifestPlatform -and $ManifestPlatform.sha256)) {
         Log-Err "The release manifest does not provide a verifiable SHA-256 for $PlatformTarget."
         Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
