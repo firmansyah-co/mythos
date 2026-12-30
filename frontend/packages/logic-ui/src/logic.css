@@ -32,6 +32,84 @@
   font-weight: 400;
 }
 
+.logic-variables {
+  margin: 8px;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: 6px;
+  background: var(--c-surface);
+}
+
+.logic-variables__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--c-rule);
+}
+
+.logic-variables__header h4 {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.logic-variables__header p {
+  margin: 2px 0 0;
+  font-size: var(--fs-xs);
+}
+
+.logic-variables__switch {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: 5px;
+  background: var(--c-surface-alt);
+}
+
+.logic-variables__switch .btn {
+  padding: 3px 8px;
+  font-size: var(--fs-xs);
+}
+
+.logic-variables__table-wrap,
+.logic-variables__script {
+  padding: 8px 10px 10px;
+}
+
+.logic-variables__table {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+.logic-variables__table input,
+.logic-variables__table select {
+  width: 100%;
+  min-width: 70px;
+  box-sizing: border-box;
+}
+
+.logic-variables__table th,
+.logic-variables__table td {
+  padding: 5px 6px;
+  vertical-align: middle;
+}
+
+.logic-variables__textarea {
+  display: block;
+  width: 100%;
+  min-height: 150px;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: 4px;
+  background: var(--c-surface-sunken);
+  color: var(--c-text);
+  line-height: 1.45;
+}
+
 /* One line under the toolbar: what the last request came to. */
 .logic-note {
   flex: none;
@@ -61,6 +139,46 @@
   min-height: 0;
   overflow: auto;
   background: var(--c-surface);
+}
+
+/* Graphical FC/FB declarations use the same canvas editors as programs, while keeping the
+   PLCopen document available below the canvas for diagnostics and interoperability. */
+.library-graphical-editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  background: var(--c-surface);
+}
+
+.library-graphical-editor > .ld-editor {
+  flex: 1;
+  min-height: 0;
+}
+
+.library-graphical-source {
+  flex: none;
+  border-top: 1px solid var(--c-chrome-border);
+  background: var(--c-surface-alt);
+}
+
+.library-graphical-source > summary {
+  cursor: pointer;
+  padding: 7px 10px;
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.library-graphical-source[open] > summary {
+  border-bottom: 1px solid var(--c-rule);
+  color: var(--c-text);
+}
+
+.library-graphical-source .logic-editor {
+  height: min(32vh, 320px);
+  min-height: 160px;
 }
 
 /* The source: a text area over the same text painted in colour. Both use one font and one line

@@ -13,7 +13,7 @@ import { activate, MODULE_ID } from '../entry';
 import { useLdPalette } from '../LdInstructions';
 import { usePrograms } from '../programs';
 import type { CheckResult, ConfigProblem, Diagnostic, ForcedValue, ProgramEntry, RuntimeLoad, RuntimesAnswer, RuntimeStatus, WatchAnswer, WatchedValue } from '../bridge';
-import type { LibraryCheck } from '../library';
+import type { LibraryCheck, LibraryLanguage } from '../library';
 import type { ProgramCheck, RuntimeEntry, TaskConfig } from '../runtimes';
 import { createHost } from '../../../ui-shell/src/modules/host';
 import { render as renderShell, resetStores as resetShell, unmountAll } from '../../../ui-shell/src/__tests__/harness';
@@ -193,6 +193,8 @@ export interface Backend {
   intercept?: (call: Call) => Response | Promise<Response> | undefined;
   /** The project's library by stem: each source's text, or `{ unreadable }`, a file that is not UTF-8. */
   library?: Record<string, string | { unreadable: string }>;
+  /** The language metadata returned by the graphical library routes. */
+  libraryLanguages?: Record<string, LibraryLanguage>;
   /**
    * The compiler's answer for the library's sources, by file (`logic/library/<stem>.st`), once the
    * module found nothing it refuses first; left out, every library checks.
@@ -376,6 +378,7 @@ export function libraryNameProblem(name: string): string | null {
 /** The logic module's library routes over `backend.library`, as `library()` in plugins/logic/src/lib.rs. */
 function libraryRoute(backend: Backend, method: string, param: string | undefined, body: unknown): Response {
   const library = (backend.library ??= {});
+  const languages = (backend.libraryLanguages ??= {});
   const bytes = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const names = () => Object.keys(library).sort(bytes);
   // `stored_library_name`: the exact spelling, else one that differs only in ASCII case.
@@ -415,14 +418,14 @@ function libraryRoute(backend: Backend, method: string, param: string | undefine
     const problem = libraryNameProblem(param);
     if (problem !== null) return refusal(400, problem);
   }
-  if (param === undefined && method === 'GET') return Response.json({ sources: names().map((name) => ({ name })) });
+  if (param === undefined && method === 'GET') return Response.json({ sources: names().map((name) => ({ name, language: languages[name] ?? 'st' })) });
   if (param === undefined) return refusal(404, `the logic module has no route ${method} /library`);
   if (method === 'GET') {
     const stem = stored(param);
     if (stem === undefined) return refusal(404, `the project has no library source '${param}'`);
     const text = library[stem];
     if (typeof text !== 'string') return refusal(500, `/projects/plant/logic/library/${stem}.st: ${text?.unreadable}`);
-    return Response.json({ name: stem, source: text });
+    return Response.json({ name: stem, source: text, language: languages[stem] ?? 'st' });
   }
   if (method === 'PUT') {
     const source = (body as { source?: unknown } | undefined)?.source;
@@ -431,6 +434,8 @@ function libraryRoute(backend: Backend, method: string, param: string | undefine
     if (existing !== undefined && existing !== param) return otherSpelling(existing);
     // Any text is written: the module checks nothing of it.
     library[param] = backend.libraryStores?.(source) ?? source;
+    const language = (body as { language?: unknown } | undefined)?.language;
+    languages[param] = language === 'ld' || language === 'fbd' || language === 'sfc' ? language : 'st';
     return Response.json({ name: param, created: existing === undefined });
   }
   if (method === 'DELETE') {

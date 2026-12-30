@@ -152,7 +152,7 @@ describe('a program checked before the library changed', () => {
     const backend = plant(answer);
     const { container } = await opened(backend);
     const editor = byTestId(container, 'source-editor') as HTMLElement;
-    expect(texts(editor, 'source-error-line')).toEqual(['3']);
+    expect(texts(editor, 'source-error-line')).toEqual(['1']);
     expect(texts(panel(container), 'diagnostic')).toEqual([`3:3${OWN.message}`]);
 
     holdChecks(backend);

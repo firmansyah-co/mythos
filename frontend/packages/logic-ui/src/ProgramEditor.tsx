@@ -105,6 +105,17 @@ import {
 import { forceable, formatVariable, hasOneValue, parseForced, shownForced } from './values';
 import { SourceEditor, type SourceEditorHandle } from './SourceEditor';
 import { TASKS_UNKNOWN, TaskFacts } from './TaskFacts';
+import {
+  bodyDiagnosticLine,
+  composeStInterface,
+  parseStDeclarations,
+  parseStInterface,
+  serializeStDeclarations,
+  ST_SECTIONS,
+  type StInterfaceModel,
+  type StSectionKind,
+  type StVariableRow,
+} from './stinterface';
 
 /** How often the controller's runtimes are read while an editor is open. */
 export const RUNTIMES_POLL_MS = 1000;
@@ -1035,6 +1046,121 @@ function saveOpen(open: boolean): void {
   }
 }
 
+const VARIABLE_MODE_KEY = 'mythos.logic.variables-mode';
+
+function readVariableMode(): 'table' | 'script' {
+  try {
+    return window.localStorage.getItem(VARIABLE_MODE_KEY) === 'script' ? 'script' : 'table';
+  } catch {
+    return 'table';
+  }
+}
+
+function saveVariableMode(mode: 'table' | 'script'): void {
+  try {
+    window.localStorage.setItem(VARIABLE_MODE_KEY, mode);
+  } catch {
+    // The mode is a viewer convenience and remains in memory when storage is unavailable.
+  }
+}
+
+function StVariablesEditor({
+  model,
+  readOnly,
+  onChange,
+}: {
+  model: StInterfaceModel;
+  readOnly: boolean;
+  onChange: (rows: StVariableRow[], script: string) => void;
+}) {
+  const [mode, setMode] = useState<'table' | 'script'>(readVariableMode);
+  const setModeAndRemember = (next: 'table' | 'script') => {
+    setMode(next);
+    saveVariableMode(next);
+  };
+  const update = (index: number, change: Partial<StVariableRow>) => {
+    const rows = model.rows.map((row, at) => (at === index ? { ...row, ...change } : row));
+    onChange(rows, serializeStDeclarations(rows));
+  };
+  const add = () => {
+    const rows = [...model.rows, { name: `variable${model.rows.length + 1}`, type: 'BOOL', initial: '', section: 'VAR' as StSectionKind, retain: false }];
+    onChange(rows, serializeStDeclarations(rows));
+  };
+  const remove = (index: number) => {
+    const rows = model.rows.filter((_row, at) => at !== index);
+    onChange(rows, serializeStDeclarations(rows));
+  };
+
+  return (
+    <section className="logic-variables" data-testid="st-variable-editor" aria-label="Variable declarations">
+      <div className="logic-variables__header">
+        <div>
+          <h4>Variable declarations</h4>
+          <p className="muted">Variables belong here. The program editor contains executable logic only.</p>
+        </div>
+        <div className="logic-variables__switch" role="group" aria-label="Variable declaration view">
+          <button type="button" className={`btn ${mode === 'table' ? 'btn--primary' : 'btn--flat'}`} aria-pressed={mode === 'table'} onClick={() => setModeAndRemember('table')}>
+            Table
+          </button>
+          <button type="button" className={`btn ${mode === 'script' ? 'btn--primary' : 'btn--flat'}`} aria-pressed={mode === 'script'} onClick={() => setModeAndRemember('script')}>
+            Script
+          </button>
+        </div>
+      </div>
+      {mode === 'script' ? (
+        <div className="logic-variables__script">
+          <textarea
+            className="logic-variables__textarea mono"
+            aria-label="Variable declarations script"
+            data-testid="variable-script"
+            spellCheck={false}
+            readOnly={readOnly}
+            value={model.script}
+            onChange={(event) => {
+              const script = event.target.value;
+              onChange(parseStDeclarations(script), script);
+            }}
+          />
+          <p className="muted">Use IEC 61131-3 declaration sections such as VAR_INPUT, VAR_OUTPUT and VAR.</p>
+        </div>
+      ) : (
+        <div className="logic-variables__table-wrap">
+          <table className="grid logic-variables__table" aria-label="Variable declaration table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Section</th>
+                <th>Initial value</th>
+                <th>Retain</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {model.rows.map((row, index) => (
+                <tr key={`${row.name}-${index}`} data-testid="variable-declaration-row">
+                  <td><input aria-label={`Variable name ${index + 1}`} value={row.name} disabled={readOnly} onChange={(event) => update(index, { name: event.target.value })} /></td>
+                  <td><input className="mono" aria-label={`Variable type ${index + 1}`} value={row.type} disabled={readOnly} onChange={(event) => update(index, { type: event.target.value })} /></td>
+                  <td>
+                    <select aria-label={`Variable section ${index + 1}`} value={row.section} disabled={readOnly} onChange={(event) => update(index, { section: event.target.value as StSectionKind })}>
+                      {ST_SECTIONS.map((section) => <option key={section} value={section}>{section}</option>)}
+                    </select>
+                  </td>
+                  <td><input className="mono" aria-label={`Variable initial value ${index + 1}`} value={row.initial} disabled={readOnly} placeholder="optional" onChange={(event) => update(index, { initial: event.target.value })} /></td>
+                  <td><input type="checkbox" aria-label={`Retain variable ${index + 1}`} checked={row.retain} disabled={readOnly} onChange={(event) => update(index, { retain: event.target.checked })} /></td>
+                  <td><button type="button" className="icon-btn" aria-label={`Remove variable ${row.name}`} disabled={readOnly} onClick={() => remove(index)}><Trash2 size={13} aria-hidden /></button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <button type="button" className="btn btn--flat" disabled={readOnly} onClick={add} data-testid="variable-add">+ Add variable</button>
+          {model.rows.length === 0 && <p className="muted">No variables declared. Add one here before using it in the program.</p>}
+        </div>
+      )}
+    </section>
+  );
+}
+
 /**
  * The program's interface above its body, as TIA's block interface: its variables, each with its
  * value and its bindings to tags. Folded away, it says how many there are.
@@ -1045,6 +1171,8 @@ function VariablesPanel({
   state,
   watching,
   unattributed,
+  stModel,
+  onStChange,
 }: {
   doc: ProgramDoc;
   readOnly: boolean;
@@ -1052,6 +1180,8 @@ function VariablesPanel({
   watching: string;
   /** Why the runtime named like the program is not known to be this project's; `null` when it is, or none is listed. */
   unattributed: string | null;
+  stModel: StInterfaceModel | null;
+  onStChange: ((rows: StVariableRow[], script: string) => void) | null;
 }) {
   const [open, setOpen] = useState(readOpen);
   const watch = usePrograms((s) => s.watches[watching]);
@@ -1102,6 +1232,9 @@ function VariablesPanel({
         Interface <span className="muted">{summary}</span>
       </summary>
       <div className="logic-interface__body">
+      {stModel !== null && onStChange !== null && (
+        <StVariablesEditor model={stModel} readOnly={readOnly} onChange={onStChange} />
+      )}
       <datalist id="logic-tags">
         {tags.map((tag) => (
           <option key={tag} value={tag} />
@@ -1983,6 +2116,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   const readRuntimes = usePrograms((s) => s.readRuntimes);
   const editor = useRef<SourceEditorHandle>(null);
   const exists = doc !== undefined;
+  const stModel = doc?.entry.language === 'st' && doc.source !== null ? parseStInterface(doc.source) : null;
   const isLadder = doc?.entry.language === 'ld';
   const ladderSource = isLadder ? (doc?.source ?? null) : null;
   const ladder = useMemo(() => (ladderSource === null ? null : readLadder(ladderSource)), [ladderSource]);
@@ -2167,6 +2301,27 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
           : null;
   const shown: RunState = unattributed === null || state.kind !== 'loaded' ? state : { kind: 'unknown', why: unattributed };
   const diagnostics = drawnOf(checkIsCurrent(doc) ? doc.check : null);
+  const stDiagnostics = stModel === null
+    ? diagnostics
+    : diagnostics.filter((diagnostic) => diagnostic.line >= stModel.bodyLine && diagnostic.line <= stModel.bodyEndLine).map((diagnostic) => ({
+        ...diagnostic,
+        line: bodyDiagnosticLine(stModel, diagnostic.line),
+        end_line: bodyDiagnosticLine(stModel, diagnostic.end_line),
+      }));
+  const setStBody = (body: string) => {
+    if (stModel === null) return;
+    // Keep pasted full IEC sources usable for migration and existing keyboard workflows. Normal
+    // edits from this editor contain only the executable body and are composed with the table.
+    if (/^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\b/i.test(body)) {
+      setSource(name, body);
+      return;
+    }
+    setSource(name, composeStInterface(stModel, stModel.rows, stModel.script, body));
+  };
+  const setStDeclarations = (rows: StVariableRow[], script: string) => {
+    if (stModel === null) return;
+    setSource(name, composeStInterface(stModel, rows, script, stModel.body));
+  };
   // What runs is another version than the last one built here: said, since the text may differ.
   const differs =
     shown.kind === 'loaded' && doc.built !== null && doc.built.version !== runningVersion(shown);
@@ -2191,7 +2346,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
       return;
     }
     if (!isLadder && !isFbd && !isSfc) {
-      editor.current?.goTo(diagnostic.line, diagnostic.col);
+      editor.current?.goTo(stModel === null ? diagnostic.line : bodyDiagnosticLine(stModel, diagnostic.line), diagnostic.col);
       return;
     }
     if (id === null || id === undefined) return;
@@ -2316,7 +2471,15 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
         </div>
       )}
       <div className="logic-editor">
-        <VariablesPanel doc={doc} readOnly={!may} state={shown} watching={watching} unattributed={unattributed} />
+        <VariablesPanel
+          doc={doc}
+          readOnly={!may}
+          state={shown}
+          watching={watching}
+          unattributed={unattributed}
+          stModel={stModel}
+          onStChange={stModel === null ? null : setStDeclarations}
+        />
         <div className="logic-editor__source">
           {isLadder && ladder !== null ? (
             <LadderPanel doc={doc} ladder={ladder} state={shown} watching={watching} may={may} />
@@ -2327,10 +2490,10 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
           ) : (
             <SourceEditor
               ref={editor}
-              source={doc.source}
+              source={stModel?.body ?? doc.source}
               readOnly={!may}
-              diagnostics={diagnostics}
-              onChange={(source) => setSource(name, source)}
+              diagnostics={stDiagnostics}
+              onChange={stModel === null ? (source) => setSource(name, source) : setStBody}
             />
           )}
         </div>

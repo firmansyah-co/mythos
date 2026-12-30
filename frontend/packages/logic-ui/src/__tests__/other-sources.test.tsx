@@ -99,12 +99,13 @@ describe('a diagnostic of another source', () => {
     const editor = byTestId(container, 'source-editor') as HTMLElement;
     expect(editor).not.toBeNull();
 
-    // The program's own two are underlined and marked at their lines; line 3, the library's, is not.
+    // Declarations and footer diagnostics stay in the inspector. The body editor draws only
+    // diagnostics whose range is inside executable logic, and line 3 is the library's source.
     const marks = [...editor.querySelectorAll('[data-testid="source-error-mark"]')].map((m) => m.textContent);
-    expect(marks).toEqual(['a', 'END_PROGRAM']);
+    expect(marks).toEqual([]);
     const lines = [...editor.querySelectorAll('[data-testid="source-error-line"]')];
-    expect(lines.map((l) => l.textContent)).toEqual(['2', '4']);
-    expect(lines.map((l) => l.getAttribute('title'))).toEqual(['a is not used', 'the program has no body']);
+    expect(lines.map((l) => l.textContent)).toEqual([]);
+    expect(lines.map((l) => l.getAttribute('title'))).toEqual([]);
     expect(editor.querySelector('[title*="MOTOR_START"]')).toBeNull();
 
     // The list: the program's own as buttons, as today; the library's once, plain, with its source.

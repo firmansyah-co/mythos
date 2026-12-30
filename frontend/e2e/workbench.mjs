@@ -116,6 +116,9 @@ try {
       for (const c of document.querySelectorAll('button, input, select, textarea, a, [role="tab"]')) {
         const r = c.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue;
         if (getComputedStyle(c).visibility === 'hidden') continue;
+        // Collapsed source disclosures keep their controls in the DOM but do not expose them on
+        // the photographed screen. Do not report their off-screen text editor as a layout fault.
+        if (c.closest('details:not([open])')) continue;
         // A row of tabs that scrolls keeps its selected tab in view and reaches the others by
         // scrolling (HIG §3.2): those, and their close buttons, may lie past its edge.
         const row = c.closest('[role="tablist"]');
@@ -3261,6 +3264,46 @@ END_FUNCTION_BLOCK
   check('Settings → Modules lists the Modbus driver module the server runs', modules.some((m) => m.includes('org.mythos.driver.modbus') && m.includes('built in')), modules.join(' | '));
   check('and the notes service module', modules.some((m) => m.includes('org.mythos.test.notes')), modules.join(' | '));
   await shot('e2e_10_settings_modules');
+
+  // Graphical library declarations use the same editable canvases as programs. These sources are
+  // created through the real library route, then opened from Project View so the screenshot covers
+  // the persisted FC/FB path rather than an isolated component fixture.
+  {
+    const graphicalSource = (name, pouType, body) => `<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <fileHeader companyName="" productName="MythOS" productVersion="1" creationDateTime="2026-12-30T00:00:00Z"/>
+  <contentHeader name="${name}"><coordinateInfo><ld><scaling x="1" y="1"/></ld><fbd><scaling x="1" y="1"/></fbd><sfc><scaling x="1" y="1"/></sfc></coordinateInfo></contentHeader>
+  <types><dataTypes/><pous><pou name="${name}" pouType="${pouType}"><interface/><body>${body}</body></pou></pous></types>
+</project>`;
+    const sources = [
+      ['CanvasFcLd', 'function', '<LD><leftPowerRail localId="1"><position x="0" y="0"/><connectionPointOut/></leftPowerRail><contact localId="2"><position x="100" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>Enable</variable></contact><coil localId="3"><position x="220" y="0"/><connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/><variable>CanvasFcLd</variable></coil><rightPowerRail localId="4"><position x="340" y="0"/><connectionPointIn><connection refLocalId="3"/></connectionPointIn></rightPowerRail></LD>', 'ld'],
+      ['CanvasFbFbd', 'functionBlock', '<FBD><inVariable localId="1"><position x="0" y="0"/><connectionPointOut/><expression>Enable</expression></inVariable><outVariable localId="2"><position x="220" y="0"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><expression>Active</expression></outVariable></FBD>', 'fbd'],
+      ['CanvasFbSfc', 'functionBlock', '<SFC><step localId="1" name="Start" initialStep="true"><position x="0" y="0"/><connectionPointOut formalParameter=""/><connectionPointOutAction formalParameter=""/></step><transition localId="2"><position x="0" y="120"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/><condition><inline><ST><xhtml:p><![CDATA[TRUE]]></xhtml:p></ST></inline></condition></transition></SFC>', 'sfc'],
+    ];
+    for (const [name, kind, body, language] of sources) {
+      const response = await api(`${base}/api/v1/projects/plant_a/logic/library/${name}`, {
+        method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ source: graphicalSource(name, kind, body), language }),
+      });
+      check(`graphical library source ${name} is persisted with ${language.toUpperCase()} metadata`, response.ok, String(response.status));
+    }
+    // These PUTs are made by the Node-side API client, outside the browser's event stream. Reload
+    // the real workbench at the project route so its library store reads the persisted list again
+    // instead of relying on a same-page event that this client did not deliver.
+    await evaluate(`window.location.hash = '#/project/plant_a'; window.location.reload(); true`); await sleep(2600);
+    await evaluate(`(() => { const n = document.querySelector('[data-testid="tree-library"]'); if (n && n.getAttribute('aria-expanded') !== 'true') n.click(); return true; })()`); await sleep(500);
+    const openSource = async (name, root, shotName) => {
+      await evaluate(`(() => { const item = [...document.querySelectorAll('[data-testid="tree-library-source"]')].find((n) => n.textContent.includes(${JSON.stringify(name)})); if (!item) throw new Error('library source not listed: ' + ${JSON.stringify(name)}); item.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()`);
+      await sleep(1400);
+      // A full reload drops the page-local __t convenience object, so this assertion uses the
+      // browser DOM directly and still verifies the real mounted canvas.
+      check(`${name} opens the ${root.toUpperCase()} graphical canvas`, await evaluate(`Boolean(document.querySelector('[data-testid="${root}-editor"]') && document.querySelector('[data-testid="library-graphical-editor"]'))`));
+      await shot(shotName);
+    };
+    await openSource('CanvasFcLd', 'ld', 'e2e_graphical_library_fc_ld_canvas');
+    await openSource('CanvasFbFbd', 'fbd', 'e2e_graphical_library_fb_fbd_canvas');
+    await openSource('CanvasFbSfc', 'sfc', 'e2e_graphical_library_fb_sfc_canvas');
+  }
   // A screen of the visual set the run never photographs is never compared: it must not pass by
   // being missed.
   const undrawn = VISUAL_SET.filter((name) => !visualsDrawn.has(name));
@@ -3269,8 +3312,8 @@ END_FUNCTION_BLOCK
     check('the visual set was compared with its pictures', false,
       `MYTHOS_E2E_VISUALS=write drew ${visualsWritten} pictures into frontend/e2e/visual/ instead: look at them, then run without it`);
   }
-  await evaluate(`__t.click('Sign out')`); await sleep(600);
-  check('signing out returns to the sign-in page', await evaluate(`__t.has('[data-testid="sign-in"]')`));
+  await evaluate(`(() => { const b = [...document.querySelectorAll('button, a, [role="button"]')].find((el) => el.textContent.trim().includes('Sign out')); if (!b) throw new Error('no sign-out control'); b.click(); return true; })()`); await sleep(600);
+  check('signing out returns to the sign-in page', await evaluate(`Boolean(document.querySelector('[data-testid="sign-in"]'))`));
   ws.close();
 } catch (e) {
   console.log('FAIL  the script itself failed —', e.message); failures++;

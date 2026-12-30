@@ -8,6 +8,8 @@ import { Check, Save, Trash2, Undo2 } from 'lucide-react';
 import type { DiagnosticsPanel } from '@mythos/workbench-sdk';
 import { host, mayEngineer, type Diagnostic } from './bridge';
 import { draw } from './draw';
+import { FbdEditor } from './FbdEditor';
+import { LadderEditor } from './LadderEditor';
 import {
   deleteQuestion,
   isOfThisSource,
@@ -20,6 +22,7 @@ import {
 } from './library';
 import { isDirty, useLibrary, type LibraryDoc } from './librarystore';
 import { SourceEditor, type SourceEditorHandle } from './SourceEditor';
+import { SfcEditor } from './SfcEditor';
 
 /** The owner of this editor's panel in the Diagnostics tab. */
 export const LIBRARY_DIAGNOSTICS_OWNER = 'logic-library-check';
@@ -255,6 +258,51 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
   const held = doc.held !== null && sameText(doc.held, doc.draft);
   const drawn = current === null || current.ok ? NONE : current.diagnostics.filter((d) => d.line > 0 && isOfThisSource(d, name));
 
+  // Graphical library declarations use the same PLCopen TC6 model editors as programs. The
+  // library POU is a FUNCTION or FUNCTION_BLOCK, so passing no program keeps runtime monitoring
+  // disabled while preserving the editor's normal model, undo and palette behavior.
+  const sourceEditor = () => (
+    <SourceEditor ref={editor} source={doc.draft} readOnly={!may} diagnostics={drawn} onChange={(text) => edit(name, text)} />
+  );
+  const graphicalFallback = (
+    <div className="logic-editor logic-editor--fallback" data-testid="library-graphical-fallback">
+      {sourceEditor()}
+    </div>
+  );
+  const graphical =
+    doc.language === 'ld' ? (
+      <LadderEditor
+        text={doc.draft}
+        onText={(text) => edit(name, text)}
+        onSave={() => void save(name)}
+        live={null}
+        program={null}
+        diagnostics={drawn}
+        fallback={graphicalFallback}
+      />
+    ) : doc.language === 'fbd' ? (
+      <FbdEditor
+        text={doc.draft}
+        onText={(text) => edit(name, text)}
+        onSave={() => void save(name)}
+        live={null}
+        program={null}
+        diagnostics={drawn}
+        outputTypes={new Map()}
+        fallback={graphicalFallback}
+      />
+    ) : (
+      <SfcEditor
+        text={doc.draft}
+        onText={(text) => edit(name, text)}
+        onSave={() => void save(name)}
+        live={null}
+        program={null}
+        diagnostics={drawn}
+        fallback={graphicalFallback}
+      />
+    );
+
   return (
     <div className="editor__column" data-testid="library-editor" data-library-language={doc.language}>
       <div className="editor__tools">
@@ -403,11 +451,23 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
           <p>{doc.checkRefusal.error}</p>
         </div>
       )}
-      <div className="logic-editor">
-        <div className="logic-editor__source">
-          <SourceEditor ref={editor} source={doc.draft} readOnly={!may} diagnostics={drawn} onChange={(text) => edit(name, text)} />
+      {doc.language === 'st' ? (
+        <div className="logic-editor">
+          <div className="logic-editor__source">{sourceEditor()}</div>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="library-graphical-editor" data-testid="library-graphical-editor" data-language={doc.language}>
+            {graphical}
+          </div>
+          <details className="library-graphical-source" data-testid="library-graphical-source">
+            <summary>PLCopen TC6 source</summary>
+            <div className="logic-editor">
+              <div className="logic-editor__source">{sourceEditor()}</div>
+            </div>
+          </details>
+        </>
+      )}
     </div>
   );
 }
