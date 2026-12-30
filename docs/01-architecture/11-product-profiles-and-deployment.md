@@ -43,6 +43,34 @@ signed component manifest with dependencies, capabilities, platform, architectur
 checksums and service metadata. They call one installer/deployment library and never implement
 separate installer logic.
 
+## Communication protocol policy
+
+Runtime, IDE, HMI and device tools use standard open protocols whenever one covers the contract.
+The protocol choice follows the boundary rather than the product name.
+
+| Boundary | Preferred protocol | Contract |
+| --- | --- | --- |
+| IDE to runtime management | HTTPS with OpenAPI | target discovery, capability negotiation, install, deploy, start, stop, rollback and diagnostics |
+| IDE/HMI live values | OPC UA client or WebSocket over HTTPS | symbols, values, quality, timestamps, freshness and write outcomes |
+| Runtime event delivery | MQTT 5, with Sparkplug B where a Sparkplug model fits | telemetry, alarms, state changes and retained availability |
+| Local service supervision | gRPC with protobuf over a Unix socket, named pipe or localhost TLS | bounded module lifecycle and versioned service contracts |
+| Local target discovery | mDNS/DNS-SD | target identity and management endpoint bootstrap |
+| Artifact metadata and schemas | JSON Schema, OpenAPI and protobuf descriptors | capability, symbol, deployment and diagnostic contracts |
+| Artifact integrity | COSE/CBOR signatures or an OCI artifact with signed metadata | target profile, resources, revision, content hash and signer |
+| Embedded update transport | Device-specific adapter, with MCUboot/MCUmgr or USB DFU where supported | firmware and application transfer, progress, verification and recovery |
+
+MythOS may define a protocol only when an open standard does not express a required safety or
+deployment contract. A new protocol must have a public specification, version negotiation,
+reference implementation, schema fixtures, compatibility tests and at least one independent
+client before it becomes a product dependency. A proprietary wire format without those artifacts
+is not an acceptable shortcut.
+
+The existing REST, MCP, SSE and MLAR contracts are migration inputs. They need explicit version
+headers, OpenAPI or protobuf schemas, capability negotiation and compatibility tests before they
+are called stable industry-facing interfaces. The runtime API remains the authoritative control
+plane. MQTT and OPC UA are data or integration planes and never bypass runtime ownership, quality,
+authorization or audit checks.
+
 Example commands are illustrative until the CLI contract is implemented.
 
 ```text
