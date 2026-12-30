@@ -35,6 +35,26 @@ interface NodeProps {
   testId?: string;
 }
 
+function TreeSectionHeading({
+  icon,
+  label,
+  detail,
+  testId,
+}: {
+  icon: ReactNode;
+  label: string;
+  detail?: ReactNode;
+  testId: string;
+}) {
+  return (
+    <div className="tree__section-heading" role="presentation" data-testid={testId}>
+      <span className="tree__section-icon" aria-hidden="true">{icon}</span>
+      <span className="tree__section-label">{label}</span>
+      {detail ? <span className="tree__section-detail">{detail}</span> : null}
+    </div>
+  );
+}
+
 function TreeNode({
   depth,
   icon,
@@ -146,46 +166,55 @@ export function ProjectTree() {
       />
 
       {isOpen('project') && (
-        <TreeNode
-          depth={1}
-          icon={<ScrollText size={14} />}
-          label="Audit ledger"
-          testId="tree-audit"
-          selected={editorIs('audit') && selection === null}
-          onSelect={() => select(null)}
-          onOpen={open('audit')}
-        />
-      )}
+        <>
+          <TreeSectionHeading
+            icon={<FolderOpen size={13} />}
+            label="Project"
+            detail="engineering"
+            testId="tree-section-project"
+          />
+          <TreeNode
+            depth={1}
+            icon={<ScrollText size={14} />}
+            label="Audit ledger"
+            testId="tree-audit"
+            selected={editorIs('audit') && selection === null}
+            onSelect={() => select(null)}
+            onOpen={open('audit')}
+          />
+          <TreeNode
+            depth={1}
+            icon={<Factory size={14} />}
+            label="Plant"
+            testId="tree-plant"
+            selected={editorIs('plant') && selection === null}
+            onSelect={() => select(null)}
+            onOpen={open('plant')}
+          />
 
-      {isOpen('project') && (
-        <TreeNode
-          depth={1}
-          icon={<Factory size={14} />}
-          label="Plant"
-          testId="tree-plant"
-          selected={editorIs('plant') && selection === null}
-          onSelect={() => select(null)}
-          onOpen={open('plant')}
-        />
-      )}
-
-      {isOpen('project') && (
-        <TreeNode
-          depth={1}
-          icon={<Network size={14} />}
-          label="Devices & networks"
-          testId="tree-devices"
-          selected={editorIs('devices') && selection === null}
-          onSelect={() => select(null)}
-          onOpen={open('devices')}
-          mark={
-            dirty ? (
-              <span className="tree__mark tree__mark--warn" title="Unsaved changes">
-                *
-              </span>
-            ) : undefined
-          }
-        />
+          <TreeSectionHeading
+            icon={<Network size={13} />}
+            label="Connectivity"
+            detail={`${draft.length} configured`}
+            testId="tree-section-connectivity"
+          />
+          <TreeNode
+            depth={1}
+            icon={<Network size={14} />}
+            label="Devices & networks"
+            testId="tree-devices"
+            selected={editorIs('devices') && selection === null}
+            onSelect={() => select(null)}
+            onOpen={open('devices')}
+            mark={
+              dirty ? (
+                <span className="tree__mark tree__mark--warn" title="Unsaved changes">
+                  *
+                </span>
+              ) : undefined
+            }
+          />
+        </>
       )}
 
       {isOpen('project') &&
@@ -256,28 +285,41 @@ export function ProjectTree() {
           );
         })}
 
-      {isOpen('project') && io && (
-        <TreeNode
-          depth={1}
-          icon={<Tags size={14} />}
-          label="All tags"
-          testId="tree-all-tags"
-          selected={editorIs('tags') && selection === null}
-          onSelect={() => select(null)}
-          onOpen={open('tags')}
-        />
-      )}
-
       {isOpen('project') && (
-        <TreeNode
-          depth={1}
-          icon={<ChartNoAxesCombined size={14} />}
-          label="Trends & alarm history"
-          testId="tree-history"
-          selected={editorIs('history') && selection === null}
-          onSelect={() => select(null)}
-          onOpen={open('history')}
-        />
+        <>
+          <TreeSectionHeading
+            icon={<Tags size={13} />}
+            label="Runtime data"
+            detail={scope.kind === 'active' ? 'active project' : 'status unknown'}
+            testId="tree-section-runtime"
+          />
+          {io && (
+            <TreeNode
+              depth={1}
+              icon={<Tags size={14} />}
+              label="All tags"
+              testId="tree-all-tags"
+              selected={editorIs('tags') && selection === null}
+              onSelect={() => select(null)}
+              onOpen={open('tags')}
+            />
+          )}
+          <TreeSectionHeading
+            icon={<FolderOpen size={13} />}
+            label="Assets & tools"
+            detail={sections.length ? `${sections.length} modules` : 'no modules'}
+            testId="tree-section-assets"
+          />
+          <TreeNode
+            depth={1}
+            icon={<ChartNoAxesCombined size={14} />}
+            label="Trends & alarm history"
+            testId="tree-history"
+            selected={editorIs('history') && selection === null}
+            onSelect={() => select(null)}
+            onOpen={open('history')}
+          />
+        </>
       )}
 
       {isOpen('project') &&

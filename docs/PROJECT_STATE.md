@@ -90,12 +90,20 @@ tree that was tested. The follow-up documentation-only commit records this recei
 
 - The target product split is documented as IDE, Logic Runtime, HMI Runtime, connector packs,
   optional local simulation, controller convenience profile and device tools.
-- The IDE is intended to be runtime-free by default. A Deployment Center and a shared headless
-  `mythosctl` path are design decisions, not implemented installer behavior yet.
+- A first product-profile slice is implemented. `package-release.py`, `install.sh` and
+  `install.ps1` emit and consume profile metadata plus release SHA-256 checksums for controller, Logic Runtime, HMI
+  Runtime and Modbus connector packages. The controller profile remains the compatibility bundle.
+- The IDE now exposes a Deployment Center with profile inventory, local runtime/connector
+  discovery, capability states and a fail-closed install drawer. The same discovery and profile
+  contracts are available through REST and MCP Code Mode.
+- The IDE is intended to be runtime-free by default. The current Tauri host still embeds the
+  server, and the HTTP install hand-off intentionally reports `NOT_IMPLEMENTED` until a
+  target-specific installer transport is available. The shared headless `mythosctl` command and
+  true IDE-only artifact remain incomplete.
 - RP2040 and ESP32 target profiles, no-std VM checks and MLAR validation exist. Physical-board
   firmware, device agent, flash transport, firmware lifecycle and rollback remain incomplete.
-- The current Tauri host still embeds the server and the release bundle remains monolithic. Do not
-  describe the current installer as IDE-only until the product-profile migration lands.
+- The current Tauri host still embeds the server. Do not describe the IDE profile as runtime-free
+  until the desktop host split and target installer transport land.
 
 ### Alarms
 
@@ -282,7 +290,7 @@ retention management.
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 | Project Add taxonomy | The shared drawer creates executable PRG objects and FC/FB library declarations in ST, LD, FBD or SFC. Graphical library declarations persist as PLCopen TC6 XML, are checked with the compiler, and open the editable LD, FBD or SFC canvas with undo, palettes, network/chart editing and a collapsible XML source. ST program and FC/FB library declarations use Variables panels with Table and Script modes, while the executable or graphical body remains separate. The graphical editor supports `VAR_INPUT`, `VAR_OUTPUT`, `VAR` and FC return rows, and preserves unsupported `VAR_IN_OUT` or `VAR_TEMP` rows read-only. Device catalog/type selection, connection simulation-mode editing, HMI sub-screen/faceplate-kind choices, data alias/FB-instance choices, and library package import are not exposed there. | Complete the remaining owning-module forms and extend graphic compiler support for `VAR_IN_OUT` and `VAR_TEMP` |
-| Product profiles and installer split | Design defines IDE, Logic Runtime, HMI Runtime, connector, simulation and device-tools profiles with one signed manifest and shared GUI/TUI deployment core. The current Tauri host, release bundle and bootstrap installers remain monolithic. | Separate the desktop host from runtime bootstrap, add profile packaging and implement Deployment Center plus `mythosctl` |
+| Product profiles and installer split | Partial. Profile-aware release archives, profile metadata, one-line profile selection on shell and PowerShell installers, Deployment Center inventory/discovery, project sidebar runtime sections, REST routes and MCP Code Mode tools are implemented. The controller archive remains the compatibility profile. IDE-only Tauri startup, remote installer transport, shared `mythosctl` deployment commands and service lifecycle controls remain open. | Separate the desktop host from runtime bootstrap, add a verified target installer transport, implement `mythosctl` against the same manifest, and add remote target discovery |
 | Microcontroller provisioning | Target profiles, no-std logic VM and artifact envelope validation exist. No physical-board firmware, device agent, flash transport or embedded rollback is verified. | Add a target capability handshake, signed artifact transfer and board conformance before claiming provisioning |
 
 ## Not started for the supported product profile

@@ -26,6 +26,9 @@ param (
 
     [string]$Version = $env:VERSION,
 
+    [ValidateSet('controller', 'logic-runtime', 'hmi-runtime', 'connector-modbus')]
+    [string]$Profile = $(if ($env:MYTHOS_PROFILE) { $env:MYTHOS_PROFILE } else { 'controller' }),
+
     [string]$InstallDir = '',
 
     [switch]$DryRun,
@@ -78,6 +81,7 @@ function Log-Err([string]$msg) {
 Write-ColorBanner
 Log-Info "Starting MythOS Windows Bootstrap Installer..."
 Log-Info "Selected Channel: $Channel"
+Log-Info "Product Profile: $Profile"
 if ($Version) {
     Log-Info "Target Version: $Version"
 } else {
@@ -111,15 +115,25 @@ if (-not $InstallDir) {
 Log-Info "Installation Target: $BinDir"
 Log-Info "Data Directory:      $DataDir"
 
+$ProfileBinaries = switch ($Profile) {
+    'controller' { @('mythos.exe', 'mythos-server.exe', 'mythos-module-modbus.exe', 'mythos-module-hmi.exe', 'mythos-module-discovery.exe', 'mythos-module-runtime-vm.exe', 'mythos-module-logic.exe', 'mythos-module-data.exe'); break }
+    'logic-runtime' { @('mythos.exe', 'mythos-server.exe', 'mythos-module-runtime-vm.exe', 'mythos-module-logic.exe'); break }
+    'hmi-runtime' { @('mythos.exe', 'mythos-server.exe', 'mythos-module-hmi.exe', 'mythos-module-discovery.exe', 'mythos-module-data.exe'); break }
+    'connector-modbus' { @('mythos-module-modbus.exe'); break }
+    default { Log-Err "Unsupported product profile: $Profile"; exit 1 }
+}
+$ProfileHasService = $Profile -ne 'connector-modbus'
+
 if ($DryRun) {
     Log-Info "=== DRY-RUN MODE ACTIVE ==="
     Log-Info "[DRY-RUN] Manifest URL: $CdnUrl/manifests/$Channel.json"
-    Log-Info "[DRY-RUN] Target package: mythos-windows-$osArch.zip"
+    $DryPackage = if ($Profile -eq 'controller') { "mythos-<version>-$($osArch).zip" } else { "mythos-$Profile-<version>-$($osArch).zip" }
+    Log-Info "[DRY-RUN] Target product package: $DryPackage"
     Log-Info "[DRY-RUN] Would create directory: $BinDir"
     Log-Info "[DRY-RUN] Would create directory: $DataDir"
     Log-Info "[DRY-RUN] Would verify SHA-256 checksum with Get-FileHash"
     Log-Info "[DRY-RUN] Would append $BinDir to User PATH environment variable"
-    if (-not $NoShortcut) {
+    if (-not $NoShortcut -and $ProfileHasService) {
         Log-Info "[DRY-RUN] Would create Start Menu shortcut in: $env:APPDATA\Microsoft\Windows\Start Menu\Programs"
         Log-Info "[DRY-RUN] Would create Desktop shortcut in: $env:USERPROFILE\Desktop"
     }
@@ -156,7 +170,8 @@ if (-not $TargetVersion) {
 Log-Info "Installing MythOS v$TargetVersion ($Channel channel)..."
 
 $PlatformTarget = if ($osArch -eq 'x64') { 'x86_64-pc-windows-msvc' } else { 'aarch64-pc-windows-msvc' }
-$PackageUrl = "$CdnUrl/channels/$Channel/mythos-$TargetVersion-$PlatformTarget.zip"
+$PackageName = if ($Profile -eq 'controller') { "mythos-$TargetVersion-$PlatformTarget.zip" } else { "mythos-$Profile-$TargetVersion-$PlatformTarget.zip" }
+$PackageUrl = "$CdnUrl/channels/$Channel/$PackageName"
 $Downloaded = $false
 
 try {
@@ -174,7 +189,13 @@ if ($Downloaded -and (Test-Path $TempZip)) {
     $fileHash = (Get-FileHash -Path $TempZip -Algorithm SHA256).Hash.ToLower()
     Log-Ok "Calculated SHA-256: $fileHash"
 
-    $ManifestPlatform = $Manifest.platforms."$PlatformTarget"
+    $ManifestPlatform = if ($Profile -eq 'controller') {
+        $Manifest.platforms."$PlatformTarget"
+    } elseif ($Manifest.profiles -and $Manifest.profiles."$Profile") {
+        $Manifest.profiles."$Profile".platforms."$PlatformTarget"
+    } else {
+        $null
+    }
     if (-not ($ManifestPlatform -and $ManifestPlatform.sha256)) {
         Log-Err "The release manifest does not provide a verifiable SHA-256 for $PlatformTarget."
         Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
@@ -186,7 +207,7 @@ if ($Downloaded -and (Test-Path $TempZip)) {
         Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
         exit 1
     }
-    Log-Ok "Cryptographic SHA-256 signature verified."
+    Log-Ok "SHA-256 checksum verified."
 
     # Extract Archive
     Log-Info "Extracting the verified release archive into $BaseDir..."
@@ -197,10 +218,25 @@ if ($Downloaded -and (Test-Path $TempZip)) {
     exit 1
 }
 
-foreach ($binary in @('mythos.exe', 'mythos-server.exe')) {
+$ProfileManifest = Join-Path $BaseDir 'profile.json'
+if (-not (Test-Path $ProfileManifest -PathType Leaf)) {
+    Log-Err "Downloaded package does not contain profile.json. Installation stopped."
+    exit 1
+}
+try {
+    $ProfileMetadata = Get-Content -Raw -Path $ProfileManifest | ConvertFrom-Json
+    if ($ProfileMetadata.profile -ne $Profile) {
+        Log-Err "Downloaded package profile '$($ProfileMetadata.profile)' does not match requested profile '$Profile'. Installation stopped."
+        exit 1
+    }
+} catch {
+    Log-Err "Downloaded profile.json is invalid. Installation stopped."
+    exit 1
+}
+foreach ($binary in $ProfileBinaries) {
     $path = Join-Path $BinDir $binary
     if (-not (Test-Path $path -PathType Leaf)) {
-        Log-Err "Downloaded package does not contain bin/$binary. Installation stopped."
+        Log-Err "Downloaded package '$Profile' does not contain bin/$binary. Installation stopped."
         exit 1
     }
 }
@@ -224,12 +260,13 @@ $CurrentState = @{
     platform     = "windows-$osArch"
     installed_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     data_dir     = $DataDir
+    profile      = $Profile
 } | ConvertTo-Json
 
 Set-Content -Path (Join-Path $BaseDir "current.json") -Value $CurrentState -Encoding UTF8
 
 # Register Shortcuts (Start Menu & Desktop)
-if (-not $NoShortcut) {
+if (-not $NoShortcut -and $ProfileHasService) {
     Log-Info "Creating application shortcuts..."
     $WshShell = New-Object -ComObject WScript.Shell
 
@@ -265,10 +302,10 @@ Write-Host @"
 ================================================================
   Channel:      $Channel
   Version:      $TargetVersion
+  Profile:      $Profile
   Binary Dir:   $BinDir
   Data Dir:     $DataDir
-
-To launch MythOS Web HMI:
-  Run 'mythos-server' in PowerShell or launch via Start Menu shortcut.
-  Browse to: http://localhost:8080
 "@ -ForegroundColor Green
+if ($ProfileHasService) {
+    Write-Host "To launch the selected runtime: run 'mythos-server' in PowerShell or use the Start Menu shortcut."
+}

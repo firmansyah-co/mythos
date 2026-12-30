@@ -540,6 +540,75 @@ export interface NodeSetting {
 /** A node setting to send: `null` gives it back to the role. */
 export type NodeSettingChange = boolean | null;
 
+/** A profile the Deployment Center may install on a target. */
+export interface DeploymentProfile {
+  id: string;
+  title: string;
+  description: string;
+  kind: string;
+  /** `ready` means the release knows its components. `planned` is explicit and not installable. */
+  support: 'ready' | 'planned' | (string & {});
+  components: string[];
+  targets: string[];
+}
+
+export interface DeploymentCatalog {
+  profiles: DeploymentProfile[];
+  installer?: {
+    one_line: boolean;
+    command: string;
+    profile_flag: string;
+    source: string;
+  };
+}
+
+/** The target and capabilities discovered by the deployment service. */
+export interface DeploymentDiscovery {
+  /** Current target inventory. Older controllers may omit this and return `node` instead. */
+  target?: {
+    id: string;
+    name: string;
+    role: string;
+    version: string | null;
+    platform: string | null;
+    architecture: string | null;
+    reachable: boolean;
+  } | null;
+  node: NodeInfo | null;
+  modules: ModuleRow[];
+  drivers: string[];
+  connections: unknown[];
+  io: unknown;
+  profiles: DeploymentProfile[];
+  runtimes?: Array<{ id: string; name: string; version: string | null; state: string }>;
+  connectors?: Array<{ id: string; name: string; version: string | null; state: string; protocol: string | null }>;
+  capabilities?: string[];
+  problem?: string | null;
+  discovery: {
+    local: boolean;
+    network: string;
+    protocol: string;
+    reason: string | null;
+  };
+}
+
+export interface DeploymentInstallRequest {
+  profile: string;
+  target: string;
+  source: string;
+  sha256?: string;
+}
+
+export interface DeploymentInstallResult {
+  profile: string;
+  target: string | null;
+  status: 'installed' | 'unsupported' | 'refused' | 'unavailable';
+  version?: string | null;
+  message?: string;
+  error?: string;
+  support?: string;
+}
+
 export interface UpdateStatus {
   running: { version: string; installed_version: string | null; target: string };
   /** `null` when the server runs from no installation it can update. */
@@ -724,6 +793,10 @@ export const api = {
   getIoStatus: () => request<IoStatus>('/api/v1/io/status'),
   listDrivers: () => request<string[]>('/api/v1/io/drivers'),
   listModules: () => request<ModuleList>('/api/v1/modules'),
+  getDeploymentProfiles: () => request<DeploymentCatalog>('/api/v1/deployment/profiles'),
+  getDeploymentDiscovery: () => request<DeploymentDiscovery>('/api/v1/deployment/discovery'),
+  installDeploymentProfile: (input: DeploymentInstallRequest) =>
+    request<DeploymentInstallResult>('/api/v1/deployment/install', json('POST', input)),
   rescanModules: () => request<unknown>('/api/v1/modules/rescan', { method: 'POST' }),
   setModuleEnabled: (id: string, enabled: boolean) =>
     request<{ modules: ModuleRow[] }>(

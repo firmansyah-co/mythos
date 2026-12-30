@@ -22,6 +22,8 @@ on:
     paths:
       - .github/workflows/release-assets.yml
       - scripts/package-release.py
+      - scripts/install.sh
+      - scripts/install.ps1
       - scripts/release-smoke.py
       - crates/mythos-cli/**
   workflow_dispatch:
@@ -127,12 +129,16 @@ jobs:
           --bin mythos --bin mythos-server --bin mythos-module-modbus --bin mythos-module-hmi
           --bin mythos-module-discovery --bin mythos-module-runtime-vm --bin mythos-module-logic
           --bin mythos-module-data
-      - name: Pack the bundle
+      - name: Pack product profiles
         shell: bash
-        run: >
-          python scripts/package-release.py --version "$VERSION" --target ${{ matrix.target }}
-          --bin-dir target/${{ matrix.target }}/release --web workbench --modules-ui modules-ui --out dist
-      - name: Install it and run what it installed
+        run: |
+          set -euo pipefail
+          for profile in controller logic-runtime hmi-runtime connector-modbus; do
+            python scripts/package-release.py --version "$VERSION" --target ${{ matrix.target }} \
+              --profile "$profile" --bin-dir target/${{ matrix.target }}/release --web workbench \
+              --modules-ui modules-ui --out dist
+          done
+      - name: Install the compatibility profile and run what it installed
         shell: bash
         run: |
           V="${VERSION#v}"

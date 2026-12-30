@@ -26,7 +26,51 @@ Usage:
 import argparse
 import os
 import sys
+import json
 import zipfile
+
+# A profile is a release composition whose archive checksum is verified by the installer. The controller profile preserves the legacy
+# bundle name and contents. Other profiles are deliberately explicit so an installer cannot
+# silently pull the whole controller into an IDE or connector installation.
+PROFILES = {
+    "controller": {
+        "description": "Compatibility controller profile with the current server and modules",
+        "executables": [
+            "mythos",
+            "mythos-server",
+            "mythos-module-modbus",
+            "mythos-module-hmi",
+            "mythos-module-discovery",
+            "mythos-module-runtime-vm",
+            "mythos-module-logic",
+            "mythos-module-data",
+        ],
+        "uis": ["org.mythos.hmi", "org.mythos.discovery", "org.mythos.logic", "org.mythos.data"],
+        "web": True,
+        "service": "mythos-server",
+    },
+    "logic-runtime": {
+        "description": "Headless logic runtime host and logic runtime module",
+        "executables": ["mythos", "mythos-server", "mythos-module-runtime-vm", "mythos-module-logic"],
+        "uis": [],
+        "web": False,
+        "service": "mythos-server",
+    },
+    "hmi-runtime": {
+        "description": "HMI runtime host and HMI service modules",
+        "executables": ["mythos", "mythos-server", "mythos-module-hmi", "mythos-module-discovery", "mythos-module-data"],
+        "uis": ["org.mythos.hmi", "org.mythos.discovery", "org.mythos.data"],
+        "web": True,
+        "service": "mythos-server",
+    },
+    "connector-modbus": {
+        "description": "Modbus connector capability pack",
+        "executables": ["mythos-module-modbus"],
+        "uis": [],
+        "web": False,
+        "service": None,
+    },
+}
 
 EXECUTABLES = [
     "mythos",
@@ -38,9 +82,28 @@ EXECUTABLES = [
     "mythos-module-logic",
     "mythos-module-data",
 ]
-# Module UIs a bundle must carry: a module shipped without its UI would serve routes nobody can
-# use from the workbench.
-REQUIRED_UIS = ["org.mythos.hmi", "org.mythos.discovery", "org.mythos.logic", "org.mythos.data"]
+# Module UIs a controller bundle must carry: a module shipped without its UI would serve routes nobody can
+# use from the workbench. Individual runtime profiles can intentionally omit a UI.
+REQUIRED_UIS = PROFILES["controller"]["uis"]
+
+
+def profile_manifest(version: str, target: str, profile: str) -> dict:
+    definition = PROFILES[profile]
+    return {
+        "schema_version": 1,
+        "profile": profile,
+        "version": version,
+        "target": target,
+        "description": definition["description"],
+        "components": definition["executables"],
+        "module_uis": definition["uis"],
+        "service": definition["service"],
+        "web": definition["web"],
+        "status": "implemented",
+        "limitations": ([] if profile == "controller" else [
+            "This profile is a packaging composition. Runtime startup policy remains explicit and is not enabled by installation."
+        ]),
+    }
 
 
 def main() -> int:
@@ -51,17 +114,20 @@ def main() -> int:
     parser.add_argument("--web", required=True, help="the built workbench (holds index.html)")
     parser.add_argument("--modules-ui", required=True, help="one directory per module id, holding its UI")
     parser.add_argument("--out", required=True, help="directory to write the bundle into")
+    parser.add_argument("--profile", choices=sorted(PROFILES), default="controller", help="product profile to package (default: controller)")
     args = parser.parse_args()
 
     version = args.version.lstrip("v")
+    profile = args.profile
+    definition = PROFILES[profile]
     suffix = ".exe" if "windows" in args.target else ""
     missing = []
-    for name in EXECUTABLES:
+    for name in definition["executables"]:
         if not os.path.isfile(os.path.join(args.bin_dir, name + suffix)):
             missing.append(name + suffix)
-    if not os.path.isfile(os.path.join(args.web, "index.html")):
+    if definition["web"] and not os.path.isfile(os.path.join(args.web, "index.html")):
         missing.append(os.path.join(args.web, "index.html"))
-    for module in REQUIRED_UIS:
+    for module in definition["uis"]:
         entry = os.path.join(args.modules_ui, module, "entry.js")
         if not os.path.isfile(entry):
             missing.append(entry)
@@ -70,15 +136,26 @@ def main() -> int:
         return 1
 
     os.makedirs(args.out, exist_ok=True)
-    bundle = os.path.join(args.out, f"mythos-{version}-{args.target}.zip")
+    filename = f"mythos-{version}-{args.target}.zip" if profile == "controller" else f"mythos-{profile}-{version}-{args.target}.zip"
+    bundle = os.path.join(args.out, filename)
+    manifest = json.dumps(profile_manifest(version, args.target, profile), indent=2, sort_keys=True) + "\n"
     with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for name in EXECUTABLES:
+        manifest_info = zipfile.ZipInfo("profile.json")
+        manifest_info.compress_type = zipfile.ZIP_DEFLATED
+        manifest_info.external_attr = (0o100644 << 16)
+        zf.writestr(manifest_info, manifest.encode("utf-8"))
+        for name in definition["executables"]:
             info = zipfile.ZipInfo(f"bin/{name}{suffix}")
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = (0o100755 << 16)  # a regular, executable file
             with open(os.path.join(args.bin_dir, name + suffix), "rb") as f:
                 zf.writestr(info, f.read())
-        for source, prefix in ((args.web, "web"), (args.modules_ui, "modules-ui")):
+        sources = []
+        if definition["web"]:
+            sources.append((args.web, "web"))
+        if definition["uis"]:
+            sources.append((args.modules_ui, "modules-ui"))
+        for source, prefix in sources:
             for root, _dirs, files in os.walk(source):
                 for file in sorted(files):
                     path = os.path.join(root, file)

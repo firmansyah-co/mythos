@@ -105,4 +105,7 @@ else
   exit 1
 fi
 
+python3 "${REPO_ROOT}/scripts/test-product-profiles.py"
+echo "✓ product profile archive composition and metadata verified"
+
 echo "=== [QA Packaging Sanity] ALL VERIFICATIONS PASSED (100% GREEN) ==="

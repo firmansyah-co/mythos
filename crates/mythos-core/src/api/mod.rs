@@ -7,6 +7,7 @@
 pub mod alarms;
 pub mod auth;
 pub mod datatypes;
+pub mod deployment;
 mod fleet;
 pub mod historian;
 mod hmi;
@@ -231,6 +232,16 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         .route("/api/v1/updates/follow", put(updates::follow::<S>))
         .route("/api/v1/updates/install", post(updates::install::<S>))
         .route("/api/v1/updates/rollback", post(updates::rollback::<S>))
+        // Deployment Center inventory and signed profile hand-off
+        .route(
+            "/api/v1/deployment/profiles",
+            get(deployment::profiles::<S>),
+        )
+        .route(
+            "/api/v1/deployment/discovery",
+            get(deployment::discovery::<S>),
+        )
+        .route("/api/v1/deployment/install", post(deployment::install::<S>))
         // Accounts (administrators)
         .route(
             "/api/v1/users",
