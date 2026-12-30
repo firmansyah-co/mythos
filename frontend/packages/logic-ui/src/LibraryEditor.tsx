@@ -23,6 +23,9 @@ import {
 import { isDirty, useLibrary, type LibraryDoc } from './librarystore';
 import { SourceEditor, type SourceEditorHandle } from './SourceEditor';
 import { SfcEditor } from './SfcEditor';
+import { LibraryVariablesPanel } from './LibraryVariablesPanel';
+import { composeStInterface, parseStInterface, type StVariableRow } from './stinterface';
+import { composePlcopenInterface, parsePlcopenInterface, type PouVariableRow } from './pouinterface';
 
 /** The owner of this editor's panel in the Diagnostics tab. */
 export const LIBRARY_DIAGNOSTICS_OWNER = 'logic-library-check';
@@ -257,6 +260,14 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
   // A held save is shown only for the text it held: another text was never checked.
   const held = doc.held !== null && sameText(doc.held, doc.draft);
   const drawn = current === null || current.ok ? NONE : current.diagnostics.filter((d) => d.line > 0 && isOfThisSource(d, name));
+  const stModel = doc.language === 'st' ? parseStInterface(doc.draft) : null;
+  const graphicalInterface = doc.language === 'st' ? null : parsePlcopenInterface(doc.draft);
+  const graphicalRows = graphicalInterface?.rows ?? [];
+  const variableRows = stModel?.rows ?? graphicalRows;
+  const onVariablesChange = (rows: Array<StVariableRow | PouVariableRow>, script: string) => {
+    if (stModel !== null) edit(name, composeStInterface(stModel, rows as StVariableRow[], script, stModel.body));
+    else edit(name, composePlcopenInterface(doc.draft, rows as PouVariableRow[]));
+  };
 
   // Graphical library declarations use the same PLCopen TC6 model editors as programs. The
   // library POU is a FUNCTION or FUNCTION_BLOCK, so passing no program keeps runtime monitoring
@@ -451,6 +462,15 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
           <p>{doc.checkRefusal.error}</p>
         </div>
       )}
+      <LibraryVariablesPanel
+        rows={variableRows}
+        readOnly={!may}
+        graphical={doc.language !== 'st'}
+        pouType={graphicalInterface?.pouType}
+        unsupported={graphicalInterface?.unsupported}
+        parseError={graphicalInterface?.error}
+        onChange={onVariablesChange}
+      />
       {doc.language === 'st' ? (
         <div className="logic-editor">
           <div className="logic-editor__source">{sourceEditor()}</div>

@@ -23,10 +23,10 @@ type GraphicalLanguage = (typeof LANGUAGES)[number];
 beforeEach(() => resetStores());
 afterEach(() => endTest());
 
-async function opened(language: GraphicalLanguage) {
+async function opened(language: GraphicalLanguage, kind: 'function' | 'function-block' = 'function') {
   const backend: Backend = {
     programs: [],
-    library: { [NAME]: graphicalLibraryDeclarationTemplate(NAME, 'function', language) },
+    library: { [NAME]: graphicalLibraryDeclarationTemplate(NAME, kind, language) },
     libraryLanguages: { [NAME]: language },
   };
   const calls = server(backend);
@@ -66,6 +66,24 @@ describe('graphical library declarations use the editable canvas', () => {
     expect(put?.body).toMatchObject({ language });
     expect((put?.body as { source?: string } | undefined)?.source).toContain('<pou');
     expect(byTestId(container, 'library-unsaved')).toBeNull();
+  });
+
+  it('keeps the FC return and exposes interface/internal variables above the canvas', async () => {
+    const { container } = await opened('ld');
+    expect(byTestId(container, 'library-variable-editor')).not.toBeNull();
+    expect(container.querySelectorAll('[data-testid="library-variable-row"]').length).toBe(2);
+    expect(container.querySelector('[aria-label="Library variable name 1"]')?.getAttribute('disabled')).not.toBeNull();
+    const scriptButton = container.querySelector('[aria-label="Variable declaration view"] button:last-child') as HTMLButtonElement | null;
+    expect(scriptButton).not.toBeNull();
+    act(() => scriptButton?.click());
+    expect((byTestId(container, 'library-variable-script') as HTMLTextAreaElement).value).toContain('RETURN : BOOL;');
+  });
+
+  it('labels FB VAR rows as static instance state in the shared Variables panel', async () => {
+    const { container } = await opened('fbd', 'function-block');
+    expect(container.textContent).toContain('VAR is static instance state.');
+    expect(container.textContent).toContain('VAR (Static / instance)');
+    expect(container.querySelectorAll('[data-testid="library-variable-row"]').length).toBe(2);
   });
 });
 

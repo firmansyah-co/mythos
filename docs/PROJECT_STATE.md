@@ -146,10 +146,16 @@ retention management.
   FBD or SFC as its language. **Function (FC)** and **Function Block (FB)** use the same Logic
   drawer command and support ST, LD, FBD and SFC library sources. ST declarations are stored as
   `.st`, graphical declarations as PLCopen TC6 `.xml`, then opened in the Library editor. They are
-  not standalone `ProgramEntry` objects. In an ST program, variable declarations are edited in a
-  dedicated Variables panel above the executable body. Engineers can switch that panel between a
-  structured Table mode and an IEC declaration Script mode. The source editor contains executable
-  logic only and composes the declarations back into the stored source on save or check. Runtime tasks remain nested in the Runtime editor. Final
+  not standalone `ProgramEntry` objects. Every ST, FC and FB source now has a dedicated Variables
+  panel above its executable body or graphical canvas. Engineers can switch that panel between a
+  structured Table mode and an IEC declaration Script mode. FC return, input, output and internal
+  rows are kept in the interface, while an FB's `VAR` rows are labelled as static instance state.
+  Graphical sources expose the sections currently supported by the graphic compiler and preserve
+  `VAR_IN_OUT` or `VAR_TEMP` sections read-only with an explicit unsupported status. The ST program
+  editor contains executable logic only and composes declarations back into the stored source on
+  save or check. Library ST sources keep their full IEC text editor for source diagnostics, while
+  the Variables panel stays synchronized with the same declarations. Runtime tasks remain nested
+  in the Runtime editor. Final
   creation for runtime, data and HMI objects remains module-owned and the drawer says so explicitly.
 - Light and dark themes. Every text colour meets WCAG 2.1 AA in both: `tokens.test.ts` checks the
   token pairs drawn as text. The browser e2e checks each screen it photographs with axe-core
@@ -264,7 +270,7 @@ retention management.
 | Write audit integrity | Operator write attempts and outcomes are persisted in a durable SHA-256 hash chain and exposed through REST, MCP and the Audit ledger editor. The chain is tamper-evident but unsigned, bounded to 16 MiB or 100,000 records, and has incomplete lifecycle coverage. New audited actions fail closed at the quota. Engineers can archive and rotate the validated ledger through `POST /api/v1/system/audit/rotate`, which preserves a byte-for-byte archive and starts a continuity record. | Add external signature or trust anchor and lifecycle coverage |
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
-| Project Add taxonomy | The shared drawer creates executable PRG objects and FC/FB library declarations in ST, LD, FBD or SFC. Graphical library declarations persist as PLCopen TC6 XML, are checked with the compiler, and open the editable LD, FBD or SFC canvas with undo, palettes, network/chart editing and a collapsible XML source. ST program declarations are separated into a Variables panel with Table and Script modes, while the program editor shows executable body only. Graphical POU variable-interface editing, device catalog/type selection, connection simulation-mode editing, HMI sub-screen/faceplate-kind choices, data alias/FB-instance choices, and library package import are not exposed there. | Complete the remaining owning-module forms and graphical variable-interface editor |
+| Project Add taxonomy | The shared drawer creates executable PRG objects and FC/FB library declarations in ST, LD, FBD or SFC. Graphical library declarations persist as PLCopen TC6 XML, are checked with the compiler, and open the editable LD, FBD or SFC canvas with undo, palettes, network/chart editing and a collapsible XML source. ST program and FC/FB library declarations use Variables panels with Table and Script modes, while the executable or graphical body remains separate. The graphical editor supports `VAR_INPUT`, `VAR_OUTPUT`, `VAR` and FC return rows, and preserves unsupported `VAR_IN_OUT` or `VAR_TEMP` rows read-only. Device catalog/type selection, connection simulation-mode editing, HMI sub-screen/faceplate-kind choices, data alias/FB-instance choices, and library package import are not exposed there. | Complete the remaining owning-module forms and extend graphic compiler support for `VAR_IN_OUT` and `VAR_TEMP` |
 
 ## Not started for the supported product profile
 
