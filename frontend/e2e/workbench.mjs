@@ -3292,7 +3292,9 @@ END_FUNCTION_BLOCK
     const openSource = async (name, root, shotName) => {
       await evaluate(`(() => { const item = [...document.querySelectorAll('[data-testid="tree-library-source"]')].find((n) => n.textContent.includes(${JSON.stringify(name)})); if (!item) throw new Error('library source not listed: ' + ${JSON.stringify(name)}); item.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()`);
       await sleep(1400);
-      check(`${name} opens the ${root.toUpperCase()} graphical canvas`, await evaluate(`__t.has('[data-testid="${root}-editor"]') && __t.has('[data-testid="library-graphical-editor"]')`));
+      // A full reload drops the page-local __t convenience object, so this assertion uses the
+      // browser DOM directly and still verifies the real mounted canvas.
+      check(`${name} opens the ${root.toUpperCase()} graphical canvas`, await evaluate(`Boolean(document.querySelector('[data-testid="${root}-editor"]') && document.querySelector('[data-testid="library-graphical-editor"]'))`));
       await shot(shotName);
     };
     await openSource('CanvasFcLd', 'ld', 'e2e_graphical_library_fc_ld_canvas');
