@@ -237,7 +237,7 @@ pub fn install_profile_bundle(
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging)?;
     let result = (|| {
-        for (name, data, mode) in entries {
+        for (name, data, _mode) in entries {
             let relative = PathBuf::from(&name);
             let path = staging.join(&relative);
             if let Some(parent) = path.parent() {
@@ -246,7 +246,7 @@ pub fn install_profile_bundle(
             let mut file = fs::File::create(&path)?;
             file.write_all(&data)?;
             #[cfg(unix)]
-            if let Some(mode) = mode {
+            if let Some(mode) = _mode {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o7777))?;
             }
