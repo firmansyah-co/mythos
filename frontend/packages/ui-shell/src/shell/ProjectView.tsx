@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type WheelEvent as ReactWheelEvent } from 'react';
 import { ChevronLeft, ChevronRight, LayoutGrid, MonitorPlay, Moon, Plug, Plus, Sun, Unplug, X } from 'lucide-react';
+import { refusalText } from '@mythos/workbench-sdk';
 import { editorTitle } from '../data/derive';
 import { isDirty, useIoConfig } from '../data/ioConfig';
 import { log, useLog } from '../data/log';
@@ -10,7 +11,7 @@ import { Inspector } from './Inspector';
 import { moveInTabRow } from './keyboard';
 import { MenuBar, type Menu } from './MenuBar';
 import { ProjectTree } from './ProjectTree';
-import { useModuleUi } from '../modules/registry';
+import { projectItemCommands, useModuleUi } from '../modules/registry';
 import { ModuleTaskCards, OnlineTools } from './TaskCards';
 import { useEditorNames } from './useEditorNames';
 import { useResizable } from './useResizable';
@@ -130,7 +131,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const setTheme = useWorkbench((state) => state.setTheme);
   const { ask, dialog } = useConfirmDialog();
 
-  const createProjectItem = (selection: ProjectAddSelection) => {
+  const createProjectItem = async (selection: ProjectAddSelection) => {
     // Connections have a core-owned draft and can be created immediately. Module-owned
     // objects keep their existing creation contract until the module exposes a shared command.
     if (selection.type === 'connection') {
@@ -142,6 +143,16 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
       log.info(`Created ${selection.name} as a new field connection draft.`);
       setAddOpen(false);
       return true;
+    }
+    const command = projectItemCommands(useModuleUi.getState()).find((candidate) => candidate.item.canHandle(selection));
+    if (command) {
+      try {
+        const result = await command.item.create(selection);
+        if (result.created) setAddOpen(false);
+        return result;
+      } catch (cause) {
+        return { created: false, message: refusalText(cause) };
+      }
     }
     log.info(`${selection.name} was not created yet. The ${selection.category} module owns its creation step.`);
     return false;

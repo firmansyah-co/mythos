@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Diagnostic } from '../bridge';
-import { isOfThisSource, librarySourceOf, refusalOf, sameText, WITHHELD } from '../library';
+import { isOfThisSource, libraryDeclarationTemplate, librarySourceOf, refusalOf, sameText, WITHHELD } from '../library';
 
 const at = (source?: string | null): Diagnostic => ({ line: 3, col: 5, end_line: 3, end_col: 9, message: 'm', source });
 
@@ -57,5 +57,17 @@ describe('the library rules', () => {
     const bare = new Error('409 Conflict: something');
     expect(refusalOf(bare)).toEqual({ status: null, error: '409 Conflict: something', diagnostics: null, withheld: true });
     expect(WITHHELD).toContain('whether it gave reasons');
+  });
+
+  it('seeds valid editable declarations for FC and FB creation', () => {
+    const fc = libraryDeclarationTemplate('Scale', 'function');
+    const fb = libraryDeclarationTemplate('Valve', 'function-block');
+    expect(fc).toContain('FUNCTION Scale : BOOL');
+    expect(fc).toContain('Scale := Enable;');
+    expect(fc).toContain('END_FUNCTION');
+    expect(fb).toContain('FUNCTION_BLOCK Valve');
+    expect(fb).toContain('VAR_OUTPUT');
+    expect(fb).toContain('Active := Enable;');
+    expect(fb).toContain('END_FUNCTION_BLOCK');
   });
 });

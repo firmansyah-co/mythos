@@ -86,6 +86,7 @@ export async function loadModuleUis(importer: Importer = browserImport): Promise
           editor: (editor) => remember(registered, register.editor(editor)),
           view: (view) => remember(registered, register.view(view)),
           portalSection: (section) => remember(registered, register.portalSection(section)),
+          projectItemCommand: (command) => remember(registered, register.projectItemCommand(command)),
         };
         let undo: Dispose | void;
         try {

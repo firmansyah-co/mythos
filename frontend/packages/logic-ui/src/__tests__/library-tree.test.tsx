@@ -276,6 +276,22 @@ describe('the state of the whole library (R19)', () => {
     expect(byTestId(tree, 'tree-library')?.textContent).toBe('Library');
   });
 
+  it('lists persisted FC and FB declarations when the Logic library check answers them', async () => {
+    const { tree } = await opened({
+      programs: [],
+      library: { Controls: MOTORS },
+      compileLibrary: () => ({
+        ok: true,
+        diagnostics: [],
+        blocks: [
+          { name: 'Scale', kind: 'function', inputs: [], outputs: [], result: 'BOOL' },
+          { name: 'Valve', kind: 'function_block', inputs: [], outputs: [], result: null },
+        ],
+      }),
+    });
+    expect(texts(tree, 'tree-library-declaration')).toEqual(['ScaleFC', 'ValveFB']);
+  });
+
   it('a check that could not be made is NOT CHECKED with the module\'s words, never shown as checking', async () => {
     const words = '/projects/plant/data/blocks.json: Permission denied (os error 13)';
     const { tree } = await opened({

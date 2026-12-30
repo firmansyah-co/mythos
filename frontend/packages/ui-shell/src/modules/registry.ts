@@ -1,7 +1,7 @@
 // What the modules' workbench UIs contributed (ADR-011 §2.3), and whether they have loaded.
 
 import { create } from 'zustand';
-import type { DiagnosticsPanel, Editor, Panel, PortalSection, TreeSection, View } from '@mythos/workbench-sdk';
+import type { DiagnosticsPanel, Editor, Panel, PortalSection, ProjectItemCommand, TreeSection, View } from '@mythos/workbench-sdk';
 
 export interface ModuleLoad {
   id: string;
@@ -25,6 +25,8 @@ export interface ModuleUiState {
   editors: Owned<Editor>[];
   views: Owned<View>[];
   portalSections: Owned<PortalSection>[];
+  /** Module-owned commands used by the shell's central Add drawer. */
+  projectItemCommands: Owned<ProjectItemCommand>[];
   /** Inspector panels by owner. */
   inspector: Record<string, Owned<Panel>>;
   /** Task cards by owner. */
@@ -44,6 +46,7 @@ const EMPTY: ModuleUiState = {
   editors: [],
   views: [],
   portalSections: [],
+  projectItemCommands: [],
   inspector: {},
   taskCards: {},
   diagnostics: {},
@@ -64,6 +67,10 @@ export function moduleEditor(state: ModuleUiState, kind: string): Owned<Editor> 
 
 export function moduleView(state: ModuleUiState, id: string): Owned<View> | undefined {
   return state.views.find((entry) => entry.item.id === id);
+}
+
+export function projectItemCommands(state: ModuleUiState): Owned<ProjectItemCommand>[] {
+  return state.projectItemCommands;
 }
 
 /** The tree sections in the order they asked for, then in the order they came. */

@@ -116,6 +116,7 @@ export function LibraryTree({ openEditor }: { openEditor: (name: string) => void
   const dirty = useLibrary(anyDirty);
   const stored = useLibrary((state) => state.stored);
   const [open, setOpen] = useState(true);
+  const declarations = stored?.answer?.ok ? stored.answer.blocks ?? [] : [];
 
   if (!project) return null;
   // A new source is listed apart until the module lists it under its very name. One whose name
@@ -170,6 +171,16 @@ export function LibraryTree({ openEditor }: { openEditor: (name: string) => void
             />
           );
         })}
+      {open && declarations.map((block) => (
+        <TreeNode
+          key={`${block.kind}:${block.name}`}
+          depth={2}
+          icon={<FileCode2 size={14} />}
+          label={block.name}
+          testId="tree-library-declaration"
+          mark={<span className="tree__mark" title={block.kind === 'function' ? 'Function (FC)' : 'Function Block (FB)'}>{block.kind === 'function' ? 'FC' : 'FB'}</span>}
+        />
+      ))}
       {open &&
         unsaved.map((doc) => (
           <TreeNode
