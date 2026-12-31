@@ -83,7 +83,7 @@ def commission(work, cli, api):
     return ep, logic
 
 
-async def verify(work, ep, logic):
+async def verify(work, ep, logic, cli):
     token = logic("auth/me/tokens", {"name": "gateway"})["secret"]
     runtime = gateway.Runtime(ep["https_port"], PLANT, ep["fingerprint"], token)
     args = SimpleNamespace(bind="127.0.0.1", port=fixture["port"](), cert=work / "server.der",
@@ -151,6 +151,12 @@ async def verify(work, ep, logic):
             await asyncio.sleep(.5)
             assert await target.read_value() == 48
             print("PASS X509 OPC UA, typed live counter, read-only denial and confirmed setpoint write")
+            logic("runtimes/tick/force", {"variable": "setpoint", "value": 71})
+            await asyncio.sleep(.5)
+            await rejected(target.write_value(53, ua.VariantType.Int32))
+            assert await target.read_value() == 71
+            logic("runtimes/tick/release", {"variable": "setpoint"})
+            print("PASS forced setpoint cannot be overridden through OPC UA")
             path = f"projects/{PLANT}/tag-exports"
             logic(path, dict(uri=COUNT, access="R", interval_ms=60000), "PUT")
             await asyncio.sleep(.5)
@@ -181,6 +187,21 @@ async def verify(work, ep, logic):
             bad = await count.read_data_value(raise_on_bad_status=False)
             assert bad.StatusCode.is_bad() and (bad.Value is None or bad.Value.Value is None)
             print("PASS changing active project invalidates previously exported samples")
+            logic(f"projects/{PLANT}/activate", method="POST")
+            logic(path, dict(uri=SETPOINT, access="RW", interval_ms=100), "PUT")
+            for _ in range(50):
+                await asyncio.sleep(.1)
+                if (await target.read_data_value(raise_on_bad_status=False)).StatusCode.is_good():
+                    break
+            else:
+                raise TimeoutError("commissioned project did not recover")
+            await asyncio.to_thread(cli, "stop", "logic-runtime")
+            await asyncio.sleep(1)
+            for node in (target, count):
+                bad = await node.read_data_value(raise_on_bad_status=False)
+                assert bad.StatusCode.is_bad() and (bad.Value is None or bad.Value.Value is None)
+            await rejected(target.write_value(54, ua.VariantType.Int32))
+            print("PASS recovering the project then stopping Logic invalidates values and blocks commands")
         finally:
             await client.disconnect()
     finally:
@@ -205,4 +226,4 @@ if __name__ == "__main__":
         fixture["prepare"](root)
         with fixture["controller"](root, "edge") as (cli, _, _, _, api):
             ep, logic = commission(root, cli, api)
-            asyncio.run(verify(root, ep, logic))
+            asyncio.run(verify(root, ep, logic, cli))

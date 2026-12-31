@@ -224,7 +224,12 @@ mod tests {
             // its manifest declares (crate::services::forward, tested in service_module tests).
             let module_route = path.ends_with("/:module/*rest");
             if *method != "GET" && path.starts_with("/api/v1/projects") && !module_route {
-                assert_eq!(*access, E, "{method} {path}");
+                // Pairing grants trust between nodes beyond the project's lifetime.
+                let expected = match (*method, *path) {
+                    ("POST", "/api/v1/projects/:id/plant/connect") => A,
+                    _ => E,
+                };
+                assert_eq!(*access, expected, "{method} {path}");
             }
         }
     }
