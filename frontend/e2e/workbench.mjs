@@ -3413,6 +3413,8 @@ END_FUNCTION_BLOCK
     await press('Build & sign');
     await until(`[...document.querySelectorAll('[aria-label="Saved program"] option')].some(o => o.value === 'BenchTest')`);
     await evaluate(`__t.type('Saved program', 'BenchTest'); true`);
+    await sleep(400);
+    await shot('e2e_embedded_build');
     await evaluate(`__t.type('Local signing key', ${JSON.stringify(key)}); true`);
     await press('Sign locally');
     await press('Stage package');

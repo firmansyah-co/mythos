@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Cpu, Download, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Cpu, Download, FileUp, RefreshCw } from 'lucide-react';
 import { api, type ArtifactKey, type EmbeddedAction, type EmbeddedSlot, type EmbeddedStatus, type EmbeddedTarget, type SignedProgram } from '../../api/client';
 import { SettingsEditDrawer } from './SettingsEditDrawer';
 import { readPackage, reviewMessage, signLocally } from './embeddedSigning';
@@ -18,7 +18,7 @@ export function EmbeddedTrials({ project, keys, mayManage }: Props) {
   const [target, setTarget] = useState<EmbeddedTarget>('rp2040');
   const close = () => { if (!busy) setOpen(false); };
   return (
-    <section className="settings__overview-card settings__block" aria-label="Embedded programs">
+    <section className="settings__overview-card settings__block artifact-card" aria-label="Embedded programs">
       <Cpu size={19} aria-hidden />
       <div className="settings__card-copy">
         <h3>Embedded program trials</h3>
@@ -50,14 +50,14 @@ function Slot({ bank, status }: { bank: 'A' | 'B'; status: EmbeddedStatus }) {
   const slot: EmbeddedSlot | null = active ? status.active : other;
   const label = active ? 'Confirmed' : other ? { staged: 'Staged', trial: 'Interrupted', previous: 'Previous' }[other.phase] : 'Empty';
   return (
-    <article className="trial-slot" data-active={active} data-testid={`slot-${bank}`}>
+    <article className="trial-slot" data-active={active && slot?.verified} data-testid={`slot-${bank}`}>
       <strong>Slot {bank}</strong> · {label}
       {slot && <>
         <h4>Revision {slot.revision}</h4>
         {slot.verified ? <>
           <span className="mono">{slot.program}</span>
           <span className="muted">Build {slot.version}</span>
-          <span className="muted">Budget {slot.budget}</span>
+          <span className="muted">Budget · {slot.budget} instructions</span>
           <span className="trial-verified">Verified · {slot.key_id}</span>
         </> : <span className="form__error">Blocked · {slot.error ?? 'Verification unavailable'}</span>}
       </>}
@@ -77,6 +77,7 @@ function saveFile(artifact: SignedProgram, filename: string) {
 type TrialProps = Required<Props> & { target: EmbeddedTarget; busy: boolean; setBusy: (value: boolean) => void };
 
 function TrialPanel({ project, target, keys, mayManage, busy, setBusy }: TrialProps) {
+  const fileInput = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<EmbeddedStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -166,7 +167,7 @@ function TrialPanel({ project, target, keys, mayManage, busy, setBusy }: TrialPr
       {error && <p className="form__error" role="alert">{error}</p>}
       {status && <>
         <div className="trial-slots"><Slot bank="A" status={status} /><Slot bank="B" status={status} /></div>
-        {result && <div className="notice" role="status" data-testid="trial-outcome">
+        {result && <div className="trial-result" role="status" data-testid="trial-outcome">
           {result.outcome.replaceAll('_', ' ')}
           {result.instructions !== undefined && <> · {result.instructions} instructions</>}
           {result.reason && <p>{result.reason}</p>}
@@ -177,7 +178,7 @@ function TrialPanel({ project, target, keys, mayManage, busy, setBusy }: TrialPr
             <strong>{notes[confirm.operation]}</strong>
             <p>{target.toUpperCase()} · {confirm.operation === 'boot' ? 'Highest revision' : 'Revision'}{' '}
               {'revision' in confirm ? confirm.revision : candidate?.revision}</p>
-            <div className="portal__actions">
+            <div className="trial-actions">
               <button type="button" className="btn" onClick={() => setConfirm(null)}>Cancel</button>
               <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void perform(() => apply(confirm))}>
                 Confirm {confirm.operation}
@@ -188,7 +189,7 @@ function TrialPanel({ project, target, keys, mayManage, busy, setBusy }: TrialPr
             <strong>{candidate.name} · Revision {candidate.revision}</strong>
             <p>Build {candidate.version} · Budget {candidate.budget} · Producer {candidate.artifact.key_id}</p>
             <p className="muted">The controller verifies this package before staging.</p>
-            <div className="portal__actions">
+            <div className="trial-actions">
               <button type="button" className="btn" onClick={reset}>Cancel</button>
               <button type="button" className="btn" onClick={() => saveFile(candidate.artifact, `${target}-${candidate.revision}.json`)}>
                 <Download size={14} aria-hidden /> Download
@@ -204,7 +205,7 @@ function TrialPanel({ project, target, keys, mayManage, busy, setBusy }: TrialPr
             </label>
             <div className="trial-slots">
               <label className="form__row"><span>Revision</span><input type="number" disabled={busy} min={status.highest_revision + 1} value={revision} onChange={(e) => setRevision(e.target.value)} /></label>
-              <label className="form__row"><span>Scan budget</span><input type="number" disabled={busy} min={1} max={status.limits.budget} value={budget} onChange={(e) => setBudget(e.target.value)} /></label>
+              <label className="form__row"><span>Scan budget (instructions)</span><input type="number" disabled={busy} min={1} max={status.limits.budget} value={budget} onChange={(e) => setBudget(e.target.value)} /></label>
             </div>
             <label className="form__row"><span>Producer</span><select disabled={busy} value={producer} onChange={(e) => setProducer(e.target.value)}>
               {keys.map((k) => <option key={k.key_id}>{k.key_id}</option>)}
@@ -213,7 +214,7 @@ function TrialPanel({ project, target, keys, mayManage, busy, setBusy }: TrialPr
               <input type="password" aria-label="Local signing key" autoComplete="off" value={secret} disabled={busy} onChange={(e) => setSecret(e.target.value)} />
               <span className="field__hint">Signing happens in this browser. Only the signed package is submitted.</span>
             </label>
-            <div className="portal__actions">
+            <div className="trial-actions">
               <button type="button" className="btn" disabled={busy} onClick={reset}>Cancel</button>
               <button type="button" className="btn btn--primary" disabled={busy || !secret.trim()} onClick={() => void perform(build)}>Sign locally</button>
             </div>
@@ -236,8 +237,11 @@ function TrialPanel({ project, target, keys, mayManage, busy, setBusy }: TrialPr
                 setRevision(String(status.highest_revision + 1));
               })}>Build &amp; sign</button>
               {!keys.length && <span className="muted">Add a trusted producer key first.</span>}
-              <label className="form__row"><span>Import signed package</span>
-                <input type="file" accept=".json" disabled={busy} onChange={(e) => {
+              <button type="button" className="btn" disabled={busy} onClick={() => fileInput.current?.click()}>
+                <FileUp size={14} aria-hidden /> Import signed package
+              </button>
+              <input ref={fileInput} type="file" hidden accept=".json" aria-label="Signed package" disabled={busy}
+                onChange={(e) => {
                   const file = e.target.files?.[0];
                   e.target.value = '';
                   if (file) void perform(async () => {
@@ -247,7 +251,6 @@ function TrialPanel({ project, target, keys, mayManage, busy, setBusy }: TrialPr
                     setCandidate({ artifact, name, version, revision: rev, budget: limit });
                   });
                 }} />
-              </label>
             </>}
           </div>}
       </>}
