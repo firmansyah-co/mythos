@@ -22,7 +22,7 @@ const RUNNING: RuntimeStatus = {
   max_scan_us: 340,
   overruns: 2,
   outputs_safe: false,
-  outputs: [{ tag: 'external.Plant.P1.speed', variable: 'speed', safe: 7, written: 300, error: null }],
+  outputs: [{ tag: 'Plant.P1.speed', variable: 'speed', safe: 7, written: 300, error: null }],
   pid: 4242,
   restarts: 1,
 };
@@ -33,14 +33,14 @@ const FAULTED: RuntimeStatus = {
   mode: 'fault',
   reason: 'division by zero in MIXER at instruction 41',
   outputs_safe: true,
-  outputs: [{ tag: 'external.Plant.M1.run', variable: 'run', safe: false, written: false, error: null }],
+  outputs: [{ tag: 'Plant.M1.run', variable: 'run', safe: false, written: false, error: null }],
 };
 const STOPPED: RuntimeStatus = {
   ...RUNNING,
   mode: 'stop',
   reason: null,
   outputs_safe: true,
-  outputs: [{ tag: 'external.Plant.P1.speed', variable: 'speed', safe: 7, written: 7, error: null }],
+  outputs: [{ tag: 'Plant.P1.speed', variable: 'speed', safe: 7, written: 7, error: null }],
 };
 // Its module does not answer: the controller holds no state of the program (it sends no scan
 // figures), no process id, and the device has not confirmed the safe value.
@@ -55,7 +55,7 @@ const UNREACHABLE: RuntimeStatus = {
   outputs_safe: false,
   outputs: [
     {
-      tag: 'external.Plant.P1.speed',
+      tag: 'Plant.P1.speed',
       variable: 'speed',
       safe: 7,
       written: null,
@@ -140,7 +140,7 @@ const TASKED: RuntimeStatus = {
     },
     {
       name: 'alarm',
-      kind: { type: 'event', tag: 'external.Plant.A1.trip' },
+      kind: { type: 'event', tag: 'Plant.A1.trip' },
       priority: 2,
       programs: ['Mixer'],
       watchdog_ms: 100,
@@ -301,7 +301,7 @@ describe('Settings → Runtimes: what the controller reports', () => {
     expect(text(row, 'runtime-max-scan')).toBe('340 µs');
     expect(text(row, 'runtime-overruns')).toBe('2');
 
-    expect(text(row, 'runtime-output-tag')).toBe('external.Plant.P1.speed');
+    expect(text(row, 'runtime-output-tag')).toBe('Plant.P1.speed');
     expect(text(row, 'runtime-output-variable')).toBe('speed');
     expect(text(row, 'runtime-output-safe')).toBe('7');
     expect(text(row, 'runtime-output-written')).toBe('300');
@@ -672,7 +672,7 @@ describe('Settings → Runtimes: forced variables', () => {
       { variable: 'speed', value: 444 },
       { variable: 'level_ok', value: false },
     ],
-    forced_tags: ['external.Plant.LT1.level', 'external.Plant.P1.speed'],
+    forced_tags: ['Plant.LT1.level', 'Plant.P1.speed'],
   };
 
   it('lists each forced variable with its value under a FORCED badge, for everyone', async () => {
@@ -960,7 +960,7 @@ describe('Settings → Runtimes: each task of a runtime', () => {
     expect(text(rows[2]!, 'task-run-age')).toBe("0.25 ms before the controller's report");
     expect(text(rows[3]!, 'task-kind')).toBe('startup');
     expect(text(rows[3]!, 'task-priority')).toBe('0');
-    expect(text(rows[4]!, 'task-kind')).toBe('event on external.Plant.A1.trip');
+    expect(text(rows[4]!, 'task-kind')).toBe('event on Plant.A1.trip');
     // A kind this page does not know is not taken for one it does.
     const odd = one(rows[5]!, 'task-kind');
     expect(odd.textContent).toBe('UNKNOWN');

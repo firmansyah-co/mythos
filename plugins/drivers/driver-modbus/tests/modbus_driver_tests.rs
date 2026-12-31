@@ -46,11 +46,11 @@ async fn reads_each_register_type_and_reports_one_sample_per_declared_tag() {
         "slave_id": 1,
         "timeout_ms": 1000,
         "mappings": [
-            {"uri": "external.BoilerRoom.PT101.pressure", "address": 100, "function_code": 3, "scale": 0.1},
-            {"uri": "external.BoilerRoom.TT101.offset", "address": 101, "function_code": 3, "data_type": "i16"},
-            {"uri": "external.BoilerRoom.TT101.temperature", "address": 102, "function_code": 3, "data_type": "f32"},
-            {"uri": "external.BoilerRoom.FQ101.total", "address": 104, "function_code": 3, "data_type": "u32", "word_order": "low_first"},
-            {"uri": "external.BoilerRoom.LT101.level", "address": 7, "function_code": 4}
+            {"uri": "BoilerRoom.PT101.pressure", "address": 100, "function_code": 3, "scale": 0.1},
+            {"uri": "BoilerRoom.TT101.offset", "address": 101, "function_code": 3, "data_type": "i16"},
+            {"uri": "BoilerRoom.TT101.temperature", "address": 102, "function_code": 3, "data_type": "f32"},
+            {"uri": "BoilerRoom.FQ101.total", "address": 104, "function_code": 3, "data_type": "u32", "word_order": "low_first"},
+            {"uri": "BoilerRoom.LT101.level", "address": 7, "function_code": 4}
         ]
     }))
     .await;
@@ -62,24 +62,24 @@ async fn reads_each_register_type_and_reports_one_sample_per_declared_tag() {
     let sample_uris: Vec<&str> = samples.iter().map(|s| s.uri.as_str()).collect();
     assert_eq!(sample_uris, declared_uris);
 
-    match reading(&samples, "external.BoilerRoom.PT101.pressure") {
+    match reading(&samples, "BoilerRoom.PT101.pressure") {
         Ok(SampleValue::F64(v)) => assert!((v - 45.2).abs() < 1e-9, "got {v}"),
         other => panic!("scaled u16 must be an f64, got {other:?}"),
     }
     assert_eq!(
-        reading(&samples, "external.BoilerRoom.TT101.offset"),
+        reading(&samples, "BoilerRoom.TT101.offset"),
         &Ok(SampleValue::I16(-7))
     );
     assert_eq!(
-        reading(&samples, "external.BoilerRoom.TT101.temperature"),
+        reading(&samples, "BoilerRoom.TT101.temperature"),
         &Ok(SampleValue::F32(21.5))
     );
     assert_eq!(
-        reading(&samples, "external.BoilerRoom.FQ101.total"),
+        reading(&samples, "BoilerRoom.FQ101.total"),
         &Ok(SampleValue::U32(0x1234_5678))
     );
     assert_eq!(
-        reading(&samples, "external.BoilerRoom.LT101.level"),
+        reading(&samples, "BoilerRoom.LT101.level"),
         &Ok(SampleValue::U16(65000))
     );
 
@@ -101,31 +101,25 @@ async fn an_unmapped_register_is_a_config_fault_and_does_not_poison_its_neighbou
         "host": "127.0.0.1",
         "port": sim.port(),
         "mappings": [
-            {"uri": "external.Plant.Dev.a", "address": 1, "function_code": 3},
-            {"uri": "external.Plant.Dev.b", "address": 2, "function_code": 3},
-            {"uri": "external.Plant.Dev.c", "address": 3, "function_code": 3}
+            {"uri": "Plant.Dev.a", "address": 1, "function_code": 3},
+            {"uri": "Plant.Dev.b", "address": 2, "function_code": 3},
+            {"uri": "Plant.Dev.c", "address": 3, "function_code": 3}
         ]
     }))
     .await;
 
     let samples = driver.poll_cycle(&ctx()).await.unwrap();
 
-    assert_eq!(
-        reading(&samples, "external.Plant.Dev.a"),
-        &Ok(SampleValue::U16(11))
-    );
+    assert_eq!(reading(&samples, "Plant.Dev.a"), &Ok(SampleValue::U16(11)));
     assert!(
         matches!(
-            reading(&samples, "external.Plant.Dev.b"),
+            reading(&samples, "Plant.Dev.b"),
             Err(SampleFault::ConfigError(_))
         ),
         "got {:?}",
-        reading(&samples, "external.Plant.Dev.b")
+        reading(&samples, "Plant.Dev.b")
     );
-    assert_eq!(
-        reading(&samples, "external.Plant.Dev.c"),
-        &Ok(SampleValue::U16(33))
-    );
+    assert_eq!(reading(&samples, "Plant.Dev.c"), &Ok(SampleValue::U16(33)));
 }
 
 #[tokio::test]
@@ -145,8 +139,8 @@ async fn a_dead_link_faults_every_tag_and_never_returns_a_number() {
         "port": port,
         "timeout_ms": 300,
         "mappings": [
-            {"uri": "external.Plant.Dev.a", "address": 1, "function_code": 3},
-            {"uri": "external.Plant.Dev.b", "address": 2, "function_code": 3}
+            {"uri": "Plant.Dev.a", "address": 1, "function_code": 3},
+            {"uri": "Plant.Dev.b", "address": 2, "function_code": 3}
         ]
     }))
     .await;
@@ -178,15 +172,12 @@ async fn a_link_that_drops_after_a_good_read_turns_into_a_fault_then_recovers() 
         "host": "127.0.0.1",
         "port": port,
         "timeout_ms": 300,
-        "mappings": [{"uri": "external.Plant.Dev.a", "address": 5, "function_code": 3}]
+        "mappings": [{"uri": "Plant.Dev.a", "address": 5, "function_code": 3}]
     }))
     .await;
 
     let first = driver.poll_cycle(&ctx()).await.unwrap();
-    assert_eq!(
-        reading(&first, "external.Plant.Dev.a"),
-        &Ok(SampleValue::U16(500))
-    );
+    assert_eq!(reading(&first, "Plant.Dev.a"), &Ok(SampleValue::U16(500)));
 
     sim.stop();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -194,11 +185,11 @@ async fn a_link_that_drops_after_a_good_read_turns_into_a_fault_then_recovers() 
     let second = driver.poll_cycle(&ctx()).await.unwrap();
     assert!(
         matches!(
-            reading(&second, "external.Plant.Dev.a"),
+            reading(&second, "Plant.Dev.a"),
             Err(SampleFault::CommFailure(_))
         ),
         "the value read before the drop must not be repeated, got {:?}",
-        reading(&second, "external.Plant.Dev.a")
+        reading(&second, "Plant.Dev.a")
     );
 
     // A device back on the same port is read again without restarting the driver.
@@ -207,10 +198,7 @@ async fn a_link_that_drops_after_a_good_read_turns_into_a_fault_then_recovers() 
         .unwrap();
     sim2.set_holding(5, 777).await;
     let third = driver.poll_cycle(&ctx()).await.unwrap();
-    assert_eq!(
-        reading(&third, "external.Plant.Dev.a"),
-        &Ok(SampleValue::U16(777))
-    );
+    assert_eq!(reading(&third, "Plant.Dev.a"), &Ok(SampleValue::U16(777)));
 }
 
 #[tokio::test]
@@ -224,38 +212,38 @@ async fn writes_a_holding_register_and_refuses_what_it_cannot_write_exactly() {
         "host": "127.0.0.1",
         "port": sim.port(),
         "mappings": [
-            {"uri": "external.BoilerRoom.PT101.setpoint", "address": 100, "function_code": 3, "scale": 0.1},
-            {"uri": "external.BoilerRoom.LT101.level", "address": 7, "function_code": 4}
+            {"uri": "BoilerRoom.PT101.setpoint", "address": 100, "function_code": 3, "scale": 0.1},
+            {"uri": "BoilerRoom.LT101.level", "address": 7, "function_code": 4}
         ]
     }))
     .await;
 
     // 50.0 with a 0.1 scale is register value 500.
     driver
-        .write_tag(&ctx(), "external.BoilerRoom.PT101.setpoint", &json!(50.0))
+        .write_tag(&ctx(), "BoilerRoom.PT101.setpoint", &json!(50.0))
         .await
         .unwrap();
     assert_eq!(sim.holding(100).await, Some(500));
 
     // Out of range for a u16 register: refused, and the register keeps its value.
     assert!(driver
-        .write_tag(&ctx(), "external.BoilerRoom.PT101.setpoint", &json!(9000.0))
+        .write_tag(&ctx(), "BoilerRoom.PT101.setpoint", &json!(9000.0))
         .await
         .is_err());
     assert!(driver
-        .write_tag(&ctx(), "external.BoilerRoom.PT101.setpoint", &json!(-1.0))
+        .write_tag(&ctx(), "BoilerRoom.PT101.setpoint", &json!(-1.0))
         .await
         .is_err());
     assert_eq!(sim.holding(100).await, Some(500));
 
     // An input register is read-only.
     assert!(driver
-        .write_tag(&ctx(), "external.BoilerRoom.LT101.level", &json!(1))
+        .write_tag(&ctx(), "BoilerRoom.LT101.level", &json!(1))
         .await
         .is_err());
     // An unmapped tag.
     assert!(driver
-        .write_tag(&ctx(), "external.BoilerRoom.Nope.x", &json!(1))
+        .write_tag(&ctx(), "BoilerRoom.Nope.x", &json!(1))
         .await
         .is_err());
 }
@@ -275,35 +263,35 @@ async fn rejects_configurations_it_cannot_serve_honestly() {
             json!({"transport": "tcp", "mappings": []}),
         ),
         (
-            "tag outside the external namespace",
+            "retired tag prefix",
             json!({"transport": "tcp", "host": "127.0.0.1", "mappings": [
-                {"uri": "internal.BoilerRoom.PT101.pv", "address": 1, "function_code": 3}]}),
+                {"uri": "external.BoilerRoom.PT101.pv", "address": 1, "function_code": 3}]}),
         ),
         (
             "protocol name used as a namespace",
             json!({"transport": "tcp", "host": "127.0.0.1", "mappings": [
-                {"uri": "external.modbus.device1.val", "address": 1, "function_code": 3}]}),
+                {"uri": "modbus.device1.val", "address": 1, "function_code": 3}]}),
         ),
         (
             "the same tag mapped twice",
             json!({"transport": "tcp", "host": "127.0.0.1", "mappings": [
-                {"uri": "external.Plant.Dev.a", "address": 1, "function_code": 3},
-                {"uri": "external.Plant.Dev.a", "address": 2, "function_code": 3}]}),
+                {"uri": "Plant.Dev.a", "address": 1, "function_code": 3},
+                {"uri": "Plant.Dev.a", "address": 2, "function_code": 3}]}),
         ),
         (
             "a write function code on a read mapping",
             json!({"transport": "tcp", "host": "127.0.0.1", "mappings": [
-                {"uri": "external.Plant.Dev.a", "address": 1, "function_code": 6}]}),
+                {"uri": "Plant.Dev.a", "address": 1, "function_code": 6}]}),
         ),
         (
             "an unknown register type",
             json!({"transport": "tcp", "host": "127.0.0.1", "mappings": [
-                {"uri": "external.Plant.Dev.a", "address": 1, "function_code": 3, "data_type": "f64"}]}),
+                {"uri": "Plant.Dev.a", "address": 1, "function_code": 3, "data_type": "f64"}]}),
         ),
         (
             "a zero scale",
             json!({"transport": "tcp", "host": "127.0.0.1", "mappings": [
-                {"uri": "external.Plant.Dev.a", "address": 1, "function_code": 3, "scale": 0.0}]}),
+                {"uri": "Plant.Dev.a", "address": 1, "function_code": 3, "scale": 0.0}]}),
         ),
         (
             "slave id 0",

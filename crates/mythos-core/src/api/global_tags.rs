@@ -26,8 +26,25 @@ pub enum Access {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
+    #[serde(default, skip_serializing_if = "Mode::cyclic")]
+    mode: Mode,
     access: Access,
     interval_ms: u64,
+}
+
+#[derive(Default, Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    #[default]
+    Cyclic,
+    OnChange,
+    OnDemand,
+}
+
+impl Mode {
+    fn cyclic(&self) -> bool {
+        *self == Mode::Cyclic
+    }
 }
 
 #[derive(Deserialize)]
@@ -37,6 +54,8 @@ pub struct Edit {
     // Explicit "off" is required for removal. A missing property is a bad request.
     access: String,
     interval_ms: Option<u64>,
+    #[serde(default)]
+    mode: Mode,
 }
 
 fn refused(status: StatusCode, message: impl ToString) -> Refused {
@@ -129,9 +148,18 @@ pub async fn edit<S: PlatformShm>(
                 }
             }
         }
+        let policy = mythos_module::symbols::policies(&state.storage.root_dir().join(&project))
+            .map_err(|e| refused(StatusCode::CONFLICT, e))?;
+        if !mythos_module::symbols::allows(&policy, &edit.uri, None) {
+            return Err(refused(
+                StatusCode::CONFLICT,
+                "Runtime-only symbols cannot be exported",
+            ));
+        }
         rules.insert(
             edit.uri,
             Rule {
+                mode: edit.mode,
                 access,
                 interval_ms,
             },
@@ -171,9 +199,11 @@ pub(super) fn authorize_write<S: PlatformShm>(
             "cannot verify OPC UA access".to_string(),
         )
     })?;
-    if rules
-        .get(uri)
-        .is_some_and(|r| matches!(r.access, Access::W | Access::RW))
+    if super::symbols::active_policies(state)
+        .is_some_and(|policies| mythos_module::symbols::allows(&policies, uri, None))
+        && rules
+            .get(uri)
+            .is_some_and(|r| matches!(r.access, Access::W | Access::RW))
     {
         Ok(())
     } else {
@@ -186,6 +216,7 @@ pub(super) fn authorize_write<S: PlatformShm>(
 
 pub async fn directory<S: PlatformShm>(
     State(state): State<ApiState<S>>,
+    identity: Option<axum::Extension<crate::auth::Identity>>,
 ) -> Result<Json<Value>, Refused> {
     let _read = CONFIG_SAVES.read().await;
     let active = state
@@ -196,6 +227,11 @@ pub async fn directory<S: PlatformShm>(
         Some(id) => load(&state, &project_at_door(&state.storage, id)?)?,
         None => Rules::new(),
     };
+    let peer = identity
+        .as_ref()
+        .and_then(|i| i.via.strip_prefix("pairing:"));
+    let policies = super::symbols::active_policies(&state)
+        .ok_or_else(|| refused(StatusCode::CONFLICT, "Cannot verify symbol policies"))?;
     let batch = telemetry::snapshot_batch(&state).await;
     let io = state.io_status.snapshot();
     let owners = io
@@ -210,9 +246,10 @@ pub async fn directory<S: PlatformShm>(
         .filter(|tag| tag.communication_scope() == TagCommunicationScope::Public)
     {
         let source = owners.get(tag.uri.as_str());
-        let rule = rules
-            .get(&tag.uri)
-            .filter(|r| permitted(r.access, tag.access_mode));
+        let rule = rules.get(&tag.uri).filter(|r| {
+            permitted(r.access, tag.access_mode)
+                && mythos_module::symbols::allows(&policies, &tag.uri, None)
+        });
         rows.insert(
             tag.uri.clone(),
             json!({
@@ -237,9 +274,11 @@ pub async fn directory<S: PlatformShm>(
             continue;
         }
         let row = rows.entry(uri.clone()).or_insert_with(|| {
-            let rule = rules
-                .get(&uri)
-                .filter(|r| device.is_none() && r.access == Access::R);
+            let rule = rules.get(&uri).filter(|r| {
+                device.is_none()
+                    && r.access == Access::R
+                    && mythos_module::symbols::allows(&policies, &uri, None)
+            });
             json!({
                 "uri": uri, "device": device, "access_mode": "READ_ONLY",
                 "source": device, "export": rule
@@ -250,6 +289,12 @@ pub async fn directory<S: PlatformShm>(
         }
     }
     drop(catalog);
+    if let Some(id) = peer {
+        rows.retain(|uri, _| mythos_module::symbols::allows(&policies, uri, Some(id)));
+    }
+    for (uri, row) in &mut rows {
+        row["name"] = json!(policies.get(uri).map_or(uri.as_str(), |p| p.name.as_str()));
+    }
     let links = state.remote.as_ref().map(|remote| {
         let devices = remote.devices(|| crate::remote::devices_of_running_plant(&state));
         remote.links(&devices)

@@ -28,7 +28,7 @@ use tokio::sync::RwLock;
 use tower::ServiceExt;
 
 const HMI: &str = env!("CARGO_BIN_EXE_hmi-module-under-test");
-const TAG: &str = "external.Plant.Gated.value";
+const TAG: &str = "Plant.Gated.value";
 
 /// Where a start told to fail waits: `ENTERED` once one waits, let go by `OPEN`.
 static ENTERED: AtomicBool = AtomicBool::new(false);

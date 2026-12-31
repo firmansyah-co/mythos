@@ -139,9 +139,9 @@ describe('whether the values of a program in a runtime with tasks are current (R
       untilMs: 1488,
       note: 'Task init last ended a run 3600000 ms before the read; it runs startup, once when the runtime starts.',
     });
-    const event = task({ name: 'onDoor', kind: { type: 'event', tag: 'external.Plant.door' }, run_age_us: 2_000 });
+    const event = task({ name: 'onDoor', kind: { type: 'event', tag: 'Plant.door' }, run_age_us: 2_000 });
     const said = taskCurrencyOf(withTasks([event]), 'Tank', 0, 0);
-    expect(said.current && said.note).toBe('Task onDoor last ended a run 2 ms before the read; it runs event, at each rising edge of external.Plant.door.');
+    expect(said.current && said.note).toBe('Task onDoor last ended a run 2 ms before the read; it runs event, at each rising edge of Plant.door.');
     // The read's age still counts.
     expect(judge([event], 'Tank', 'run', { age_ms: 1501 })).toContain('no newer answer has come');
     // A kind it does not know is not judged current.

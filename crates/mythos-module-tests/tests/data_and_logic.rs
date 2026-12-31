@@ -39,8 +39,8 @@ const DATA: &str = env!("CARGO_BIN_EXE_data-module-under-test");
 const HMI: &str = env!("CARGO_BIN_EXE_hmi-module-under-test");
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
-const LEVEL: &str = "external.Plant.LT1.level";
-const SPEED: &str = "external.Plant.P1.speed";
+const LEVEL: &str = "Plant.LT1.level";
+const SPEED: &str = "Plant.P1.speed";
 const PROGRAMS: &str = "/api/v1/projects/plant/logic/programs";
 const TYPES: &str = "/api/v1/projects/plant/data/types";
 const BLOCKS: &str = "/api/v1/projects/plant/data/blocks";
@@ -427,7 +427,7 @@ END_PROGRAM";
 /// reads the block, a field tag and an operator's setpoint alike.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tag_bound_into_a_member_of_a_data_block_is_handed_over_as_its_writers() {
-    const SPARE: &str = "internal.Plant.S.spare";
+    const SPARE: &str = "Plant.S.spare";
     let rig = rig().await;
     rig.shared().await;
     rig.program(

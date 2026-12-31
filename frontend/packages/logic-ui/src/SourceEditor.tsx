@@ -1,7 +1,7 @@
 // The Structured Text editor: a text area, with the same text painted beneath it in colour and
 // a gutter of line numbers. The text area is the editor; the paint and the gutter only show.
 
-import { forwardRef, useImperativeHandle, useMemo, useRef } from 'react';
+import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Diagnostic } from './bridge';
 import { lineEnds } from './library';
@@ -18,12 +18,13 @@ interface Props {
   /** The diagnostics of this very text; none when the last check was of another. */
   diagnostics: Diagnostic[];
   onChange: (source: string) => void;
+  suggestions?: { name: string; type: string | null }[];
 }
 
 const INDENT = '  ';
 
 export const SourceEditor = forwardRef<SourceEditorHandle, Props>(function SourceEditor(
-  { source: given, readOnly, diagnostics, onChange },
+  { source: given, readOnly, diagnostics, onChange, suggestions },
   ref
 ) {
   // A browser's text area holds its text with `\n` line ends whatever it is given, and places a
@@ -31,6 +32,23 @@ export const SourceEditor = forwardRef<SourceEditorHandle, Props>(function Sourc
   // same text, so a file with `\r\n` line ends is shown and placed in as that text.
   const source = useMemo(() => lineEnds(given), [given]);
   const area = useRef<HTMLTextAreaElement>(null);
+  const [completion, setCompletion] = useState<{ start: number; end: number; selected: number; names: string[] } | null>(null);
+  function complete(element: HTMLTextAreaElement, explicit: boolean) {
+    if (readOnly || !suggestions?.length) return;
+    const end = element.selectionStart;
+    const prefix = element.value.slice(0, end).match(/[A-Za-z_][\w.]*$/)?.[0] ?? '';
+    const names = suggestions.filter((s) => s.type && /^(BOOL|SINT|INT|DINT|LINT|REAL|LREAL|TIME)$/.test(s.type)
+      && s.name.toLowerCase().startsWith(prefix.toLowerCase()) && /^[a-z_]\w*(?:\.[a-z_]\w*)+$/i.test(s.name))
+      .slice(0, 8).map((s) => s.name);
+    setCompletion((explicit || prefix.includes('.')) && names.length ? { start: end - prefix.length, end, selected: 0, names } : null);
+  }
+  function accept(name: string) {
+    if (!completion) return;
+    const { start, end } = completion;
+    onChange(source.slice(0, start) + name + source.slice(end));
+    setCompletion(null);
+    queueMicrotask(() => { area.current?.focus(); area.current?.setSelectionRange(start + name.length, start + name.length); });
+  }
   const lines = useMemo(() => source.split('\n'), [source]);
   const tokens = useMemo(() => tokenize(source), [source]);
   const columns = useMemo(() => lines.reduce((widest, line) => Math.max(widest, line.length), 0), [lines]);
@@ -70,6 +88,25 @@ export const SourceEditor = forwardRef<SourceEditorHandle, Props>(function Sourc
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // Tab indents instead of leaving the editor; Escape then Tab leaves it, as editors do.
+    if (event.ctrlKey && event.code === 'Space' && suggestions) {
+      event.preventDefault();
+      complete(event.currentTarget, true);
+      return;
+    }
+    if (completion) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const n = completion.names.length;
+        setCompletion({ ...completion, selected: (completion.selected + n + (event.key === 'ArrowUp' ? -1 : 1)) % n });
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        accept(completion.names[completion.selected]!);
+        return;
+      }
+      if (event.key === 'Escape' || event.key.startsWith('Arrow')) setCompletion(null);
+    }
     if (event.key !== 'Tab' || event.shiftKey || readOnly) return;
     event.preventDefault();
     const element = event.currentTarget;
@@ -153,9 +190,15 @@ export const SourceEditor = forwardRef<SourceEditorHandle, Props>(function Sourc
           rows={lines.length}
           value={source}
           readOnly={readOnly}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={(event) => { onChange(event.target.value); complete(event.currentTarget, false); }}
+          onClick={() => setCompletion(null)}
+          onBlur={() => setCompletion(null)}
           onKeyDown={onKeyDown}
         />
+        {completion && <div className="logic-completion" role="listbox" aria-label="Project symbols">
+          {completion.names.map((name, i) => <button type="button" role="option" key={name} tabIndex={-1}
+            aria-selected={completion.selected === i} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(name)}>{name}</button>)}
+        </div>}
       </div>
     </div>
   );

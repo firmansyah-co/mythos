@@ -7,7 +7,7 @@ import { render, typeInto, unmountAll } from './harness';
 const SAMPLE = {
   seq: 12,
   timestamp_ns: 1_700_000_000_000_000_000,
-  uri: 'external.Plant.Unit1.speed',
+  uri: 'Plant.Unit1.speed',
   type_name: 'REAL',
   quality_code: 0x00c0,
   value: 42.5,
@@ -74,8 +74,8 @@ describe('history workspace', () => {
       return new Response('unexpected', { status: 404 });
     }));
 
-    const request = useHistory.getState().refresh('external.Plant.Unit2.speed');
-    expect(useHistory.getState().uri).toBe('external.Plant.Unit2.speed');
+    const request = useHistory.getState().refresh('Plant.Unit2.speed');
+    expect(useHistory.getState().uri).toBe('Plant.Unit2.speed');
     expect(useHistory.getState().samples).toEqual([]);
 
     release(Response.json([]));
@@ -102,13 +102,13 @@ describe('history workspace', () => {
     const calls = controller();
     const container = render(<HistoryWorkspace />);
     await settle();
-    const input = container.querySelector('input[placeholder="external.Area.Tag.pv"]');
-    typeInto(input, 'external.Plant.Unit1.speed');
+    const input = container.querySelector('input[placeholder="Area.Tag.pv"]');
+    typeInto(input, 'Plant.Unit1.speed');
     const button = [...container.querySelectorAll('button')].find((item) => item.textContent?.includes('Refresh'));
     act(() => button?.click());
     await settle();
 
-    expect(calls).toContain('/api/v1/history?uri=external.Plant.Unit1.speed&limit=300');
+    expect(calls).toContain('/api/v1/history?uri=Plant.Unit1.speed&limit=300');
   });
 
   it('keeps successful data visible and reports a failed endpoint explicitly', async () => {

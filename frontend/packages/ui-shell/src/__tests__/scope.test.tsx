@@ -23,8 +23,8 @@ import {
   unmountAll,
 } from './harness';
 
-const TAG = 'external.BoilerHouse.Unit1.steam_temp';
-const OWN_TAG = 'external.Intake.LT201.level';
+const TAG = 'BoilerHouse.Unit1.steam_temp';
+const OWN_TAG = 'Intake.LT201.level';
 
 /** The controller runs `boiler_house`, with one connection, one tag and one fault. */
 function controllerRunsBoilerHouse() {

@@ -110,7 +110,7 @@ async fn a_server_reads_no_field_devices_unless_told_to_and_says_why() {
     let config = json!({"connections": [{
         "id": "plc1", "driver": "modbus", "poll_interval_ms": 50,
         "config": {"transport": "tcp", "host": "127.0.0.1", "port": sim.port(), "slave_id": 1,
-            "timeout_ms": 300, "mappings": [{"uri": "external.Boiler.U1.p", "address": 0, "function_code": 3}]}
+            "timeout_ms": 300, "mappings": [{"uri": "Boiler.U1.p", "address": 0, "function_code": 3}]}
     }]});
     let (status, body) = send(
         &app,

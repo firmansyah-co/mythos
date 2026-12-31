@@ -154,6 +154,7 @@ export class ConfigRejected extends Error {
 
 /** A tag as the catalog describes it. Only the fields this workbench shows are typed. */
 export interface TagMetadata {
+  runtime_source?: boolean;
   uri: string;
   slot_id: number;
   description: string;
@@ -303,7 +304,26 @@ export interface PlantDevice {
   node: { id: string | null; name: string | null; this?: boolean; paired?: boolean } | null;
 }
 
+export type PublicationMode = 'cyclic' | 'on_change' | 'on_demand';
+export interface ProjectSymbol {
+  id: string;
+  name: string;
+  uri: string | null;
+  source: string;
+  kind: string;
+  data_type: string | null;
+  scope: 'private' | 'runtime' | 'public';
+  consumers: string[];
+  references: string[];
+  mapping: string | null;
+}
+export type SymbolEdit =
+  | { operation: 'configure'; uri: string; name: string; scope: 'public' | 'runtime'; consumers: string[] }
+  | { operation: 'link'; uri: string; from: string; to: string; name: string }
+  | { operation: 'unlink'; route: string };
+
 export interface ExportRule {
+  mode?: PublicationMode;
   access: 'R' | 'W' | 'RW';
   interval_ms: number;
 }
@@ -311,6 +331,7 @@ export interface ExportRule {
 export type ExportRules = Record<string, ExportRule>;
 
 export interface GlobalTag {
+  name?: string;
   uri: string;
   source?: string | null;
   source_ms?: number | null;
@@ -950,6 +971,9 @@ export const api = {
       `/api/v1/projects/${encodeURIComponent(projectId)}/plant/devices/${encodeURIComponent(deviceId)}`,
       json('PUT', { name, node })
     ),
+  getSymbols: (project: string) => request<{ project: string; symbols: ProjectSymbol[] }>(`/api/v1/projects/${encodeURIComponent(project)}/symbols`),
+  editSymbol: (project: string, edit: SymbolEdit) =>
+    request<{ project: string; saved: boolean }>(`/api/v1/projects/${encodeURIComponent(project)}/symbols`, json('PUT', edit)),
   getGlobalTags: () => request<GlobalTags>('/api/v1/global-tags'),
   getTagExports: (project: string) => request<ExportRules>(`/api/v1/projects/${encodeURIComponent(project)}/tag-exports`),
   setTagExport: (project: string, uri: string, rule: ExportRule | null) =>

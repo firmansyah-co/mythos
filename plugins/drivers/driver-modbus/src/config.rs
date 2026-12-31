@@ -60,7 +60,7 @@ pub enum WordOrder {
 /// Register mapping item binding a Modbus register to a canonical tag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TagMapping {
-    /// Canonical tag URI (must begin with "external.")
+    /// Public symbol owner and path, independent of the register address.
     pub uri: String,
     /// Modbus register address (0-based)
     pub address: u16,
@@ -206,33 +206,16 @@ impl ModbusDriverConfig {
 
         let mut seen = HashSet::new();
         for mapping in &self.mappings {
-            if !mapping.uri.starts_with("external.") {
+            if !mythos_module::namespace::TagUri::is_public(&mapping.uri) {
                 return Err(PluginError::InvalidTag(format!(
-                    "Tag URI '{}' violates physical namespace contract (must start with 'external.')",
+                    "Tag URI '{}' must use Owner.Variable and a non-reserved owner",
                     mapping.uri
                 )));
             }
 
-            if !seen.insert(mapping.uri.as_str()) {
+            if !seen.insert(mapping.uri.to_ascii_lowercase()) {
                 return Err(PluginError::InvalidTag(format!(
                     "Tag URI '{}' is mapped more than once",
-                    mapping.uri
-                )));
-            }
-
-            // Prohibited transport names check
-            let segments: Vec<&str> = mapping.uri.split('.').collect();
-            if segments.len() < 4 {
-                return Err(PluginError::InvalidTag(format!(
-                    "Tag URI '{}' must have at least external.<namespace>.<device>.<variable>",
-                    mapping.uri
-                )));
-            }
-
-            let namespace = segments[1].to_lowercase();
-            if namespace == "modbus" || namespace == "profinet" || namespace == "mqtt" {
-                return Err(PluginError::InvalidTag(format!(
-                    "Tag URI '{}' prohibited protocol name in namespace",
                     mapping.uri
                 )));
             }

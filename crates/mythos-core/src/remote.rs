@@ -1,6 +1,6 @@
 //! Tags of other devices of the plant, read over the pairing (ADR-012 §2.6, read only).
 //!
-//! A tag of another device is named with the device: `edge1:external.Boiler.U1.p`. The devices
+//! A tag of another device is named with the device: `edge1:Boiler.U1.p`. The devices
 //! are the ones of the plant this node runs (its `plant.json`, or the device table a download
 //! brought, [`crate::plant::PLANT_DEVICES_FILE`]); each is followed on the node it is assigned
 //! to, over HTTPS pinned to that node's certificate and with the pairing's token, by subscribing
@@ -194,6 +194,21 @@ impl RemoteTags {
 
     /// Every remote tag now, named with its device. A tag of a link that is down is
     /// `BAD_COMM_FAILURE` with no value.
+    pub(crate) fn input(&self, devices: &[RemoteDevice], tag: &str) -> Option<serde_json::Value> {
+        let (device, uri) = tag.split_once(DEVICE_SEPARATOR)?;
+        let peer = devices.iter().find(|d| d.device == device)?;
+        let mut links = self.links.lock().unwrap_or_else(|p| p.into_inner());
+        let link = links.get_mut(&peer.node)?;
+        mark_silent(link);
+        if link.state != LinkState::Connected || self.pairings.peer(&peer.node).is_none() {
+            return None;
+        }
+        let sample = link.values.get(uri)?;
+        (sample.quality_code == QualityCode::GOOD.0
+            && (sample.value.is_boolean() || sample.value.is_number()))
+        .then(|| sample.value.clone())
+    }
+
     pub fn updates(&self, devices: &[RemoteDevice]) -> Vec<TagValueUpdate> {
         let mut links = self.links.lock().unwrap_or_else(|p| p.into_inner());
         let mut out = Vec::new();
@@ -356,10 +371,17 @@ pub fn devices_of_running_plant<S: PlatformShm + 'static>(
         .as_ref()
         .map(|n| n.identity().id)
         .unwrap_or_default();
-    let Ok(Some(active)) = state.storage.get_active_project() else {
+    devices_for(&state.storage, &own)
+}
+
+pub(crate) fn devices_for(
+    storage: &crate::storage::ControllerStorage,
+    own: &str,
+) -> Vec<RemoteDevice> {
+    let Ok(Some(active)) = storage.get_active_project() else {
         return Vec::new();
     };
-    match crate::plant::plant_of_running(&state.storage, &active) {
+    match crate::plant::plant_of_running(storage, &active) {
         Ok(Some(table)) => table
             .devices
             .into_iter()
@@ -418,13 +440,13 @@ mod tests {
     #[test]
     fn a_batch_gives_the_nodes_own_tags_never_those_it_reads_from_another_device() {
         let data = r#"{"timestamp_ms":1,"batch_window_ms":100,"updates":[
-            {"uri":"external.p","slot_id":0,"type":"REAL","value":1.5,"quality":"GOOD",
+            {"uri":"p","slot_id":0,"type":"REAL","value":1.5,"quality":"GOOD",
              "quality_code":192,"quality_name":"GOOD","timestamp_ns":7},
-            {"uri":"this:external.q","type":"REAL","value":2.5,"quality":"GOOD",
+            {"uri":"this:q","type":"REAL","value":2.5,"quality":"GOOD",
              "quality_code":192,"quality_name":"GOOD","timestamp_ns":7}]}"#;
         let got = samples(data).unwrap();
         let uris: Vec<&str> = got.iter().map(|u| u.uri.as_str()).collect();
-        assert_eq!(uris, ["external.p"]);
+        assert_eq!(uris, ["p"]);
     }
 
     /// A text of the node's own is taken, with no slot as it has none there; one it reads from
@@ -432,13 +454,13 @@ mod tests {
     #[test]
     fn a_batch_gives_the_nodes_own_texts_never_those_it_reads_from_another_device() {
         let data = r#"{"timestamp_ms":1,"batch_window_ms":100,"updates":[
-            {"uri":"internal.p.t.state","type":"TEXT","value":"idle","quality":"GOOD",
+            {"uri":"p.t.state","type":"TEXT","value":"idle","quality":"GOOD",
              "quality_code":192,"quality_name":"GOOD","timestamp_ns":7},
-            {"uri":"internal.p.t.gone","type":"TEXT","value":null,"quality":"BAD",
+            {"uri":"p.t.gone","type":"TEXT","value":null,"quality":"BAD",
              "quality_code":12,"quality_name":"BAD_DEVICE_FAILURE","timestamp_ns":7},
-            {"uri":"this:internal.q.t.state","type":"TEXT","value":"elsewhere","quality":"GOOD",
+            {"uri":"this:q.t.state","type":"TEXT","value":"elsewhere","quality":"GOOD",
              "quality_code":192,"quality_name":"GOOD","timestamp_ns":7},
-            {"uri":"internal.p.t.count","type":"INT","value":3,"quality":"GOOD",
+            {"uri":"p.t.count","type":"INT","value":3,"quality":"GOOD",
              "quality_code":192,"quality_name":"GOOD","timestamp_ns":7}]}"#;
         let got = samples(data).unwrap();
         let read: Vec<(&str, &serde_json::Value, &str, Option<u32>)> = got
@@ -448,14 +470,9 @@ mod tests {
         assert_eq!(
             read,
             [
+                ("p.t.state", &serde_json::json!("idle"), "GOOD", None),
                 (
-                    "internal.p.t.state",
-                    &serde_json::json!("idle"),
-                    "GOOD",
-                    None
-                ),
-                (
-                    "internal.p.t.gone",
+                    "p.t.gone",
                     &serde_json::Value::Null,
                     "BAD_DEVICE_FAILURE",
                     None
@@ -469,9 +486,9 @@ mod tests {
     fn link(state: LinkState, heard: Option<Instant>) -> Link {
         let mut values = BTreeMap::new();
         values.insert(
-            "external.p".to_string(),
+            "p".to_string(),
             samples(
-                r#"{"updates":[{"uri":"external.p","slot_id":1,"type":"REAL","value":4.25,
+                r#"{"updates":[{"uri":"p","slot_id":1,"type":"REAL","value":4.25,
                 "quality":"GOOD","quality_code":192,"quality_name":"GOOD","timestamp_ns":1}]}"#,
             )
             .unwrap()
@@ -507,7 +524,7 @@ mod tests {
         let (tags, devices) = remote(link(LinkState::Connected, Some(Instant::now())));
         let got = tags.updates(&devices);
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].uri, "edge1:external.p");
+        assert_eq!(got[0].uri, "edge1:p");
         assert_eq!(got[0].value, serde_json::json!(4.25));
         assert_eq!(got[0].quality_name, "GOOD");
         assert_eq!(got[0].slot_id, None, "a remote tag has no slot here");
@@ -517,7 +534,7 @@ mod tests {
     fn a_lost_link_gives_no_value_never_the_last_one() {
         let (tags, devices) = remote(link(LinkState::Lost, Some(Instant::now())));
         let got = tags.updates(&devices);
-        assert_eq!(got[0].uri, "edge1:external.p");
+        assert_eq!(got[0].uri, "edge1:p");
         assert_eq!(got[0].value, serde_json::Value::Null);
         assert_eq!(got[0].quality, "BAD");
         assert_eq!(got[0].quality_name, "BAD_COMM_FAILURE");

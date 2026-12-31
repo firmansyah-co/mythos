@@ -31,12 +31,12 @@ const STUBBORN: &str = env!("CARGO_BIN_EXE_stubborn-runtime-under-test");
 const CAPACITY: usize = 64;
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
-const LEVEL: &str = "external.Plant.LT1.level";
-const PUMP: &str = "external.Plant.P1.run";
-const SPEED: &str = "external.Plant.P1.speed";
-const T_PUMP: &str = "internal.Plant.Tank.pump";
-const T_SCANS: &str = "internal.Plant.Tank.scans";
-const T_SETPOINT: &str = "internal.Plant.Tank.setpoint";
+const LEVEL: &str = "Plant.LT1.level";
+const PUMP: &str = "Plant.P1.run";
+const SPEED: &str = "Plant.P1.speed";
+const T_PUMP: &str = "Plant.Tank.pump";
+const T_SCANS: &str = "Plant.Tank.scans";
+const T_SETPOINT: &str = "Plant.Tank.setpoint";
 /// What the speed register is written whenever the program is not running. Not 0, so that a
 /// test sees the safe value and not a program that happened to compute zero.
 const SAFE_SPEED: u16 = 7;
@@ -625,7 +625,7 @@ async fn text_until(
 /// the last one it said; and the text again when the module is back (ADR-014, D5e part 3a).
 #[tokio::test]
 async fn when_the_runtime_process_dies_its_text_is_no_text_until_it_is_back() {
-    const T_STATE: &str = "internal.Plant.Tank.state";
+    const T_STATE: &str = "Plant.Tank.state";
     let source = TANK
         .replace("  scans : DINT;", "  scans : DINT;\n  state : STRING[8];")
         .replace(
@@ -1242,21 +1242,21 @@ const FILE_OF_TODAY: &str = r#"{
         "inputs": [
           {
             "variable": "level",
-            "tag": "external.Plant.LT1.level",
+            "tag": "Plant.LT1.level",
             "of": "value"
           }
         ],
         "outputs": [
           {
             "variable": "speed",
-            "tag": "external.Plant.P1.speed",
+            "tag": "Plant.P1.speed",
             "safe": 7
           }
         ],
         "published": [
           {
             "variable": "setpoint",
-            "tag": "internal.Plant.Tank.setpoint",
+            "tag": "Plant.Tank.setpoint",
             "writable": true
           }
         ]

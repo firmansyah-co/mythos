@@ -59,8 +59,8 @@
                             "type": "number"
                         },
                         "uri": {
-                            "description": "external.<area>.<device>.<signal>",
-                            "pattern": "^external\\.[^.]+\\.[^.]+\\..+$",
+                            "description": "Owner.Variable or Owner.Block.Variable",
+                            "pattern": "^(?![Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll]\\.|[Ii][Nn][Tt][Ee][Rr][Nn][Aa][Ll]\\.|[Kk][Ee][Rr][Nn][Ee][Ll]\\.)[a-zA-Z0-9_-]{1,64}(\\.[a-zA-Z0-9_]{1,64})+$",
                             "title": "Tag",
                             "type": "string",
                             "x-mythos-role": "tag-uri"

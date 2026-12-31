@@ -608,7 +608,7 @@ fn a_device_reads_another_devices_tags_and_never_shows_a_lost_value_as_current()
         Some(json!({"connections": [{
             "id": "plc1", "driver": "modbus", "poll_interval_ms": 50,
             "config": {"transport": "tcp", "host": "127.0.0.1", "port": sim.port(), "slave_id": 1,
-                "timeout_ms": 300, "mappings": [{"uri": "external.Boiler.U1.p", "address": 0, "function_code": 3}]}
+                "timeout_ms": 300, "mappings": [{"uri": "Boiler.U1.p", "address": 0, "function_code": 3}]}
         }]})),
     );
     assert_eq!(status, 200, "{body}");
@@ -619,14 +619,14 @@ fn a_device_reads_another_devices_tags_and_never_shows_a_lost_value_as_current()
     );
     assert_eq!(status, 200, "{done}");
     until("b reads the field", || {
-        sample(&b, "external.Boiler.U1.p").filter(|s| s["quality_name"] == "GOOD")
+        sample(&b, "Boiler.U1.p").filter(|s| s["quality_name"] == "GOOD")
     });
 
     // a runs the plant: edge1's tag is read here, named with the device, as it is there.
     let (status, body) = a.call("POST", "/api/v1/projects/plant_r/activate", None);
     assert!(status == 200 || status == 204, "{status} {body}");
     let remote = until("a reads edge1's tag", || {
-        sample(&a, "edge1:external.Boiler.U1.p").filter(|s| s["quality_name"] == "GOOD")
+        sample(&a, "edge1:Boiler.U1.p").filter(|s| s["quality_name"] == "GOOD")
     });
     assert_eq!(remote["value"], 1234, "{remote}");
     assert!(remote.get("slot_id").is_none(), "no slot here: {remote}");
@@ -643,7 +643,7 @@ fn a_device_reads_another_devices_tags_and_never_shows_a_lost_value_as_current()
     // Live: a change on the field reaches a through b.
     runtime.block_on(sim.set_holding(0, 4321));
     until("a sees the new value", || {
-        sample(&a, "edge1:external.Boiler.U1.p").filter(|s| s["value"] == 4321)
+        sample(&a, "edge1:Boiler.U1.p").filter(|s| s["value"] == 4321)
     });
 
     // b runs a device of the same plant, so it follows a in turn, and a's stream carries the tag
@@ -662,7 +662,7 @@ fn a_device_reads_another_devices_tags_and_never_shows_a_lost_value_as_current()
         .filter_map(|u| u["uri"].as_str())
         .filter(|uri| uri.contains(':'))
         .collect();
-    assert_eq!(read_here, ["edge1:external.Boiler.U1.p"], "{values}");
+    assert_eq!(read_here, ["edge1:Boiler.U1.p"], "{values}");
     let (_, links) = a.call("GET", "/api/v1/remote", None);
     assert_eq!(links["devices"][0]["tags"], 1, "{links}");
     let (_, links) = b.call("GET", "/api/v1/remote", None);
@@ -675,7 +675,7 @@ fn a_device_reads_another_devices_tags_and_never_shows_a_lost_value_as_current()
     let _ = b.child.kill();
     let _ = b.child.wait();
     let lost = until("a says the link is down", || {
-        sample(&a, "edge1:external.Boiler.U1.p").filter(|s| s["quality_name"] != "GOOD")
+        sample(&a, "edge1:Boiler.U1.p").filter(|s| s["quality_name"] != "GOOD")
     });
     assert_eq!(lost["quality_name"], "BAD_COMM_FAILURE", "{lost}");
     assert_eq!(lost["quality"], "BAD", "{lost}");

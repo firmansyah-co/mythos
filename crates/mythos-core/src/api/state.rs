@@ -163,6 +163,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
         self.historian_status = manager.historian_status();
         self.alarm_runtime_status = manager.alarm_status();
         self.io_manager = Some(manager);
+        self.connect_peer_inputs();
         self
     }
 
@@ -189,17 +190,29 @@ impl<S: PlatformShm + 'static> ApiState<S> {
         self
     }
 
+    fn connect_peer_inputs(&self) {
+        if let (Some(manager), Some(node), Some(remote)) =
+            (&self.io_manager, &self.node, &self.remote)
+        {
+            manager
+                .bus_tags
+                .attach_peers(remote, self.storage.clone(), node.identity().id);
+        }
+    }
+
     pub fn with_pairings(mut self, pairings: Arc<crate::pairing::Pairings>) -> Self {
         self.remote = Some(Arc::new(crate::remote::RemoteTags::new(Arc::clone(
             &pairings,
         ))));
         self.call_home = Some(Arc::new(crate::callhome::CallHome::new()));
         self.pairings = Some(pairings);
+        self.connect_peer_inputs();
         self
     }
 
     pub fn with_node(mut self, node: Arc<crate::node::Node>) -> Self {
         self.node = Some(node);
+        self.connect_peer_inputs();
         self
     }
 

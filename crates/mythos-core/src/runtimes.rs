@@ -356,13 +356,10 @@ impl RuntimeInstance {
                 }
             }
             for b in &p.published {
-                // `external.` is the field: only a driver's tags are named so (tag namespace
-                // rules §2.1). What a program computes is `internal.`.
-                if !b.tag.starts_with("internal.") {
-                    return Err(format!(
-                        "{at}: a published tag must start with 'internal.', which {} does not",
-                        b.tag
-                    ));
+                if crate::namespace::TagUri::parse(&b.tag)
+                    .is_ok_and(|t| t.domain == crate::namespace::TagDomain::Kernel)
+                {
+                    return Err(format!("{at}: a published tag must use Owner.Variable"));
                 }
                 // Held to the tag namespace here, for every published tag: a STRING's is a text
                 // beside the tag bus, which the module does not declare, so the check of a
@@ -547,8 +544,15 @@ pub trait TagSource: Send + Sync {
     async fn read(&self, tags: &[String]) -> Vec<WireInput>;
 }
 
+struct PeerInputs {
+    remote: std::sync::Weak<crate::remote::RemoteTags>,
+    storage: Arc<ControllerStorage>,
+    own: String,
+}
+
 /// The tag bus of this server.
 pub struct BusTags<S: PlatformShm + 'static> {
+    peers: StdRwLock<Option<PeerInputs>>,
     catalog: Arc<RwLock<TagCatalog>>,
     shm_name: String,
     capacity: usize,
@@ -557,12 +561,26 @@ pub struct BusTags<S: PlatformShm + 'static> {
 }
 
 impl<S: PlatformShm + 'static> BusTags<S> {
+    pub(crate) fn attach_peers(
+        &self,
+        remote: &Arc<crate::remote::RemoteTags>,
+        storage: Arc<ControllerStorage>,
+        own: String,
+    ) {
+        *self.peers.write().unwrap_or_else(|p| p.into_inner()) = Some(PeerInputs {
+            remote: Arc::downgrade(remote),
+            storage,
+            own,
+        });
+    }
+
     pub fn new(catalog: Arc<RwLock<TagCatalog>>, shm_name: &str, capacity: usize) -> Self {
         Self {
             catalog,
             shm_name: shm_name.to_string(),
             capacity,
             reader: Mutex::new(None),
+            peers: StdRwLock::new(None),
         }
     }
 }
@@ -584,6 +602,20 @@ impl<S: PlatformShm + 'static> TagSource for BusTags<S> {
             let _ = reader.update();
         }
         let reader = guard.as_ref();
+        // Only explicit plant routes can cross the node boundary. A missing local
+        // source must never silently select a same-named tag on a different PLC.
+        let peer_inputs = tags
+            .iter()
+            .any(|t| t.contains(':'))
+            .then(|| {
+                let peers = self.peers.read().unwrap_or_else(|p| p.into_inner());
+                let source = peers.as_ref()?;
+                let remote = source.remote.upgrade()?;
+                let devices =
+                    remote.devices(|| crate::remote::devices_for(&source.storage, &source.own));
+                Some((remote, devices))
+            })
+            .flatten();
         tags.iter()
             .zip(slots)
             .map(|(tag, slot)| {
@@ -600,11 +632,16 @@ impl<S: PlatformShm + 'static> TagSource for BusTags<S> {
                             good: slot.quality == QualityCode::GOOD,
                         }
                     }
-                    None => WireInput {
-                        tag: tag.clone(),
-                        value: None,
-                        good: false,
-                    },
+                    None => {
+                        let value = peer_inputs
+                            .as_ref()
+                            .and_then(|(remote, devices)| remote.input(devices, tag));
+                        WireInput {
+                            tag: tag.clone(),
+                            good: value.is_some(),
+                            value,
+                        }
+                    }
                 }
             })
             .collect()
@@ -3714,9 +3751,9 @@ mod tests {
             "id": id, "module": "vm", "run": true,
             "program": {
                 "name": "P", "version": "1", "interval_ms": 20, "code": "00",
-                "inputs": [{"variable": "a", "tag": "external.A.B.c"}],
-                "outputs": [{"variable": "b", "tag": "external.A.B.d", "safe": 0}],
-                "published": [{"variable": "c", "tag": format!("internal.A.{id}.c")}]
+                "inputs": [{"variable": "a", "tag": "A.B.c"}],
+                "outputs": [{"variable": "b", "tag": "A.B.d", "safe": 0}],
+                "published": [{"variable": "c", "tag": format!("A.{id}.c")}]
             }
         })
     }
@@ -3741,20 +3778,20 @@ mod tests {
         assert!(with(&|i| i["module"] = json!(" ")).contains("names no module"));
         assert!(with(&|i| i["program"]["interval_ms"] = json!(0)).contains("at least 1"));
         assert!(
-            with(&|i| i["program"]["outputs"][0]["tag"] = json!("edge1:external.A.B.d"))
+            with(&|i| i["program"]["outputs"][0]["tag"] = json!("edge1:A.B.d"))
                 .contains("another device's tag")
         );
         assert!(with(&|i| i["program"]["outputs"][0]["safe"] = json!("off"))
             .contains("must be a number or a boolean"));
         assert!(
-            with(&|i| i["program"]["published"][0]["tag"] = json!("external.A.B.c"))
-                .contains("must start with 'internal.'")
+            with(&|i| i["program"]["published"][0]["tag"] = json!("kernel.runtime.scan_time"))
+                .contains("must use Owner.Variable")
         );
         // Held to the tag namespace whatever the variable is: a STRING's tag is declared by no
         // driver, so nothing later would refuse it.
         for (tag, why) in [
-            ("internal.mode", "Insufficient URI segments"),
-            ("internal.no such name", "is not valid"),
+            ("mode", "Insufficient URI segments"),
+            ("no such name", "is not valid"),
         ] {
             let said = with(&|i| i["program"]["published"][0]["tag"] = json!(tag));
             assert!(
@@ -3788,8 +3825,8 @@ mod tests {
             .unwrap_err()
             .contains("is an output of both 'a' and 'b'"));
         let mut b = instance("b");
-        b["program"]["outputs"][0]["tag"] = json!("external.A.B.e");
-        b["program"]["published"][0]["tag"] = json!("internal.A.a.c");
+        b["program"]["outputs"][0]["tag"] = json!("A.B.e");
+        b["program"]["published"][0]["tag"] = json!("A.a.c");
         assert!(check(vec![instance("a"), b])
             .unwrap_err()
             .contains("is published by both 'a' and 'b'"));
@@ -3835,7 +3872,7 @@ mod tests {
         let mut program = instance.program.unwrap();
         program.inputs.push(mythos_module::protocol::InputBinding {
             variable: "B".into(),
-            tag: "external.A.B.e".into(),
+            tag: "A.B.e".into(),
             of: Default::default(),
         });
         let forced = |names: &[&str]| -> Vec<ForcedValue> {
@@ -3850,11 +3887,11 @@ mod tests {
         assert_eq!(forced_tags(&program, &forced(&[])), Vec::<String>::new());
         assert_eq!(
             forced_tags(&program, &forced(&[" b "])),
-            vec!["external.A.B.d".to_string(), "external.A.B.e".to_string()]
+            vec!["A.B.d".to_string(), "A.B.e".to_string()]
         );
         assert_eq!(
             forced_tags(&program, &forced(&["A", "c", "zz"])),
-            vec!["external.A.B.c".to_string(), "internal.A.t.c".to_string()]
+            vec!["A.B.c".to_string(), "A.t.c".to_string()]
         );
     }
 
@@ -4692,11 +4729,11 @@ mod tests {
     #[test]
     fn an_output_has_one_owner_and_a_replacement_takes_it_over_without_a_gap() {
         let io = IoStatusHandle::default();
-        let tags = vec!["external.A.B.d".to_string(), "external.A.B.e".to_string()];
+        let tags = vec!["A.B.d".to_string(), "A.B.e".to_string()];
         let first = io.claim("runtime 'a'", &tags).unwrap();
         assert_eq!(
             io.claim("runtime 'b'", &tags[..1]),
-            Err("external.A.B.d is already an output of runtime 'a'".to_string())
+            Err("A.B.d is already an output of runtime 'a'".to_string())
         );
         assert_eq!(io.owner_of(&tags[0]).as_deref(), Some("runtime 'a'"));
 
@@ -4723,8 +4760,8 @@ mod tests {
             .map(|n| {
                 json!({
                     "name": n, "version": "1", "interval_ms": 20, "code": "00",
-                    "outputs": [{"variable": "o", "tag": format!("external.A.{n}.o"), "safe": 0}],
-                    "published": [{"variable": "p", "tag": format!("internal.A.{n}.p")}]
+                    "outputs": [{"variable": "o", "tag": format!("A.{n}.o"), "safe": 0}],
+                    "published": [{"variable": "p", "tag": format!("A.{n}.p")}]
                 })
             })
             .collect();
@@ -4869,16 +4906,16 @@ mod tests {
         // A binding of one program of several names the program.
         assert_eq!(
             with(&|i| i["programs"][1]["outputs"][0]["safe"] = json!("off")),
-            "runtime 't': program 'b': the safe value of external.A.b.o must be a number or a boolean"
+            "runtime 't': program 'b': the safe value of A.b.o must be a number or a boolean"
         );
         // One tag has one writer, and one publisher, inside one runtime too.
         assert_eq!(
-            with(&|i| i["programs"][1]["outputs"][0]["tag"] = json!("external.A.a.o")),
-            "external.A.a.o is an output of both 't/a' and 't/b': one tag has one writer"
+            with(&|i| i["programs"][1]["outputs"][0]["tag"] = json!("A.a.o")),
+            "A.a.o is an output of both 't/a' and 't/b': one tag has one writer"
         );
         assert_eq!(
-            with(&|i| i["programs"][1]["published"][0]["tag"] = json!("internal.A.a.p")),
-            "internal.A.a.p is published by both 't/a' and 't/b'"
+            with(&|i| i["programs"][1]["published"][0]["tag"] = json!("A.a.p")),
+            "A.a.p is published by both 't/a' and 't/b'"
         );
         // With tasks written out a program's interval is not used, so 0 is no mistake.
         let mut ignored = two();
@@ -4894,13 +4931,13 @@ mod tests {
         one["program"]["outputs"][0]["safe"] = json!("off");
         assert_eq!(
             check(vec![one]).unwrap_err(),
-            "runtime 'tank': the safe value of external.A.B.d must be a number or a boolean"
+            "runtime 'tank': the safe value of A.B.d must be a number or a boolean"
         );
         let mut two_runtimes = instance("a");
-        two_runtimes["program"]["outputs"][0]["tag"] = json!("external.A.a.o");
+        two_runtimes["program"]["outputs"][0]["tag"] = json!("A.a.o");
         assert_eq!(
             check(vec![two_runtimes, two()]).unwrap_err(),
-            "external.A.a.o is an output of both 'a' and 't/a': one tag has one writer"
+            "A.a.o is an output of both 'a' and 't/a': one tag has one writer"
         );
     }
 
@@ -5023,7 +5060,7 @@ mod tests {
         assert_eq!((cyc.exchange_ms(), cyc.interval_ms()), (30, Some(30)));
         let event = tasks(json!([
             cyclic("s", 100, &["b"]),
-            {"name": "e", "kind": {"type": "event", "tag": "external.A.B.c"}, "priority": 1, "programs": ["a"]}
+            {"name": "e", "kind": {"type": "event", "tag": "A.B.c"}, "priority": 1, "programs": ["a"]}
         ]));
         assert_eq!((event.exchange_ms(), event.interval_ms()), (20, Some(100)));
         let none = tasks(json!([
@@ -5208,14 +5245,14 @@ mod tests {
              "runtime 't': program 'a' declares data block 'S' CONSTANT and writes its member 'x'"),
             (&|i| i["programs"][1]["data"][0]["members"][0]["written"] = json!(true),
              "runtime 't': data block 'S': member 'x' is written by programs 'a' and 'b'; a member has one writer"),
-            (&|i| i["programs"][1]["inputs"] = json!([{"variable": "s.x", "tag": "external.A.B.c"}]),
+            (&|i| i["programs"][1]["inputs"] = json!([{"variable": "s.x", "tag": "A.B.c"}]),
              "runtime 't': data block 'S': member 'x' is written by program 'a' and by a tag bound in program 'b'; a member has one writer"),
             (&|i| {
                 i["programs"][1]["data"][0]["constant"] = json!(true);
-                i["programs"][1]["published"] = json!([{"variable": "S.y", "tag": "internal.A.b.q", "writable": true}]);
+                i["programs"][1]["published"] = json!([{"variable": "S.y", "tag": "A.b.q", "writable": true}]);
             },
              "runtime 't': program 'b': S.y is in data block 'S', which the program declares CONSTANT: it cannot be a setpoint"),
-            (&|i| i["programs"][1]["published"] = json!([{"variable": "S[0]", "tag": "internal.A.b.q", "writable": true}]),
+            (&|i| i["programs"][1]["published"] = json!([{"variable": "S[0]", "tag": "A.b.q", "writable": true}]),
              "runtime 't': program 'b': S[0] names no member of data block 'S': it cannot be a setpoint"),
         ];
         for (change, message) in cases {
@@ -5223,10 +5260,9 @@ mod tests {
         }
         // A member is published read-only, and output, as any variable (ADR-014 §2.8).
         let mut read_only = sharing();
-        read_only["programs"][1]["published"] =
-            json!([{"variable": "S.y", "tag": "internal.A.b.q"}]);
+        read_only["programs"][1]["published"] = json!([{"variable": "S.y", "tag": "A.b.q"}]);
         read_only["programs"][1]["outputs"] =
-            json!([{"variable": "S.x", "tag": "external.A.b.o", "safe": 0}]);
+            json!([{"variable": "S.x", "tag": "A.b.o", "safe": 0}]);
         assert_eq!(check(vec![read_only]), Ok(()));
         // A required field left out is no configuration: a missing `written` would hide a
         // writer from the one-writer check.
@@ -5362,7 +5398,7 @@ mod tests {
     fn a_forced_variable_of_a_runtime_of_several_programs_is_bound_in_its_own_program() {
         let mut i = several(&["a", "b"], json!([cyclic("f", 20, &["a", "b"])]));
         // Both programs have a variable `o`; only program a's is forced.
-        i["programs"][0]["inputs"] = json!([{"variable": "O", "tag": "external.A.in"}]);
+        i["programs"][0]["inputs"] = json!([{"variable": "O", "tag": "A.in"}]);
         let i = parsed(i);
         let forced = |names: &[&str]| -> Vec<ForcedValue> {
             names
@@ -5375,11 +5411,11 @@ mod tests {
         };
         assert_eq!(
             instance_forced_tags(&i, &forced(&["A.o"])),
-            vec!["external.A.a.o".to_string(), "external.A.in".to_string()]
+            vec!["A.a.o".to_string(), "A.in".to_string()]
         );
         assert_eq!(
             instance_forced_tags(&i, &forced(&["b.p", "o", "c.o"])),
-            vec!["internal.A.b.p".to_string()],
+            vec!["A.b.p".to_string()],
             "an unprefixed name, or another program's, binds nothing"
         );
     }
@@ -5393,7 +5429,7 @@ mod tests {
     fn built(id: &str, name: &str, from: Option<&str>) -> Value {
         let mut i = instance(id);
         i["program"]["name"] = json!(name);
-        i["program"]["outputs"][0]["tag"] = json!(format!("external.A.{id}.d"));
+        i["program"]["outputs"][0]["tag"] = json!(format!("A.{id}.d"));
         if let Some(from) = from {
             i["program"]["built_from"] = json!(from);
         }
@@ -6750,8 +6786,8 @@ mod tests {
             "t",
             1,
             vec![
-                ("internal.P.T.b".to_string(), Ok(String::new())),
-                ("internal.P.T.a".to_string(), Ok("idle".to_string())),
+                ("P.T.b".to_string(), Ok(String::new())),
+                ("P.T.a".to_string(), Ok("idle".to_string())),
             ],
             10,
         );
@@ -6760,13 +6796,13 @@ mod tests {
             read(&states),
             vec![
                 (
-                    "internal.P.T.a".to_string(),
+                    "P.T.a".to_string(),
                     Some("idle".to_string()),
                     QualityCode::GOOD,
                     10
                 ),
                 (
-                    "internal.P.T.b".to_string(),
+                    "P.T.b".to_string(),
                     Some(String::new()),
                     QualityCode::GOOD,
                     10
@@ -6780,11 +6816,11 @@ mod tests {
             1,
             vec![
                 (
-                    "internal.P.T.a".to_string(),
+                    "P.T.a".to_string(),
                     Err(SampleFault::DeviceFailure("stopped".into())),
                 ),
                 (
-                    "internal.P.T.b".to_string(),
+                    "P.T.b".to_string(),
                     Err(SampleFault::CommFailure("malformed".into())),
                 ),
             ],
@@ -6794,17 +6830,12 @@ mod tests {
             read(&states),
             vec![
                 (
-                    "internal.P.T.a".to_string(),
+                    "P.T.a".to_string(),
                     None,
                     QualityCode::BAD_DEVICE_FAILURE,
                     20
                 ),
-                (
-                    "internal.P.T.b".to_string(),
-                    None,
-                    QualityCode::BAD_COMM_FAILURE,
-                    20
-                ),
+                ("P.T.b".to_string(), None, QualityCode::BAD_COMM_FAILURE, 20),
             ]
         );
 
@@ -6812,13 +6843,13 @@ mod tests {
         states.report_texts(
             "t",
             1,
-            vec![("internal.P.T.a".to_string(), Ok("run".to_string()))],
+            vec![("P.T.a".to_string(), Ok("run".to_string()))],
             30,
         );
         assert_eq!(
             read(&states),
             vec![(
-                "internal.P.T.a".to_string(),
+                "P.T.a".to_string(),
                 Some("run".to_string()),
                 QualityCode::GOOD,
                 30
@@ -6836,28 +6867,23 @@ mod tests {
         states.report_texts(
             "t",
             1,
-            vec![("internal.P.T.a".to_string(), Ok("idle".to_string()))],
+            vec![("P.T.a".to_string(), Ok("idle".to_string()))],
             10,
         );
         states.report_texts(
             "u",
             1,
-            vec![("internal.P.U.a".to_string(), Ok("other".to_string()))],
+            vec![("P.U.a".to_string(), Ok("other".to_string()))],
             10,
         );
         states.fail_texts("t", 1, 20);
         assert_eq!(
             read(&states),
             vec![
-                (
-                    "internal.P.T.a".to_string(),
-                    None,
-                    QualityCode::BAD_COMM_FAILURE,
-                    20
-                ),
+                ("P.T.a".to_string(), None, QualityCode::BAD_COMM_FAILURE, 20),
                 // Another runtime's text is its own.
                 (
-                    "internal.P.U.a".to_string(),
+                    "P.U.a".to_string(),
                     Some("other".to_string()),
                     QualityCode::GOOD,
                     10
@@ -6871,7 +6897,7 @@ mod tests {
         states.report_texts(
             "t",
             1,
-            vec![("internal.P.T.a".to_string(), Ok("idle".to_string()))],
+            vec![("P.T.a".to_string(), Ok("idle".to_string()))],
             30,
         );
         assert_eq!(read(&states)[0].1, Some("idle".to_string()));
@@ -6882,7 +6908,7 @@ mod tests {
     #[test]
     fn a_replaced_driver_does_not_touch_the_texts_of_its_replacement() {
         let states = RuntimeStates::default();
-        let now = |text: &str| vec![("internal.P.T.a".to_string(), Ok(text.to_string()))];
+        let now = |text: &str| vec![("P.T.a".to_string(), Ok(text.to_string()))];
         loaded_for(&states, "t", 2, None);
         states.report_texts("t", 2, now("new"), 10);
 
@@ -6893,7 +6919,7 @@ mod tests {
         assert_eq!(
             read(&states),
             vec![(
-                "internal.P.T.a".to_string(),
+                "P.T.a".to_string(),
                 Some("new".to_string()),
                 QualityCode::GOOD,
                 10
@@ -6914,7 +6940,7 @@ mod tests {
     /// gone: neither as they were last said, nor as the lost link the replacement found.
     #[test]
     fn a_replacement_that_never_exchanged_leaves_no_text_of_the_driver_before_it() {
-        let now = |text: &str| vec![("internal.P.T.a".to_string(), Ok(text.to_string()))];
+        let now = |text: &str| vec![("P.T.a".to_string(), Ok(text.to_string()))];
         let before = || {
             let states = RuntimeStates::default();
             loaded_for(&states, "t", 1, None);
@@ -6952,12 +6978,7 @@ mod tests {
             states.fail_texts("t", 2, 20);
             assert_eq!(
                 read(&states),
-                vec![(
-                    "internal.P.T.a".to_string(),
-                    None,
-                    QualityCode::BAD_COMM_FAILURE,
-                    20
-                )]
+                vec![("P.T.a".to_string(), None, QualityCode::BAD_COMM_FAILURE, 20)]
             );
             // What the driver before it says by then is not taken.
             states.report_texts("t", 1, now("old"), 30);

@@ -243,10 +243,17 @@ fn connect_runtimes_body() -> Value {
         "properties":{"logic":{"type":"string"},"hmi":{"type":"string"},"confirm":{"type":"boolean"}}})
 }
 
+fn symbol_body() -> Value {
+    json!({"type":"object","required":["operation"],"additionalProperties":false,
+        "properties":{"operation":{"type":"string","enum":["configure","link","unlink"]},
+        "uri":{"type":"string"},"name":{"type":"string"},"scope":{"type":"string","enum":["public","runtime"]},
+        "consumers":{"type":"array","items":{"type":"string"}},"from":{"type":"string"},"to":{"type":"string"},"route":{"type":"string"}}})
+}
+
 fn tag_export_body() -> Value {
     json!({"type":"object","required":["uri","access"],"additionalProperties":false,
         "properties":{"uri":{"type":"string"},"access":{"type":"string","enum":["off","R","W","RW"]},
-        "interval_ms":{"type":"integer","minimum":100,"maximum":60000}}})
+        "mode":{"type":"string","enum":["cyclic","on_change","on_demand"]},"interval_ms":{"type":"integer","minimum":100,"maximum":60000}}})
 }
 
 fn download_plant_body() -> Value {
@@ -696,7 +703,7 @@ fn runtimes_config_body() -> Value {
                 "variable": { "type": "string" }, "tag": { "type": "string" },
                 "safe": { "type": ["number", "boolean"], "description": "What the tag is written whenever the program is not running" } } } },
             "published": { "type": "array", "items": { "type": "object", "required": ["variable", "tag"], "properties": {
-                "variable": { "type": "string" }, "tag": { "type": "string", "description": "Starts with internal." },
+                "variable": { "type": "string" }, "tag": { "type": "string", "description": "Owner.Variable or Owner.Block.Variable" },
                 "writable": { "type": "boolean" } } } },
             "data": { "type": "array", "items": used, "description": "The data blocks it declares in VAR_EXTERNAL; left out, none" }
         }
@@ -1311,6 +1318,14 @@ pub const TOOLS: &[Tool] = &[
         destructive: true,
     },
     Tool {
+        name:"project_symbols",title:"Project symbols",description:"Browse saved declarations, tag names, mappings, access and cross references.",
+        method:"GET",path:"/api/v1/projects/:id/symbols",query:&[],body:None,read_only:true,destructive:false,
+    },
+    Tool {
+        name:"edit_symbol",title:"Configure a project symbol",description:"Configure a local uri, name, scope and consumer node IDs. Link from a plant device to another as name, or unlink route in the receiver project.",
+        method:"PUT",path:"/api/v1/projects/:id/symbols",query:&[],body:Some(symbol_body),read_only:false,destructive:true,
+    },
+    Tool {
         name: "global_tags",
         title: "Browse global tags",
         description: "List local public tags and remote device samples with source, type, quality, link status and effective OPC UA exports.",
@@ -1417,7 +1432,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "list_remote_devices",
         title: "List the plant's other devices",
-        description: "The other devices of the plant this node runs whose tags are read here over the pairing, each with its link: connected, connecting or lost (and why). Their tags appear in read_tag_values named with the device, as edge1:external.Boiler.U1.p; while a link is lost they are BAD_COMM_FAILURE with no value.",
+        description: "The other devices of the plant this node runs whose tags are read here over the pairing, each with its link: connected, connecting or lost (and why). Their tags appear in read_tag_values named with the device, as edge1:Boiler.U1.p; while a link is lost they are BAD_COMM_FAILURE with no value.",
         method: "GET",
         path: "/api/v1/remote",
         query: &[],
@@ -1747,7 +1762,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "save_runtimes_config",
         title: "Save a project's runtimes",
-        description: "Check and save the programs a project runs. Each instance names a runtime module (list_runtimes shows them), whether to run at once, and a program: its code and symbols as the logic compiler made them, its data (each data block its code declares in VAR_EXTERNAL, as the compiler gave it; required when it declares any), the tags read into variables (inputs), the variables written to field tags with the safe value each tag takes whenever the program is not running (outputs), and the variables published as tags starting with internal. (published; writable makes one a setpoint an operator may write). A runtime of several programs gives them in programs instead of program, and tasks that say which task runs each (cyclic, cycle, startup or event, at a priority from 0, the highest, to 31); its variables are then named program.variable. A runtime module that does not say it runs tasks is refused such a runtime. An instance's data lists the data blocks its programs share: each block in one runtime only, each member written by one program at most, where a tag bound into a member (an input, or a writable published binding, naming it as Block.member) makes the program that binds it the member's writer; such a binding is refused in a block the program declares CONSTANT; a runtime module that does not say it hands data blocks over is refused a runtime with data. The layout hash, offsets and written flags of a block come only from the logic compiler: no route of this server returns them. The module loads each program to check it; anything that does not load is refused and nothing is saved. For the active project the runtimes are then made to match: 'applied' true says the configuration was put in force, not that every program started. When applied is false, why_not_applied says why (another project runs, none does, the marker names a project that is not stored or matches two, or field I/O did not take it: switched off on this node, the tag bus unavailable, the project's I/O configuration refused, in the words get_io_status gives); applied is never true when nothing was put in force. 'changes.failed' lists each instance that did not start, with why; read list_runtimes for what runs. A new build of the same programs of the same project in run replaces it online (the same programs: by built_from and created when every program of both gives built_from, else by PROGRAM name, so a running instance that names no project program is replaced online by a build of any program of the same PROGRAM name; never a build of a project made active since the running one was started): it takes over every variable of the same name, type and size (RETAIN or not) and scans on, its outputs never going to their safe values; start=cold starts every program it starts or replaces from its initial values instead, RETAIN ones included. 'changes.runtimes' says for each how it started: start online (with carried, the count, and dropped and initialized, the variables that did not carry over and why), warm (RETAIN values kept, the rest initial; why says why not online) or cold. Forces are released by a load either way. A program may name the project program it is a build of (built_from, given by the logic module's builds): two instances holding programs of one built_from are refused, and nothing is saved. RETAIN values are kept per runtime id and per program: a start gives a program only the values kept for it (by built_from and created when both name one, else by program name; a program made again under its name is another program), and none when values kept for two programs could be it; 'changes.runtimes' lists in not_given each kept value it did not give, and why. The one exception is a retain file written before values were kept per program (a JSON array): it is given once, as it is, to whatever the runtime runs at its next warm start, not_given then empty, and written again per program. When the values kept for a runtime were not read (a retain file that cannot be read, is of no form known, or holds the key $serde_json::private::RawValue), its entry in 'changes.runtimes' gives why in retain_unread, naming the file, and no value kept was given to it: started warm its RETAIN variables took their initial values, changed online (start 'online') they kept the values of the build that ran, and a cold load (start 'cold') gives none in any case, which its words say; retain_unread is null otherwise. A retain file that was not read is moved aside, unchanged, in its directory as <id>.json.unread-<UTC time>, before anything is written in its place, and retain_unread ends saying where it now is, or that it was no longer there to move (moved or removed since it was read: the values are then kept in its place); when it cannot be moved it is left as it is, nothing is written over it, and retain_unread says why and that the runtime's RETAIN values are not kept on disk while that build runs. Pass revision, the one get_runtimes_config gave: if the configuration has changed since that read (another client saved, or the file was changed by hand) the save is refused with 409 and words saying so, and nothing is saved or applied; read it again and decide again. A save without revision can overwrite a save made since the read. The answer's revision is that of what was saved.",
+        description: "Check and save the programs a project runs. Each instance names a runtime module (list_runtimes shows them), whether to run at once, and a program: its code and symbols as the logic compiler made them, its data (each data block its code declares in VAR_EXTERNAL, as the compiler gave it; required when it declares any), the tags read into variables (inputs), the variables written to field tags with the safe value each tag takes whenever the program is not running (outputs), and the variables published as tags named Owner.Variable (published; writable makes one a setpoint an operator may write). A runtime of several programs gives them in programs instead of program, and tasks that say which task runs each (cyclic, cycle, startup or event, at a priority from 0, the highest, to 31); its variables are then named program.variable. A runtime module that does not say it runs tasks is refused such a runtime. An instance's data lists the data blocks its programs share: each block in one runtime only, each member written by one program at most, where a tag bound into a member (an input, or a writable published binding, naming it as Block.member) makes the program that binds it the member's writer; such a binding is refused in a block the program declares CONSTANT; a runtime module that does not say it hands data blocks over is refused a runtime with data. The layout hash, offsets and written flags of a block come only from the logic compiler: no route of this server returns them. The module loads each program to check it; anything that does not load is refused and nothing is saved. For the active project the runtimes are then made to match: 'applied' true says the configuration was put in force, not that every program started. When applied is false, why_not_applied says why (another project runs, none does, the marker names a project that is not stored or matches two, or field I/O did not take it: switched off on this node, the tag bus unavailable, the project's I/O configuration refused, in the words get_io_status gives); applied is never true when nothing was put in force. 'changes.failed' lists each instance that did not start, with why; read list_runtimes for what runs. A new build of the same programs of the same project in run replaces it online (the same programs: by built_from and created when every program of both gives built_from, else by PROGRAM name, so a running instance that names no project program is replaced online by a build of any program of the same PROGRAM name; never a build of a project made active since the running one was started): it takes over every variable of the same name, type and size (RETAIN or not) and scans on, its outputs never going to their safe values; start=cold starts every program it starts or replaces from its initial values instead, RETAIN ones included. 'changes.runtimes' says for each how it started: start online (with carried, the count, and dropped and initialized, the variables that did not carry over and why), warm (RETAIN values kept, the rest initial; why says why not online) or cold. Forces are released by a load either way. A program may name the project program it is a build of (built_from, given by the logic module's builds): two instances holding programs of one built_from are refused, and nothing is saved. RETAIN values are kept per runtime id and per program: a start gives a program only the values kept for it (by built_from and created when both name one, else by program name; a program made again under its name is another program), and none when values kept for two programs could be it; 'changes.runtimes' lists in not_given each kept value it did not give, and why. The one exception is a retain file written before values were kept per program (a JSON array): it is given once, as it is, to whatever the runtime runs at its next warm start, not_given then empty, and written again per program. When the values kept for a runtime were not read (a retain file that cannot be read, is of no form known, or holds the key $serde_json::private::RawValue), its entry in 'changes.runtimes' gives why in retain_unread, naming the file, and no value kept was given to it: started warm its RETAIN variables took their initial values, changed online (start 'online') they kept the values of the build that ran, and a cold load (start 'cold') gives none in any case, which its words say; retain_unread is null otherwise. A retain file that was not read is moved aside, unchanged, in its directory as <id>.json.unread-<UTC time>, before anything is written in its place, and retain_unread ends saying where it now is, or that it was no longer there to move (moved or removed since it was read: the values are then kept in its place); when it cannot be moved it is left as it is, nothing is written over it, and retain_unread says why and that the runtime's RETAIN values are not kept on disk while that build runs. Pass revision, the one get_runtimes_config gave: if the configuration has changed since that read (another client saved, or the file was changed by hand) the save is refused with 409 and words saying so, and nothing is saved or applied; read it again and decide again. A save without revision can overwrite a save made since the read. The answer's revision is that of what was saved.",
         method: "PUT",
         path: "/api/v1/projects/:id/runtimes",
         query: &[
@@ -3744,7 +3759,7 @@ mod tests {
             types.push(name);
             let sample = |field: &str| match field {
                 "type" => json!(name),
-                "tag" => json!("external.A.B.c"),
+                "tag" => json!("A.B.c"),
                 _ => json!(1),
             };
             let required: Vec<&str> = v["required"]
@@ -4372,12 +4387,9 @@ mod tests {
     fn a_path_parameter_is_encoded_so_a_tag_uri_stays_one_segment() {
         let tool = TOOLS.iter().find(|t| t.name == "get_tag").unwrap();
         let mut arguments = Map::new();
-        arguments.insert("uri".into(), json!("external.A.B.c/../x y"));
+        arguments.insert("uri".into(), json!("A.B.c/../x y"));
         let request = tool.request(&arguments).unwrap();
-        assert_eq!(
-            request.uri().to_string(),
-            "/api/v1/tags/external.A.B.c%2F..%2Fx%20y"
-        );
+        assert_eq!(request.uri().to_string(), "/api/v1/tags/A.B.c%2F..%2Fx%20y");
     }
 
     #[test]

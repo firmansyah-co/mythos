@@ -34,9 +34,9 @@ use tower::ServiceExt;
 const CAPACITY: usize = 64;
 static SEGMENT_SEQ: AtomicU32 = AtomicU32::new(0);
 
-const PRESSURE: &str = "external.BoilerRoom.PT101.pressure";
-const TEMPERATURE: &str = "external.BoilerRoom.TT101.temperature";
-const LEVEL: &str = "external.Intake.LT201.level";
+const PRESSURE: &str = "BoilerRoom.PT101.pressure";
+const TEMPERATURE: &str = "BoilerRoom.TT101.temperature";
+const LEVEL: &str = "Intake.LT201.level";
 
 struct Rig {
     router: Router,
@@ -365,7 +365,7 @@ async fn a_configuration_with_a_problem_is_not_saved_and_what_was_running_keeps_
             json!({"connections": [{
                 "id": "serial1", "driver": "modbus", "poll_interval_ms": 100,
                 "config": {"transport": "rtu", "serial_port": "/dev/ttyUSB0",
-                           "mappings": [holding("external.Yard.RG1.rainfall", 0)]}
+                           "mappings": [holding("Yard.RG1.rainfall", 0)]}
             }]}),
             "serial1",
         ),

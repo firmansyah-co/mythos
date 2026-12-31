@@ -321,11 +321,11 @@ try {
   await evaluate(`
     __t.type('Name', 'boiler-plc'); __t.type('Poll interval (ms)', '250');
     __t.type('Host', '127.0.0.1'); __t.type('Port', '${simPort}');
-    __t.type('Tag', 'external.BoilerHouse.Unit1.runtime_s'); __t.type('Address', '0'); true`);
+    __t.type('Tag', 'BoilerHouse.Unit1.runtime_s'); __t.type('Address', '0'); true`);
   await evaluate(`__t.click('Add tag')`); await sleep(150);
-  await evaluate(`__t.type('Tag', 'external.BoilerHouse.Unit1.steam_temp', 1); __t.type('Address', '2', 1); __t.type('Data type', 'f32', 1); true`);
+  await evaluate(`__t.type('Tag', 'BoilerHouse.Unit1.steam_temp', 1); __t.type('Address', '2', 1); __t.type('Data type', 'f32', 1); true`);
   await evaluate(`__t.click('Add tag')`); await sleep(150);
-  await evaluate(`__t.type('Tag', 'external.BoilerHouse.Unit1.feed_flow', 2); __t.type('Address', '99', 2); true`);
+  await evaluate(`__t.type('Tag', 'BoilerHouse.Unit1.feed_flow', 2); __t.type('Address', '99', 2); true`);
   await sleep(200);
   check('the draft is marked unsaved', await evaluate(`__t.has('[data-testid="unsaved"]')`));
   const leftover = await evaluate(`__t.text('.field__error')`);
@@ -333,7 +333,7 @@ try {
   await shot('e2e_2_filled_form');
 
   // 3. A configuration the controller refuses: the same tag twice.
-  await evaluate(`__t.type('Tag', 'external.BoilerHouse.Unit1.runtime_s', 2)`);
+  await evaluate(`__t.type('Tag', 'BoilerHouse.Unit1.runtime_s', 2)`);
   await evaluate(`__t.click('Save configuration')`); await sleep(900);
   const refused = await evaluate(`__t.text('[data-testid="server-problems"]').join(' ')`);
   check('a tag mapped twice is refused by the controller and the reason is shown', /mapped more than once/.test(refused), refused.slice(0, 160));
@@ -342,7 +342,7 @@ try {
   await shot('e2e_3_refused_by_controller');
 
   // 4. Fix it and save.
-  await evaluate(`__t.type('Tag', 'external.BoilerHouse.Unit1.feed_flow', 2)`);
+  await evaluate(`__t.type('Tag', 'BoilerHouse.Unit1.feed_flow', 2)`);
   await evaluate(`__t.click('Save configuration')`); await sleep(2500);
   check('after a successful save the draft is no longer unsaved', !(await evaluate(`__t.has('[data-testid="unsaved"]')`)));
   const stored = (await (await api(base + '/api/v1/projects/plant_a/io')).json()).config;
@@ -364,7 +364,7 @@ try {
   check('steam_temp is live with a REAL in the simulator’s range', by.steam_temp?.state === 'live' && Number(by.steam_temp.value) >= 20 && Number(by.steam_temp.value) <= 80, JSON.stringify(by.steam_temp));
   check('feed_flow (a register the device lacks) has no value and says CONFIG ERROR', by.feed_flow?.state === 'never-read' && by.feed_flow.value === '—' && by.feed_flow.badge === 'BAD CONFIG ERROR', JSON.stringify(by.feed_flow));
   const first = by.runtime_s?.value; await sleep(2200);
-  const later = await evaluate(`document.querySelector('[data-uri="external.BoilerHouse.Unit1.runtime_s"] [data-testid="tag-value"]').textContent`);
+  const later = await evaluate(`document.querySelector('[data-uri="BoilerHouse.Unit1.runtime_s"] [data-testid="tag-value"]').textContent`);
   check('the value on screen follows the device', later !== first, `${first} -> ${later}`);
   await shot('e2e_4_live_tags_after_save');
   // A live value's length never moves the columns beside it: the value that updates from 74.2705
@@ -385,7 +385,7 @@ try {
       && JSON.stringify(columns.long) === JSON.stringify(columns.shown), JSON.stringify(columns));
 
   // 6. Select a tag: its properties appear in the inspector.
-  await evaluate(`document.querySelector('[data-uri="external.BoilerHouse.Unit1.steam_temp"]').click()`); await sleep(300);
+  await evaluate(`document.querySelector('[data-uri="BoilerHouse.Unit1.steam_temp"]').click()`); await sleep(300);
   const props = await evaluate(`__t.text('[data-testid="tag-properties"]').join(' ')`);
   check('selecting a tag shows its properties, including where it is read from', /holding register 2/.test(props) && /REAL/.test(props), props.slice(0, 200));
 
@@ -398,7 +398,7 @@ try {
   await evaluate(`__t.click('I/O field')`); await sleep(300);
   check('a new I/O field says NOT BOUND and shows no value',
     (await evaluate(`document.querySelector('[data-testid="io-field"]').getAttribute('data-state')`)) === 'not-bound');
-  await evaluate(`__t.type('Tag', 'external.BoilerHouse.Unit1.steam_temp'); __t.type('Label', 'Steam temperature'); __t.type('Unit', '°C'); true`);
+  await evaluate(`__t.type('Tag', 'BoilerHouse.Unit1.steam_temp'); __t.type('Label', 'Steam temperature'); __t.type('Unit', '°C'); true`);
   await sleep(1200);
   const field = await evaluate(`(() => { const el = document.querySelector('[data-testid="io-field"]'); return {
     state: el.getAttribute('data-state'), value: el.querySelector('[data-testid="tag-value"]').textContent, text: el.textContent }; })()`);
@@ -560,7 +560,7 @@ try {
   // Exercise the real operator dialog against the simulator's writable register 10.
   // Keep the live temperature measurement unchanged and restore the original project below.
   {
-    const setpoint = 'external.BoilerHouse.Unit1.fan_speed';
+    const setpoint = 'BoilerHouse.Unit1.fan_speed';
     const ioPath = base + '/api/v1/projects/plant_a/io';
     const draftPath = base + '/api/v1/projects/plant_a/hmi/screens/' + drafts[0].id + '/draft';
     const save = async (url, body) => {
@@ -687,7 +687,7 @@ try {
   // workbench, released, and an instance of it bound to a tag the simulated device provides. The
   // controller's answers are read back. Both editors are closed at its end, so the sections after
   // it see the tabs they saw before.
-  const STEAM_TAG = 'external.BoilerHouse.Unit1.steam_temp';
+  const STEAM_TAG = 'BoilerHouse.Unit1.steam_temp';
   const faceplates = `${base}/api/v1/projects/plant_a/hmi/faceplates`;
   await evaluate(`__t.clickTestId('tree-add-faceplate-type')`); await sleep(200);
   await evaluate(`__t.type('Faceplate type name', 'Steam line')`);
@@ -999,6 +999,16 @@ try {
     check('Global Tag Browser opens from Plant and shows a live field value',
       !!(await until(`__t.has('${edit}') && __t.has('[data-testid="global-tags"] [data-state="live"]')`)));
     await shot('e2e_global_tags');
+    await evaluate(`document.querySelector('[aria-label="Catalog view"] button:last-child').click()`);
+    check('the Symbols view discovers the saved register mapping and its owner',
+      !!(await until(`__t.text('.symbol-open').includes('${STEAM_TAG}') && __t.text('[aria-label="Project symbols"]')[0].includes('Modbus FC')`)));
+    await shot('e2e_owner_symbols');
+    await evaluate(`[...document.querySelectorAll('.symbol-open')].find(b => b.textContent === '${STEAM_TAG}').click()`);
+    await until(`__t.has('[data-testid="symbol-editor"]')`);
+    await sleep(300);
+    await shot('e2e_symbol_properties');
+    await evaluate(`document.querySelector('[data-testid="symbol-editor"] .portal__actions button').click()`);
+    await evaluate(`document.querySelector('[aria-label="Catalog view"] button:first-child').click()`);
     await evaluate(`document.querySelector('${edit}').click()`);
     await until(`__t.has('[data-testid="tag-export-drawer"] select')`);
     await evaluate(`__t.type('Gateway access', 'R')`);
@@ -1979,9 +1989,9 @@ END_FUNCTION_BLOCK
   const variableRows = await evaluate(`__t.text('[data-testid="variable-row"]')`);
   check('and its variables are listed for binding', variableRows.length === 3 && variableRows[0].startsWith('secondsINT') && variableRows[1].startsWith('twiceDINT') && variableRows[2].startsWith('ticksDINT'), variableRows.join(' | '));
   await evaluate(`__t.type('Bind seconds', 'input'); true`); await sleep(200);
-  await evaluate(`__t.type('Reads tag for seconds', 'external.BoilerHouse.Unit1.runtime_s'); true`);
+  await evaluate(`__t.type('Reads tag for seconds', 'BoilerHouse.Unit1.runtime_s'); true`);
   await evaluate(`__t.type('Bind twice', 'published'); true`); await sleep(200);
-  await evaluate(`__t.type('Published as for twice', 'internal.BoilerHouse.Doubler.twice'); true`);
+  await evaluate(`__t.type('Published as for twice', 'BoilerHouse.Doubler.twice'); true`);
   // The program's properties are in the inspector; a Check may have brought Diagnostics forward.
   await evaluate(`__t.click('Properties')`); await sleep(200);
   await evaluate(`__t.type('Interval in milliseconds', '50'); true`);
@@ -2029,7 +2039,7 @@ END_FUNCTION_BLOCK
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fieldBox.x + fieldBox.width / 2, y: fieldBox.y + fieldBox.height / 2, button: 'left', clickCount: 1 });
   await sleep(400);
   const offered = await evaluate(`[...document.querySelectorAll('select[aria-label="Tag"] option')].map((o) => o.value)`);
-  check('the HMI offers the tag the program publishes, beside the device’s', Array.isArray(offered) && offered.includes('internal.BoilerHouse.Doubler.twice') && offered.includes('external.BoilerHouse.Unit1.steam_temp'), JSON.stringify(offered));
+  check('the HMI offers the tag the program publishes, beside the device’s', Array.isArray(offered) && offered.includes('BoilerHouse.Doubler.twice') && offered.includes('BoilerHouse.Unit1.steam_temp'), JSON.stringify(offered));
   await editorTab('Programs / Doubler'); await sleep(600);
   const liveBindings = await evaluate(`[...document.querySelectorAll('[data-testid="binding"]')].map((b) => {
     const v = b.querySelector('[data-testid="tag-value"]'); return { kind: b.getAttribute('data-kind'), state: v?.getAttribute('data-state'), value: v?.textContent }; })`);
@@ -2052,7 +2062,7 @@ END_FUNCTION_BLOCK
   await evaluate(`window.prompt = () => '1234'; window.confirm = () => true; document.querySelector('[aria-label="Force twice"]').click(); true`); await sleep(2500);
   const forcedRuntime = (await (await api(base + '/api/v1/runtimes')).json()).runtimes[0];
   check('Force holds the variable: the controller lists it and the tag it is published as',
-    forcedRuntime?.forced?.length === 1 && forcedRuntime.forced[0].variable === 'twice' && forcedRuntime.forced[0].value === 1234 && JSON.stringify(forcedRuntime?.forced_tags) === '["internal.BoilerHouse.Doubler.twice"]',
+    forcedRuntime?.forced?.length === 1 && forcedRuntime.forced[0].variable === 'twice' && forcedRuntime.forced[0].value === 1234 && JSON.stringify(forcedRuntime?.forced_tags) === '["BoilerHouse.Doubler.twice"]',
     JSON.stringify(forcedRuntime));
   const forcedRow = await evaluate(`(() => { const row = [...document.querySelectorAll('[data-testid="variable-row"]')].find((r) => r.querySelector('td').textContent === 'twice');
     const v = row.querySelector('[data-testid="variable-value"]'); return { value: v.textContent, forced: v.getAttribute('data-forced') }; })()`);
@@ -2165,7 +2175,7 @@ END_FUNCTION_BLOCK
   check('its rungs are numbered in the order they run, a network each', JSON.stringify(await evaluate(`__t.text('[data-testid="ld-network-select"]')`)) === '["Network 1","Network 2","Network 3"]',
     JSON.stringify(await evaluate(`__t.text('[data-testid="ld-network-select"]')`)));
   await evaluate(`__t.type('Bind seconds', 'input'); true`); await sleep(200);
-  await evaluate(`__t.type('Reads tag for seconds', 'external.BoilerHouse.Unit1.runtime_s'); true`);
+  await evaluate(`__t.type('Reads tag for seconds', 'BoilerHouse.Unit1.runtime_s'); true`);
   // The program's properties are in the inspector; a Check may have brought Diagnostics forward.
   await evaluate(`__t.click('Properties')`); await sleep(200);
   await evaluate(`__t.type('Interval in milliseconds', '50'); true`);
@@ -2407,7 +2417,7 @@ END_FUNCTION_BLOCK
     JSON.stringify(await evaluate(`[...document.querySelectorAll('[data-testid="fbd-network-edit"]')].map((n) => n.getAttribute('data-kept') ?? '')`)) === '["","true",""]'
       && (await evaluate(`__t.text('[data-testid="fbd-network-kept"]')[0]`)).includes('connector TEN'));
   await evaluate(`__t.type('Bind seconds', 'input'); true`); await sleep(200);
-  await evaluate(`__t.type('Reads tag for seconds', 'external.BoilerHouse.Unit1.runtime_s'); true`);
+  await evaluate(`__t.type('Reads tag for seconds', 'BoilerHouse.Unit1.runtime_s'); true`);
   // The program's properties are in the inspector; a Check may have brought Diagnostics forward.
   await evaluate(`__t.click('Properties')`); await sleep(200);
   await evaluate(`__t.type('Interval in milliseconds', '50'); true`);
@@ -3198,8 +3208,8 @@ END_FUNCTION_BLOCK
     JSON.stringify(runtimeModules));
 
   // The simulated device's writable register (10) becomes a tag, and the program commands it.
-  const SECONDS = 'external.BoilerHouse.Unit1.runtime_s';
-  const FAN = 'external.BoilerHouse.Unit1.fan_speed';
+  const SECONDS = 'BoilerHouse.Unit1.runtime_s';
+  const FAN = 'BoilerHouse.Unit1.fan_speed';
   const SAFE_SPEED = 7;
   const put = (path, body) => api(base + path, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const ioNow = (await (await api(base + '/api/v1/projects/plant_a/io')).json()).config;
@@ -3211,7 +3221,7 @@ END_FUNCTION_BLOCK
     inputs: [{ variable: 'seconds', tag: SECONDS }, { variable: 'seconds_ok', tag: SECONDS, of: 'good' }],
     outputs: [{ variable: 'speed', tag: FAN, safe: SAFE_SPEED }],
     // A runtime is a connection, and a connection has tags: the program publishes its setpoint.
-    published: [{ variable: 'setpoint', tag: 'internal.BoilerHouse.Fan.setpoint', writable: true }] } };
+    published: [{ variable: 'setpoint', tag: 'BoilerHouse.Fan.setpoint', writable: true }] } };
   const load = await put('/api/v1/projects/plant_a/runtimes', { instances: [fan] });
   const loaded = await load.json();
   check('the controller loads the program into the VM runtime and applies it',

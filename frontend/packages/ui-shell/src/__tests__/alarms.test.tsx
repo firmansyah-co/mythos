@@ -13,7 +13,7 @@ import { connection, ioStatus, project, render, resetStores, unmountAll } from '
 
 const alarm: AlarmSnapshot = {
   id: 'high-pressure',
-  tag: 'external.Plant.Unit1.pressure',
+  tag: 'Plant.Unit1.pressure',
   severity: 'CRITICAL',
   trigger: 'HIGH',
   state: 'Active',

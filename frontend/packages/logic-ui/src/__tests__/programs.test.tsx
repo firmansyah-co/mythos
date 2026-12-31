@@ -44,8 +44,8 @@ import {
   type Backend,
 } from './harness';
 
-const LEVEL = 'external.Plant.LT1.level';
-const SPEED = 'external.Plant.P1.speed';
+const LEVEL = 'Plant.LT1.level';
+const SPEED = 'Plant.P1.speed';
 const TANK = 'PROGRAM Tank\nVAR_INPUT level : INT; ok : BOOL; END_VAR\nVAR_OUTPUT speed : INT; run : BOOL; END_VAR\nEND_PROGRAM\n';
 
 const variable = (path: string, type: string, section: string, bindable = true): Variable => ({ path, type, section, bindable });
@@ -374,10 +374,10 @@ describe('bindings', () => {
     const texts8: Variable = { path: 'lines', type: 'ARRAY [1..2] OF STRING[8]', section: 'local', bindable: false, bindable_elements: false };
     const entry = {
       ...entryOf('Tank'),
-      published: [{ variable: 'HIST[ 2 ]', tag: 'internal.P.Tank.h2', writable: false }],
+      published: [{ variable: 'HIST[ 2 ]', tag: 'P.Tank.h2', writable: false }],
       outputs: [
-        { variable: 'flags[1]', tag: 'external.P.V1.open', safe: true },
-        { variable: 'hist[1]', tag: 'external.P.P1.speed', safe: 7 },
+        { variable: 'flags[1]', tag: 'P.V1.open', safe: true },
+        { variable: 'hist[1]', tag: 'P.P1.speed', safe: 7 },
       ],
     };
     const { container } = await opened(
@@ -478,8 +478,8 @@ describe('bindings', () => {
 
   it('shows a binding the program has no variable for, and removing one leaves the others', async () => {
     const entry = entryOf('Tank', {
-      inputs: [{ variable: 'flow', tag: 'external.Plant.FT1.flow' }, { variable: 'level', tag: LEVEL }],
-      published: [{ variable: 'level', tag: 'internal.Plant.Tank.level', writable: false }],
+      inputs: [{ variable: 'flow', tag: 'Plant.FT1.flow' }, { variable: 'level', tag: LEVEL }],
+      published: [{ variable: 'level', tag: 'Plant.Tank.level', writable: false }],
     });
     const { container } = await opened(tank({ programs: [{ entry, source: TANK }] }));
 
@@ -681,7 +681,7 @@ describe('loading into a runtime', () => {
                 error: 'the runtimes configuration has problems and was not saved',
                 problems: [
                   { connection_id: 'runtime:Tank', message: `output ${SPEED} is written by runtime Line too` },
-                  { connection_id: 'plc1', message: 'the connection has no tag external.Plant.P1.speed' },
+                  { connection_id: 'plc1', message: 'the connection has no tag Plant.P1.speed' },
                 ],
               },
               { status: 400, statusText: 'Bad Request' }
@@ -697,7 +697,7 @@ describe('loading into a runtime', () => {
     );
     expect(texts(container, 'program-load-problem')).toEqual([
       `runtime:Tank: output ${SPEED} is written by runtime Line too`,
-      'plc1: the connection has no tag external.Plant.P1.speed',
+      'plc1: the connection has no tag Plant.P1.speed',
     ]);
     expect(backend.config?.instances).toEqual([]);
   });

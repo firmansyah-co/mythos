@@ -21,7 +21,7 @@ import {
   unmountAll,
 } from './harness';
 
-const TAG = 'external.BoilerHouse.Unit1.steam_temp';
+const TAG = 'BoilerHouse.Unit1.steam_temp';
 const FIELD = { id: 'f1', type: 'io_field', x: 40, y: 80, width: 200, height: 56, tag: TAG, label: 'Steam', unit: '°C' };
 const TEXT = { id: 't1', type: 'text', x: 8, y: 16, width: 160, height: 32, text: 'Boiler 1' };
 const MOTOR = { id: 'm1', type: 'motor', props: { speed: 1450 } };
@@ -364,7 +364,7 @@ describe('element properties', () => {
   });
 
   it('offers public peer tags only online in the active project and keeps a disconnected binding', async () => {
-    const remote = 'line_1:internal.Line.Counter.count';
+    const remote = 'line_1:Line.Counter.count';
     const kernel = 'line_1:kernel.runtime.scan_time';
     const container = await selected({ ...FIELD, tag: '' }, 'f1');
     const picker = () => container.querySelector<HTMLSelectElement>('select[aria-label="Tag"]')!;
@@ -391,7 +391,7 @@ describe('element properties', () => {
   });
 
   it('offers the tags the project’s programs publish, beside the I/O configuration’s', async () => {
-    const SETPOINT = 'internal.BoilerHouse.Unit1.setpoint';
+    const SETPOINT = 'BoilerHouse.Unit1.setpoint';
     act(() => useProgramTags.setState({ projectId: 'plant', published: [SETPOINT], error: null }));
     const container = await selected({ ...FIELD, tag: SETPOINT }, 'f1');
     const options = [...container.querySelectorAll('select[aria-label="Tag"] option')].map((o) => o.textContent);
@@ -401,7 +401,7 @@ describe('element properties', () => {
   });
 
   it('flags a field bound to a tag no connection provides', async () => {
-    const container = await selected({ ...FIELD, tag: 'external.Gone.Dev.value' }, 'f1');
+    const container = await selected({ ...FIELD, tag: 'Gone.Dev.value' }, 'f1');
     expect(container.querySelector('[data-testid="tag-not-configured"]')).not.toBeNull();
   });
 

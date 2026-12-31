@@ -31,14 +31,14 @@ function parseInput(type: string, raw: string): number | boolean | null {
 }
 
 // The I/O status endpoint lists field devices, omitting runtime:* connections. A published
-// internal tag may therefore have no field source. An explicitly unhealthy source always wins.
-function sourceCheck(io: IoStatus | null) {
+// runtime tag may therefore have no field source. An explicitly unhealthy source always wins.
+function sourceCheck(io: IoStatus | null, metadata: ReadonlyMap<string, TagMetadata>) {
   const sources = new Map<string, boolean>();
   for (const connection of io?.connections ?? []) {
     const running = connection.state === 'RUNNING' && connection.mode !== 'manual_simulation';
     for (const uri of connection.tags) sources.set(uri, running && sources.get(uri) !== false);
   }
-  return (uri: string) => sources.get(uri) ?? (io !== null && uri.startsWith('internal.'));
+  return (uri: string) => sources.get(uri) ?? (io !== null && metadata.get(uri)?.runtime_source === true);
 }
 
 export function canWrite(
@@ -51,7 +51,7 @@ export function canWrite(
 ): sample is TagSample {
   return (
     (user?.role === 'operator' || user?.role === 'engineer' || user?.role === 'admin') &&
-    element.id.trim() !== '' && /^(external|internal)\./.test(element.tag) && !element.tag.includes(':') &&
+    element.id.trim() !== '' && /^(?!(?:kernel|external|internal)\.)[a-z0-9_-]+(?:\.[a-z0-9_]+)+$/i.test(element.tag) && !element.tag.includes(':') &&
     metadata?.uri === element.tag && metadata.access_mode === 'READ_WRITE' &&
     forced !== null && !forced.includes(element.tag) &&
     sample?.uri === element.tag && sample.type !== 'TEXT' && sample.timestampNs > 0 &&
@@ -93,7 +93,7 @@ function currentSample(target: Target): TagSample | null {
     screenToShow(runtime.screens, workbench.runtimeScreenId) !== screen ||
     runtimeScope(projectId, activeProjectId, io, error).kind !== 'active' ||
     controller.forceReportComplete !== true ||
-    !sourceCheck(io)(element.tag) || sample?.type !== target.type ||
+    !sourceCheck(io, tagMeta)(element.tag) || sample?.type !== target.type ||
     !canWrite(element, sample, stream, forcedTags, tagMeta.get(element.tag), operator)
   ) return null;
   return sample;
@@ -127,7 +127,8 @@ export function RuntimeWrites({ projectId, screen, children }: {
   const pending = useRef(false);
   const io = useController((state) => state.io);
   const complete = useController((state) => state.forceReportComplete === true);
-  const hasSource = useMemo(() => sourceCheck(io), [io]);
+  const metadata = useController((state) => state.tagMeta);
+  const hasSource = useMemo(() => sourceCheck(io, metadata), [io, metadata]);
 
   const open = (element: IoFieldElement, type: string, trigger: HTMLButtonElement) => {
     const user = host().user();

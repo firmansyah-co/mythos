@@ -256,7 +256,7 @@ fn a_configuration_of_today_reports_the_state_of_today() {
     };
     let mut engine = start(
         json!({"run": true, "program": program(&quick_source("Counter"), 10,
-        json!({"published": [{"variable": "n", "tag": "internal.T.n"}]}))}),
+        json!({"published": [{"variable": "n", "tag": "T.n"}]}))}),
     );
     let first = exchange(&mut engine, Vec::new());
     assert_eq!(
@@ -470,8 +470,8 @@ fn an_exchange_during_a_long_run_reads_the_last_completed_run() {
     let _one = one_at_a_time();
     let mut engine = start(json!({"run": true,
         "programs": [program(MARKER, 10, json!({
-            "published": [{"variable": "out", "tag": "internal.T.out"}],
-            "outputs": [{"variable": "out", "tag": "external.A.B.out", "safe": 0}]}))],
+            "published": [{"variable": "out", "tag": "T.out"}],
+            "outputs": [{"variable": "out", "tag": "A.B.out", "safe": 0}]}))],
         "tasks": [{"name": "free", "kind": {"type": "cycle"}, "priority": 31,
                    "programs": ["marker"]}]}));
     let mut seen = Vec::new();
@@ -518,7 +518,7 @@ END_PROGRAM
 #[test]
 fn a_tasks_inputs_are_fixed_for_its_run() {
     let _one = one_at_a_time();
-    const TAG: &str = "external.A.B.x";
+    const TAG: &str = "A.B.x";
     let mut engine = start(json!({"run": true,
         "programs": [program(LATCH, 10, json!({"inputs": [{"variable": "inp", "tag": TAG}]}))],
         "tasks": [{"name": "free", "kind": {"type": "cycle"}, "priority": 31,
@@ -589,8 +589,8 @@ fn a_fault_in_one_program_stops_every_task() {
     let mut engine = start(json!({"run": true,
         "programs": [
             program(&quick_source("quick"), 10, json!({
-                "outputs": [{"variable": "n", "tag": "external.A.B.n", "safe": 0}],
-                "published": [{"variable": "n", "tag": "internal.T.n"}]})),
+                "outputs": [{"variable": "n", "tag": "A.B.n", "safe": 0}],
+                "published": [{"variable": "n", "tag": "T.n"}]})),
             program(FAULTY, 10, json!({})),
         ],
         "tasks": [cyclic("a", 5, 2, &["quick"]), cyclic("b", 10, 3, &["faulty"])]}));
@@ -714,7 +714,7 @@ fn an_online_change_runs_no_startup_task() {
 #[test]
 fn an_event_task_runs_once_per_rising_edge() {
     let _one = one_at_a_time();
-    const TAG: &str = "external.A.B.go";
+    const TAG: &str = "A.B.go";
     const EV: &str = "
 PROGRAM ev
 VAR trig : BOOL; n : DINT; END_VAR
@@ -760,7 +760,7 @@ END_PROGRAM
     );
 }
 
-const GO: &str = "external.A.B.go";
+const GO: &str = "A.B.go";
 
 /// One event task `edge`, running a program that counts its runs and reads GO into a BOOL.
 fn event_runtime() -> VmEngine {
@@ -828,7 +828,7 @@ fn false_then_not_good_then_true_is_no_edge() {
 fn an_exchange_that_omits_the_event_tag_makes_no_edge_across_it() {
     let _one = one_at_a_time();
     let mut engine = event_runtime();
-    let other = vec![input("external.A.B.other", Some(json!(1)), true)];
+    let other = vec![input("A.B.other", Some(json!(1)), true)];
     let runs = edge_runs_after(&mut engine, vec![go(false), vec![], go(true)]);
     assert_eq!(runs, 0, "FALSE, (no inputs), TRUE");
     let runs = edge_runs_after(&mut engine, vec![go(false), other, go(true)]);
@@ -857,9 +857,9 @@ VAR inp : DINT; seen : DINT; END_VAR
   seen := inp;
 END_PROGRAM
 ";
-    const X: &str = "external.A.B.x";
-    const SEEN_FIRST: &str = "internal.T.first";
-    const SEEN_SECOND: &str = "internal.T.second";
+    const X: &str = "A.B.x";
+    const SEEN_FIRST: &str = "T.first";
+    const SEEN_SECOND: &str = "T.second";
     let mut engine = start(json!({"run": true,
         "programs": [
             program(FIRST, 10, json!({"inputs": [{"variable": "inp", "tag": X}],
@@ -1067,14 +1067,14 @@ fn the_module_refuses_what_only_it_can_check() {
     let ev = |bindings: Value| {
         refused(json!({
             "programs": [program(&quick_source("p"), 10, bindings)],
-            "tasks": [{"name": "e", "kind": {"type": "event", "tag": "external.A.B.go"},
+            "tasks": [{"name": "e", "kind": {"type": "event", "tag": "A.B.go"},
                        "priority": 1, "programs": ["p"]}]}))
     };
     let not_bool =
-        "task 'e': its tag external.A.B.go is not read into a BOOL variable by any program of this runtime";
+        "task 'e': its tag A.B.go is not read into a BOOL variable by any program of this runtime";
     assert!(ev(json!({})).ends_with(not_bool), "{}", ev(json!({})));
     assert!(
-        ev(json!({"inputs": [{"variable": "n", "tag": "external.A.B.go"}]})).ends_with(not_bool),
+        ev(json!({"inputs": [{"variable": "n", "tag": "A.B.go"}]})).ends_with(not_bool),
         "a DINT"
     );
     // A misspelt field of a task is refused, not ignored.
@@ -1083,19 +1083,19 @@ fn the_module_refuses_what_only_it_can_check() {
                    "priority": 1, "programs": ["p"]}]}));
     assert!(typo.contains("unknown field `phase`"), "{typo}");
     // Two programs of one runtime do not publish one tag.
-    let published = json!({"published": [{"variable": "n", "tag": "internal.T.n"}]});
+    let published = json!({"published": [{"variable": "n", "tag": "T.n"}]});
     let twice = refused(json!({
         "programs": [program(&quick_source("p"), 10, published.clone()),
                      program(&quick_source("q"), 10, published)],
         "tasks": [cyclic("t", 10, 1, &["p", "q"])]}));
     assert!(
-        twice.ends_with("two variables are published as internal.T.n"),
+        twice.ends_with("two variables are published as T.n"),
         "{twice}"
     );
     // A program's own mistake names the program, when there are several.
     let missing = refused(json!({
         "programs": [program(&quick_source("p"), 10,
-                        json!({"inputs": [{"variable": "nope", "tag": "external.A.B.c"}]})),
+                        json!({"inputs": [{"variable": "nope", "tag": "A.B.c"}]})),
                      program(&quick_source("q"), 10, json!({}))],
         "tasks": [cyclic("t", 10, 1, &["p", "q"])]}));
     assert!(
@@ -1108,8 +1108,8 @@ fn the_module_refuses_what_only_it_can_check() {
 /// a TIME is a whole number of milliseconds, toward zero; in the program it is nanoseconds.
 #[test]
 fn an_element_of_an_array_and_a_time_are_bound_to_tags_a_time_as_whole_milliseconds() {
-    const WAIT: &str = "external.T.wait";
-    const FIRST: &str = "external.T.first";
+    const WAIT: &str = "T.wait";
+    const FIRST: &str = "T.first";
     let source = "PROGRAM Expo
 VAR_INPUT wait : TIME; hold : TIME; END_VAR
 VAR hist : ARRAY [1..3] OF INT; longer : TIME; back : TIME; held : TIME; END_VAR
@@ -1121,16 +1121,16 @@ END_PROGRAM";
     let bindings = json!({
         "inputs": [{"variable": "wait", "tag": WAIT}, {"variable": "hist[1]", "tag": FIRST}],
         "published": [
-            {"variable": "longer", "tag": "internal.T.longer"},
-            {"variable": "back", "tag": "internal.T.back"},
-            {"variable": "HIST[ 3 ]", "tag": "internal.T.third"},
-            {"variable": "hold", "tag": "internal.T.hold", "writable": true},
-            {"variable": " held ", "tag": "internal.T.held"},
-            {"variable": "hist[2]", "tag": "internal.T.second", "writable": true},
+            {"variable": "longer", "tag": "T.longer"},
+            {"variable": "back", "tag": "T.back"},
+            {"variable": "HIST[ 3 ]", "tag": "T.third"},
+            {"variable": "hold", "tag": "T.hold", "writable": true},
+            {"variable": " held ", "tag": "T.held"},
+            {"variable": "hist[2]", "tag": "T.second", "writable": true},
         ],
         "outputs": [
-            {"variable": "longer", "tag": "external.T.longer", "safe": 0},
-            {"variable": "hist[3]", "tag": "external.T.third", "safe": 0},
+            {"variable": "longer", "tag": "T.longer", "safe": 0},
+            {"variable": "hist[3]", "tag": "T.third", "safe": 0},
         ],
     });
     let mut engine = start(json!({"run": true, "program": program(source, 10, bindings)}));
@@ -1149,18 +1149,15 @@ END_PROGRAM";
                 input(FIRST, Some(json!(21)), true),
             ],
         );
-        if value(&r, "internal.T.third") == Some(WireValue::I16(42)) {
+        if value(&r, "T.third") == Some(WireValue::I16(42)) {
             break r;
         }
         assert!(Instant::now() < deadline, "never 42: {:?}", r.samples);
         std::thread::sleep(Duration::from_millis(5));
     };
     // 250 ms twice and 700 µs is 500.7 ms: the tag carries 500, and -500 of its negation.
-    assert_eq!(
-        value(&reply, "internal.T.longer"),
-        Some(WireValue::I64(500))
-    );
-    assert_eq!(value(&reply, "internal.T.back"), Some(WireValue::I64(-500)));
+    assert_eq!(value(&reply, "T.longer"), Some(WireValue::I64(500)));
+    assert_eq!(value(&reply, "T.back"), Some(WireValue::I64(-500)));
     // An output is written in the tag's unit too, the unit its safe value is in: 500, never
     // the program's 500 700 000 nanoseconds.
     let written = |tag: &str| {
@@ -1170,23 +1167,23 @@ END_PROGRAM";
             .find(|o| o.tag == tag)
             .map(|o| o.value.clone())
     };
-    assert_eq!(written("external.T.longer"), Some(json!(500)));
-    assert_eq!(written("external.T.third"), Some(json!(42)));
+    assert_eq!(written("T.longer"), Some(json!(500)));
+    assert_eq!(written("T.third"), Some(json!(42)));
 
     // A setpoint: milliseconds into a TIME, and a number into one element.
-    finish(engine.write_tag(&ctx(), "internal.T.hold", &json!(1500))).unwrap();
-    finish(engine.write_tag(&ctx(), "internal.T.second", &json!(7))).unwrap();
+    finish(engine.write_tag(&ctx(), "T.hold", &json!(1500))).unwrap();
+    finish(engine.write_tag(&ctx(), "T.second", &json!(7))).unwrap();
     let set = until(&mut engine, "the setpoints are taken", |r| {
-        value(r, "internal.T.held") == Some(WireValue::I64(3000))
-            && value(r, "internal.T.second") == Some(WireValue::I16(7))
+        value(r, "T.held") == Some(WireValue::I64(3000))
+            && value(r, "T.second") == Some(WireValue::I16(7))
     });
-    assert_eq!(value(&set, "internal.T.hold"), Some(WireValue::I64(1500)));
+    assert_eq!(value(&set, "T.hold"), Some(WireValue::I64(1500)));
     // Milliseconds whose nanoseconds a TIME cannot hold are refused, never wrapped.
-    let refused = finish(engine.write_tag(&ctx(), "internal.T.hold", &json!(i64::MAX)))
+    let refused = finish(engine.write_tag(&ctx(), "T.hold", &json!(i64::MAX)))
         .unwrap_err()
         .to_string();
     assert!(
-        refused.contains("does not fit the variable behind internal.T.hold"),
+        refused.contains("does not fit the variable behind T.hold"),
         "{refused}"
     );
 
@@ -1218,7 +1215,7 @@ END_PROGRAM";
         ("wait[1]", "wait is a TIME, not an array"),
         ("nowhere[1]", "the program has no variable nowhere"),
     ] {
-        let bindings = json!({"published": [{"variable": variable, "tag": "internal.T.x"}]});
+        let bindings = json!({"published": [{"variable": variable, "tag": "T.x"}]});
         let mut engine = VmEngine::default();
         let refused = finish(engine.start(
             &ctx(),
@@ -1248,9 +1245,9 @@ IF count >= 3 THEN state := 'running'; ELSE state := 'starting'; END_IF;
 n := count;
 END_PROGRAM";
     let bindings = json!({"published": [
-        {"variable": "state", "tag": "internal.T.state"},
-        {"variable": "names[2]", "tag": "internal.T.second"},
-        {"variable": "n", "tag": "internal.T.n"},
+        {"variable": "state", "tag": "T.state"},
+        {"variable": "names[2]", "tag": "T.second"},
+        {"variable": "n", "tag": "T.n"},
     ]});
     let mut engine = start(json!({"run": true, "program": program(source, 5, bindings)}));
     let text = |r: &ExchangeReply, uri: &str| {
@@ -1263,16 +1260,13 @@ END_PROGRAM";
     let reply = until(&mut engine, "the program says running", |r| {
         r.texts
             .iter()
-            .any(|t| t.uri == "internal.T.state" && t.text.as_deref() == Some("running"))
+            .any(|t| t.uri == "T.state" && t.text.as_deref() == Some("running"))
     });
     // Its texts, and only them, beside the bus: the number alone is a sample.
-    assert_eq!(
-        text(&reply, "internal.T.second").text.as_deref(),
-        Some("cd")
-    );
+    assert_eq!(text(&reply, "T.second").text.as_deref(), Some("cd"));
     assert_eq!(reply.texts.len(), 2, "{:?}", reply.texts);
     let sampled: Vec<&str> = reply.samples.iter().map(|s| s.uri.as_str()).collect();
-    assert_eq!(sampled, ["internal.T.n"]);
+    assert_eq!(sampled, ["T.n"]);
     // Each is declared as what it is: a text has no slot on the bus, and the host is told so.
     let declared: Vec<(String, bool, bool)> = engine
         .declared_tags()
@@ -1282,14 +1276,14 @@ END_PROGRAM";
     assert_eq!(
         declared,
         [
-            ("internal.T.state".to_string(), true, false),
-            ("internal.T.second".to_string(), true, false),
-            ("internal.T.n".to_string(), false, false),
+            ("T.state".to_string(), true, false),
+            ("T.second".to_string(), true, false),
+            ("T.n".to_string(), false, false),
         ]
     );
 
     // Published to be read, it is not written: as a number published read-only is not.
-    for tag in ["internal.T.state", "internal.T.n"] {
+    for tag in ["T.state", "T.n"] {
         let refused = finish(engine.write_tag(&ctx(), tag, &json!("x")))
             .unwrap_err()
             .to_string();
@@ -1304,13 +1298,9 @@ END_PROGRAM";
     // Stopped, it says nothing: a fault with the reason, as a published number.
     finish(engine.set_mode(&ctx(), false, false)).unwrap();
     let stopped = exchange(&mut engine, Vec::new());
-    let state = text(&stopped, "internal.T.state");
+    let state = text(&stopped, "T.state");
     assert_eq!(state.text, None);
-    let number = stopped
-        .samples
-        .iter()
-        .find(|s| s.uri == "internal.T.n")
-        .unwrap();
+    let number = stopped.samples.iter().find(|s| s.uri == "T.n").unwrap();
     assert!(
         state.fault.is_some() && state.fault == number.fault,
         "{state:?} {number:?}"
@@ -1319,19 +1309,19 @@ END_PROGRAM";
     // A STRING is published, and is neither an input nor an output; one tag names one variable.
     for (bindings, said) in [
         (
-            json!({"inputs": [{"variable": "state", "tag": "external.T.x"}]}),
+            json!({"inputs": [{"variable": "state", "tag": "T.x"}]}),
             "state is a STRING[12]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published as a text, and is neither an input nor an output)",
         ),
         (
-            json!({"outputs": [{"variable": "state", "tag": "external.T.x", "safe": 0}]}),
+            json!({"outputs": [{"variable": "state", "tag": "T.x", "safe": 0}]}),
             "(a STRING is published as a text, and is neither an input nor an output)",
         ),
         (
-            json!({"published": [{"variable": "state", "tag": "internal.T.x"}, {"variable": "n", "tag": "internal.T.x"}]}),
-            "two variables are published as internal.T.x",
+            json!({"published": [{"variable": "state", "tag": "T.x"}, {"variable": "n", "tag": "T.x"}]}),
+            "two variables are published as T.x",
         ),
         (
-            json!({"published": [{"variable": "names", "tag": "internal.T.x"}]}),
+            json!({"published": [{"variable": "names", "tag": "T.x"}]}),
             "names is an ARRAY [1..2] OF STRING[4]; name one element, as in names[…]",
         ),
     ] {
@@ -1362,14 +1352,14 @@ END_VAR
 count := count + 1;
 seen := title;
 END_PROGRAM";
-    const TITLE: &str = "internal.T.title";
-    const SEEN: &str = "internal.T.seen";
-    const SECOND: &str = "internal.T.second";
+    const TITLE: &str = "T.title";
+    const SEEN: &str = "T.seen";
+    const SECOND: &str = "T.second";
     let bindings = json!({"published": [
         {"variable": "title", "tag": TITLE, "writable": true},
         {"variable": "seen", "tag": SEEN},
         {"variable": "names[2]", "tag": SECOND, "writable": true},
-        {"variable": "limit", "tag": "internal.T.limit", "writable": true},
+        {"variable": "limit", "tag": "T.limit", "writable": true},
     ]});
     let mut engine = start(json!({"run": true, "program": program(source, 5, bindings)}));
     let texts = |r: &ExchangeReply| -> Vec<(String, Option<String>)> {
@@ -1423,12 +1413,12 @@ END_PROGRAM";
         (
             TITLE,
             json!("abcdefghi"),
-            "the text has 9 characters and the STRING[8] behind internal.T.title holds 8: it was not written, and is not cut to fit",
+            "the text has 9 characters and the STRING[8] behind T.title holds 8: it was not written, and is not cut to fit",
         ),
         (
             TITLE,
             json!(5),
-            "5 is not a text, and the variable behind internal.T.title is a STRING[8]",
+            "5 is not a text, and the variable behind T.title is a STRING[8]",
         ),
         (
             TITLE,
@@ -1438,27 +1428,27 @@ END_PROGRAM";
         (
             TITLE,
             json!("\u{3c0}"),
-            "is not a character a STRING holds (one byte each), so the text was not written to internal.T.title",
+            "is not a character a STRING holds (one byte each), so the text was not written to T.title",
         ),
         (
             SEEN,
             json!("x"),
-            "internal.T.seen is not a setpoint: its variable is published read-only",
+            "T.seen is not a setpoint: its variable is published read-only",
         ),
         (
             SECOND,
             json!("abcde"),
-            "the text has 5 characters and the STRING[4] behind internal.T.second holds 4",
+            "the text has 5 characters and the STRING[4] behind T.second holds 4",
         ),
         (
-            "internal.T.limit",
+            "T.limit",
             json!("7"),
-            "does not fit the variable behind internal.T.limit",
+            "does not fit the variable behind T.limit",
         ),
         (
-            "internal.T.nothing",
+            "T.nothing",
             json!("x"),
-            "the program publishes no tag internal.T.nothing",
+            "the program publishes no tag T.nothing",
         ),
     ] {
         let refused = finish(engine.write_tag(&ctx(), tag, &value))

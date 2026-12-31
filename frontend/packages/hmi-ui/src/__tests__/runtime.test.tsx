@@ -22,7 +22,7 @@ import {
   useTelemetry,
 } from './harness';
 
-const TAG = 'external.BoilerHouse.Unit1.steam_temp';
+const TAG = 'BoilerHouse.Unit1.steam_temp';
 const FIELD = { id: 'f1', type: 'io_field' as const, x: 40, y: 80, width: 200, height: 56, tag: TAG, label: 'Steam', unit: '°C' };
 const text = (id: string, value: string) => ({ id, type: 'text', x: 8, y: 16, width: 160, height: 32, text: value });
 const screenOf = (id: string, name: string, components: unknown[], isRoot = false) => ({
@@ -327,7 +327,7 @@ describe('what stands between the operator and a current value', () => {
 
 describe('guarded HMI writes', () => {
   const writableMetadata = (tag: string) =>
-    new Map([[tag, { uri: tag, slot_id: 1, description: 'Steam setpoint', engineering_units: '°C', access_mode: 'READ_WRITE' }]]);
+    new Map([[tag, { uri: tag, runtime_source: tag === published, slot_id: 1, description: 'Steam setpoint', engineering_units: '°C', access_mode: 'READ_WRITE' }]]);
   const goodSample = (tag: string) =>
     act(() =>
       useTelemetry.setState({
@@ -384,9 +384,9 @@ describe('guarded HMI writes', () => {
     expect(container.querySelector('[data-testid="io-field-write"]')).toBeNull();
   });
 
-  const published = 'internal.BoilerHouse.Unit1.steam_setpoint';
+  const published = 'BoilerHouse.Unit1.steam_setpoint';
 
-  it('dispatches a published internal tag when I/O status excludes its runtime', async () => {
+  it('dispatches a published runtime tag when I/O status excludes its runtime', async () => {
     const container = await openWritableRuntime(Response.json({ written: true }), 'operator', published);
     act(() => useController.setState({ io: ioStatus([]) }));
     const { confirm } = openDialog(container);
@@ -398,7 +398,7 @@ describe('guarded HMI writes', () => {
   it.each([
     ['stopped', connection('plc1', [published], { state: 'STOPPED' })],
     ['simulated', connection('plc1', [published], { mode: 'manual_simulation' })],
-  ] as const)('blocks an internal tag with an explicit %s source', async (_name, source) => {
+  ] as const)('blocks a runtime tag with an explicit %s source', async (_name, source) => {
     const container = await openWritableRuntime(Response.json({ written: true }), 'operator', published);
     const { confirm } = openDialog(container);
     act(() => {
@@ -409,7 +409,7 @@ describe('guarded HMI writes', () => {
     expect(writes()).toHaveLength(0);
   });
 
-  it('does not infer a running physical source for an external tag', async () => {
+  it('does not infer a running physical source for a field tag', async () => {
     const container = await openWritableRuntime(Response.json({ written: true }));
     act(() => useController.setState({ io: ioStatus([]) }));
     expect(container.querySelector('[data-testid="io-field-write"]')).toBeNull();
@@ -580,7 +580,7 @@ describe('guarded HMI writes', () => {
 });
 
 describe('a forced value on the operator\'s screen', () => {
-  const OTHER = 'external.BoilerHouse.Unit1.feed_flow';
+  const OTHER = 'BoilerHouse.Unit1.feed_flow';
   const mark = (container: HTMLElement) =>
     container.querySelector('[data-testid="io-field"] [data-testid="tag-forced"]');
   const good = () =>

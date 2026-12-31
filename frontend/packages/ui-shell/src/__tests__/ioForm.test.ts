@@ -49,7 +49,7 @@ function validConnection(): ConnectionForm {
   return withFields(
     { ...newConnection('modbus', SCHEMAS), id: 'plc1', pollIntervalMs: '500' },
     { host: '192.0.2.10' },
-    { uri: 'external.Plant.PT101.pressure', address: '100' }
+    { uri: 'Plant.PT101.pressure', address: '100' }
   );
 }
 
@@ -60,8 +60,8 @@ describe('reading and writing the stored configuration', () => {
   it('saves back exactly what was loaded when nothing is edited', () => {
     const stored: IoConfig = {
       connections: [
-        { ...modbusConnection('plc1', ['external.A.B.c', 'external.A.B.d'], 1502), cycle_timeout_ms: 3000 },
-        modbusConnection('plc2', ['external.A.B.e']),
+        { ...modbusConnection('plc1', ['A.B.c', 'A.B.d'], 1502), cycle_timeout_ms: 3000 },
+        modbusConnection('plc2', ['A.B.e']),
       ],
     };
     expect(fromForm(toForm(stored, SCHEMAS), SCHEMAS)).toEqual({ ok: true, config: stored });
@@ -82,7 +82,7 @@ describe('reading and writing the stored configuration', () => {
             timeout_ms: 1000,
             serial_port: '/dev/ttyUSB0',
             mappings: [
-              { uri: 'external.A.B.c', address: 1, function_code: 3, data_type: 'u16', word_order: 'high_first', scale: 1, note: 'kept' },
+              { uri: 'A.B.c', address: 1, function_code: 3, data_type: 'u16', word_order: 'high_first', scale: 1, note: 'kept' },
             ],
           },
         },
@@ -108,7 +108,7 @@ describe('reading and writing the stored configuration', () => {
             slave_id: 7,
             timeout_ms: 800,
             mappings: [
-              { uri: 'external.A.B.c', address: 3, function_code: 4, data_type: 'f32', word_order: 'low_first', scale: 0.1 },
+              { uri: 'A.B.c', address: 3, function_code: 4, data_type: 'f32', word_order: 'low_first', scale: 0.1 },
             ],
           },
         },
@@ -132,7 +132,7 @@ describe('reading and writing the stored configuration', () => {
           id: 'plc1',
           driver: 'modbus',
           poll_interval_ms: 250,
-          config: { transport: 'tcp', host: 'h', mappings: [{ uri: 'external.A.B.c', address: 0, function_code: 3 }] },
+          config: { transport: 'tcp', host: 'h', mappings: [{ uri: 'A.B.c', address: 0, function_code: 3 }] },
         },
       ],
     };
@@ -251,11 +251,11 @@ describe('what the schema says about a connection', () => {
     let connection = validConnection();
     const rows = rowsOf(connection.config);
     const second = newRow(MODBUS_SCHEMA.properties!.mappings!);
-    second.value.fields.uri = 'external.Plant.TT101.temperature';
+    second.value.fields.uri = 'Plant.TT101.temperature';
     connection = { ...connection, config: { ...connection.config!, fields: { ...connection.config!.fields, mappings: { kind: 'rows', rows: [...rows.rows, second] } } } };
     expect(connectionTags(connection, SCHEMAS)).toEqual([
-      'external.Plant.PT101.pressure',
-      'external.Plant.TT101.temperature',
+      'Plant.PT101.pressure',
+      'Plant.TT101.temperature',
     ]);
     expect(connectionTarget(connection, SCHEMAS)).toBe('192.0.2.10:502 · unit 1');
   });

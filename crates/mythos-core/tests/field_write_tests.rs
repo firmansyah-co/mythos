@@ -98,11 +98,11 @@ fn modbus_registry() -> DriverRegistry {
     registry
 }
 
-const SETPOINT: &str = "external.BoilerRoom.TIC101.setpoint";
-const SIGNED: &str = "external.BoilerRoom.TIC101.offset";
-const SCALED: &str = "external.BoilerRoom.TIC101.gain";
-const MEASURED: &str = "external.BoilerRoom.TT101.temperature";
-const WIDE: &str = "external.BoilerRoom.FQ101.total";
+const SETPOINT: &str = "BoilerRoom.TIC101.setpoint";
+const SIGNED: &str = "BoilerRoom.TIC101.offset";
+const SCALED: &str = "BoilerRoom.TIC101.gain";
+const MEASURED: &str = "BoilerRoom.TT101.temperature";
+const WIDE: &str = "BoilerRoom.FQ101.total";
 
 /// A device with a writable setpoint (holding 0), a signed one (holding 1), a scaled one
 /// (holding 2, 0.1 per count), a measurement (input 0) and a two-register total (holding 10).
@@ -396,7 +396,7 @@ async fn a_tag_nothing_provides_and_a_tag_of_another_device_are_refused() {
     let rig = plant(&sim, 50).await;
     reads(&rig.router, SETPOINT, json!(0)).await;
 
-    let (status, body) = put_value(&rig.router, "external.Nowhere.X1.y", json!({"value": 1})).await;
+    let (status, body) = put_value(&rig.router, "Nowhere.X1.y", json!({"value": 1})).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["written"], json!(false), "{body}");
 
@@ -471,7 +471,7 @@ async fn once_its_connection_is_gone_a_tag_can_no_longer_be_written() {
 // A driver that never answers a write
 // -----------------------------------------------------------------------------
 
-const STUCK_URI: &str = "external.Test.Stuck.value";
+const STUCK_URI: &str = "Test.Stuck.value";
 static WRITES_SEEN: AtomicU32 = AtomicU32::new(0);
 static RESTARTED_AFTER_WRITE: AtomicBool = AtomicBool::new(false);
 
@@ -591,7 +591,7 @@ async fn a_write_the_driver_never_answers_ends_at_the_deadline_as_unknown_and_re
 // A driver that declares texts: tags with no slot on the bus (ADR-014, D5e part 3b)
 // -----------------------------------------------------------------------------
 
-const TEXTS_BUS_URI: &str = "external.Test.Texts.n";
+const TEXTS_BUS_URI: &str = "Test.Texts.n";
 static TEXTS_WRITTEN: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
 /// The writes of the connections that say who they are (`who`): who was asked, for what.
 static NAMED_WRITTEN: std::sync::Mutex<Vec<(String, String, Value)>> =
@@ -692,8 +692,8 @@ impl ProtocolDriver for DeclaresTexts {
 /// driver declares: after a driver is replaced in place, its texts and their writability.
 #[tokio::test]
 async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write_path() {
-    const LABEL: &str = "internal.Test.Texts.label";
-    const RENAMED: &str = "internal.Test.Texts.renamed";
+    const LABEL: &str = "Test.Texts.label";
+    const RENAMED: &str = "Test.Texts.renamed";
     let registry = || {
         let mut registry = DriverRegistry::empty();
         registry.register("texts", || Box::new(DeclaresTexts::default()));
@@ -805,7 +805,7 @@ async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write
             config(json!([
                 one(json!([RENAMED]), true),
                 {"id": "u", "driver": "texts", "poll_interval_ms": 50,
-                 "config": {"bus": "external.Test.Other.n", "texts": [TEXTS_BUS_URI], "writable": true}}
+                 "config": {"bus": "Test.Other.n", "texts": [TEXTS_BUS_URI], "writable": true}}
             ])),
             None,
             &registry(),
@@ -825,7 +825,7 @@ async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write
     // tag or another connection's text. It is settled as a changed tag of the bus is: the
     // connection gives up its names and is not started, and the name stays the other's.
     let other = json!({"id": "v", "driver": "texts", "poll_interval_ms": 50,
-        "config": {"bus": "external.Test.Other.n", "texts": ["internal.Test.Other.label"], "writable": true}});
+        "config": {"bus": "Test.Other.n", "texts": ["Test.Other.label"], "writable": true}});
     let report = rig
         .runtime
         .apply(
@@ -835,7 +835,7 @@ async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write
         )
         .await;
     assert_eq!(report.started, ["v"], "{report:?}");
-    for taken in ["external.Test.Other.n", "internal.Test.Other.label"] {
+    for taken in ["Test.Other.n", "Test.Other.label"] {
         let report = rig
             .runtime
             .apply(
@@ -857,13 +857,13 @@ async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write
         );
         assert_eq!(
             rig.status
-                .write_tag("internal.Test.Other.label", json!("still"))
+                .write_tag("Test.Other.label", json!("still"))
                 .await,
             Ok(())
         );
         assert_eq!(
             rig.status.write_tag(taken, json!(1)).await,
-            if taken == "external.Test.Other.n" {
+            if taken == "Test.Other.n" {
                 Ok(())
             } else {
                 Err(WriteError::Refused(
@@ -925,10 +925,10 @@ async fn a_declared_text_has_no_slot_and_is_written_a_text_through_the_one_write
 /// connection that now declares it says, and nothing is refused.
 #[tokio::test]
 async fn a_name_that_changes_hands_in_one_download_is_the_new_holders() {
-    const LABEL: &str = "internal.Test.Moves.label";
-    const A: &str = "external.Test.MovesA.n";
-    const B: &str = "external.Test.MovesB.n";
-    const C: &str = "external.Test.MovesC.n";
+    const LABEL: &str = "Test.Moves.label";
+    const A: &str = "Test.MovesA.n";
+    const B: &str = "Test.MovesB.n";
+    const C: &str = "Test.MovesC.n";
     let registry = || {
         let mut registry = DriverRegistry::empty();
         registry.register("texts", || Box::new(DeclaresTexts::default()));
@@ -1049,7 +1049,7 @@ async fn a_name_that_changes_hands_in_one_download_is_the_new_holders() {
         .runtime
         .apply(
             config(json!([
-                conn("a", A, json!(["internal.Test.Moves.not a name"])),
+                conn("a", A, json!(["Test.Moves.not a name"])),
                 conn("b", B, json!([LABEL]))
             ])),
             None,
@@ -1057,13 +1057,16 @@ async fn a_name_that_changes_hands_in_one_download_is_the_new_holders() {
         )
         .await;
     assert!(
-        report.failed.iter().any(|(id, why)| id == "a"
-            && why.starts_with("tag 'internal.Test.Moves.not a name' is not valid: ")),
+        report
+            .failed
+            .iter()
+            .any(|(id, why)| id == "a"
+                && why.starts_with("tag 'Test.Moves.not a name' is not valid: ")),
         "{report:?}"
     );
     assert_eq!(
         rig.status
-            .write_tag("internal.Test.Moves.not a name", json!("x"))
+            .write_tag("Test.Moves.not a name", json!("x"))
             .await,
         Err(WriteError::UnknownTag)
     );

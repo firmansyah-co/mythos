@@ -35,8 +35,8 @@ use tower::ServiceExt;
 const TYPE_REAL: u16 = 4;
 
 /// Two tags whose qualities share the class `BAD` but mean different things to an operator.
-const COMM_FAIL_URI: &str = "external.plant.p101.flow";
-const SENSOR_FAIL_URI: &str = "external.plant.p101.pressure";
+const COMM_FAIL_URI: &str = "plant.p101.flow";
+const SENSOR_FAIL_URI: &str = "plant.p101.pressure";
 
 #[tokio::test]
 async fn the_wire_distinguishes_a_comm_failure_from_a_sensor_failure() {

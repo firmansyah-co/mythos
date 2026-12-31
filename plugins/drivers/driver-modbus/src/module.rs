@@ -70,8 +70,8 @@ pub fn config_schema() -> Value {
                         "uri": {
                             "type": "string",
                             "title": "Tag",
-                            "description": "external.<area>.<device>.<signal>",
-                            "pattern": "^external\\.[^.]+\\.[^.]+\\..+$",
+                            "description": "Owner.Variable or Owner.Block.Variable",
+                            "pattern": "^(?![Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll]\\.|[Ii][Nn][Tt][Ee][Rr][Nn][Aa][Ll]\\.|[Kk][Ee][Rr][Nn][Ee][Ll]\\.)[a-zA-Z0-9_-]{1,64}(\\.[a-zA-Z0-9_]{1,64})+$",
                             "x-mythos-role": "tag-uri"
                         },
                         "address": {
@@ -161,7 +161,7 @@ mod tests {
             for word_order in enum_of(&schema, &format!("{item}/word_order/enum")) {
                 for function_code in enum_of(&schema, &format!("{item}/function_code/enum")) {
                     let config = config_with(json!({
-                        "uri": "external.Area.Dev.signal",
+                        "uri": "Area.Dev.signal",
                         "address": 0,
                         "function_code": function_code,
                         "data_type": data_type,
@@ -186,7 +186,7 @@ mod tests {
     fn the_schema_defaults_are_the_driver_defaults() {
         let schema = config_schema();
         let parsed: ModbusDriverConfig = serde_json::from_value(config_with(json!({
-            "uri": "external.Area.Dev.signal", "address": 0, "function_code": 3
+            "uri": "Area.Dev.signal", "address": 0, "function_code": 3
         })))
         .unwrap();
         let default = |p: &str| schema.pointer(p).cloned().unwrap();

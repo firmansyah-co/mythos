@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Cable, Filter, Pencil, RefreshCw, Search, Tags } from 'lucide-react';
-import { api, hasRole, refusalText, type ExportRule, type GlobalTags, type PlantDevice } from '../api/client';
+import { api, hasRole, refusalText, type ExportRule, type GlobalTags, type PlantDevice, type PublicationMode } from '../api/client';
 import { useIoConfig } from '../data/ioConfig';
 import { connectionTags, toForm, type DriverSchemas } from '../data/ioForm';
 import { viewTag } from '../data/quality';
@@ -11,11 +11,13 @@ import { useWorkbench } from '../data/workbench';
 import { ForcedMark, QualityBadge, TagValue } from '../shell/QualityBadge';
 import { useController } from '../data/controller';
 import { SettingsEditDrawer } from '../shell/settings/SettingsEditDrawer';
+import { SymbolTable } from './SymbolTable';
 import '../styles/global-tags.css';
 
 interface Row {
   uri: string;
   address: string;
+  name?: string;
   device: string;
   source: string;
   owner?: string;
@@ -38,7 +40,7 @@ async function configured(device: PlantDevice, schemas: DriverSchemas): Promise<
     if (response.status === 'rejected') problems.push(`${device.name} · ${refusalText(response.reason)}`);
   }
   const add = (uri: string, source: string, rate?: number) => {
-    if (!uri || uri.includes(':') || !/^(external|internal)\./.test(uri)) return;
+    if (!uri || uri.includes(':') || !/^(?!(?:kernel|external|internal)\.)[a-z0-9_-]+(?:\.[a-z0-9_]+)+$/i.test(uri)) return;
     tags.set(uri, {
       uri, source, rate, device: device.name || device.id,
       address: device.node?.this ? uri : `${device.id}:${uri}`,
@@ -69,6 +71,7 @@ async function configured(device: PlantDevice, schemas: DriverSchemas): Promise<
 
 function ExportEditor({ row, onClose, onSaved }: { row: Row; onClose: () => void; onSaved: () => void }) {
   const [access, setAccess] = useState<ExportRule['access'] | 'off'>(row.rule?.access ?? 'off');
+  const [mode, setMode] = useState<PublicationMode>(row.rule?.mode ?? 'cyclic');
   const [interval, setIntervalMs] = useState(String(row.rule?.interval_ms ?? 1000));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -79,7 +82,7 @@ function ExportEditor({ row, onClose, onSaved }: { row: Row; onClose: () => void
     if (!row.owner || !valid || busy) return;
     setBusy(true);
     try {
-      await api.setTagExport(row.owner, row.uri, access === 'off' ? null : { access, interval_ms: ms });
+      await api.setTagExport(row.owner, row.uri, access === 'off' ? null : { access, interval_ms: ms, ...(mode === 'cyclic' ? {} : { mode }) });
       onSaved();
     } catch (cause) {
       setError(refusalText(cause));
@@ -103,6 +106,12 @@ function ExportEditor({ row, onClose, onSaved }: { row: Row; onClose: () => void
             <option value="RW" disabled={readOnly}>RW · Read and write</option>
           </select>
         </label>
+        {access !== 'off' && access !== 'W' && <label className="form__row"><span>Publication mode</span>
+          <select value={mode} onChange={(e) => setMode(e.target.value as PublicationMode)}>
+            <option value="cyclic">Cyclic</option><option value="on_change">On change</option>
+            <option value="on_demand">On demand · reads only</option>
+          </select>
+        </label>}
         {access !== 'off' && <label className="form__row"><span>Update interval (ms)</span>
           <input aria-label="Update interval (ms)" type="number" min={100} max={60000} step={1} value={interval} onChange={(e) => setIntervalMs(e.target.value)} />
           <small className={valid ? 'muted' : 'form__error'}>Use 100–60,000 ms. The source scan rate stays unchanged.</small>
@@ -129,6 +138,7 @@ function Browser({ project }: { project: string }) {
   const stream = useTelemetry((s) => s.stream);
   const online = active && stream === 'OPEN';
   const forced = useController((s) => s.forcedTags);
+  const [symbols, setSymbols] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [directory, setDirectory] = useState<GlobalTags | null>(null);
   const [problem, setProblem] = useState('');
@@ -176,7 +186,7 @@ function Browser({ project }: { project: string }) {
       const remote = t.uri.includes(':');
       const peer = directory.links?.find((l) => l.device === t.uri.split(':')[0]);
       byAddress.set(t.uri, {
-        uri: saved?.uri ?? t.uri, address: t.uri, device: saved?.device ?? peer?.name ?? (remote ? t.uri.split(':')[0]! : 'This node'),
+        name: t.name !== t.uri ? t.name : undefined, uri: saved?.uri ?? t.uri, address: t.uri, device: saved?.device ?? peer?.name ?? (remote ? t.uri.split(':')[0]! : 'This node'),
         source: saved?.source ?? t.source ?? 'UNKNOWN', access: t.access_mode, type: t.sample?.type,
         rate: t.source_ms ?? saved?.rate, rule: saved?.rule ?? t.export ?? undefined,
         owner: saved?.owner ?? (remote ? undefined : project), live: true,
@@ -186,14 +196,19 @@ function Browser({ project }: { project: string }) {
   }, [catalog, directory, online, project]);
   const needle = query.trim().toLowerCase();
   const visible = rows.filter((r) => (!device || r.device === device) &&
-    [r.address, r.device, r.source].some((s) => s.toLowerCase().includes(needle)));
+    [r.address, r.device, r.source, r.name ?? ''].some((s) => s.toLowerCase().includes(needle)));
   return (
     <div className="editor__column global-tags" data-testid="global-tags">
       <div className="global-tags__head">
         <Tags size={20} aria-hidden />
         <div><strong>Global Tag Browser</strong><small>Saved mappings and published program tags · {online ? 'Online' : 'Offline'}</small></div>
+        {editable && <div className="symbol-tabs" role="group" aria-label="Catalog view">
+          <button type="button" aria-pressed={!symbols} onClick={() => setSymbols(false)}>Tags</button>
+          <button type="button" aria-pressed={symbols} onClick={() => setSymbols(true)}>Symbols</button>
+        </div>}
         <button type="button" className="btn" onClick={refresh}><RefreshCw size={14} aria-hidden />Refresh</button>
       </div>
+      {symbols && editable ? <SymbolTable project={project} revision={revision} refresh={refresh} /> : <>
       {online && directory?.links?.map((l) => <div key={l.device} className="global-tags__link">
         <Cable size={14} aria-hidden /><strong>{l.name}</strong><span>{l.state}</span>
         <span>{l.tags} tags</span>{l.reason && <span>{l.reason}</span>}
@@ -218,7 +233,7 @@ function Browser({ project }: { project: string }) {
               const sample = online && row.live ? tags.get(row.address) : undefined;
               const label = row.rule ? `${row.rule.access} · ${row.rule.interval_ms} ms` : 'Off';
               return <tr key={row.address}>
-                <td><strong className="mono">{row.address}</strong>
+                <td><strong className="mono">{row.name ?? row.address}</strong>{row.name && <small>{row.address}</small>}
                   <small>{row.source}{row.rate ? ` · ${row.rate} ms` : ''}{row.type && ` · ${row.type}`}</small></td>
                 <td>{row.device}</td>
                 <td><TagValue sample={sample} stream={online ? stream : 'IDLE'} />
@@ -233,6 +248,7 @@ function Browser({ project }: { project: string }) {
             })}</tbody>
           </table>}
       </div>
+      </>}
       {editing && editable && <ExportEditor row={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); refresh(); }} />}
     </div>
   );

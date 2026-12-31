@@ -304,7 +304,7 @@ describe('loading a configured runtime', () => {
     const backend = plant({
       configProblems: () => [
         { connection_id: 'runtime:Line', message: "module 'vm' is not running" },
-        { connection_id: 'plc1', message: 'tag external.Plant.LT1.level is written by two programs' },
+        { connection_id: 'plc1', message: 'tag Plant.LT1.level is written by two programs' },
       ],
     });
     const { calls, container } = await opened(backend);
@@ -314,7 +314,7 @@ describe('loading a configured runtime', () => {
     expect(byTestId(container, 'load-refused-error')?.textContent).toBe('the runtimes configuration has problems and was not saved');
     expect(texts(container, 'load-refused-problem')).toEqual([
       "runtime:Line: module 'vm' is not running",
-      'plc1: tag external.Plant.LT1.level is written by two programs',
+      'plc1: tag Plant.LT1.level is written by two programs',
     ]);
     expect(backend.config).toEqual({ instances: [] });
     expect(byTestId(container, 'runtime-loaded')).toBeNull();

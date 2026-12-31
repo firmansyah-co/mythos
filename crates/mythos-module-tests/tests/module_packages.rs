@@ -509,7 +509,7 @@ async fn a_disabled_driver_stops_its_connections_and_says_why() {
         &io_file,
         json!({"connections": [{"id": "plc1", "driver": "modbus", "poll_interval_ms": 100, "config": {
             "transport": "tcp", "host": "127.0.0.1", "port": sim.port(),
-            "mappings": [{"uri": "external.Plant.PT101.pressure", "address": 0, "function_code": 3}]
+            "mappings": [{"uri": "Plant.PT101.pressure", "address": 0, "function_code": 3}]
         }}]})
         .to_string(),
     )

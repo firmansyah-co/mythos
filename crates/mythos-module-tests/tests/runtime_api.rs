@@ -28,9 +28,9 @@ const RUNTIME_VM: &str = env!("CARGO_BIN_EXE_runtime-vm-module-under-test");
 const STUBBORN: &str = env!("CARGO_BIN_EXE_stubborn-runtime-under-test");
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
-const LEVEL: &str = "external.Plant.LT1.level";
-const SPEED: &str = "external.Plant.P1.speed";
-const T_SETPOINT: &str = "internal.Plant.Tank.setpoint";
+const LEVEL: &str = "Plant.LT1.level";
+const SPEED: &str = "Plant.P1.speed";
+const T_SETPOINT: &str = "Plant.Tank.setpoint";
 const SAFE_SPEED: u16 = 7;
 
 const TANK: &str = "
@@ -551,7 +551,7 @@ async fn an_engineer_loads_a_program_it_runs_the_plant_and_each_role_does_what_i
 
     // What the configuration itself gets wrong is refused before any module is asked.
     let mut external = runtimes("level");
-    external["instances"][0]["program"]["published"][0]["tag"] = json!("external.Plant.X.y");
+    external["instances"][0]["program"]["published"][0]["tag"] = json!("kernel.runtime.scan_time");
     let (status, body) = rig
         .send(
             &rig.engineer,
@@ -565,7 +565,7 @@ async fn an_engineer_loads_a_program_it_runs_the_plant_and_each_role_does_what_i
         body["error"]
             .as_str()
             .unwrap()
-            .contains("must start with 'internal.'"),
+            .contains("must use Owner.Variable"),
         "{body}"
     );
     let mut no_safe = runtimes("level");

@@ -45,7 +45,7 @@ const holding = (shown: Extent, drawn: { width?: number; height?: number }): Ext
 const TEXT = { id: 't1', type: 'text', x: 8, y: 16, width: 160, height: 32, text: 'Boiler 1' } as ScreenElement;
 const FIELD = {
   id: 'f1', type: 'io_field', x: 40, y: 80, width: 200, height: 56,
-  tag: 'external.BoilerHouse.Unit1.steam_temp', label: 'Steam', unit: '°C',
+  tag: 'BoilerHouse.Unit1.steam_temp', label: 'Steam', unit: '°C',
 } as ScreenElement;
 const FACEPLATE = { id: 'p1', type: 'faceplate', x: 40, y: 160, width: 240, height: 144, instance: '', view: 'SUMMARY_CARD' } as ScreenElement;
 

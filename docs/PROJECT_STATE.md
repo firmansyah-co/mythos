@@ -103,6 +103,7 @@ tree that was tested. The follow-up documentation-only commit records this recei
   before the first download. Deployment is sequential and reports per-device activation.
   Administrators can opt into a mutual viewer pairing for an assigned Logic and HMI pair
   managed by the same supervisor after both confirm activation. Across hosts, pair manually.
+- Project Symbols discovers runtime declarations, connector mappings, HMI references and cross-references. Owner-based addresses replace the retired external.* and internal.* forms. The IDE, CLI, REST and MCP can rename display names, set Runtime/Public scope, restrict consumers and create explicit read-only device links.
 - Project → Global Tag Browser combines saved device mappings, published variables and active
   telemetry. Remote tags are read-only over pinned HTTPS. Open streams check for revoked
   pairings. Public remote tags can be selected in the online HMI editor.
@@ -148,7 +149,7 @@ tree that was tested. The follow-up documentation-only commit records this recei
 ### Alarms
 
 - Durable alarm definitions and bounded event history
-- Canonical tag binding
+- Owner-based symbol catalog and automatic qualified Logic bindings
 - GOOD-quality gating for alarm transitions
 - High, low and boolean triggers
 - Deadband, on-delay, off-delay and latching

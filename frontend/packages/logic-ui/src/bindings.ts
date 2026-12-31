@@ -173,8 +173,8 @@ export function parseSafeNumber(text: string): number | null {
 /** What is missing from a binding before it can be saved, in words; `null` when nothing is. */
 export function problemOf(row: BindingRow): string | null {
   if (row.tag.trim() === '') return 'No tag is given.';
-  if (row.kind === 'published' && !row.tag.startsWith('internal.')) {
-    return "A published tag starts with 'internal.'.";
+  if (row.kind === 'published' && !/^(?!(?:kernel|external|internal)\.)[a-z0-9_-]{1,64}(?:\.[a-z0-9_]{1,64})+$/i.test(row.tag)) {
+    return "Use Owner.Variable or Owner.Block.Variable.";
   }
   if (row.kind === 'output' && (row.safe === null || row.safe === undefined)) {
     return 'A safe value is required: what the tag is written whenever the program is not running.';

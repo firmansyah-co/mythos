@@ -22,7 +22,7 @@ import {
 } from './harness';
 import type { JsonSchema } from '../data/schemaForm';
 
-const TAG = 'external.Plant.PT101.pressure';
+const TAG = 'Plant.PT101.pressure';
 const STORED: IoConfig = { connections: [modbusConnection('plc1', [TAG])] };
 
 interface Call {
@@ -216,7 +216,7 @@ describe('saving', () => {
       Response.json(
         {
           error: 'the I/O configuration has problems and was not saved',
-          problems: [{ connection_id: 'renamed', message: "tag 'external.Plant.PT101.pressure' is already provided by connection 'other'" }],
+          problems: [{ connection_id: 'renamed', message: "tag 'Plant.PT101.pressure' is already provided by connection 'other'" }],
         },
         { status: 400 }
       )
@@ -368,7 +368,7 @@ describe('the connection editor', () => {
       state().updateConnection(key, (c) => ({ ...c, id: 'mq', pollIntervalMs: '1000' }));
     });
     typeInto(container.querySelector('input[aria-label="Broker"]'), 'broker.local');
-    typeInto(container.querySelector('input[aria-label="Tag"]'), 'external.Plant.Line1.speed');
+    typeInto(container.querySelector('input[aria-label="Tag"]'), 'Plant.Line1.speed');
     typeInto(container.querySelector('input[aria-label="Topic"]'), 'line1/speed');
 
     const result = fromForm(state().draft, state().schemas);
@@ -380,7 +380,7 @@ describe('the connection editor', () => {
             id: 'mq',
             driver: 'mqtt',
             poll_interval_ms: 1000,
-            config: { broker: 'broker.local', qos: 1, topics: [{ uri: 'external.Plant.Line1.speed', topic: 'line1/speed' }] },
+            config: { broker: 'broker.local', qos: 1, topics: [{ uri: 'Plant.Line1.speed', topic: 'line1/speed' }] },
           },
         ],
       },

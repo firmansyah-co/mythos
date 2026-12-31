@@ -73,6 +73,7 @@ pub struct IoManager<S: PlatformShm + 'static> {
     field_io_off: StdRwLock<Option<String>>,
     /// What the runtime drivers of every registry are given (ADR-013 §2.4): this server's tag
     /// bus to read, its field I/O to write through, and where they report.
+    pub(crate) bus_tags: Arc<crate::runtimes::BusTags<S>>,
     runtime_env: crate::runtimes::RuntimeEnv,
     historian: crate::historian::HistorianSink,
     alarm_sink: StdRwLock<Option<crate::alarms::AlarmSink>>,
@@ -117,12 +118,13 @@ impl<S: PlatformShm + 'static> IoManager<S> {
     ) -> Arc<Self> {
         let shm_name = shm_name.into();
         let status = IoStatusHandle::not_running("field I/O has not been started");
+        let bus_tags = Arc::new(crate::runtimes::BusTags::<S>::new(
+            Arc::clone(&catalog),
+            &shm_name,
+            capacity,
+        ));
         let runtime_env = crate::runtimes::RuntimeEnv {
-            tags: Arc::new(crate::runtimes::BusTags::<S>::new(
-                Arc::clone(&catalog),
-                &shm_name,
-                capacity,
-            )),
+            tags: bus_tags.clone(),
             io: status.clone(),
             states: crate::runtimes::RuntimeStates::default(),
             retain: Some(crate::runtimes::RetainStore::new(Arc::clone(&storage))),
@@ -140,6 +142,7 @@ impl<S: PlatformShm + 'static> IoManager<S> {
             module_dirs,
             status,
             runtime_env,
+            bus_tags,
             historian,
             alarm_sink: StdRwLock::new(None),
             alarm_status: StdRwLock::new(alarm_status),

@@ -49,13 +49,13 @@ async fn telemetry_serialises_bool_and_integer_tags_with_their_true_values() {
 
     let mut catalog = TagCatalog::new();
     for (uri, slot) in [
-        ("external.plant.p101.running", 0u32),
-        ("external.plant.p101.count", 1),
-        ("external.plant.p101.ticks", 2),
-        ("external.plant.p101.pressure", 3),
+        ("plant.p101.running", 0u32),
+        ("plant.p101.count", 1),
+        ("plant.p101.ticks", 2),
+        ("plant.p101.pressure", 3),
         // A tag whose writer never declared a type. This must be reported as unspecified, not
         // guessed at as a float.
-        ("external.plant.p101.undeclared", 4),
+        ("plant.p101.undeclared", 4),
     ] {
         catalog
             .register(TagMetadata::new(uri, slot).unwrap())
@@ -175,7 +175,7 @@ async fn telemetry_serialises_bool_and_integer_tags_with_their_true_values() {
             .clone()
     };
 
-    let bool_tag = find("external.plant.p101.running");
+    let bool_tag = find("plant.p101.running");
     assert_eq!(bool_tag["type"], "BOOL");
     assert_eq!(
         bool_tag["value"],
@@ -183,7 +183,7 @@ async fn telemetry_serialises_bool_and_integer_tags_with_their_true_values() {
         "a BOOL tag must surface as a JSON boolean, not a number"
     );
 
-    let int_tag = find("external.plant.p101.count");
+    let int_tag = find("plant.p101.count");
     assert_eq!(int_tag["type"], "INT");
     assert_eq!(
         int_tag["value"],
@@ -191,7 +191,7 @@ async fn telemetry_serialises_bool_and_integer_tags_with_their_true_values() {
         "an INT tag must surface its value; the defect rendered it as a denormal"
     );
 
-    let dint_tag = find("external.plant.p101.ticks");
+    let dint_tag = find("plant.p101.ticks");
     assert_eq!(dint_tag["type"], "DINT");
     assert_eq!(
         dint_tag["value"],
@@ -199,7 +199,7 @@ async fn telemetry_serialises_bool_and_integer_tags_with_their_true_values() {
         "a DINT holding 42 must not surface as ~1e-322"
     );
 
-    let real_tag = find("external.plant.p101.pressure");
+    let real_tag = find("plant.p101.pressure");
     assert_eq!(real_tag["type"], "REAL");
     let real_value = real_tag["value"].as_f64().unwrap();
     assert!(
@@ -207,7 +207,7 @@ async fn telemetry_serialises_bool_and_integer_tags_with_their_true_values() {
         "a REAL tag must surface ~98.6, got {real_value}"
     );
 
-    let undeclared = find("external.plant.p101.undeclared");
+    let undeclared = find("plant.p101.undeclared");
     assert_eq!(
         undeclared["type"], "UNSPECIFIED",
         "a slot with no type code must be labelled, not guessed"

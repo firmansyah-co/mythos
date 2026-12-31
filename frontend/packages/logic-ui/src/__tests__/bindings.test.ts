@@ -17,11 +17,11 @@ type Lists = Pick<ProgramEntry, 'inputs' | 'outputs' | 'published'>;
 
 const LISTS: Lists = {
   inputs: [
-    { variable: 'level', tag: 'external.P.LT1.level' },
-    { variable: 'level_ok', tag: 'external.P.LT1.level', of: 'good' },
+    { variable: 'level', tag: 'P.LT1.level' },
+    { variable: 'level_ok', tag: 'P.LT1.level', of: 'good' },
   ],
-  outputs: [{ variable: 'speed', tag: 'external.P.P1.speed', safe: 7 }],
-  published: [{ variable: 'setpoint', tag: 'internal.P.Tank.setpoint', writable: true }],
+  outputs: [{ variable: 'speed', tag: 'P.P1.speed', safe: 7 }],
+  published: [{ variable: 'setpoint', tag: 'P.Tank.setpoint', writable: true }],
 };
 
 const variable = (path: string, type = 'INT'): Variable => ({ path, type, section: 'input', bindable: true });
@@ -29,10 +29,10 @@ const variable = (path: string, type = 'INT'): Variable => ({ path, type, sectio
 describe('the binding table', () => {
   it('has a row for every stored binding, each knowing its list and its place in it', () => {
     expect(bindingsOf(LISTS)).toEqual([
-      { kind: 'input', index: 0, variable: 'level', tag: 'external.P.LT1.level' },
-      { kind: 'good', index: 1, variable: 'level_ok', tag: 'external.P.LT1.level' },
-      { kind: 'output', index: 0, variable: 'speed', tag: 'external.P.P1.speed', safe: 7 },
-      { kind: 'published', index: 0, variable: 'setpoint', tag: 'internal.P.Tank.setpoint', writable: true },
+      { kind: 'input', index: 0, variable: 'level', tag: 'P.LT1.level' },
+      { kind: 'good', index: 1, variable: 'level_ok', tag: 'P.LT1.level' },
+      { kind: 'output', index: 0, variable: 'speed', tag: 'P.P1.speed', safe: 7 },
+      { kind: 'published', index: 0, variable: 'setpoint', tag: 'P.Tank.setpoint', writable: true },
     ]);
   });
 
@@ -47,7 +47,7 @@ describe('the binding table', () => {
     expect(added.outputs[1]).toEqual({ variable: 'valve', tag: '', safe: null });
     const row = bindingsOf(added)[3];
     expect(row?.safe).toBeNull();
-    expect(problemOf({ ...row!, tag: 'external.P.V1.open' })).toMatch(/safe value is required/);
+    expect(problemOf({ ...row!, tag: 'P.V1.open' })).toMatch(/safe value is required/);
     // What another client stored, which is neither a number nor a boolean, is not shown as 0.
     const odd = { ...LISTS, outputs: [{ variable: 'speed', tag: 't', safe: 'off' as unknown as number }] };
     expect(bindingsOf(odd)[2]?.safe).toBeNull();
@@ -66,11 +66,11 @@ describe('the binding table', () => {
     const good = rows[1]!;
     const output = rows[2]!;
     const published = rows[3]!;
-    expect(setTag(LISTS, good, 'external.P.LT2.level')).toEqual({
+    expect(setTag(LISTS, good, 'P.LT2.level')).toEqual({
       ...LISTS,
-      inputs: [LISTS.inputs[0], { variable: 'level_ok', tag: 'external.P.LT2.level', of: 'good' }],
+      inputs: [LISTS.inputs[0], { variable: 'level_ok', tag: 'P.LT2.level', of: 'good' }],
     });
-    expect(setSafe(LISTS, output, 0).outputs).toEqual([{ variable: 'speed', tag: 'external.P.P1.speed', safe: 0 }]);
+    expect(setSafe(LISTS, output, 0).outputs).toEqual([{ variable: 'speed', tag: 'P.P1.speed', safe: 0 }]);
     expect(setSafe(LISTS, good, 1)).toBe(LISTS);
     expect(setWritable(LISTS, published, false).published[0]?.writable).toBe(false);
     expect(setWritable(LISTS, output, true)).toBe(LISTS);
@@ -83,7 +83,7 @@ describe('the binding table', () => {
     expect(problemOf(input!)).toBeNull();
     expect(problemOf(output!)).toBeNull();
     expect(problemOf({ ...input!, tag: ' ' })).toBe('No tag is given.');
-    expect(problemOf({ ...published!, tag: 'external.P.X.y' })).toMatch(/starts with 'internal\.'/);
+    expect(problemOf({ ...published!, tag: 'internal.P.X.y' })).toMatch(/Owner\.Variable/);
     // FALSE and 0 are safe values; only none is a problem.
     expect(problemOf({ ...output!, safe: false })).toBeNull();
     expect(problemOf({ ...output!, safe: 0 })).toBeNull();

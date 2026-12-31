@@ -104,7 +104,7 @@ async fn a_tag_is_described_only_by_what_a_source_stated() {
     let mut catalog = TagCatalog::new();
     catalog
         .register(
-            TagMetadata::new("external.BoilerRoom.PT101.pressure", 3)
+            TagMetadata::new("BoilerRoom.PT101.pressure", 3)
                 .unwrap()
                 .with_description("Modbus TCP 192.0.2.10:502 unit 1 holding register 100")
                 .with_access(AccessMode::ReadOnly),
@@ -178,7 +178,7 @@ async fn a_client_cannot_register_a_tag_over_a_slot_and_have_what_was_in_it_serv
         &router,
         "POST",
         "/api/v1/tags",
-        Some(json!({"uri": "external.Plant.Ghost.value", "slot_id": 7})),
+        Some(json!({"uri": "Plant.Ghost.value", "slot_id": 7})),
     )
     .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);

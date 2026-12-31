@@ -17,7 +17,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
-const PRESSURE: &str = "external.BoilerRoom.PT101.pressure";
+const PRESSURE: &str = "BoilerRoom.PT101.pressure";
 
 struct Rig {
     router: Router,

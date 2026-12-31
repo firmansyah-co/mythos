@@ -36,7 +36,7 @@ pub enum AccessMode {
 /// they described it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TagMetadata {
-    /// Canonical dot-separated URI (e.g. "external.BoilerRoom.PT101.pressure.pv")
+    /// Canonical dot-separated URI (e.g. "BoilerRoom.PT101.pressure.pv")
     pub uri: String,
 
     /// Unique numeric index into Shared Memory TagBus array

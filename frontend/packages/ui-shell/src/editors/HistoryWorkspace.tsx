@@ -69,7 +69,7 @@ export function HistoryWorkspace() {
 
       <label className="history-workspace__filter">
         Tag URI
-        <input value={draftUri} onChange={(event) => setDraftUri(event.target.value)} placeholder="external.Area.Tag.pv" aria-label="Tag URI filter" />
+        <input value={draftUri} onChange={(event) => setDraftUri(event.target.value)} placeholder="Area.Tag.pv" aria-label="Tag URI filter" />
       </label>
       {uri && <p className="history-workspace__scope">Showing samples for <span className="mono">{uri}</span></p>}
 

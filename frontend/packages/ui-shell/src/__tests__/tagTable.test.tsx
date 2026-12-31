@@ -7,10 +7,10 @@ import { useWorkbench } from '../data/workbench';
 import { TagTable } from '../editors/TagTable';
 import { connection, ioStatus, project, render, resetStores, sample, unmountAll } from './harness';
 
-const LIVE = 'external.Plant.Unit1.speed';
-const STALE = 'external.Plant.Unit1.pressure';
-const UNREAD = 'external.Plant.Unit1.level';
-const SILENT = 'external.Plant.Unit1.flow';
+const LIVE = 'Plant.Unit1.speed';
+const STALE = 'Plant.Unit1.pressure';
+const UNREAD = 'Plant.Unit1.level';
+const SILENT = 'Plant.Unit1.flow';
 const ALL = [LIVE, STALE, UNREAD, SILENT];
 
 function setTags(samples: TagSample[]) {

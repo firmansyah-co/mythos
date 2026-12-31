@@ -789,7 +789,7 @@ function BindingEditor({
         list={row.kind === 'published' ? undefined : 'logic-tags'}
         aria-label={label}
         aria-invalid={row.tag.trim() === ''}
-        placeholder={row.kind === 'published' ? 'internal.Area.Program.variable' : 'tag'}
+        placeholder={row.kind === 'published' ? 'Owner.Program.Variable' : 'tag'}
         value={row.tag}
         disabled={readOnly}
         onChange={(event) => setSettings(entry.name, setTag(entry, row, event.target.value))}
@@ -2115,6 +2115,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   const setSource = usePrograms((s) => s.setSource);
   const readRuntimes = usePrograms((s) => s.readRuntimes);
   const editor = useRef<SourceEditorHandle>(null);
+  const suggestions = useController((s) => s.projectSymbols);
   const exists = doc !== undefined;
   const stModel = doc?.entry.language === 'st' && doc.source !== null ? parseStInterface(doc.source) : null;
   const isLadder = doc?.entry.language === 'ld';
@@ -2491,6 +2492,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
             <SourceEditor
               ref={editor}
               source={stModel?.body ?? doc.source}
+              suggestions={suggestions ?? []}
               readOnly={!may}
               diagnostics={stDiagnostics}
               onChange={stModel === null ? (source) => setSource(name, source) : setStBody}

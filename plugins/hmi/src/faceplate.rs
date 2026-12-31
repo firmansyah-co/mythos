@@ -96,7 +96,7 @@ pub struct FaceplateTypeSummary {
 #[serde(rename_all = "camelCase")]
 pub struct InstanceBinding {
     pub faceplate_key: String,
-    /// Absolute tag URI (`external.` / `internal.` / `kernel.`), or empty when unassigned.
+    /// Absolute owner path or kernel diagnostic, or empty when unassigned.
     pub tag_uri: String,
 }
 

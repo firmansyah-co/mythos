@@ -37,7 +37,7 @@ use tokio_stream::Stream;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TagValueUpdate {
     /// The tag's URI; a tag of another device of the plant is named with it,
-    /// `edge1:external.Boiler.U1.p` ([`crate::remote`]).
+    /// `edge1:Boiler.U1.p` ([`crate::remote`]).
     pub uri: String,
     /// Its slot on this node's tag bus. Absent for a tag of another device, which has none here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,7 +166,7 @@ pub async fn telemetry_stream_handler<S: PlatformShm + 'static>(
                             break;
                         }
                     }
-                    let event = build_telemetry_event(&state, peer.is_some()).await;
+                    let event = build_telemetry_event(&state, peer.as_deref()).await;
                     if tx.send(event).await.is_err() {
                         // Every browser closed the stream; stop working for it.
                         break;
@@ -196,22 +196,29 @@ pub async fn telemetry_stream_handler<S: PlatformShm + 'static>(
         .keep_alive(KeepAlive::default().interval(Duration::from_secs(15)))
 }
 
+async fn for_peer<S: PlatformShm>(state: &ApiState<S>, batch: &mut TelemetryBatch, id: &str) {
+    let Some(policies) = super::symbols::active_policies(state) else {
+        batch.updates.clear();
+        return;
+    };
+    let catalog = state.tag_catalog.read().await;
+    batch.updates.retain(|u| {
+        mythos_module::symbols::allows(&policies, &u.uri, Some(id))
+            && (u.type_name == TEXT_TYPE
+                || catalog
+                    .get_by_uri(&u.uri)
+                    .is_some_and(|t| t.access_mode != crate::tag::AccessMode::WriteOnly))
+    });
+}
+
 /// Build one `tag_update` event from the current SHM snapshot.
 async fn build_telemetry_event<S: PlatformShm + 'static>(
     state: &ApiState<S>,
-    paired: bool,
+    peer: Option<&str>,
 ) -> Result<Event, Infallible> {
     let mut batch = snapshot_batch(state).await;
-    if paired {
-        // No forwarding through another viewer, nor private controller data.
-        let catalog = state.tag_catalog.read().await;
-        batch.updates.retain(|u| {
-            super::global_tags::public(&u.uri)
-                && (u.type_name == TEXT_TYPE
-                    || catalog
-                        .get_by_uri(&u.uri)
-                        .is_some_and(|t| t.access_mode != crate::tag::AccessMode::WriteOnly))
-        });
+    if let Some(id) = peer {
+        for_peer(state, &mut batch, id).await;
     }
     let json_data = serde_json::to_string(&batch).unwrap_or_else(|_| "{}".to_string());
     Ok(Event::default().event("tag_update").data(json_data))
@@ -306,9 +313,16 @@ pub struct ValuesQuery {
 /// answer rather than a subscription.
 pub async fn tag_values_handler<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
+    identity: Option<axum::Extension<crate::auth::Identity>>,
     axum::extract::Query(query): axum::extract::Query<ValuesQuery>,
 ) -> axum::Json<TelemetryBatch> {
     let mut batch = snapshot_batch(&state).await;
+    if let Some(peer) = identity
+        .as_ref()
+        .and_then(|i| i.via.strip_prefix("pairing:"))
+    {
+        for_peer(&state, &mut batch, peer).await;
+    }
     if let Some(prefix) = &query.prefix {
         batch.updates.retain(|u| u.uri.starts_with(prefix.as_str()));
     }

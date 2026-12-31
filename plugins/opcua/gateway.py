@@ -102,6 +102,9 @@ class Entry:
     interval_ms: int = 0
     due: float = 0
     valid: bool = False
+    mode: str = "cyclic"
+    last: ua.DataValue | None = None
+    latest: ua.DataValue | None = None
 
 
 class Commands(AttributeService):
@@ -111,6 +114,23 @@ class Commands(AttributeService):
         super().__init__(server.iserver.aspace)
         self.runtime = runtime
         self.entries = entries
+
+    def read(self, params, user=User(role=UserRole.Admin)):
+        # On-demand nodes keep their subscription cache empty. Only an authorized
+        # Read request can pull the latest GOOD sample from the local snapshot.
+        result = super().read(params, user)
+        now = time.monotonic()
+        for i, item in enumerate(params.NodesToRead):
+            entry = self.entries.get(item.NodeId)
+            if (not entry or entry.mode != "on_demand" or not entry.valid or entry.latest is None
+                    or "R" not in entry.access or item.AttributeId != ua.AttributeIds.Value
+                    or self.read_denial(item, user) is not None):
+                continue
+            if entry.last is None or now >= entry.due:
+                entry.last = entry.latest
+                entry.due = now + entry.interval_ms / 1000
+            result[i] = entry.last
+        return result
 
     async def write(self, params, user=None):
         if user is None or user.role == UserRole.Admin:  # internal server updates
@@ -149,6 +169,7 @@ async def unavailable(entry, code):
     if entry.valid or entry.due == 0:
         await entry.node.write_data_value(ua.DataValue(StatusCode=ua.StatusCode(code)))
     entry.valid = False
+    entry.latest = entry.last = None
 
 
 async def publish(folder, ns, entries, rows, writes):
@@ -159,7 +180,7 @@ async def publish(folder, ns, entries, rows, writes):
         rule = row.get("export")
         sample = row.get("sample") or {}
         kind = TYPES.get(sample.get("type"))
-        if not rule or not kind or ":" in uri or not uri.startswith(("internal.", "external.")):
+        if not rule or not kind or ":" in uri or "." not in uri or uri.partition(".")[0].lower() in {"internal", "external", "kernel"}:
             continue
         access = rule["access"]
         if not writes or kind == ua.VariantType.String or row["access_mode"] != "READ_WRITE":
@@ -176,22 +197,31 @@ async def publish(folder, ns, entries, rows, writes):
             continue  # Fail closed until a restart recreates this NodeId with its new type.
         seen.add(key)
         await permissions(entry, access)
-        if entry.interval_ms != rule["interval_ms"]:
+        mode = rule.get("mode", "cyclic")
+        if entry.interval_ms != rule["interval_ms"] or entry.mode != mode:
             entry.interval_ms = rule["interval_ms"]
+            entry.mode = mode
             entry.due = 0
+            entry.last = entry.latest = None
+            if mode == "on_demand":
+                await unavailable(entry, ua.StatusCodes.BadNoData)
         if sample.get("quality_name") != "GOOD" or sample.get("value") is None:
             await unavailable(entry, ua.StatusCodes.BadNoData)
             continue
         if "R" not in access:
             if entry.due == 0:
                 await unavailable(entry, ua.StatusCodes.BadNotReadable)
-        elif not entry.valid or now >= entry.due:
+        elif entry.mode == "on_demand" or not entry.valid or now >= entry.due:
             timestamp = sample.get("timestamp_ns")
             source = datetime.fromtimestamp(timestamp / 1e9, UTC) if timestamp else None
-            await entry.node.write_data_value(ua.DataValue(
-                ua.Variant(sample["value"], kind), SourceTimestamp=source))
+            value = ua.DataValue(ua.Variant(sample["value"], kind), SourceTimestamp=source)
+            if entry.mode == "on_demand":
+                entry.latest = value
+            elif entry.mode != "on_change" or entry.last is None or entry.last.Value != value.Value:
+                await entry.node.write_data_value(value)
+                entry.last = value
         entry.valid = True
-        if now >= entry.due:
+        if entry.mode != "on_demand" and now >= entry.due:
             entry.due = now + entry.interval_ms / 1000
     for key, entry in entries.items():
         if key not in seen:
