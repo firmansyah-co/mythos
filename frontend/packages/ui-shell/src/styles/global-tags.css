@@ -1,0 +1,23 @@
+.global-tags__head, .global-tags__link, .global-tags .editor__tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  padding: 10px 14px;
+  height: auto;
+  border-bottom: 1px solid var(--c-rule);
+  background: var(--c-surface-alt);
+}
+.global-tags__head { gap: var(--gap-3); padding-block: var(--gap-4); }
+.global-tags__head > div { flex: 1; min-width: 150px; }
+.global-tags__head > svg, .global-tags__link svg { color: var(--c-accent); }
+.global-tags__head strong { font-size: var(--fs-lg); }
+.global-tags small { display: block; margin-top: 3px; font-size: var(--fs-sm); color: var(--c-text-muted); }
+.global-tags__link { background: var(--c-surface); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.global-tags .editor__tools .search { flex: 1 1 160px; min-width: 0; max-width: 340px; }
+.global-tags select { max-width: 190px; }
+.global-tags .grid td { height: auto; padding-block: 9px; }
+.global-tags .grid td:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 190px; }
+.global-tags .editor__scroll > p { margin: var(--gap-4); }
+.global-tags .deploy-context { overflow-wrap: anywhere; }
+.global-tags .deploy-form p { margin: 0; line-height: 1.5; }

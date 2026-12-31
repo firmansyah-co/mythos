@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { ChevronRight, X } from 'lucide-react';
 import { editorPath } from '../data/derive';
 import { useTelemetry } from '../data/telemetry';
@@ -13,6 +14,8 @@ import { AuditWorkspace } from '../editors/AuditWorkspace';
 import { ModuleMount } from '../modules/ModuleMount';
 import { moduleEditor, useModuleUi } from '../modules/registry';
 import { useEditorNames } from './useEditorNames';
+
+const GlobalTagBrowser = lazy(() => import('../editors/GlobalTagBrowser'));
 
 /** An editor a module registered; says so plainly when no loaded module has it. */
 function ModuleEditorBody({ editor }: { editor: EditorRef }) {
@@ -43,6 +46,8 @@ function EditorBody({ editor }: { editor: EditorRef }) {
   switch (editor.kind) {
     case 'overview':
       return <ProjectOverview />;
+    case 'global-tags':
+      return <Suspense fallback={<p className="muted">Loading tag browser…</p>}><GlobalTagBrowser /></Suspense>;
     case 'plant':
       return <PlantEditor />;
     case 'devices':
@@ -92,7 +97,7 @@ export function WorkArea() {
 
   const path = editorPath(editor, project.name, names, modules);
   // The tag table and a module's live editors (an HMI screen) show values from the stream.
-  const live = editor.kind === 'tags' || moduleEditor(modules, editor.kind)?.item.live === true;
+  const live = editor.kind === 'tags' || editor.kind === 'global-tags' || moduleEditor(modules, editor.kind)?.item.live === true;
   const online = stream === 'OPEN' && live;
 
   return (

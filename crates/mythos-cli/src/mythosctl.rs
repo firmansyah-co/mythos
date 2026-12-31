@@ -36,6 +36,29 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Browse the controller's global tag catalog and live link states.
+    Tags,
+    /// Read a project's OPC UA export rules.
+    TagExports { project: String },
+    /// Configure one local public tag. Set access to off to remove its rule.
+    ShareTag {
+        project: String,
+        uri: String,
+        #[arg(long, value_parser=["R","W","RW","off"])]
+        access: String,
+        #[arg(long)]
+        interval_ms: Option<u64>,
+    },
+    /// Connect two assigned managed runtimes as mutual viewers.
+    ConnectRuntimes {
+        project: String,
+        #[arg(long)]
+        logic: String,
+        #[arg(long)]
+        hmi: String,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Read live mDNS candidates, paired nodes, and controller inventory.
     Discover,
     /// Read installed versions, processes and HTTPS health.
@@ -152,8 +175,52 @@ fn online(cli: &Cli) -> Result<Value, String> {
     if cli.target_dir.is_some() {
         return Err("--target-dir is only valid for offline deploy".into());
     }
+    let project_route = |id: &str, suffix: &str| -> Result<String, String> {
+        if cli.node.is_some() || !mythos_core::storage::is_valid_project_id(id) {
+            return Err("provide a valid project on the directly connected controller".into());
+        }
+        Ok(format!("/api/v1/projects/{id}/{suffix}"))
+    };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::Tags => {
+            if cli.node.is_some() {
+                return Err("use --controller for the tag owner".into());
+            }
+            return call(cli, "GET", "/api/v1/global-tags", None);
+        }
+        Command::TagExports { project } => {
+            return call(cli, "GET", &project_route(project, "tag-exports")?, None)
+        }
+        Command::ShareTag {
+            project,
+            uri,
+            access,
+            interval_ms,
+        } => {
+            return call(
+                cli,
+                "PUT",
+                &project_route(project, "tag-exports")?,
+                Some(json!({"uri":uri,"access":access,"interval_ms":interval_ms})),
+            )
+        }
+        Command::ConnectRuntimes {
+            project,
+            logic,
+            hmi,
+            yes,
+        } => {
+            if !yes {
+                return Err("confirm mutual viewer pairing with --yes".into());
+            }
+            return call(
+                cli,
+                "POST",
+                &project_route(project, "plant/connect")?,
+                Some(json!({"logic":logic,"hmi":hmi,"confirm":true})),
+            );
+        }
         Command::Status | Command::Discover => {
             return match &cli.node {
                 Some(id) => call(

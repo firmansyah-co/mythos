@@ -297,7 +297,13 @@ impl Pairings {
     }
 
     pub fn peer(&self, id: &str) -> Option<Peer> {
-        self.peers().into_iter().find(|p| p.id == id)
+        self.stored
+            .lock()
+            .unwrap()
+            .peers
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
     }
 
     /// The paired node presenting `token`, as an identity with the role it was granted.

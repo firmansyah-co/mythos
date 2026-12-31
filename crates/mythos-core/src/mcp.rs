@@ -238,6 +238,17 @@ fn confirm_body() -> Value {
     })
 }
 
+fn connect_runtimes_body() -> Value {
+    json!({"type":"object","required":["logic","hmi","confirm"],"additionalProperties":false,
+        "properties":{"logic":{"type":"string"},"hmi":{"type":"string"},"confirm":{"type":"boolean"}}})
+}
+
+fn tag_export_body() -> Value {
+    json!({"type":"object","required":["uri","access"],"additionalProperties":false,
+        "properties":{"uri":{"type":"string"},"access":{"type":"string","enum":["off","R","W","RW"]},
+        "interval_ms":{"type":"integer","minimum":100,"maximum":60000}}})
+}
+
 fn download_plant_body() -> Value {
     let mut schema = confirm_body();
     schema["properties"]["expected_devices"] = json!({
@@ -1285,6 +1296,50 @@ pub const TOOLS: &[Tool] = &[
         path: "/api/v1/alarms/:id/unshelve",
         query: &[],
         body: None,
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "connect_runtimes",
+        title: "Connect managed runtimes",
+        description: "As administrator, pair this plant's active managed Logic and HMI nodes as mutual viewers. Supply both reviewed node IDs and confirm true. Existing pairings stay unchanged.",
+        method: "POST",
+        path: "/api/v1/projects/:id/plant/connect",
+        query: &[],
+        body: Some(connect_runtimes_body),
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "global_tags",
+        title: "Browse global tags",
+        description: "List local public tags and remote device samples with source, type, quality, link status and effective OPC UA exports.",
+        method: "GET",
+        path: "/api/v1/global-tags",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "tag_exports",
+        title: "List project OPC UA exports",
+        description: "Read configured per-tag permissions and update intervals for the project.",
+        method: "GET",
+        path: "/api/v1/projects/:id/tag-exports",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "set_tag_export",
+        title: "Configure one OPC UA export",
+        description: "Set R, W or RW with interval_ms (100 through 60000) for a local public tag or remove its rule with off. A gateway must be commissioned separately.",
+        method: "PUT",
+        path: "/api/v1/projects/:id/tag-exports",
+        query: &[],
+        body: Some(tag_export_body),
         read_only: false,
         destructive: true,
     },

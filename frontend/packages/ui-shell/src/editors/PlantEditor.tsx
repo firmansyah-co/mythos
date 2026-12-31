@@ -234,6 +234,7 @@ export function PlantEditor() {
         <button type="button" className="btn btn--flat" onClick={() => void load()}>
           <RefreshCw size={13} aria-hidden /> Compare again
         </button>
+        <button className="btn" type="button" onClick={() => useWorkbench.getState().openEditor('global-tags')}>Global Tag Browser</button>
         {mayChange && (
           <button type="button" className="btn btn--flat" onClick={() => void downloadAll()}>
             <Download size={13} aria-hidden /> Download all

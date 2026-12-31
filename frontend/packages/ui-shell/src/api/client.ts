@@ -303,6 +303,28 @@ export interface PlantDevice {
   node: { id: string | null; name: string | null; this?: boolean; paired?: boolean } | null;
 }
 
+export interface ExportRule {
+  access: 'R' | 'W' | 'RW';
+  interval_ms: number;
+}
+
+export type ExportRules = Record<string, ExportRule>;
+
+export interface GlobalTag {
+  uri: string;
+  source?: string | null;
+  source_ms?: number | null;
+  access_mode: string;
+  export?: ExportRule | null;
+  sample?: { type: string } | null;
+}
+
+export interface GlobalTags {
+  project_id: string | null;
+  tags: GlobalTag[];
+  links: RemoteLink[] | null;
+}
+
 /** What compare says of a device. Unreachable is never reported as the same. */
 export interface DeviceComparison {
   device: string;
@@ -928,6 +950,14 @@ export const api = {
       `/api/v1/projects/${encodeURIComponent(projectId)}/plant/devices/${encodeURIComponent(deviceId)}`,
       json('PUT', { name, node })
     ),
+  getGlobalTags: () => request<GlobalTags>('/api/v1/global-tags'),
+  getTagExports: (project: string) => request<ExportRules>(`/api/v1/projects/${encodeURIComponent(project)}/tag-exports`),
+  setTagExport: (project: string, uri: string, rule: ExportRule | null) =>
+    request<ExportRules>(`/api/v1/projects/${encodeURIComponent(project)}/tag-exports`,
+      json('PUT', { uri, ...(rule ?? { access: 'off' }) })),
+  connectRuntimes: (project: string, logic: string, hmi: string) =>
+    request<{ logic: string; hmi: string; existing: boolean }>(`/api/v1/projects/${encodeURIComponent(project)}/plant/connect`,
+      json('POST', { logic, hmi, confirm: true })),
   getRemoteLinks: () => request<{ devices: RemoteLink[]; note?: string }>('/api/v1/remote'),
   compareDevice: (projectId: string, deviceId: string) =>
     request<DeviceComparison>(

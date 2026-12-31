@@ -993,6 +993,33 @@ try {
   await sleep(1500);
   check('and after it the device still compares as the project says', (await evaluate(`__t.text('[data-testid="plant-device-state"]')[0]`)) === 'SAME AS PROJECT',
     await evaluate(`__t.text('[data-testid="plant-device-state"]')[0]`));
+  await evaluate(`__t.click('Global Tag Browser')`);
+  {
+    const edit = `[aria-label^="Configure OPC UA ${STEAM_TAG}"]`;
+    check('Global Tag Browser opens from Plant and shows a live field value',
+      !!(await until(`__t.has('${edit}') && __t.has('[data-testid="global-tags"] [data-state="live"]')`)));
+    await shot('e2e_global_tags');
+    await evaluate(`document.querySelector('${edit}').click()`);
+    await until(`__t.has('[data-testid="tag-export-drawer"] select')`);
+    await evaluate(`__t.type('Gateway access', 'R')`);
+    await until(`__t.has('[data-testid="tag-export-drawer"] input[type="number"]')`);
+    await evaluate(`__t.type('Update interval (ms)', '250')`);
+    await sleep(300);
+    await shot('e2e_tag_export');
+    await evaluate(`__t.click('Save rule')`);
+    check('a 250 ms OPC UA read rule persists on the owning project',
+      !!(await until(`__t.text('${edit}')[0]?.includes('250 ms')`)) &&
+      (await (await api(base + '/api/v1/projects/plant_a/tag-exports')).json())[STEAM_TAG]?.access === 'R');
+    await evaluate(`document.querySelector('${edit}').click()`);
+    await until(`__t.has('[data-testid="tag-export-drawer"] select')`);
+    await evaluate(`__t.type('Gateway access', 'off')`);
+    await evaluate(`__t.click('Save rule')`);
+    check('disabling export removes the rule from the project',
+      !!(await until(`__t.text('${edit}')[0] === 'Off'`)) &&
+      !(STEAM_TAG in (await (await api(base + '/api/v1/projects/plant_a/tag-exports')).json())));
+  }
+  await evaluate(`document.querySelector('.workarea__close').click(); true`);
+  await until(`__t.has('[data-testid="plant-editor"]')`);
   await evaluate(`document.querySelector('.workarea__close').click(); true`); await sleep(400);
 
   // 8b. A module's workbench UI (ADR-011 §2.3): the notes service module brings a tree section

@@ -306,7 +306,11 @@ fn follow(pairings: Arc<Pairings>, links: Links, node: String, stop: Arc<AtomicB
                         Some(&token),
                         SILENCE,
                         |event, data| {
-                            if stop.load(Ordering::SeqCst) {
+                            if stop.load(Ordering::SeqCst)
+                                || !pairings.peer(&node).is_some_and(|p| {
+                                    p.token_to_it == token && p.fingerprint == fingerprint
+                                })
+                            {
                                 return false;
                             }
                             if event != "tag_update" {
