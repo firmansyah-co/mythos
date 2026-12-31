@@ -4,6 +4,7 @@ import { api, hasRole, type ArtifactSecurity, type ArtifactKey } from '../../api
 import { useSession } from '../../data/session';
 import { useWorkbench } from '../../data/workbench';
 import { describeError } from './format';
+import { EmbeddedTrials } from './EmbeddedTrials';
 import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 type Drawer = 'generate' | 'add' | 'sign' | null;
@@ -145,6 +146,7 @@ export function ArtifactSecuritySettings() {
           </div>
           <button type="button" className="btn" disabled={!maySign || !project || busy} onClick={() => setDrawer('sign')}>Sign runtimes</button>
         </section>
+        <EmbeddedTrials key={project?.id} project={project?.id} keys={keyRows} mayManage={maySign} />
       </>}
       <SettingsEditDrawer
         open={drawer !== null}

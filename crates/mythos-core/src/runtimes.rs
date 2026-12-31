@@ -1770,7 +1770,7 @@ const ARTIFACT_KEYRING_FILE: &str = "artifact-keys.json";
 const ARTIFACT_SECURITY_FILE: &str = "artifact-security.json";
 const ARTIFACT_KEYRING_VERSION: u32 = 1;
 const ARTIFACT_SECURITY_VERSION: u32 = 1;
-const ARTIFACT_AUTH_DOMAIN: &[u8] = b"MYTHOS-ARTIFACT-AUTH-V1\0";
+use mythos_logic_runtime_core::banks::AUTH_DOMAIN as ARTIFACT_AUTH_DOMAIN;
 
 /// The canonical byte sequence signed for one runtime program.
 ///

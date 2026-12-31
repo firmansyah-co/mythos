@@ -770,6 +770,21 @@ fn io_config_body() -> Value {
     })
 }
 
+fn embedded_action_body() -> Value {
+    let revision = json!({"type":"integer","minimum":1,"maximum":mythos_logic_runtime_core::banks::MAX_REVISION});
+    json!({"type":"object","oneOf":[
+        {"type":"object","additionalProperties":false,"required":["operation","program","revision","budget"],
+         "properties":{"operation":{"const":"prepare"},"program":{"type":"string"},"revision":revision,
+            "budget":{"type":"integer","minimum":1,"maximum":mythos_logic_runtime_core::banks::MAX_BUDGET}}},
+        {"type":"object","additionalProperties":false,"required":["operation","artifact"],
+         "properties":{"operation":{"const":"stage"},"artifact":{"type":"object","additionalProperties":false,
+            "required":["key_id","message_b64","signature_b64"],
+            "properties":{"key_id":{"type":"string"},"message_b64":{"type":"string"},"signature_b64":{"type":"string"}}}}},
+        {"type":"object","additionalProperties":false,"required":["operation","revision"],
+         "properties":{"operation":{"enum":["activate","rollback","boot","discard"]},"revision":revision}}
+    ]})
+}
+
 fn artifact_security_edit_body() -> Value {
     json!({
         "type": "object",
@@ -820,6 +835,28 @@ const RUNTIME_PROJECT: &[(&str, &str)] = &[(
 )];
 
 pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: "get_embedded_banks",
+        title: "Read embedded program slots",
+        description: "Read the isolated host trial for the project's rp2040 or esp32 profile. Each occupied slot is checked again against current trust. No board is accessed.",
+        method: "GET",
+        path: "/api/v1/projects/:id/embedded/:target",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "manage_embedded_banks",
+        title: "Test a signed embedded program",
+        description: "Engineer only. Host trial for rp2040 or esp32. Prepare a saved program and sign the decoded message_b64 externally. Stage the signed artifact in the inactive slot, replacing the previous fallback. Activate or discard by staged revision. Roll back by previous revision. Boot with highest_revision to test recovery. No private key, board or field I/O is involved in these requests.",
+        method: "POST",
+        path: "/api/v1/projects/:id/embedded/:target",
+        query: &[],
+        body: Some(embedded_action_body),
+        read_only: false,
+        destructive: true,
+    },
     Tool {
         name: "get_artifact_security",
         title: "Read artifact trust policy",

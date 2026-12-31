@@ -504,3 +504,202 @@ async fn a_save_into_the_active_project_in_another_case_is_applied_and_one_not_a
     );
     rig.io.shutdown().await;
 }
+
+mod embedded {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use mythos_core::runtimes::artifact_signing_bytes;
+    use mythos_logic_runtime_core::{banks::Target, envelope_size, write_envelope};
+    use ring::signature::Ed25519KeyPair;
+
+    const TRUST: &str = "/api/v1/system/artifact-security";
+    const RP: &str = "/api/v1/projects/plant_a/embedded/rp2040";
+    const ESP: &str = "/api/v1/projects/plant_a/embedded/esp32";
+    async fn post(rig: &Rig, path: &str, body: Value, status: u16) -> Value {
+        let (got, reply) = rig.request("POST", path, Some(body)).await;
+        assert_eq!(got.as_u16(), status, "{reply}");
+        reply
+    }
+    async fn key(rig: &Rig, id: &str) -> Ed25519KeyPair {
+        let created = post(
+            rig,
+            TRUST,
+            json!({"operation":"generate_key","key_id":id}),
+            200,
+        )
+        .await;
+        Ed25519KeyPair::from_pkcs8(
+            &STANDARD
+                .decode(created["private_key_pkcs8_b64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+    }
+    fn stage(pair: &Ed25519KeyPair, id: &str, target: Target, revision: u64, budget: u32) -> Value {
+        let mlbc = include_bytes!(
+            "../../mythos-logic-compiler/tests/fixtures/format1/integers_and_control.mlbc"
+        );
+        let mut envelope = vec![0; envelope_size(mlbc.len()).unwrap()];
+        write_envelope(&mut envelope, mlbc, target.id(), target.limits(), budget).unwrap();
+        let program = serde_json::from_value(
+            json!({"name":"Counter","version":"0.1","interval_ms":10,"code":hex::encode(envelope)}),
+        )
+        .unwrap();
+        let message = artifact_signing_bytes(&program, target.id(), Some(revision)).unwrap();
+        json!({"operation":"stage","artifact":{"key_id":id,"message_b64":STANDARD.encode(&message),"signature_b64":STANDARD.encode(pair.sign(&message).as_ref())}})
+    }
+    fn action(operation: &str, revision: u64) -> Value {
+        json!({"operation":operation,"revision":revision})
+    }
+
+    #[tokio::test]
+    async fn embedded_banks_reject_invalid_packages_and_rollback_preserves_the_high_water_mark() {
+        let rig = rig().await;
+        let signer = key(&rig, "test").await;
+        let stage_at = |rev| stage(&signer, "test", Target::Rp2040, rev, 100000);
+        let mut corrupt = stage_at(1);
+        corrupt["artifact"]["signature_b64"] = json!(STANDARD.encode([0u8; 64]));
+        post(&rig, RP, corrupt, 422).await;
+        post(&rig, RP, stage_at(0), 422).await;
+        post(&rig, ESP, stage_at(1), 422).await;
+        let first = post(&rig, RP, stage_at(1), 200).await;
+        assert!(first["active"].is_null());
+        assert_eq!(first["other"]["bank"], "A");
+        post(&rig, RP, action("activate", 2), 409).await;
+        let one = post(&rig, RP, action("activate", 1), 200).await;
+        assert_eq!(one["active"]["verified"], true);
+        assert!(one["result"]["instructions"].as_u64().unwrap() > 0);
+        post(&rig, RP, stage_at(2), 200).await;
+        let two = post(&rig, RP, action("activate", 2), 200).await;
+        assert_eq!(two["active"]["bank"], "B");
+        assert_eq!(two["other"]["phase"], "previous");
+        let back = post(&rig, RP, action("rollback", 1), 200).await;
+        assert_eq!(back["active"]["revision"], 1);
+        assert_eq!(back["highest_revision"], 2);
+        post(&rig, RP, stage_at(2), 409).await;
+        post(&rig, RP, stage_at(3), 200).await;
+        post(&rig, RP, action("discard", 3), 200).await;
+        post(&rig, RP, stage_at(3), 409).await;
+        let (_, separate) = rig.request("GET", ESP, None).await;
+        assert_eq!(separate["highest_revision"], 0);
+        let (_, other) = rig
+            .request("GET", "/api/v1/projects/plant_b/embedded/rp2040", None)
+            .await;
+        assert_eq!(other["highest_revision"], 0);
+        rig.io.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn embedded_failed_scan_or_interrupted_trial_keeps_the_confirmed_program() {
+        let rig = rig().await;
+        let signer = key(&rig, "test").await;
+        let stage_at = |rev, budget| stage(&signer, "test", Target::Esp32, rev, budget);
+        post(&rig, ESP, stage_at(1, 100000), 200).await;
+        post(&rig, ESP, action("activate", 1), 200).await;
+        post(&rig, ESP, stage_at(2, 1), 200).await;
+        let failed = post(&rig, ESP, action("activate", 2), 422).await;
+        assert!(
+            failed["error"].as_str().unwrap().contains("BudgetExceeded"),
+            "{failed}"
+        );
+        let (_, status) = rig.request("GET", ESP, None).await;
+        assert_eq!(status["active"]["revision"], 1);
+        assert!(status["other"].is_null());
+        post(&rig, ESP, stage_at(3, 100000), 200).await;
+        // Persist the exact selector present after begin_trial and before the scan completed.
+        let dir = rig
+            .dir
+            .path()
+            .join(".mythos-system/embedded/plant_a")
+            .join(Target::Esp32.id().to_string());
+        let path = dir.join("selector.json");
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        record["banks"]["other"][0] = json!("trial");
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        post(&rig, ESP, action("activate", 3), 409).await;
+        let recovered = post(&rig, ESP, action("boot", 3), 200).await;
+        assert_eq!(recovered["result"]["outcome"], "recovered");
+        assert_eq!(recovered["active"]["revision"], 1);
+        assert_eq!(recovered["highest_revision"], 3);
+        assert!(recovered["other"].is_null());
+        post(&rig, ESP, stage_at(4, 100000), 200).await;
+        post(&rig, ESP, action("activate", 4), 200).await;
+        std::fs::write(dir.join("B.json"), "broken").unwrap();
+        let fallback = post(&rig, ESP, action("boot", 4), 200).await;
+        assert_eq!(fallback["result"]["outcome"], "rolled_back");
+        assert_eq!(fallback["active"]["revision"], 1);
+        record["banks"].as_object_mut().unwrap().remove("active");
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(
+            rig.request("GET", ESP, None).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            rig.request("GET", ESP, None).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        rig.io.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn embedded_rechecks_trust_on_each_trial_and_boot_and_refuses_an_untrusted_fallback() {
+        let rig = rig().await;
+        let first = key(&rig, "first").await;
+        let next = key(&rig, "next").await;
+        post(
+            &rig,
+            RP,
+            stage(&first, "first", Target::Rp2040, 1, 100000),
+            200,
+        )
+        .await;
+        post(&rig, RP, action("activate", 1), 200).await;
+        post(
+            &rig,
+            RP,
+            stage(&next, "next", Target::Rp2040, 2, 100000),
+            200,
+        )
+        .await;
+        post(
+            &rig,
+            TRUST,
+            json!({"operation":"revoke_key","key_id":"next"}),
+            200,
+        )
+        .await;
+        let rejected = post(&rig, RP, action("activate", 2), 422).await;
+        assert!(rejected["error"].as_str().unwrap().contains("revoked"));
+        post(
+            &rig,
+            TRUST,
+            json!({"operation":"revoke_key","key_id":"next","revoked":false}),
+            200,
+        )
+        .await;
+        post(
+            &rig,
+            RP,
+            stage(&next, "next", Target::Rp2040, 3, 100000),
+            200,
+        )
+        .await;
+        post(&rig, RP, action("activate", 3), 200).await;
+        for id in ["first", "next"] {
+            post(
+                &rig,
+                TRUST,
+                json!({"operation":"remove_key","key_id":id}),
+                200,
+            )
+            .await;
+        }
+        post(&rig, RP, action("rollback", 1), 422).await;
+        post(&rig, RP, action("boot", 3), 422).await;
+        let (_, status) = rig.request("GET", RP, None).await;
+        assert_eq!(status["active"]["verified"], false);
+        assert_eq!(status["other"]["verified"], false);
+        rig.io.shutdown().await;
+    }
+}

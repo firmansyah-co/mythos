@@ -1,5 +1,7 @@
 //! Headless deployment and online runtime controls for the MythOS workbench.
 
+mod embedded;
+
 use clap::{Parser, Subcommand};
 use mythos_update::config::CliConfig;
 use mythos_update::profile::{activate_profile_modules, install_profile_bundle};
@@ -36,6 +38,14 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Test signed Logic programs in two host slots. No device or field I/O is accessed.
+    Embedded {
+        project: String,
+        #[arg(value_parser = ["rp2040", "esp32"])]
+        target: String,
+        #[command(subcommand)]
+        action: embedded::Action,
+    },
     /// List loaded logic runtimes, tasks, scan metrics, forces and output confirmations.
     Runtimes,
     /// Operate a loaded PLC runtime on the connected controller. See runtimes for its project and ID.
@@ -347,6 +357,14 @@ fn online(cli: &Cli) -> Result<Value, String> {
     };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::Embedded {
+            project,
+            target,
+            action,
+        } => {
+            let path = project_route(project, &format!("embedded/{target}"))?;
+            return action.execute(cli, &path, target);
+        }
         Command::Runtimes | Command::Runtime { .. } if cli.node.is_some() => {
             return Err("connect directly to the controller that runs the program".into());
         }

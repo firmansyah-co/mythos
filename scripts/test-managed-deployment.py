@@ -251,6 +251,41 @@ END_PROGRAM"""
     print("PASS PLC project guard, run, watch, force, release, stop, warm and cold restart")
 
 
+def embedded_lifecycle(cli, work):
+    """The Counter created in logic_lifecycle stays stopped throughout the isolated trials."""
+    project = "scheduler_test"
+    generated = cli("artifact-key-generate", "bench")
+    private = work / "producer.key"
+    with private.open("x") as f:
+        private.chmod(0o600)
+        f.write(generated["private_key_pkcs8_b64"])
+    for profile in ("rp2040", "esp32"):
+        bench = functools.partial(cli, "embedded", project, profile)
+        assert bench("status")["highest_revision"] == 0
+        for revision, budget in [(1, 100000), (2, 1), (3, 100000)]:
+            package = work / f"{profile}-{revision}.json"
+            bench(
+                "build", "Counter", "--revision", str(revision), "--budget", str(budget),
+                "--key-id", "bench", "--private-key", private, "--out", package,
+            )
+            assert generated["private_key_pkcs8_b64"] not in package.read_text()
+            bench("stage", package, fails="--yes")
+            assert bench("stage", package, "--yes")["other"]["verified"]
+            if budget == 1:
+                bench("activate", str(revision), fails="BudgetExceeded")
+                assert bench("status")["active"]["revision"] == 1
+            else:
+                result = bench("activate", str(revision))
+                assert result["result"]["instructions"] > 0
+                assert result["active"]["revision"] == revision
+        assert bench("rollback", "1")["active"]["revision"] == 1
+        assert bench("boot", "3")["result"]["outcome"] == "booted"
+        bench("stage", package, "--yes", fails="HTTP 409")
+    private.unlink()
+    assert cli("runtimes")["runtimes"][0]["mode"] == "stop"
+    print("PASS local signing, two target profiles, rejected scan, rollback and replay refusal")
+
+
 def smoke(work):
     prepare(work)
     hmi, hmi_sha = package(work, "1.0.0", "hmi-runtime")
@@ -277,6 +312,7 @@ def smoke(work):
         assert candidate["candidate"] and candidate["fingerprint"] == pin
         print("PASS mDNS candidate and fingerprint")
         logic_lifecycle(b, edge_api)
+        embedded_lifecycle(b, work)
         remote = functools.partial(a, "--node", node)
         remote("status", fails="not paired")
         for role in ["viewer", "admin"]:
