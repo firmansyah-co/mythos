@@ -74,6 +74,24 @@ def wait_for(check):
     raise TimeoutError("fixture did not become ready")
 
 
+def local_api(http_port):
+    client = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    )
+
+    def api(path, body=None):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{http_port}/api/v1/{path}",
+            data=json.dumps(body).encode() if body else None,
+            headers={"Content-Type": "application/json"},
+        )
+        with client.open(req, timeout=10) as response:
+            return json.load(response)
+
+    return api
+
+
 @contextlib.contextmanager
 def controller(work, role):
     storage = work / role
@@ -100,20 +118,7 @@ def controller(work, role):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    client = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
-    )
-
-    def api(path, body=None):
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{http_port}/api/v1/{path}",
-            data=json.dumps(body).encode() if body else None,
-            headers={"Content-Type": "application/json"},
-        )
-        with client.open(req, timeout=10) as response:
-            return json.load(response)
-
+    api = local_api(http_port)
     try:
         wait_for(lambda: api("health"))
         api(
@@ -228,6 +233,10 @@ def smoke(work):
                 remote("start", PROFILE, fails="403")
                 a("unpair", node)
         print("PASS unpaired, wrong fingerprint, viewer denied, admin paired")
+        login = {
+            "username": "operator_admin",
+            "password": secrets.token_hex(14) + "Aa1!",
+        }
         for index, (name, digest) in enumerate(packages):
             url = f"http://127.0.0.1:{feed.server_port}/{name}"
             args = ("--profile", PROFILE, "--source", url, "--sha256", digest)
@@ -238,14 +247,26 @@ def smoke(work):
             assert result["module_activation"]["status"] == "on_start"
             assert remote("status")["managed"][0]["state"] == "stopped"
             started = remote("start", PROFILE)
-            assert started["runtime"]["state"] == "running" and started["setup_code"]
             first = started["runtime"]
-            if not index:
-                runtime_data = (
-                    work / "edge/.mythos-system/runtime-data" / PROFILE / "projects"
+            assert first["state"] == "running"
+            child = local_api(first["endpoint"]["http_port"])
+            if index:
+                assert not started["setup_code"]
+                child("auth/login", login)
+                assert "retain_me" in child("projects")
+            else:
+                child("auth/setup", {**login, "setup_code": started["setup_code"]})
+                child(
+                    "projects",
+                    {
+                        "id": "retain_me",
+                        "name": "Retention",
+                        "description": "",
+                        "author": "fixture",
+                    },
                 )
-                marker = runtime_data / "retention-test.txt"
-                marker.write_text("retained")
+                assert not child("modules")["problems"]
+                assert "setup_code" not in remote("status")["managed"][0]
                 remote("uninstall", PROFILE, "--yes", fails="busy")
                 second = remote("restart", PROFILE)["runtime"]
                 assert (
@@ -286,8 +307,15 @@ def smoke(work):
         assert first["version"] == "1.1.0" and first["previous"] == "1.0.0"
         remote("stop", PROFILE)
         assert remote("rollback", PROFILE)["runtime"]["version"] == "1.0.0"
+        restored = remote("start", PROFILE)
+        assert not restored["setup_code"] and restored["runtime"]["version"] == "1.0.0"
+        child = local_api(restored["runtime"]["endpoint"]["http_port"])
+        child("auth/login", login)
+        assert "retain_me" in child("projects")
+        remote("stop", PROFILE)
         remote("uninstall", PROFILE, "--yes")
-        assert marker.read_text() == "retained" and not remote("status")["managed"]
+        projects = work / "edge/.mythos-system/runtime-data" / PROFILE / "projects"
+        assert (projects / "retain_me").is_dir() and not remote("status")["managed"]
         a("unpair", node)
         remote("status", fails="not paired")
         print(

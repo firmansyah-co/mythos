@@ -249,6 +249,26 @@ fn candidates_in(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
+// Earlier profile installs also copied their own binaries into <root>/modules.
+// Only that mirror of <root>/profiles/<profile>/<version>/bin is redundant.
+// Independent module roots must still report conflicting providers.
+fn profile_mirror(bundled: &Path, installed: &Path) -> bool {
+    let (Some(bin), Some(modules)) = (bundled.parent(), installed.parent()) else {
+        return false;
+    };
+    let Some(root) = modules.parent() else {
+        return false;
+    };
+    let Ok(relative) = bin.strip_prefix(root.join("profiles")) else {
+        return false;
+    };
+    modules.ends_with("modules")
+        && relative.components().count() == 3
+        && relative.ends_with("bin")
+        && bundled.file_name() == installed.file_name()
+        && same_binary(bundled, installed).unwrap_or(false)
+}
+
 fn same_binary(a: &Path, b: &Path) -> std::io::Result<bool> {
     use std::io::Read;
     let mut first = std::fs::File::open(a)?;
@@ -308,9 +328,7 @@ pub async fn discover(dirs: &[PathBuf]) -> Discovery {
                 Ok(manifest) => {
                     let key = (manifest.kind, manifest.provides.clone());
                     if let Some(first) = provided.get(&key) {
-                        if first.file_name() == path.file_name()
-                            && same_binary(first, &path).unwrap_or(false)
-                        {
+                        if profile_mirror(first, &path) {
                             continue;
                         }
                         discovery.problems.push(ModuleProblem {
@@ -1035,15 +1053,18 @@ mod tests {
     fn redundant_module_copies_must_match_to_the_last_byte() {
         let dir = std::env::temp_dir().join(format!("mythos-duplicate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let a = dir.join("a");
-        let b = dir.join("b");
+        let a = dir.join("profiles/logic-runtime/1.0/bin/mythos-module-logic");
+        let b = dir.join("modules/mythos-module-logic");
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
         let mut data = vec![0u8; 8193];
         std::fs::write(&a, &data).unwrap();
         std::fs::write(&b, &data).unwrap();
-        assert!(same_binary(&a, &b).unwrap());
+        assert!(profile_mirror(&a, &b));
+        assert!(!profile_mirror(&b, &a));
         data[8192] = 1;
         std::fs::write(&b, &data).unwrap();
-        assert!(!same_binary(&a, &b).unwrap());
+        assert!(!profile_mirror(&a, &b));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

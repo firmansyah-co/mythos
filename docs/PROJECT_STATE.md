@@ -101,7 +101,7 @@ tree that was tested. The follow-up documentation-only commit records this recei
   `MYTHOS_IDE_LOCAL_CONTROLLER=1` opt-in. The shared `mythosctl deploy` command and the HTTP
   profile transport verify the same archive, checksum, target and component manifest, install
   under `profiles` and switch the selected version atomically. Only connector packs are copied
-  into the host module directory. Identical copies of the same module are ignored during discovery.
+  into the host module directory. Discovery ignores byte-identical legacy profile mirrors and still reports independent duplicate providers.
 - Settings → Deployment Center and online `mythosctl` expose mDNS candidates, paired target
   inventory, install/update, start, stop, restart, rollback and uninstall. The controller checks
   each managed server over pinned HTTPS. The first start returns its one-time setup code to
