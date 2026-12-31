@@ -9,7 +9,7 @@
 #
 # Usage: ./scripts/e2e.sh
 #   MYTHOS_E2E_HTTP_PORT  server port          (default 18084)
-#   MYTHOS_E2E_SIM_PORT   simulated device port (default 1504)
+#   MYTHOS_E2E_SIM_PORT   simulated device port (default 15040, use five digits for visual comparisons)
 #   CHROMIUM              browser binary        (default: chromium, then chromium-browser, then google-chrome)
 #   MYTHOS_E2E_KEEP=1     keep the screenshots, logs, storage and Chromium profile after a pass
 #   MYTHOS_E2E_VISUALS=write  draw the visual regression set's pictures anew into
@@ -28,7 +28,8 @@ BUILD_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 if [[ "$BUILD_DIR" != /* ]]; then BUILD_DIR="$ROOT/$BUILD_DIR"; fi
 BUILD_DIR="$BUILD_DIR/debug"
 HTTP_PORT="${MYTHOS_E2E_HTTP_PORT:-18084}"
-SIM_PORT="${MYTHOS_E2E_SIM_PORT:-1504}"
+# The address is masked in screenshots. A shorter port shifts the unmasked Modbus unit text.
+SIM_PORT="${MYTHOS_E2E_SIM_PORT:-15040}"
 
 cannot_run() {
     printf 'FAIL e2e (not run): %s\n' "$1"

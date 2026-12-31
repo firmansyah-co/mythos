@@ -126,7 +126,9 @@ numeric or BOOL write intents. Rollback, embedded rendering and firmware conform
   API save and again before module start. Producer signing, trusted key administration and a
   signed-only activation policy are exposed through the controller, `mythosctl`, MCP and the
   workbench. Embedded slots and rollback behavior remain incomplete.
-- Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
+- The PC scheduler and the fixed-buffer runtime share the portable lifecycle. A host comparison
+  covers MLAR scan budgets and the safe-output latch. Settings and `mythosctl` expose PLC state
+  and restart commands. Full firmware scan conformance remains open.
 - Exercise the existing guarded PC write path on a target renderer using a compact screen artifact.
 
 **Exit gate**. `cargo build -Zbuild-std` or an equivalent target check succeeds for a supported
@@ -250,13 +252,12 @@ by a clean operator runbook on every supported host.
 
 The next implementation slices are intentionally small and independently verifiable.
 
-1. Adapt `plugins/runtime-vm` to use `mythos-logic-runtime-core` for lifecycle and safety state.
-2. Add embedded target signing verification, dual-bank slots and rollback proof.
-3. Add an HMI compiler route that produces a compact runtime model consumed by
+1. Add embedded target signing verification, dual-bank slots and rollback proof.
+2. Add an HMI compiler route that produces a compact runtime model consumed by
    `mythos-hmi-runtime-core`.
-4. Add direct scanner callback evaluation, signed event audit context and an end-to-end fault simulator.
-5. Add the shell theme switch, semantic tree keyboard model and custom safety dialog.
-6. Add cross-target build checks and a deterministic PC-versus-firmware conformance fixture.
+3. Add direct scanner callback evaluation, signed event audit context and an end-to-end fault simulator.
+4. Add the shell theme switch, semantic tree keyboard model and custom safety dialog.
+5. Add cross-target build checks and a deterministic PC-versus-firmware conformance fixture.
 
 ## Definition of product complete
 

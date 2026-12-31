@@ -33,6 +33,48 @@ target profile, their resource metadata is verified, and their declared cycle bu
 the scheduler. A future device agent replaces that adapter with UART, CAN, Ethernet or a vendor
 HAL.
 
+The fixed-buffer runtime and the PC scheduler share `Lifecycle` from the portable crate. Each
+successful start identifies a new run with a `ScanEpoch`. The PC retains its preemptible VM
+instruction pieces and per-task process images. The scheduler checks the epoch under the same
+lock that commits the images and shared blocks. Stop, a watchdog trip or a VM fault invalidates
+outstanding work. Each program waits for its own task to complete in the new run before it
+publishes. The host writes configured safe values and reports device confirmations separately.
+
+A fixed-buffer runtime must reinitialize its image after a fault. Calling stop or restoring a
+snapshot cannot clear that fault. The PC initializes each image before a warm restart and
+overlays only compatible RETAIN values. Cold start uses initial values throughout. Both paths
+release all forces and wait for the first input exchange. A zero MLAR instruction budget
+permits zero instructions, and the fault names the actual budget.
+
+### Operating a loaded PLC
+
+Use **Settings → Runtimes** for state, task timings, safe output confirmations, Run, Stop,
+Cold start and Release all. The Logic editor also provides live watch and individual force
+controls. Cold start requires confirmation, a fresh status, a reachable runtime and a known
+project. It resets RETAIN values even when already running. A command acknowledgement means
+the controller accepted a request for its next exchange. Read the runtime state again to
+confirm the outcome.
+
+The equivalent CLI commands use a directly connected controller with `--controller HOST:PORT`,
+`MYTHOS_FINGERPRINT` and `MYTHOS_TOKEN`. Use the project and identifier reported by
+`mythosctl runtimes`. The controller rejects a mismatched project with HTTP 409. The command
+`mythosctl start PROFILE` manages a server process separately from the PLC state.
+
+```text
+mythosctl runtimes
+mythosctl runtime PROJECT ID watch VARIABLE [VARIABLE...]
+mythosctl runtime PROJECT ID run
+mythosctl runtime PROJECT ID stop
+mythosctl runtime PROJECT ID cold-start --yes
+mythosctl runtime PROJECT ID force VARIABLE VALUE --yes
+mythosctl runtime PROJECT ID release VARIABLE --yes
+mythosctl runtime PROJECT ID release --all --yes
+```
+
+A viewer can read the list and watch. Changes require an engineer or administrator. A force
+accepts a JSON number or boolean and can affect outputs immediately. Watch returns a single
+response with the controller's freshness metadata. The CLI refuses `--node` for PLC commands.
+
 ### PC artifact activation
 
 The optional numeric `artifact_revision` belongs to a runtime instance. After a revisioned
@@ -137,9 +179,8 @@ the following metadata before this separation is considered complete.
 Activation validates the complete envelope before changing the active slot. A failed validation,
 watchdog restart or boot failure keeps the last known-good artifact active.
 
-The current host check provides monotonic ordering, persists PC revision metadata and verifies
-opt-in Ed25519 signatures against the trusted keyring before a module starts. It does not provide
-producer signing, keyring administration, an embedded active slot or rollback. Those remain
+The PC host checks revision ordering and signatures according to its trust policy. It supports
+producer signing and keyring administration. Embedded active slots and rollback execution remain
 deployment milestones.
 
 ## Safety boundary
@@ -156,7 +197,8 @@ write must still be checked by the host and recorded in the audit stream.
 ## Verification
 
 - Portable crates have unit tests that run on the host.
-- The next gate adds a bare-metal compile check for the smallest supported target.
+- Check the no-std lifecycle with `cargo check -p mythos-logic-runtime-core --target thumbv6m-none-eabi --target riscv32imc-unknown-none-elf` with both target libraries installed.
+- `plugins/runtime-vm/tests/tasks.rs` compares MLAR budget faults and output suppression on the PC adapter and fixed-buffer runtime. `scripts/test-managed-deployment.py` exercises the CLI against a local controller with no field bindings.
 - A conformance fixture will compare PC adapter and firmware harness scans from identical bytecode
   and inputs.
 - Fault injection covers bad artifacts, resource overflow, budget exhaustion, watchdog expiry,

@@ -161,7 +161,8 @@ test('the pattern covers the clocks, dates and process ids a run shows, and leav
   assert.deepEqual(covered('12/21/2026, 4:21:57 AM'), ['12/21/2026', '4:21:57 AM']);
   assert.deepEqual(covered('published 2026-11-22'), ['2026-11-22']);
   assert.deepEqual(covered('RUNNING · PID 310319'), ['PID 310319']);
-  // The run is given the simulated device's port: 1504 by default, another beside a second run.
+  // The default visual fixture and an explicit four-digit override.
+  assert.deepEqual(covered('Modbus TCP 127.0.0.1:15040 unit 1'), ['127.0.0.1:15040']);
   assert.deepEqual(covered('Modbus TCP 127.0.0.1:1514 unit 1'), ['127.0.0.1:1514']);
   for (const kept of ['ratio 3/4', 'v1.2.3', 'at 12:30', 'TON T#5s', 'Configured 3', 'build 0.1.0', 'http://127.0.0.1/releases']) {
     assert.deepEqual(covered(kept), [], kept);
