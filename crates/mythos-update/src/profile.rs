@@ -456,10 +456,12 @@ fn unique_suffix() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::install::exe;
+    use crate::release::TARGET;
     use tempfile::tempdir;
     use zip::write::FileOptions;
 
-    fn bundle(profile: &str, version: &str, target: &str) -> Vec<u8> {
+    fn bundle(profile: &str, version: &str) -> Vec<u8> {
         let mut bytes = Cursor::new(Vec::new());
         let mut archive = zip::ZipWriter::new(&mut bytes);
         let options = FileOptions::default();
@@ -467,7 +469,7 @@ mod tests {
             "schema_version": 1,
             "profile": profile,
             "version": version,
-            "target": target,
+            "target": TARGET,
             "components": ["mythos-module-modbus"],
             "module_uis": []
         });
@@ -476,7 +478,7 @@ mod tests {
             .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
             .unwrap();
         archive
-            .start_file("bin/mythos-module-modbus", options)
+            .start_file(format!("bin/{}", exe("mythos-module-modbus")), options)
             .unwrap();
         archive.write_all(b"module").unwrap();
         archive.finish().unwrap();
@@ -491,13 +493,13 @@ mod tests {
     #[test]
     fn installs_profile_and_persists_current_marker() {
         let root = tempdir().unwrap();
-        let bytes = bundle("connector-modbus", "1.2.3", "x86_64-unknown-linux-gnu");
+        let bytes = bundle("connector-modbus", "1.2.3");
         let source = root.path().join("bundle.zip");
         fs::write(&source, &bytes).unwrap();
         let record = install_profile_bundle(
             root.path(),
             "connector-modbus",
-            Some("x86_64-unknown-linux-gnu"),
+            Some(TARGET),
             source.to_str().unwrap(),
             &hash(&bytes),
             true,
@@ -521,7 +523,7 @@ mod tests {
             "schema_version": 1,
             "profile": "hmi-runtime",
             "version": "1.2.3",
-            "target": "x86_64-unknown-linux-gnu",
+            "target": TARGET,
             "components": ["mythos-module-hmi"],
             "module_uis": ["org.mythos.hmi"]
         });
@@ -530,7 +532,7 @@ mod tests {
             .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
             .unwrap();
         archive
-            .start_file("bin/mythos-module-hmi", options)
+            .start_file(format!("bin/{}", exe("mythos-module-hmi")), options)
             .unwrap();
         archive.write_all(b"module").unwrap();
         archive
@@ -545,7 +547,7 @@ mod tests {
         let record = install_profile_bundle(
             root.path(),
             "hmi-runtime",
-            Some("x86_64-unknown-linux-gnu"),
+            Some(TARGET),
             source.to_str().unwrap(),
             &hash(&bytes),
             true,
@@ -556,6 +558,11 @@ mod tests {
         assert_eq!(activation.module_uis, vec!["org.mythos.hmi".to_string()]);
         assert!(root
             .path()
+            .join("modules")
+            .join(exe("mythos-module-hmi"))
+            .is_file());
+        assert!(root
+            .path()
             .join("modules-ui/org.mythos.hmi/entry.js")
             .is_file());
     }
@@ -563,13 +570,13 @@ mod tests {
     #[test]
     fn refuses_wrong_checksum_before_writing() {
         let root = tempdir().unwrap();
-        let bytes = bundle("connector-modbus", "1.2.3", "x86_64-unknown-linux-gnu");
+        let bytes = bundle("connector-modbus", "1.2.3");
         let source = root.path().join("bundle.zip");
         fs::write(&source, &bytes).unwrap();
         let error = install_profile_bundle(
             root.path(),
             "connector-modbus",
-            Some("x86_64-unknown-linux-gnu"),
+            Some(TARGET),
             source.to_str().unwrap(),
             &"0".repeat(64),
             true,
@@ -585,13 +592,13 @@ mod tests {
     #[test]
     fn refuses_wrong_profile_manifest() {
         let root = tempdir().unwrap();
-        let bytes = bundle("hmi-runtime", "1.2.3", "x86_64-unknown-linux-gnu");
+        let bytes = bundle("hmi-runtime", "1.2.3");
         let source = root.path().join("bundle.zip");
         fs::write(&source, &bytes).unwrap();
         let error = install_profile_bundle(
             root.path(),
             "connector-modbus",
-            Some("x86_64-unknown-linux-gnu"),
+            Some(TARGET),
             source.to_str().unwrap(),
             &hash(&bytes),
             true,

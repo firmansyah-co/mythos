@@ -1,3 +1,4 @@
+use mythos_cli::install::exe;
 use mythos_cli::release::TARGET;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -20,7 +21,8 @@ fn archive() -> Vec<u8> {
     });
     zip.start_file("profile.json", options).unwrap();
     zip.write_all(manifest.to_string().as_bytes()).unwrap();
-    zip.start_file("bin/mythos-module-modbus", options).unwrap();
+    zip.start_file(format!("bin/{}", exe("mythos-module-modbus")), options)
+        .unwrap();
     zip.write_all(b"module executable").unwrap();
     zip.finish().unwrap();
     drop(zip);
@@ -69,7 +71,11 @@ fn mythosctl_deploys_a_verified_local_profile_and_returns_json() {
         .path()
         .join("profiles/connector-modbus/0.1.0/profile.json")
         .is_file());
-    assert!(target.path().join("modules/mythos-module-modbus").is_file());
+    assert!(target
+        .path()
+        .join("modules")
+        .join(exe("mythos-module-modbus"))
+        .is_file());
     assert_eq!(body["module_activation"]["status"], "activated");
 }
 

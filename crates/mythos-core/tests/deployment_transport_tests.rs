@@ -4,6 +4,7 @@ use mythos_core::api::{create_router, ApiState};
 use mythos_core::node::{Node, NodeRole};
 use mythos_core::storage::ControllerStorage;
 use mythos_core::tag::TagCatalog;
+use mythos_update::install::exe;
 use mythos_update::release::TARGET;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -36,7 +37,9 @@ fn profile_bundle() -> Vec<u8> {
             .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
             .unwrap();
         for name in ["mythosctl", "mythos-module-logic"] {
-            archive.start_file(format!("bin/{name}"), options).unwrap();
+            archive
+                .start_file(format!("bin/{}", exe(name)), options)
+                .unwrap();
             archive.write_all(name.as_bytes()).unwrap();
         }
         archive.finish().unwrap();
@@ -101,7 +104,8 @@ async fn deployment_api_installs_and_activates_a_verified_local_profile() {
         .is_file());
     assert!(storage
         .system_dir()
-        .join("modules/mythos-module-logic")
+        .join("modules")
+        .join(exe("mythos-module-logic"))
         .is_file());
 }
 
