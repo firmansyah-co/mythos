@@ -5,7 +5,7 @@
 // entry here and a component.
 
 import type { ComponentType } from 'react';
-import { Boxes, Cpu, Link2, Network, Puzzle, RefreshCcw, Server, UserRound, Users } from 'lucide-react';
+import { Boxes, Cpu, Link2, Network, Puzzle, Radar, RefreshCcw, ServerCog, Server, UserRound, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Role } from '../../api/client';
 import { AccountSettings } from './AccountSettings';
@@ -21,7 +21,7 @@ import { UsersSettings } from './UsersSettings';
 export interface SettingsSection {
   id: string;
   label: string;
-  group: 'general' | 'connectivity' | 'runtime' | 'system';
+  group: 'general' | 'connectivity' | 'deployment' | 'runtime' | 'system';
   description: string;
   icon: LucideIcon;
   /** The least role that may open it; `null` for every signed-in account. */
@@ -37,9 +37,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: 'pairing', label: 'Pairing', group: 'connectivity', description: 'Trust and connect another node', icon: Link2, minRole: null, component: PairingSettings },
   // Every paired node asked now: how it is reached and what it runs (ADR-012 §2.6).
   { id: 'fleet', label: 'Fleet', group: 'connectivity', description: 'Paired nodes and their reachability', icon: Network, minRole: null, component: FleetSettings },
+  // Keep target selection when moving between the three deployment workspaces.
+  { id: 'deployment', label: 'Deployment Center', group: 'deployment', description: 'Project devices and packages', icon: Boxes, minRole: null, component: DeploymentCenterSettings },
+  { id: 'runtime-management', label: 'Runtime Management', group: 'deployment', description: 'Service health and versions', icon: ServerCog, minRole: null, component: DeploymentCenterSettings },
+  { id: 'device-discovery', label: 'Device Discovery', group: 'deployment', description: 'Find and pair network nodes', icon: Radar, minRole: null, component: DeploymentCenterSettings },
   // Anyone may see what this node executes; only an engineer runs or stops a program (ADR-013 §2.5).
   { id: 'runtimes', label: 'Runtimes', group: 'runtime', description: 'Loaded programs and measured tasks', icon: Cpu, minRole: null, component: RuntimesSettings },
-  { id: 'deployment', label: 'Deployment Center', group: 'runtime', description: 'Discover and install product profiles', icon: Boxes, minRole: null, component: DeploymentCenterSettings },
   { id: 'modules', label: 'Modules', group: 'runtime', description: 'Installed services and drivers', icon: Puzzle, minRole: null, component: ModulesSettings },
   { id: 'users', label: 'Users', group: 'system', description: 'Accounts, roles and access', icon: Users, minRole: 'admin', component: UsersSettings },
   // Anyone may see the versions; only an administrator changes them (the section says so).
@@ -49,6 +52,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 export const SETTINGS_GROUPS = [
   { id: 'general', label: 'General' },
   { id: 'connectivity', label: 'Connectivity' },
+  { id: 'deployment', label: 'Deployment' },
   { id: 'runtime', label: 'Runtime' },
   { id: 'system', label: 'System' },
 ] as const;

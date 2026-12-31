@@ -4,10 +4,20 @@ import type { Role } from '../api/client';
 import { useSession } from '../data/session';
 import { useWorkbench } from '../data/workbench';
 import { PlantEditor } from '../editors/PlantEditor';
+import { DeploymentCenterSettings } from '../shell/settings/DeploymentCenterSettings';
+import { useModuleUi } from '../modules/registry';
 import { project, render, resetStores, typeInto, unmountAll } from './harness';
 
 const THIS = 'aaaa1111-0000-4000-8000-000000000001';
 const EDGE = 'bbbb2222-0000-4000-8000-000000000002';
+
+const reviewed = {
+  confirm: true,
+  expected_devices: [
+    { id: 'this', name: 'This controller', project: 'plant_a', node: THIS },
+    { id: 'edge1', name: 'Boiler edge 1', project: 'plant_a--edge1', node: EDGE },
+  ],
+};
 
 interface Answers {
   /** What a single download answers, and with which status (the controller: 200 only for `done`). */
@@ -103,7 +113,7 @@ describe('the plant', () => {
     confirm.mockReturnValue(true);
     act(() => (button(view, 'Download all') as HTMLButtonElement).click());
     await settle();
-    expect(calls.find((c) => c.path.endsWith('/plant/download'))?.body).toEqual({ confirm: true });
+    expect(calls.find((c) => c.path.endsWith('/plant/download'))?.body).toEqual(reviewed);
     expect(view.querySelector('[data-testid="plant-notice"]')?.textContent).toContain('edge1: unreachable (no route)');
   });
 
@@ -358,5 +368,114 @@ describe('the plant', () => {
     expect((other.querySelector('select[aria-label="Node of Boiler edge 1"]') as HTMLSelectElement).selectedOptions[0]?.textContent).toBe(
       'a node (boiler-edge-1), its id NOT KNOWN'
     );
+  });
+});
+
+describe('Deployment Center project devices', () => {
+  function show(role: Role = 'engineer') {
+    signedIn(role);
+    useWorkbench.getState().showSettings('deployment');
+    return render(<DeploymentCenterSettings />);
+  }
+
+  it('compares the open project and sends one confirmed deployment, with a result per target', async () => {
+    const calls = controller({ this: 'same', edge1: 'differs' });
+    const view = show();
+    await settle();
+    expect(view.textContent).toContain('2 of 2 devices assigned');
+    expect(view.textContent).toContain('Matches project');
+    expect(view.textContent).toContain('Changed');
+    expect(calls.every((c) => c.path.startsWith('/api/v1/projects/plant_a/plant'))).toBe(true);
+    act(() => button(view, 'Deploy all')!.click());
+    const drawer = view.querySelector('[data-testid="project-deploy-drawer"]')!;
+    expect(drawer.textContent).toContain(EDGE);
+    expect(drawer.textContent).toContain(THIS);
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    act(() => button(view, 'Deploy to 2 devices')!.click());
+    await settle();
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([{
+      method: 'POST', path: '/api/v1/projects/plant_a/plant/download', body: reviewed,
+    }]);
+    expect(view.textContent).toContain('Not all devices confirmed');
+    expect(view.textContent).toContain('did not say whether it runs it');
+    expect(view.textContent).toContain('unreachable (no route)');
+  });
+
+  it('requires explicit activation reports for every device before claiming success', async () => {
+    controller({ this: 'same', edge1: 'same' }, [], { all: { complete: true,
+      devices: ['this', 'edge1'].map((device) => ({ device, state: 'done', in_force: true })),
+    } });
+    const view = show();
+    await settle();
+    act(() => button(view, 'Deploy all')!.click());
+    act(() => button(view, 'Deploy to 2 devices')!.click());
+    await settle();
+    expect(view.textContent).toContain('Every device confirmed');
+  });
+
+  it('identifies skipped devices even when the controller reports completion', async () => {
+    controller({ this: 'same' }, [], {
+      plant: { implicit: false, devices: [
+        { id: 'this', name: 'Controller', project: 'plant_a', node: { id: THIS, this: true } },
+        { id: 'edge1', name: 'Edge', project: 'plant_a--edge1', node: null },
+      ] },
+      all: { complete: true, devices: [
+        { device: 'this', state: 'done', in_force: true }, { device: 'edge1', state: 'skipped' },
+      ] },
+    });
+    const view = show();
+    await settle();
+    expect(view.textContent).toContain('Will be skipped');
+    act(() => button(view, 'Deploy all')!.click());
+    expect(view.textContent).toContain('Unassigned devices will be skipped.');
+    act(() => button(view, 'Deploy to 1 device')!.click());
+    await settle();
+    expect(view.textContent).toContain('Not all devices confirmed');
+    expect(view.querySelector('.deploy-result[data-tone="warn"]')?.textContent).toContain('skipped');
+  });
+
+  it('aborts before posting if the assignment has changed since review', async () => {
+    const answers: Answers = {};
+    const calls = controller({ this: 'same', edge1: 'differs' }, [], answers);
+    const view = show();
+    await settle();
+    act(() => button(view, 'Deploy all')!.click());
+    answers.plant = { implicit: true, devices: [{ id: 'this', project: 'plant_a', node: { id: THIS, this: true } }] };
+    act(() => button(view, 'Deploy to 2 devices')!.click());
+    await settle();
+    expect(view.textContent).toContain('target assignments changed');
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it.each([
+    [{ id: THIS, this: true }, 'multiple configurations'],
+    [{ id: EDGE, paired: false }, 'Verify the assigned node'],
+  ] as const)('blocks invalid destinations before review (%j)', async (node, error) => {
+    controller({ this: 'same', edge1: 'differs' }, [], { plant: { implicit: false, devices: [
+      { id: 'this', name: 'Controller', project: 'plant_a', node: { id: THIS, this: true } },
+      { id: 'edge1', name: 'Edge', project: 'plant_a--edge1', node },
+    ] } });
+    const view = show();
+    await settle();
+    expect(button(view, 'Deploy all')!.disabled).toBe(true);
+    expect(view.textContent).toContain(error);
+  });
+
+  it('does not offer deployment to viewers', async () => {
+    controller({ this: 'same', edge1: 'same' });
+    const view = show('viewer');
+    await settle();
+    expect(button(view, 'Deploy all')).toBeUndefined();
+    expect(view.textContent).toContain('Matches project');
+  });
+
+  it('prevents sending a saved version while a module has unsaved changes', async () => {
+    controller({ this: 'same', edge1: 'same' });
+    const view = show();
+    await settle();
+    act(() => useModuleUi.setState({ unsaved: { logic: 'Main' } }));
+    expect(button(view, 'Deploy all')!.disabled).toBe(true);
+    act(() => useModuleUi.setState({ unsaved: {} }));
+    expect(button(view, 'Deploy all')!.disabled).toBe(false);
   });
 });

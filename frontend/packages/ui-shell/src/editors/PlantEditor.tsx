@@ -183,6 +183,7 @@ export function PlantEditor() {
   };
 
   const downloadAll = async () => {
+    if (!devices) return;
     const generation = loadGeneration.current;
     if (!(await ask({
       title: 'Download all device configurations',
@@ -191,7 +192,7 @@ export function PlantEditor() {
     }))) return;
     setNotice(null);
     try {
-      const result = await api.downloadPlant(project.id);
+      const result = await api.downloadPlant(project.id, devices);
       if (loadGeneration.current !== generation) return;
       const here = new Set((devices ?? []).filter((d) => d.node?.this === true).map((d) => d.id));
       // Only `complete: true` is taken as complete: a missing verdict is not one.

@@ -184,6 +184,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
       items: [
         { label: 'Open or create a project…', run: showPortal },
         { label: 'Add project item…', run: () => setAddOpen(true) },
+        { label: 'Deployment Center…', run: () => showSettings('deployment') },
         { label: 'Close project', run: close },
         { label: 'Settings…', run: () => showSettings() },
       ],
@@ -201,6 +202,8 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
       items: [
         { label: 'Go online', disabled: wantOnline || !running, run: goOnline },
         { label: 'Go offline', disabled: !wantOnline, run: goOffline },
+        { label: 'Runtime Management…', run: () => showSettings('runtime-management') },
+        { label: 'Device Discovery…', run: () => showSettings('device-discovery') },
         // A module's full-window views that ask for a button (the HMI's operator runtime).
         ...launchable.map((view) => ({
           label: view.item.launch ?? view.item.id,

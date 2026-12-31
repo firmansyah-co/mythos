@@ -922,7 +922,7 @@ export const api = {
   // Updates
   getNode: () => request<NodeInfo>('/api/v1/node'),
   getPlant: (projectId: string) =>
-    request<{ implicit: boolean; devices: PlantDevice[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/plant`),
+    request<{ implicit: boolean; devices: PlantDevice[]; problems?: string[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/plant`),
   setPlantDevice: (projectId: string, deviceId: string, name: string, node: string | null) =>
     request<PlantDevice>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/plant/devices/${encodeURIComponent(deviceId)}`,
@@ -958,10 +958,13 @@ export const api = {
       throw cause;
     }
   },
-  downloadPlant: (projectId: string) =>
+  downloadPlant: (projectId: string, devices: PlantDevice[]) =>
     request<{ complete: boolean; devices: DeviceDownload[] }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/plant/download`,
-      json('POST', { confirm: true })
+      json('POST', {
+        confirm: true,
+        expected_devices: devices.map(({ id, name, project, node }) => ({ id, name, project, node: node?.id ?? null })),
+      })
     ),
   makePairingCode: (role: Role) =>
     request<{ code: string; expires_unix_s: number; granted: Role }>('/api/v1/pairing/code', json('POST', { role })),

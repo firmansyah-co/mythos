@@ -33,17 +33,45 @@ it is installed.
 `controller` is a convenience profile. It remains a composition of signed components, not a new
 monolithic product contract.
 
-## One deployment door
+## Deployment workspaces
 
-The IDE contains a Deployment Center. It is the primary user interface for installing or removing
-a profile, discovering a remote target, reading target capabilities, installing a signed runtime
-component, choosing its data directory and service policy, starting or stopping a component,
-rolling back, compiling and deploying a project artifact, and viewing target health.
+Settings groups three workspaces under **Deployment**. Open **Deployment Center** from the
+Project menu, or **Runtime Management** and **Device Discovery** from the Online menu.
+The selected controller carries over between Packages, Inventory and Runtime Management
+during the same visit. Project deployments always follow the assignments saved in Plant.
 
-The same operations are available through a headless `mythosctl` command. GUI and TUI consume one
-signed component manifest with dependencies, capabilities, platform, architecture, version,
-checksums and service metadata. They call one installer/deployment library and never implement
-separate installer logic.
+- **Deployment Center** opens on **Project devices** when a project is open. **Packages**
+  lists installable profiles and their supported platforms. **Inventory** shows the selected
+  target's modules, runtimes and connectors.
+- **Runtime Management** shows service health, identity, ports, versions and lifecycle actions.
+  Settings → Runtimes separately shows the programs the connected controller executes.
+- **Device Discovery** separates unverified mDNS announcements from established pairings.
+  Search by name, address, role or node ID. A changed certificate requires checking the pairing.
+
+The online `mythosctl` command shares discovery, pairing, package and runtime operations with
+the GUI. The plant API and the MCP `download_plant` tool handle project-wide deployment.
+
+## Deploying a multi-device project
+
+1. Open **Project → Deployment Center → Project devices → Manage devices** to edit Plant.
+   Give each device a project configuration and assign it to this controller or a paired
+   node. A managed runtime has its own identity. Pair the runtime that should run a
+   configuration separately from its parent when they are different endpoints.
+2. Save edits. In **Project devices**, choose **Compare** to refresh assignments and compare
+   saved configurations against their destinations. Resolve conflicting or unpaired targets.
+3. Choose **Deploy all** as an engineer or administrator. Review each destination and confirm
+   once. The IDE rechecks assignments and sends `confirm: true` and `expected_devices` to
+   `POST /api/v1/projects/:id/plant/download`. The optional ordered array contains each
+   device's `id`, `name`, `project` and `node` (node ID or null), including unassigned devices.
+   The controller returns HTTP 409 before any deployment if that list has changed.
+   Older controllers only check confirmation. This guard covers assignments, not file contents.
+4. Read the result for each device. The controller processes devices sequentially, skips
+   unassigned devices and retains successful changes if another target fails. Only an
+   explicit `in_force: true` confirms activation. Check any failed target before retrying.
+
+An active plant can read other paired devices' tags over pinned HTTPS. The Plant editor
+shows link health. See [Tags across devices](../guides/feature-reference.md) for scope
+and quality semantics. Automatic OPC UA subscriptions and remote tag writes remain open.
 
 ## Communication protocol policy
 
@@ -76,19 +104,19 @@ authorization or audit checks.
 ## Managing installed runtimes
 
 An existing MythOS controller is the management endpoint. The selected machine must already
-run a compatible controller. In Settings → Deployment Center, **Scan again** refreshes the
-local discovery module's mDNS results and the selected target's inventory. A missing listener
-is reported separately from an empty network. Only paired identities appear in the target list.
+run a compatible controller. In Settings → Device Discovery, **Scan again** refreshes the
+local discovery module's mDNS results. A missing listener is reported separately from an
+empty network. The target list offers the connected controller and paired nodes only.
 
 1. On the target open Settings → Pairing and create a one-use code granting **admin** for
    deployment. Compare the SHA-256 fingerprint in Settings → Node on that machine.
 2. On the management controller choose **Review & pair** for the candidate. Verify its
    fingerprint independently before entering the code. For a manual address use Settings →
    Pairing. A reverse grant of viewer is sufficient. The pairing stays pinned until revoked.
-3. Select the target. Install a Logic Runtime, HMI Runtime or Controller ZIP and provide its
+3. In **Deployment Center → Packages**, select the target. Install a Logic Runtime, HMI Runtime or Controller ZIP and provide its
    SHA-256 obtained from the publisher. For a paired target the source must be an HTTP(S)
    URL reachable from that machine. Prefer HTTPS. The target downloads and verifies the ZIP.
-4. Choose **Start**, check the target and confirm. Save the setup code for the first admin.
+4. In **Runtime Management**, choose **Start**, check the target and confirm. Save the setup code for the first admin.
    The process has its own node identity and ports. **Runtime identity** shows its certificate
    fingerprint and ports. Its HTTP port is local by default. A running server has answered a
    pinned HTTPS health check. Inspect program execution separately in Runtimes.
