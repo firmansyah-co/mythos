@@ -233,15 +233,15 @@ separate machine and connect to the controller over the authenticated runtime AP
 
 ## Microcontroller path
 
-Microcontrollers do not receive an OS installer. The IDE or `device-tools` produces a signed,
-target-specific program artifact and uses a target adapter to transfer it over USB, serial or a
-network protocol supplied by the device agent.
+The IDE and `mythosctl embedded` can sign a target-specific program and exercise A/B
+recovery on the controller. See [signed program trials](09-portable-runtime-separation.md#signed-program-trials).
+The board still needs a device agent and a program transfer adapter. ADR-013 §2.18 reserves
+the network for programs and debugging. Board firmware is provisioned by cable.
 
 Firmware, bootloader and the portable logic artifact are separate lifecycle objects. A future
 device agent must report its target profile, memory limits, supported artifact format, active
-revision and recovery capabilities before deployment. Firmware update, OTA and dual-bank rollback
-remain separate milestones. Current RP2040 and ESP32 target profiles and emulator checks do not
-prove a physical-board deployment.
+revision and recovery capabilities before deployment. RP2040 and ESP32 profile checks leave
+physical flash durability, watchdog resets and device provisioning unverified.
 
 ## Migration from the current bundle
 

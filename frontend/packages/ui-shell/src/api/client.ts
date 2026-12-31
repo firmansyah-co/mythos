@@ -533,6 +533,40 @@ export interface RuntimeList {
   problem: string | null;
 }
 
+/** Isolated controller-side trials, keyed by project and compiler profile. */
+export type EmbeddedTarget = 'rp2040' | 'esp32';
+export interface SignedProgram {
+  key_id: string;
+  message_b64: string;
+  signature_b64: string;
+}
+export interface EmbeddedSlot {
+  bank: 'A' | 'B';
+  revision: number;
+  verified: boolean;
+  error?: string;
+  key_id?: string;
+  program?: string;
+  version?: string;
+  budget?: number;
+}
+export interface EmbeddedStatus {
+  mode: 'host_trial';
+  target: EmbeddedTarget;
+  target_profile: number;
+  highest_revision: number;
+  limits: { memory: number; code: number; stack: number; calls: number; budget: number };
+  active: EmbeddedSlot | null;
+  other: (EmbeddedSlot & { phase: 'staged' | 'trial' | 'previous' }) | null;
+  result?: { outcome: string; instructions?: number; reason?: string };
+}
+export type EmbeddedAction =
+  | { operation: 'stage'; artifact: SignedProgram }
+  | { operation: 'activate' | 'boot' | 'rollback' | 'discard'; revision: number };
+
+const embeddedPath = (project: string, target: EmbeddedTarget) =>
+  `/api/v1/projects/${encodeURIComponent(project)}/embedded/${target}`;
+
 /** Public runtime artifact trust state. Private producer keys are never returned. */
 export interface ArtifactKey {
   key_id: string;
@@ -1066,6 +1100,16 @@ export const api = {
     }
     return body as RuntimeList;
   },
+  embeddedStatus: (project: string, target: EmbeddedTarget) =>
+    request<EmbeddedStatus>(embeddedPath(project, target)),
+  embeddedPrograms: (project: string) =>
+    request<{ programs: { name: string }[] }>(`/api/v1/projects/${encodeURIComponent(project)}/logic/programs`),
+  prepareEmbedded: (project: string, target: EmbeddedTarget, program: string, revision: number, budget: number) =>
+    request<{ message_b64: string; name: string; version: string }>(
+      embeddedPath(project, target), json('POST', { operation: 'prepare', program, revision, budget })
+    ),
+  embeddedAction: (project: string, target: EmbeddedTarget, action: EmbeddedAction) =>
+    request<EmbeddedStatus>(embeddedPath(project, target), json('POST', action)),
   getArtifactSecurity: () => request<ArtifactSecurity>('/api/v1/system/artifact-security'),
   editArtifactSecurity: (change:
     | { operation: 'add_key'; key_id: string; public_key_b64: string }

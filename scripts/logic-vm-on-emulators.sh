@@ -27,8 +27,7 @@ for tool in "$QEMU_ARM" "$QEMU_RISCV"; do
 done
 mkdir -p "$WORK"
 
-cargo build --quiet -p mythos-logic-compiler --example expected_scans
-EXPECTED_SCANS="$TARGET_DIR/debug/examples/expected_scans"
+cargo build --quiet -p mythos-logic-runtime-core --example slot_recovery
 
 # name | rust target | linker script | profile | emulator command (the firmware is appended)
 # What the firmware prints goes to the file @OUT@: semihosting's console on the Arm machine,
@@ -39,6 +38,36 @@ MACHINES=(
     "rv32imc|riscv32imc-unknown-none-elf|riscv-virt.ld|esp32|$QEMU_RISCV -M virt -bios none $QUIET -serial file:@OUT@ -kernel"
 )
 
+build_firmware_example() {
+    local package="$1" example="$2" triple="$3" script="$4"
+    RUSTFLAGS="-C link-arg=-T$ROOT/crates/mythos-logic-vm/examples/on_target/$script" \
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+    CARGO_PROFILE_RELEASE_LTO=true \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_PANIC=abort \
+        cargo build --quiet -p "$package" --example "$example" --release --target "$triple"
+}
+
+# Validate signed program selection on both instruction sets. A rejected trial, a
+# clean activation, a rollback and replay refusal must leave the same scan as the PC.
+for machine in "${MACHINES[@]}"; do
+    IFS='|' read -r mname triple script profile emulator <<<"$machine"
+    fixture="$WORK/recovery.$mname.bin"
+    expected="$WORK/recovery.$mname.expected"
+    actual="$WORK/recovery.$mname.actual"
+    "$TARGET_DIR/debug/examples/slot_recovery" "$profile" "$fixture" >"$expected"
+    MYTHOS_SLOT_FIXTURE="$fixture" \
+        build_firmware_example mythos-logic-runtime-core slot_recovery "$triple" "$script"
+    firmware="$TARGET_DIR/$triple/release/examples/slot_recovery"
+    rm -f "$actual"
+    # shellcheck disable=SC2086
+    timeout 120 ${emulator//@OUT@/$actual} "$firmware" </dev/null
+    cmp "$expected" "$actual"
+    echo "ok   signed slot recovery on $mname: instructions and memory CRC $(cat "$actual") equal the host"
+done
+
+cargo build --quiet -p mythos-logic-compiler --example expected_scans
+EXPECTED_SCANS="$TARGET_DIR/debug/examples/expected_scans"
 FAILED=0
 RAN=0
 for st in "$ROOT"/crates/mythos-logic-compiler/tests/differential/*.st \
@@ -54,12 +83,7 @@ for st in "$ROOT"/crates/mythos-logic-compiler/tests/differential/*.st \
         actual="$WORK/$name.$mname.actual"
         "$EXPECTED_SCANS" "$st" "$profile" "$bytecode" >"$expected"
         MYTHOS_LOGIC_PROGRAM="$bytecode" \
-        RUSTFLAGS="-C link-arg=-T$ROOT/crates/mythos-logic-vm/examples/on_target/$script" \
-        CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
-        CARGO_PROFILE_RELEASE_LTO=true \
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
-        CARGO_PROFILE_RELEASE_PANIC=abort \
-            cargo build --quiet -p mythos-logic-vm --example on_target --release --target "$triple"
+            build_firmware_example mythos-logic-vm on_target "$triple" "$script"
         firmware="$TARGET_DIR/$triple/release/examples/on_target"
         status=0
         rm -f "$actual"

@@ -9,6 +9,8 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod banks;
+
 use mythos_logic_vm::{cold_start, scan, Fault, Frame, Limits, LoadError, Program, ScanReport};
 
 /// The four bytes that identify a signed-artifact envelope's unsigned wire format.

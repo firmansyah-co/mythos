@@ -3387,6 +3387,54 @@ END_FUNCTION_BLOCK
   check('and leaves the page, which again says no runtime is loaded', gone);
   }
 
+  // Use a real saved program and a disposable producer. Only the public key and
+  // signed package may cross the wire during the browser's build and activation.
+  {
+    const programs = base + '/api/v1/projects/plant_a/logic/programs';
+    const policy = base + '/api/v1/system/artifact-security';
+    const json = (body, method = 'POST') => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const created = await api(programs, json({ name: 'BenchTest', language: 'st' }));
+    const saved = await api(programs + '/BenchTest/source', json({
+      source: 'PROGRAM BenchTest\nVAR n : DINT; END_VAR\nn := n + 1;\nEND_PROGRAM',
+    }, 'PUT'));
+    const generated = await api(policy, json({ operation: 'generate_key', key_id: 'trial-test' }));
+    const key = (await generated.json()).private_key_pkcs8_b64;
+    check('a saved Logic program and a temporary producer are ready for the host trial', created.ok && saved.ok && !!key);
+    await evaluate(`__t.click('Artifact Security')`);
+    await until(`__t.has('[aria-label="Embedded programs"]')`);
+    await evaluate(`__t.click('Open trials')`);
+    const trial = (button) => `[...document.querySelectorAll('[data-testid="embedded-trials"] button')].find(b => b.textContent.trim() === ${JSON.stringify(button)} && !b.disabled)`;
+    const press = async (button) => {
+      if (!await until(`!!${trial(button)}`, 8000)) {
+        throw new Error('No trial action ' + button + ': ' + await evaluate(`__t.text('.trial-panel [role="alert"]').join(' ')`));
+      }
+      await evaluate(`${trial(button)}.click(); true`);
+    };
+    await press('Build & sign');
+    await until(`[...document.querySelectorAll('[aria-label="Saved program"] option')].some(o => o.value === 'BenchTest')`);
+    await evaluate(`__t.type('Saved program', 'BenchTest'); true`);
+    await sleep(400);
+    await shot('e2e_embedded_build');
+    await evaluate(`__t.type('Local signing key', ${JSON.stringify(key)}); true`);
+    await press('Sign locally');
+    await press('Stage package');
+    await press('Confirm stage');
+    await press('Test & activate');
+    check('the embedded program needs confirmation before activation',
+      await evaluate(`__t.text('[data-testid="slot-A"]')[0].includes('Staged') && __t.text('.trial-review')[0].includes('Revision 1')`));
+    await press('Confirm activate');
+    const active = await until(`__t.text('[data-testid="trial-outcome"]')[0]?.includes('activated')`);
+    const slot = await evaluate(`__t.text('[data-testid="slot-A"]')[0]`);
+    check('a locally signed RP2040 program passes a bounded scan and confirms only the test slot',
+      active && ['Confirmed', 'Verified', 'BenchTest', 'trial-test'].every(t => slot.includes(t)) &&
+      await evaluate(`!__t.has('[aria-label="Local signing key"]')`), slot);
+    await shot('e2e_embedded_slots');
+    await press('Close trials');
+    const removed = await api(policy, json({ operation: 'remove_key', key_id: 'trial-test' }));
+    const deleted = await api(programs + '/BenchTest', { method: 'DELETE' });
+    check('the trial fixture and its producer are removed', removed.ok && deleted.ok);
+  }
+
   await evaluate(`__t.click('Users')`); await sleep(800);
   const accounts = await evaluate(`__t.text('[data-testid="user-row"] td:first-child')`);
   check('an administrator sees the accounts of the controller', accounts.some((a) => a.startsWith(user)), accounts.join(', '));

@@ -4,6 +4,7 @@ import { api, hasRole, type ArtifactSecurity, type ArtifactKey } from '../../api
 import { useSession } from '../../data/session';
 import { useWorkbench } from '../../data/workbench';
 import { describeError } from './format';
+import { EmbeddedTrials } from './EmbeddedTrials';
 import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 type Drawer = 'generate' | 'add' | 'sign' | null;
@@ -94,7 +95,7 @@ export function ArtifactSecuritySettings() {
   const keyRows = security?.keys ?? [];
   return (
     <>
-      <div className="settings__heading">
+      <div className="settings__heading artifact-heading">
         <div>
           <h2>Artifact Security</h2>
           <p className="muted">Trust producer keys and decide whether runtime activation requires a valid signature.</p>
@@ -107,7 +108,7 @@ export function ArtifactSecuritySettings() {
       {notice && <p className="settings__notice" role="status">{notice}</p>}
       {!security && !error && <p className="muted">Loading artifact trust policy…</p>}
       {security && <>
-        <section className="settings__overview-card settings__block" aria-label="Signature policy">
+        <section className="settings__overview-card artifact-card settings__block" aria-label="Signature policy">
           <div className="settings__card-icon"><ShieldCheck size={19} aria-hidden /></div>
           <div className="settings__card-copy">
             <h3>Signed-only activation</h3>
@@ -123,9 +124,9 @@ export function ArtifactSecuritySettings() {
           </button>
         </section>
         <section className="settings__block" aria-label="Trusted producer keys">
-          <div className="settings__subheading"><h3>Trusted producer keys</h3><span className="muted">{keyRows.length} configured</span></div>
+          <div className="artifact-key-heading"><h3>Trusted producer keys</h3><span className="muted">{keyRows.length} configured</span></div>
           {!keyRows.length && <p className="muted">No producer keys are trusted yet. Generate one here or add a public key from your build system.</p>}
-          {keyRows.map((key: ArtifactKey) => <article className="settings__overview-card" key={key.key_id} data-testid="artifact-key-row">
+          {keyRows.map((key: ArtifactKey) => <article className="settings__overview-card artifact-card" key={key.key_id} data-testid="artifact-key-row">
             <div className="settings__card-icon"><KeyRound size={18} aria-hidden /></div>
             <div className="settings__card-copy"><h3 className="mono">{key.key_id}</h3><p className="muted mono">{key.public_key_b64}</p></div>
             <span className={key.revoked ? 'settings__status settings__status--bad' : 'settings__status'}>{key.revoked ? 'Revoked' : 'Trusted'}</span>
@@ -136,7 +137,7 @@ export function ArtifactSecuritySettings() {
           </article>)}
           <button type="button" className="btn btn--flat" disabled={!mayAdminister} onClick={() => setDrawer('add')}><Plus size={14} aria-hidden /> Add public key</button>
         </section>
-        <section className="settings__overview-card settings__block" aria-label="Sign project runtimes">
+        <section className="settings__overview-card artifact-card settings__block" aria-label="Sign project runtimes">
           <div className="settings__card-icon"><LockKeyhole size={19} aria-hidden /></div>
           <div className="settings__card-copy">
             <h3>Sign project runtime artifacts</h3>
@@ -145,6 +146,7 @@ export function ArtifactSecuritySettings() {
           </div>
           <button type="button" className="btn" disabled={!maySign || !project || busy} onClick={() => setDrawer('sign')}>Sign runtimes</button>
         </section>
+        <EmbeddedTrials key={project?.id} project={project?.id} keys={keyRows} mayManage={maySign} />
       </>}
       <SettingsEditDrawer
         open={drawer !== null}

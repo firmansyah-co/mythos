@@ -14,3 +14,7 @@ workspace = true
 # A PC process, an RTOS task and bare-metal firmware can all use the same scan lifecycle.
 [dependencies]
 mythos-logic-vm.workspace = true
+# Verify the existing Ed25519 signature on no-std targets without enabling an allocator.
+ed25519-dalek = { version = "2.2", default-features = false }
+serde = { version = "1", default-features = false, features = ["derive"] }
+sha2 = { version = "0.10", default-features = false }

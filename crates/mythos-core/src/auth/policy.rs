@@ -136,6 +136,8 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     // Reading a program's variables changes nothing in it; the body is only the list of names.
     ("POST", "/api/v1/runtimes/:runtime/watch", V),
     ("GET", "/api/v1/projects/:id/runtimes", V),
+    ("GET", "/api/v1/projects/:id/embedded/:target", V),
+    ("POST", "/api/v1/projects/:id/embedded/:target", E),
     ("GET", "/api/v1/telemetry/stream", V),
     ("GET", "/api/v1/io/status", V),
     ("GET", "/api/v1/io/drivers", V),

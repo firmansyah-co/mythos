@@ -9,6 +9,7 @@ pub mod artifacts;
 pub mod auth;
 pub mod datatypes;
 pub mod deployment;
+mod embedded;
 mod fleet;
 mod global_tags;
 pub mod historian;
@@ -406,6 +407,10 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         .route(
             "/api/v1/projects/:id/runtimes/sign",
             post(runtimes::sign::<S>),
+        )
+        .route(
+            "/api/v1/projects/:id/embedded/:target",
+            get(embedded::status::<S>).post(embedded::manage::<S>),
         )
         // Every route of a service module (ADR-011), forwarded to its process
         .route(
