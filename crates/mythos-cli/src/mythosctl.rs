@@ -1,4 +1,4 @@
-//! Headless deployment command surface shared with the Deployment Center.
+//! Headless deployment and online runtime controls for the MythOS workbench.
 
 use clap::{Parser, Subcommand};
 use mythos_update::config::CliConfig;
@@ -12,7 +12,7 @@ use std::process::ExitCode;
 #[command(
     name = "mythosctl",
     version = env!("CARGO_PKG_VERSION"),
-    about = "Deploy and inspect MythOS product profiles on a target"
+    about = "Deploy MythOS profiles and operate controller runtimes"
 )]
 struct Cli {
     /// Installation root of the target. Defaults to the current MythOS home.
@@ -36,6 +36,15 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// List loaded logic runtimes, tasks, scan metrics, forces and output confirmations.
+    Runtimes,
+    /// Operate a loaded PLC runtime on the connected controller. See runtimes for its project and ID.
+    Runtime {
+        project: String,
+        id: String,
+        #[command(subcommand)]
+        action: RuntimeAction,
+    },
     /// Find declarations, owners, types, permissions and cross references.
     Symbols {
         project: String,
@@ -196,6 +205,90 @@ enum Command {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum RuntimeAction {
+    /// Enter RUN. A warm restart preserves RETAIN values and can change field outputs.
+    Run,
+    /// Request STOP and the configured safe output values.
+    Stop,
+    /// Restart even if running. Resets all variables including RETAIN and releases forces.
+    ColdStart {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Read a single scan image for the named variables, including freshness metadata.
+    Watch {
+        #[arg(required = true, num_args = 1..)]
+        variables: Vec<String>,
+    },
+    /// Hold a variable at a JSON number or boolean. This can change field outputs.
+    Force {
+        variable: String,
+        #[arg(allow_negative_numbers = true)]
+        value: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Release one forced variable or explicitly release all forces.
+    Release {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        variable: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+impl RuntimeAction {
+    fn request(&self, project: &str, id: &str) -> Result<(String, Option<Value>), String> {
+        if !mythos_core::storage::is_valid_project_id(project)
+            || !mythos_core::runtimes::is_valid_runtime_id(id)
+        {
+            return Err("provide a valid project and runtime ID from mythosctl runtimes".into());
+        }
+        let (verb, body) = match self {
+            Self::Run => ("run", None),
+            Self::Stop => ("stop", None),
+            Self::ColdStart { yes: false } => {
+                return Err("confirm resetting all variables including RETAIN with --yes".into())
+            }
+            Self::ColdStart { yes: true } => ("cold-start", None),
+            Self::Watch { variables } => {
+                let limit = mythos_core::runtimes::WATCH_LIMIT;
+                if variables.len() > limit {
+                    return Err(format!("watch at most {limit} variables"));
+                }
+                ("watch", Some(json!({"variables":variables})))
+            }
+            Self::Force { yes: false, .. } | Self::Release { yes: false, .. } => {
+                return Err("confirm the force change with --yes".into());
+            }
+            Self::Force {
+                variable, value, ..
+            } => {
+                let value = serde_json::from_str::<Value>(value)
+                    .ok()
+                    .filter(|v| v.is_boolean() || v.is_number())
+                    .ok_or("force requires a JSON number or boolean")?;
+                ("force", Some(json!({"variable":variable,"value":value})))
+            }
+            Self::Release { variable, all, .. } => {
+                let body = match (variable, all) {
+                    (Some(name), false) => json!({"variable":name}),
+                    (None, true) => json!({}),
+                    _ => return Err("name one variable or use --all".into()),
+                };
+                ("release", Some(body))
+            }
+        };
+        Ok((
+            format!("/api/v1/runtimes/{id}/{verb}?project_id={project}"),
+            body,
+        ))
+    }
+}
+
 fn default_target_dir() -> PathBuf {
     CliConfig::default_mythos_dir()
 }
@@ -254,6 +347,18 @@ fn online(cli: &Cli) -> Result<Value, String> {
     };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::Runtimes | Command::Runtime { .. } if cli.node.is_some() => {
+            return Err("connect directly to the controller that runs the program".into());
+        }
+        Command::Runtimes => return call(cli, "GET", "/api/v1/runtimes", None),
+        Command::Runtime {
+            project,
+            id,
+            action,
+        } => {
+            let (path, body) = action.request(project, id)?;
+            return call(cli, "POST", &path, body);
+        }
         Command::Symbols { project, search } => {
             let mut data = call(cli, "GET", &project_route(project, "symbols")?, None)?;
             if let (Some(search), Some(items)) = (search, data["symbols"].as_array_mut()) {
@@ -604,5 +709,98 @@ fn main() -> ExitCode {
             print_error(json_output, error.as_ref());
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime_request(args: &[&str]) -> Result<(String, Option<Value>), String> {
+        let cli = Cli::try_parse_from(
+            ["mythosctl", "runtime", "Plant_A", "Line-1"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .map_err(|error| error.to_string())?;
+        let Command::Runtime {
+            project,
+            id,
+            action,
+        } = cli.command
+        else {
+            unreachable!()
+        };
+        action.request(&project, &id)
+    }
+
+    #[test]
+    fn plc_commands_always_name_the_project_and_preserve_typed_values() {
+        for (args, verb, body) in [
+            (vec!["run"], "run", None),
+            (vec!["stop"], "stop", None),
+            (vec!["cold-start", "--yes"], "cold-start", None),
+            (
+                vec!["watch", "A.n", "B.x[2]"],
+                "watch",
+                Some(json!({"variables":["A.n","B.x[2]"]})),
+            ),
+            (
+                vec!["force", "A.n", "-3", "--yes"],
+                "force",
+                Some(json!({"variable":"A.n","value":-3})),
+            ),
+            (
+                vec!["force", "A.x", "false", "--yes"],
+                "force",
+                Some(json!({"variable":"A.x","value":false})),
+            ),
+            (
+                vec!["release", "A.n", "--yes"],
+                "release",
+                Some(json!({"variable":"A.n"})),
+            ),
+            (
+                vec!["release", "--all", "--yes"],
+                "release",
+                Some(json!({})),
+            ),
+        ] {
+            assert_eq!(
+                runtime_request(&args).unwrap(),
+                (
+                    format!("/api/v1/runtimes/Line-1/{verb}?project_id=Plant_A"),
+                    body
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_unconfirmed_runtime_controls_are_rejected_before_dispatch() {
+        for args in [
+            vec!["cold-start"],
+            vec!["watch"],
+            vec!["force", "x", "1"],
+            vec!["force", "x", "null", "--yes"],
+            vec!["release", "--yes"],
+            vec!["release", "x", "--all", "--yes"],
+            vec!["release", "--all"],
+        ] {
+            assert!(runtime_request(&args).is_err(), "{args:?}");
+        }
+        assert!(RuntimeAction::Run.request("P&extra=1", "line").is_err());
+        assert!(RuntimeAction::Stop.request("P", "../line").is_err());
+        let cli = Cli::try_parse_from([
+            "mythosctl",
+            "--node",
+            "remote",
+            "runtime",
+            "P",
+            "line",
+            "run",
+        ])
+        .unwrap();
+        assert!(online(&cli).unwrap_err().contains("directly"));
     }
 }

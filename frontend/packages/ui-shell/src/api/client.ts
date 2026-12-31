@@ -1092,6 +1092,9 @@ export const api = {
   /** Put a loaded program in RUN (engineer). From STOP or FAULT that is a warm restart: RETAIN variables keep their values. */
   runRuntime: (id: string, project: string | null = null) =>
     request<RuntimeCommandAnswer>(`/api/v1/runtimes/${encodeURIComponent(id)}/run${projectQuery(project)}`, { method: 'POST' }),
+  /** Restart with the initial values of every variable, including RETAIN. */
+  coldStartRuntime: (id: string, project: string) =>
+    request<RuntimeCommandAnswer>(`/api/v1/runtimes/${encodeURIComponent(id)}/cold-start${projectQuery(project)}`, { method: 'POST' }),
   /** Put a program in STOP (engineer): its outputs are written their safe values. */
   stopRuntime: (id: string, project: string | null = null) =>
     request<RuntimeCommandAnswer>(`/api/v1/runtimes/${encodeURIComponent(id)}/stop${projectQuery(project)}`, { method: 'POST' }),

@@ -29,6 +29,7 @@
 //! copy is made by the scheduler thread between two pieces, never while a piece runs.
 
 use crate::{describe, from_tag, restore, snapshot, to_vm, watchdog_limit, Plan, DEFAULT_WATCHDOG};
+use mythos_logic_runtime_core::{Lifecycle, ScanEpoch, State};
 use mythos_logic_vm::sched::{self, Kind, Next};
 use mythos_logic_vm::{cold_start, write, ElemType, Frame, Piece, Program, Run, Value as VmValue};
 use mythos_module::protocol::{
@@ -399,8 +400,8 @@ pub(crate) struct ProgramLive {
     pub ran: bool,
     /// Until then, the RETAIN values the host gave for it, for its first warm start.
     pub pending: Vec<RetainedValue>,
-    /// Whether its task has ended a run since the runtime was put in RUN.
-    pub completed: bool,
+    /// Which run produced this image. An older run can never publish after a restart.
+    completed: Option<ScanEpoch>,
 }
 
 impl ProgramLive {
@@ -436,10 +437,8 @@ pub(crate) struct BlockLive {
 /// What the scheduler thread, the exchanges and every other call share, under one lock that is
 /// never held across a piece of a run.
 pub(crate) struct Shared {
-    pub mode: RuntimeMode,
-    pub fault: Option<String>,
-    /// Changed by every change of mode and every fault: the scheduler drops what it was running.
-    generation: u64,
+    /// One lifecycle for all tasks. Host faults include the task and program names.
+    lifecycle: Lifecycle<String>,
     /// Whether an exchange has delivered the tags since the runtime was put in RUN.
     fed: bool,
     /// When the runtime was put in RUN: the zero of its clock.
@@ -504,7 +503,7 @@ impl Shared {
                 setpoints: Vec::new(),
                 ran: false,
                 pending: Vec::new(),
-                completed: false,
+                completed: None,
             })
             .collect();
         let mut blocks: Vec<BlockLive> = layout
@@ -538,9 +537,7 @@ impl Shared {
             }
         }
         Shared {
-            mode: RuntimeMode::Stop,
-            fault: None,
-            generation: 0,
+            lifecycle: Lifecycle::loaded(),
             fed: false,
             since: Instant::now(),
             inputs: HashMap::new(),
@@ -555,8 +552,21 @@ impl Shared {
         }
     }
 
-    fn changed(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
+    pub fn mode(&self) -> RuntimeMode {
+        match self.lifecycle.state() {
+            State::Loaded | State::Stopped => RuntimeMode::Stop,
+            State::Running => RuntimeMode::Run,
+            State::Faulted => RuntimeMode::Fault,
+        }
+    }
+
+    fn fault(&self) -> Option<&str> {
+        // The protocol reports a reason only while in FAULT.
+        if self.lifecycle.state() == State::Faulted {
+            self.lifecycle.fault().map(String::as_str)
+        } else {
+            None
+        }
     }
 
     /// The tasks as they are at a change to RUN; `online` at the start of an online change,
@@ -576,6 +586,22 @@ impl Shared {
     /// it had when the program stopped, or the host gave if it has not run since it was
     /// loaded (IEC 61131-3 §6.5.6).
     pub fn restart(&mut self, layout: &Layout, cold: bool) -> Result<(), PluginError> {
+        // Invalidate any piece still running outside this lock before replacing its image.
+        self.stop();
+        if let Err(error) = self.initialize_images(layout, cold) {
+            self.fail(error.to_string());
+            return Err(error);
+        }
+        self.fed = false;
+        self.since = Instant::now();
+        self.begin_tasks(layout, false);
+        self.lifecycle.image_loaded();
+        self.lifecycle
+            .start()
+            .map_err(|error| PluginError::RuntimeError(format!("cannot start runtime: {error:?}")))
+    }
+
+    fn initialize_images(&mut self, layout: &Layout, cold: bool) -> Result<(), PluginError> {
         for (plan, live) in layout.plans.iter().zip(self.programs.iter_mut()) {
             let retained = if cold {
                 None
@@ -588,7 +614,7 @@ impl Shared {
                 PluginError::RuntimeError(format!("the program does not load: {e:?}"))
             })?;
             cold_start(&program, &mut live.image)
-                .map_err(|e| PluginError::RuntimeError(describe(e)))?;
+                .map_err(|e| PluginError::RuntimeError(describe(e, plan.scan_budget)))?;
             if let Some(values) = retained {
                 for why in restore(plan, &mut live.image, &values) {
                     tracing::warn!("a retained value was not taken: {why}");
@@ -596,9 +622,7 @@ impl Shared {
             }
             live.ran = true;
             live.pending.clear();
-            live.forces.clear();
             live.setpoints.clear();
-            live.completed = false;
         }
         self.restart_blocks(layout, cold);
         for value in std::mem::take(&mut self.unclaimed) {
@@ -607,12 +631,6 @@ impl Shared {
                 unclaimed_why(layout, &value)
             );
         }
-        self.mode = RuntimeMode::Run;
-        self.fault = None;
-        self.fed = false;
-        self.since = Instant::now();
-        self.begin_tasks(layout, false);
-        self.changed();
         Ok(())
     }
 
@@ -850,24 +868,20 @@ impl Shared {
 
     /// Put in STOP: every force released, the run in progress dropped.
     pub fn stop(&mut self) {
-        self.mode = RuntimeMode::Stop;
-        self.fault = None;
+        self.lifecycle.stop();
         for p in &mut self.programs {
             p.forces.clear();
         }
-        self.changed();
     }
 
     /// Stopped by a fault: every force released, the runs in progress dropped. The core then
     /// writes every output's safe value.
     fn fail(&mut self, why: String) {
         tracing::error!("{why}");
-        self.mode = RuntimeMode::Fault;
+        self.lifecycle.fail(why);
         for p in &mut self.programs {
             p.forces.clear();
         }
-        self.fault = Some(why);
-        self.changed();
     }
 
     /// An exchange delivered the tags: they are the inputs of the next latch, and an event
@@ -906,7 +920,7 @@ impl Shared {
                 };
             }
         }
-        if self.mode != RuntimeMode::Run {
+        if self.lifecycle.safe_outputs_required() {
             return;
         }
         for ((t, spec), level) in self.tasks.iter_mut().zip(&layout.tasks).zip(levels) {
@@ -931,7 +945,7 @@ impl Shared {
     /// Stop the runtime for the watchdog, when it is due: in RUN, fed, and a task has owed a
     /// run for longer than its limit, or the scheduler thread has ended.
     pub fn watchdog(&mut self, layout: &Layout, thread_ended: bool, now: Instant) {
-        if self.mode != RuntimeMode::Run || !self.fed {
+        if self.lifecycle.safe_outputs_required() || !self.fed {
             return;
         }
         let why = if thread_ended {
@@ -968,17 +982,23 @@ impl Shared {
 
     /// Why program `p` reports nothing, when it does not.
     pub fn silent_because(&self, layout: &Layout, p: usize) -> Option<String> {
-        match self.mode {
+        match self.mode() {
             RuntimeMode::Stop => Some("the program is stopped".to_string()),
             RuntimeMode::Fault => Some(format!(
                 "the program faulted: {}",
-                self.fault.as_deref().unwrap_or("no reason recorded")
+                self.fault().unwrap_or("no reason recorded")
             )),
-            RuntimeMode::Run if !self.programs[p].completed => Some(if layout.implied {
-                "the program has not completed a scan yet".to_string()
-            } else {
-                "the program has not completed a run yet".to_string()
-            }),
+            RuntimeMode::Run
+                if !self.programs[p]
+                    .completed
+                    .is_some_and(|epoch| self.lifecycle.accepts(epoch)) =>
+            {
+                Some(if layout.implied {
+                    "the program has not completed a scan yet".to_string()
+                } else {
+                    "the program has not completed a run yet".to_string()
+                })
+            }
             RuntimeMode::Run => None,
         }
     }
@@ -1054,8 +1074,8 @@ impl Shared {
             )
         };
         RuntimeState {
-            mode: self.mode,
-            fault: self.fault.clone(),
+            mode: self.mode(),
+            fault: self.fault().map(str::to_owned),
             program: join(|p| &p.program.name),
             version: join(|p| &p.program.version),
             scans,
@@ -1112,7 +1132,10 @@ impl Shared {
 
     /// The end of a run of task `k` at `now`: its programs' forces written again, their working
     /// memory copied to their images, the setpoints written since put back over them.
-    fn finish(&mut self, layout: &Layout, k: usize, work: &mut [Work], now: i64) {
+    fn finish(&mut self, layout: &Layout, k: usize, work: &mut [Work], now: i64, epoch: ScanEpoch) {
+        if !self.lifecycle.accepts(epoch) {
+            return;
+        }
         // A program that wrote what its data says it does not: the run hands nothing over.
         if let Err(why) = self.check_reads(layout, k, work) {
             self.fail(why);
@@ -1129,7 +1152,7 @@ impl Shared {
             for (offset, value) in &live.setpoints {
                 put(&mut live.image, *offset, value);
             }
-            live.completed = true;
+            live.completed = Some(epoch);
         }
         sched::ended(&mut self.sched, k, now);
         // Ready again, or triggered by an exchange since the scheduler last took the triggers:
@@ -1258,25 +1281,26 @@ pub(crate) fn schedule(layout: Arc<Layout>, control: Arc<Control>, quit: Arc<Ato
         })
         .collect();
     let mut runs: Vec<Option<TaskRun>> = vec![None; layout.tasks.len()];
-    let mut seen: Option<u64> = None;
+    let mut seen = None;
     let mut since = Instant::now();
     while !quit.load(Ordering::SeqCst) {
         let turn = {
             let mut guard = control.lock();
             let g = &mut *guard;
-            if seen != Some(g.generation) {
+            let current = g.lifecycle.scan_epoch();
+            if seen != current {
                 // A change of mode, or a fault: what was running is dropped, and in RUN every
                 // program goes on from its image.
-                seen = Some(g.generation);
+                seen = current;
                 runs.iter_mut().for_each(|r| *r = None);
                 since = g.since;
-                if g.mode == RuntimeMode::Run {
+                if current.is_some() {
                     for (w, live) in work.iter_mut().zip(&g.programs) {
                         w.memory.copy_from_slice(&live.image);
                     }
                 }
             }
-            let turn = if g.mode != RuntimeMode::Run || !g.fed {
+            let turn = if current.is_none() || !g.fed {
                 Turn::Wait(IDLE_WAIT)
             } else {
                 let now = clock(since);
@@ -1314,7 +1338,7 @@ pub(crate) fn schedule(layout: Arc<Layout>, control: Arc<Control>, quit: Arc<Ato
                 }
             };
             match turn {
-                Turn::Piece(k) => Some(k),
+                Turn::Piece(k) => current.map(|epoch| (k, epoch)),
                 Turn::Wait(d) => {
                     // Woken early by an exchange, a change of mode or a load.
                     if !d.is_zero() {
@@ -1324,14 +1348,17 @@ pub(crate) fn schedule(layout: Arc<Layout>, control: Arc<Control>, quit: Arc<Ato
                 }
             }
         };
-        let Some(k) = turn else {
+        let Some((k, epoch)) = turn else {
             continue;
         };
         let spec = &layout.tasks[k];
         let Some(task_run) = runs[k].as_mut() else {
             // In progress for the scheduler with nothing to continue: cannot happen, since
             // both are dropped together; end it rather than spin on it.
-            sched::ended(&mut control.lock().sched, k, clock(since));
+            let mut g = control.lock();
+            if g.lifecycle.accepts(epoch) {
+                g.fail("the scheduler lost a task in progress".to_string());
+            }
             continue;
         };
         let p = spec.programs[task_run.at];
@@ -1349,7 +1376,7 @@ pub(crate) fn schedule(layout: Arc<Layout>, control: Arc<Control>, quit: Arc<Ato
                 // A runtime of today takes no lock here.
                 if layout.declares(p) || layout.declares(next) {
                     let g = control.lock();
-                    if Some(g.generation) != seen {
+                    if !g.lifecycle.accepts(epoch) {
                         // A change of mode or a fault during the piece: the task run is
                         // dropped, and nothing is handed over.
                         runs[k] = None;
@@ -1374,25 +1401,26 @@ pub(crate) fn schedule(layout: Arc<Layout>, control: Arc<Control>, quit: Arc<Ato
             Ok(Piece::Ended(_)) => {
                 runs[k] = None;
                 let mut g = control.lock();
-                if Some(g.generation) == seen {
-                    g.finish(&layout, k, &mut work, clock(since));
-                }
+                g.finish(&layout, k, &mut work, clock(since), epoch);
                 drop(g);
                 // A cycle task is ready again at once: let an exchange take the lock first.
                 std::thread::yield_now();
             }
             Err(fault) => {
                 let mut g = control.lock();
-                if Some(g.generation) == seen {
+                if g.lifecycle.accepts(epoch) {
                     let n = g.sched[k].counters().runs.saturating_add(1);
                     let why = if layout.implied {
-                        format!("scan {n} stopped: {}", describe(fault))
+                        format!(
+                            "scan {n} stopped: {}",
+                            describe(fault, layout.plans[p].scan_budget)
+                        )
                     } else {
                         format!(
                             "task '{}' program '{}' run {n} stopped: {}",
                             spec.config.name,
                             layout.plans[p].program.name,
-                            describe(fault)
+                            describe(fault, layout.plans[p].scan_budget)
                         )
                     };
                     g.fail(why);
@@ -1447,14 +1475,13 @@ mod tests {
         assert_eq!(layout.tasks[0].watchdog, limit);
         quiet.tasks[0].owed_since = Some(long_ago);
         quiet.watchdog(&layout, false, now);
-        assert_eq!(quiet.mode, RuntimeMode::Fault);
+        assert_eq!(quiet.mode(), RuntimeMode::Fault);
         assert!(
             quiet
-                .fault
-                .as_deref()
+                .fault()
                 .is_some_and(|f| f.starts_with("watchdog: no scan completed for 2500 ms")),
             "{:?}",
-            quiet.fault
+            quiet.fault()
         );
         assert!(
             quiet.programs[0].forces.is_empty(),
@@ -1466,15 +1493,15 @@ mod tests {
         named.tasks[0].owed_since = Some(long_ago);
         named.watchdog(&layout, false, now);
         assert_eq!(
-            named.fault.as_deref(),
+            named.fault(),
             Some("watchdog: task 'main' has ended no run for 2500 ms, past its watchdog's 2000 ms")
         );
 
         let (layout, mut ended) = running(true);
         ended.watchdog(&layout, true, now);
-        assert_eq!(ended.mode, RuntimeMode::Fault);
+        assert_eq!(ended.mode(), RuntimeMode::Fault);
         assert_eq!(
-            ended.fault.as_deref(),
+            ended.fault(),
             Some("watchdog: the scan thread has ended; load the program again")
         );
 
@@ -1491,12 +1518,19 @@ mod tests {
             (RuntimeMode::Fault, true, Some(long_ago), true),
         ] {
             let (layout, mut s) = running(true);
-            s.mode = mode;
+            match mode {
+                RuntimeMode::Run => {}
+                RuntimeMode::Stop => s.stop(),
+                RuntimeMode::Fault => s.fail("previous failure".into()),
+            }
+            let forces = s.programs[0].forces.len();
+            let reason = s.fault().map(str::to_owned);
             s.fed = fed;
             s.tasks[0].owed_since = owed;
             s.watchdog(&layout, thread_ended, now);
-            assert_eq!(s.mode, mode);
-            assert_eq!(s.programs[0].forces.len(), 1);
+            assert_eq!(s.mode(), mode);
+            assert_eq!(s.programs[0].forces.len(), forces);
+            assert_eq!(s.fault(), reason.as_deref());
         }
     }
 
@@ -1553,6 +1587,33 @@ mod tests {
     }
 
     #[test]
+    fn a_late_task_cannot_publish_across_a_restart_or_fault() {
+        let (layout, mut work) = event_task();
+        let mut g = an_event_run_begun(&layout);
+        let old = g.lifecycle.scan_epoch().unwrap();
+        g.finish(&layout, 0, &mut work, 2_000, old);
+        assert!(g.silent_because(&layout, 0).is_none());
+
+        g.restart(&layout, true).unwrap();
+        let image = g.programs[0].image.clone();
+        work[0].memory.fill(0x55);
+        g.finish(&layout, 0, &mut work, 3_000, old);
+        assert_eq!(g.programs[0].image, image);
+        assert_eq!(g.state(&layout).scans, 0);
+        assert!(g.silent_because(&layout, 0).is_some());
+
+        let current = g.lifecycle.scan_epoch().unwrap();
+        g.fail("watchdog".into());
+        g.finish(&layout, 0, &mut work, 4_000, current);
+        assert_eq!(g.programs[0].image, image);
+        assert_eq!(g.mode(), RuntimeMode::Fault);
+        assert!(g.lifecycle.safe_outputs_required());
+        g.restart(&layout, false).unwrap();
+        assert_eq!(g.mode(), RuntimeMode::Run);
+        assert!(g.silent_because(&layout, 0).is_some());
+    }
+
+    #[test]
     fn an_edge_seen_during_the_last_piece_of_an_event_run_is_watched_until_its_run() {
         let (layout, mut work) = event_task();
         let mut g = an_event_run_begun(&layout);
@@ -1561,24 +1622,29 @@ mod tests {
         g.feed(&layout, go(true));
         assert!(g.tasks[0].triggered, "the edge was seen");
         // The scheduler finishes the run before its next turn takes the trigger.
-        g.finish(&layout, 0, &mut work, 2_000);
+        g.finish(
+            &layout,
+            0,
+            &mut work,
+            2_000,
+            g.lifecycle.scan_epoch().unwrap(),
+        );
         assert!(g.tasks[0].owed_since.is_some(), "the triggered run is owed");
         g.take_triggers(3_000);
         assert!(g.sched[0].is_ready(), "the task owes a run");
         // Starved: never begun. Ten seconds on, past its 2 s watchdog, it faults.
         g.watchdog(&layout, false, Instant::now() + Duration::from_secs(10));
         assert_eq!(
-            g.mode,
+            g.mode(),
             RuntimeMode::Fault,
             "owed_since = {:?}",
             g.tasks[0].owed_since
         );
         assert!(
-            g.fault
-                .as_deref()
+            g.fault()
                 .is_some_and(|f| f.starts_with("watchdog: task 'edge' has ended no run for")),
             "{:?}",
-            g.fault
+            g.fault()
         );
     }
 
@@ -1590,17 +1656,29 @@ mod tests {
         g.feed(&layout, go(false));
         g.feed(&layout, go(true));
         g.take_triggers(1_500);
-        g.finish(&layout, 0, &mut work, 2_000);
+        g.finish(
+            &layout,
+            0,
+            &mut work,
+            2_000,
+            g.lifecycle.scan_epoch().unwrap(),
+        );
         assert!(g.sched[0].is_ready());
         g.watchdog(&layout, false, Instant::now() + Duration::from_secs(10));
-        assert_eq!(g.mode, RuntimeMode::Fault);
+        assert_eq!(g.mode(), RuntimeMode::Fault);
         // And a run that ends with no edge since owes nothing.
         let (layout, mut work) = event_task();
         let mut g = an_event_run_begun(&layout);
-        g.finish(&layout, 0, &mut work, 2_000);
+        g.finish(
+            &layout,
+            0,
+            &mut work,
+            2_000,
+            g.lifecycle.scan_epoch().unwrap(),
+        );
         assert_eq!(g.tasks[0].owed_since, None);
         g.watchdog(&layout, false, Instant::now() + Duration::from_secs(10));
-        assert_eq!(g.mode, RuntimeMode::Run);
+        assert_eq!(g.mode(), RuntimeMode::Run);
     }
 
     /// Programs A and B in task `t`, in that order, and C in task `u`, each declaring block
@@ -1854,7 +1932,7 @@ mod tests {
         let first = g.tasks[0].owed_since.unwrap();
         assert!(first >= fed_after + ms(100), "owed before its phase");
         g.watchdog(&layout, false, first + ms(100));
-        assert_eq!(g.mode, RuntimeMode::Run, "{:?}", g.fault);
+        assert_eq!(g.mode(), RuntimeMode::Run, "{:?}", g.fault());
 
         // The scheduler starts the tasks at 0 on the runtime's clock; the run is due at 100 ms
         // and ends at 101 ms. The next is due at 500 ms, and owed from then.
@@ -1862,22 +1940,28 @@ mod tests {
         g.started = true;
         g.started_at = 0;
         assert_eq!(sched::next(&mut g.sched, 100 * MS), Next::Begin(0));
-        g.finish(&layout, 0, &mut work, 101 * MS);
+        g.finish(
+            &layout,
+            0,
+            &mut work,
+            101 * MS,
+            g.lifecycle.scan_epoch().unwrap(),
+        );
         let due = g.since + ms(500);
         assert_eq!(g.tasks[0].owed_since, Some(due));
 
         // 399 ms with no run ended, and at the limit itself: it waits for its time.
         for now in [due, due + ms(100)] {
             g.watchdog(&layout, false, now);
-            assert_eq!(g.mode, RuntimeMode::Run, "{:?}", g.fault);
+            assert_eq!(g.mode(), RuntimeMode::Run, "{:?}", g.fault());
         }
         // Due, and not run for longer than its watchdog allows.
         g.watchdog(&layout, false, due + ms(101));
         assert_eq!(
-            g.fault.as_deref(),
+            g.fault(),
             Some("watchdog: task 'slowly' has ended no run for 101 ms, past its watchdog's 100 ms")
         );
-        assert_eq!(g.mode, RuntimeMode::Fault);
+        assert_eq!(g.mode(), RuntimeMode::Fault);
     }
 
     #[test]

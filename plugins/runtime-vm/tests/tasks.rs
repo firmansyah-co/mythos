@@ -241,6 +241,68 @@ fn the_long_programs_fit_their_budget() {
 }
 
 #[test]
+fn the_pc_and_fixed_runtime_honor_the_same_mlar_budget_and_fault_latch() {
+    use mythos_logic_runtime_core::{
+        envelope_size, write_envelope, ResourceLimits, RunError, Runtime,
+    };
+    use mythos_runtime_vm::PC_TARGET_PROFILE;
+
+    let _one = one_at_a_time();
+    let mut counter = program(
+        &quick_source("Counter"),
+        10,
+        json!({
+            "outputs": [{"variable": "n", "tag": "Drive.Axis.Speed", "safe": 0}],
+            "published": [{"variable": "n", "tag": "Counter.n"}]
+        }),
+    );
+    let payload = hex::decode(counter["code"].as_str().unwrap()).unwrap();
+    let limits = ResourceLimits {
+        memory: 128,
+        stack_depth: 16,
+        call_depth: 4,
+    };
+    let mut envelope = vec![0; envelope_size(payload.len()).unwrap()];
+    for budget in [0, 1, 100] {
+        write_envelope(&mut envelope, &payload, PC_TARGET_PROFILE, limits, budget).unwrap();
+        let (mut fixed, info) =
+            Runtime::<128, 16, 4>::load_envelope(&envelope, PC_TARGET_PROFILE).unwrap();
+        fixed.start().unwrap();
+        let scan = fixed.scan(0, info.cycle_budget);
+        counter["code"] = json!(hex::encode(&envelope));
+        let mut pc = start(json!({"run": true, "program": counter}));
+        let first = exchange(&mut pc, Vec::new());
+        assert!(first.outputs.is_empty());
+        let reply = until(&mut pc, "a completed scan or a fault", |r| {
+            r.state.scans > 0 || r.state.mode == RuntimeMode::Fault
+        });
+        assert_eq!(reply.outputs.is_empty(), fixed.safe_outputs_required());
+        if budget < 100 {
+            assert_eq!(
+                scan,
+                Err(RunError::Fault(mythos_logic_vm::Fault::BudgetExceeded))
+            );
+            assert_eq!(reply.state.mode, RuntimeMode::Fault);
+            assert_eq!(reply.state.scans, 0);
+            assert!(reply.samples[0].fault.is_some());
+            assert!(reply
+                .state
+                .fault
+                .unwrap()
+                .contains(&format!("budget of {budget} exhausted")));
+        } else {
+            scan.unwrap();
+            assert_eq!(reply.state.mode, RuntimeMode::Run);
+            assert!(reply.samples[0].fault.is_none());
+        }
+        fixed.stop();
+        finish(pc.set_mode(&ctx(), false, false)).unwrap();
+        assert!(fixed.safe_outputs_required());
+        assert!(exchange(&mut pc, Vec::new()).outputs.is_empty());
+    }
+}
+
+#[test]
 fn a_configuration_of_today_reports_the_state_of_today() {
     let _one = one_at_a_time();
     let today = |state: &RuntimeState| {
