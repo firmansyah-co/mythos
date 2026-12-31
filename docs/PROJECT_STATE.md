@@ -74,7 +74,10 @@ tree that was tested. The follow-up documentation-only commit records this recei
   compatible RETAIN values. Cold start discards them and releases forces. The CLI requires the
   project and runtime ID, and rejects a paired-node override. `mythosctl runtimes` lists live
   status. Watch, force and release use the same controller routes as the Logic editor.
-- `crates/mythos-hmi-runtime-core` provides fixed-capacity HMI state and operator intents
+- `crates/mythos-hmi-runtime-core` provides fixed-capacity HMI state, operator intents and
+  a no-std reader for [portable HMI screens](guides/portable-hmi-screens.md). The MHMI v1
+  CBOR file carries layout and URI references. The host supplies tag IDs at load time.
+  Widgets start with unknown quality and no value. The file grants no write authority.
 - `plugins/hmi::runtime` binds released `io_field` models through a host tag resolver and maps
   quality, force state and guarded write intents without performing host writes
 - `crates/mythos-alarm-runtime-core` provides deterministic alarm transitions
@@ -110,6 +113,16 @@ across 172 binaries, plus 1,400 frontend tests across 98 files, lint and product
 After refreshing the four Settings navigation pictures for [#308](https://github.com/firmansyah-co/mythos/pull/308),
 Chromium passed 754 checks at `4f9e8bae`, including all 46 visual comparisons and a locally
 packaged Logic Runtime. Physical boards and firmware rollback remain unverified.
+
+The portable HMI changes at `7b5e553f` passed 1,689 Rust tests with 0 failures and
+6 ignored across 173 binaries, plus 1,407 frontend tests across 98 files, typechecking,
+production builds and Windows GNU Clippy. The first workspace receipt marked the tree
+dirty during concurrent cross-compilation. The PR includes the final verification receipt.
+Chromium passed 775 checks including all 46 visual comparisons. The four editor references
+changed for the Compile button. A separate 390 px check and a pinned CLI run compared the
+same released screen byte for byte. The Cortex-M0 and RV32IMC QEMU tests decoded the
+same 150-byte file, bound a tag, checked quality transitions and refused a write.
+Physical display hardware and firmware delivery were not tested.
 
 ### Product profiles and deployment
 
@@ -280,6 +293,13 @@ retention management.
   for the link and the controller, and live values. A blue banner says it is a non-actuating
   preview of the draft and gives the screen's save and release state. No field offers a write.
   Escape or **Exit preview** returns to the editor.
+- HMI module and UI 0.1.5 add **Compile** next to **Preview**. Engineers can compile a
+  saved draft or released screen without changing either one. `mythosctl hmi` lists screen
+  IDs and compiles the selected view. `POST /api/v1/projects/{id}/hmi/screens/{screen}/compile`
+  and MCP `compile_hmi_screen` expose the same operation. The compiler checks dimensions,
+  handles text, I/O fields and the placed view of a resolved faceplate, and reports unbound
+  fields separately from URIs absent from the controller catalog. The reader requires all
+  nonempty URIs to resolve at the target. See the [operator guide](guides/portable-hmi-screens.md).
 - The operator runtime is a kiosk (SYS-REQ-085). **Start runtime** fills the screen. When the
   browser leaves the full screen (Escape), the runtime stays and offers **Full screen** again. On
   a controller with accounts, the browser session is locked to operator actions while the runtime
@@ -347,7 +367,7 @@ retention management.
 | --- | --- | --- |
 | Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. The host verifies Ed25519 `artifact_auth` records against a versioned trusted keyring before module start. Artifact Security Settings, REST, MCP and `mythosctl` can generate or administer public keys, require signed-only activation and sign a project's runtimes with an explicit monotonic revision. The signed program trial uses local signing, two slots, repeat verification and recovery on the controller. | Verify the portable selector on physical flash and extend external signature lifecycle coverage |
 | PC runtime adapter | VM module 0.6.1 uses the portable lifecycle and honors the MLAR instruction budget. The host validates revisions and signatures and keeps active and known-good metadata. | Compare full PC and firmware traces and verify embedded recovery on a physical target |
-| HMI portable core | PC runtime requests pass through the bounded adapter and the host-authorized write and audit path. | Compact screen artifacts, target renderer and firmware conformance |
+| HMI portable core | Single-screen MHMI v1 artifacts load in the portable core. The desktop renderer and authorized write path continue to use the released project. | Add a display adapter, navigation, signed transfer and physical board conformance |
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI, scanner-owned physical-tag evaluation and monotonic event sequence numbers exist. Runtime TEXT tags still use a telemetry fallback, and delay timing uses a host monotonic clock while signed audit context remains incomplete. | Complete TEXT source handoff and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |
 | Quality and simulation modes | Each I/O connection explicitly declares `physical_hardware` (default) or `manual_simulation`. Engineer-only typed sample injection writes `UNCERTAIN_SUBSTITUTE` with `SIMULATION_ACTIVE`, blocks physical writes, and records an audit attempt/result. Disconnect and driver failure never switch modes. | Add HMI controls and scenario persistence. Simulation remains host-side until an embedded device agent supports the same contract |

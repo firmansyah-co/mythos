@@ -133,7 +133,11 @@ numeric or BOOL write intents. Physical flash recovery, embedded rendering and f
 - The PC scheduler and the fixed-buffer runtime share the portable lifecycle. A host comparison
   covers MLAR scan budgets and the safe-output latch. Settings and `mythosctl` expose PLC state
   and restart commands. Full firmware scan conformance remains open.
-- Exercise the existing guarded PC write path on a target renderer using a compact screen artifact.
+- The [HMI compiler and reader](../guides/portable-hmi-screens.md) support one read-only
+  screen at a time, including text, I/O fields and the placed view of a faceplate. The IDE,
+  CLI, REST and MCP compile saved drafts and released screens. The emulator job checks
+  loading, sample quality and write refusal on both instruction sets.
+- Add the target renderer. Exercise host-authorized writes separately from read-only files.
 
 **Exit gate**. `cargo build -Zbuild-std` or an equivalent target check succeeds for a supported
 bare-metal target. A deterministic test proves that the same artifact has the same scan result on
@@ -256,11 +260,9 @@ by a clean operator runbook on every supported host.
 
 The next implementation slices are intentionally small and independently verifiable.
 
-1. Add an HMI compiler route that produces a compact runtime model consumed by
-   `mythos-hmi-runtime-core`.
-2. Add direct scanner callback evaluation, signed event audit context and an end-to-end fault simulator.
-3. Add the shell theme switch, semantic tree keyboard model and custom safety dialog.
-4. Extend emulator conformance to full runtime traces and test the device agent on a board.
+1. Complete source-owned alarm evaluation for runtime TEXT tags, add signed event audit
+   context and exercise faults end to end. Physical tags already use the scanner callback.
+2. Extend emulator conformance to full runtime traces and test the device agent on a board.
    Verify signed program transfer, physical slot writes, watchdog resets and power interruption.
 
 ## Definition of product complete
