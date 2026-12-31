@@ -78,12 +78,15 @@ tree that was tested. The follow-up documentation-only commit records this recei
   through `artifact_auth` and the trusted `.mythos-system/artifact-keys.json` keyring. The host
   checks every signed program before API save and module start. Verification binds the program
   name, build version, optional revision, selected module target and MLAR bytes. Duplicate or
-  blank key IDs and mixed signed/unsigned instances fail validation. Fully unsigned instances
-  remain accepted. Build-time signing, keyring administration, signed-only enforcement,
-  embedded verification and rollback execution remain incomplete.
+  blank key IDs and mixed signed/unsigned instances fail validation. The controller now exposes
+  authenticated key administration, one-use producer key generation, a signed-only activation
+  policy and an API signing flow. The same operations are available in the Artifact Security
+  Settings page, `mythosctl`, REST and MCP Code Mode. Private producer keys are never persisted.
+  Embedded verification and rollback execution remain incomplete.
 - `check_monotonic_activation` provides an explicit no-std revision policy contract. Persisted PC
-  activation metadata survives process replacement, while producer signing, keyring administration
-  and rollback are not implemented.
+  activation metadata survives process replacement. Producer signing and keyring administration
+  are available through the controller surfaces, while embedded verification and rollback are not
+  implemented.
 - Legacy MLBC payloads remain accepted as a migration path
 
 ### Product profiles and deployment
@@ -320,8 +323,8 @@ retention management.
 
 | Area | Current state | Next required slice |
 | --- | --- | --- |
-| Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. The host verifies opt-in Ed25519 `artifact_auth` records against a versioned trusted keyring before module start. The compiler/build producer, keyring administration, embedded slots and rollback execution remain incomplete. | Add producer signing, authenticated keyring lifecycle, embedded dual-bank verification and recovery proof |
-| PC runtime adapter | Validates MLAR, uses the existing scheduler, rejects lower artifact revisions before module start, verifies opt-in host-side signatures and persists active/known-good revision metadata atomically across process replacement. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core`, then add producer signing, keyring administration and rollback execution |
+| Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. The host verifies Ed25519 `artifact_auth` records against a versioned trusted keyring before module start. Artifact Security Settings, REST, MCP and `mythosctl` can generate or administer public keys, require signed-only activation and sign a project's runtimes with an explicit monotonic revision. Private producer keys are ephemeral at the controller boundary. | Add embedded dual-bank verification, rollback execution and external signature lifecycle coverage |
+| PC runtime adapter | Validates MLAR, uses the existing scheduler, rejects lower artifact revisions before module start, verifies host-side signatures and persists active/known-good revision metadata atomically across process replacement. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core`, then add embedded verification and rollback execution |
 | HMI portable core | PC runtime requests pass through the bounded adapter and the host-authorized write and audit path. | Compact screen artifacts, target renderer and firmware conformance |
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI, scanner-owned physical-tag evaluation and monotonic event sequence numbers exist. Runtime TEXT tags still use a telemetry fallback, and delay timing uses a host monotonic clock while signed audit context remains incomplete. | Complete TEXT source handoff and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |

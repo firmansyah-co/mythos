@@ -192,10 +192,14 @@ export function loadedIoConfig(projectId: string, config: IoConfig | null): void
 
 /** Type into a field the way a keystroke does, so React sees the change. */
 export function typeInto(element: Element | null, value: string): void {
-  if (!(element instanceof HTMLInputElement) && !(element instanceof HTMLSelectElement)) {
+  if (!(element instanceof HTMLInputElement) && !(element instanceof HTMLTextAreaElement) && !(element instanceof HTMLSelectElement)) {
     throw new Error('not a field');
   }
-  const proto = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  const proto = element instanceof HTMLSelectElement
+    ? HTMLSelectElement.prototype
+    : element instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
   act(() => {
     setter?.call(element, value);

@@ -31,6 +31,8 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     ("GET", "/api/v1/health", Access::Public),
     ("GET", "/api/v1/system/audit", V),
     ("POST", "/api/v1/system/audit/rotate", E),
+    ("GET", "/api/v1/system/artifact-security", V),
+    ("POST", "/api/v1/system/artifact-security", A),
     ("GET", "/api/v1/history", V),
     ("GET", "/api/v1/history/status", V),
     // Signing in
@@ -155,6 +157,7 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     ("PUT", "/api/v1/projects/:id/io", E),
     // Loading, starting and stopping a control program is engineering.
     ("PUT", "/api/v1/projects/:id/runtimes", E),
+    ("POST", "/api/v1/projects/:id/runtimes/sign", E),
     ("POST", "/api/v1/runtimes/:runtime/run", E),
     ("POST", "/api/v1/runtimes/:runtime/stop", E),
     ("POST", "/api/v1/runtimes/:runtime/cold-start", E),

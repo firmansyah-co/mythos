@@ -109,10 +109,10 @@ directory. Any warning that affects release confidence is recorded as a tracked 
 
 **Status**. The portable core types, bounded lifecycle state, PC-side MLAR validation, opt-in
 monotonic policy contract, revision gate in the PC runtime driver, persisted PC active/known-good
-revision metadata, opt-in Ed25519 verification and the HMI host adapter are implemented.
+revision metadata, Ed25519 verification, producer signing, trusted key administration, signed-only
+policy and the HMI host adapter are implemented.
 The PC operator renderer and controller use the adapter to check released tag bindings and
-numeric or BOOL write intents. Producer signing, signed-only enforcement, rollback, embedded
-rendering and firmware conformance remain open.
+numeric or BOOL write intents. Rollback, embedded rendering and firmware conformance remain open.
 
 - `mythos-logic-runtime-core` validates a VM artifact against fixed memory, stack and call limits.
 - It exposes load, start, stop, cold restart, bounded scan, fault state, metrics, snapshot and
@@ -123,8 +123,9 @@ rendering and firmware conformance remain open.
 - Extend the current MLAR envelope with signature and rollback metadata. The runtime driver now
   enforces optional per-instance revisions with an atomic persisted active/known-good activation
   record. It verifies opt-in `artifact_auth` records against a versioned Ed25519 keyring before
-  API save and again before module start. The compiler/build producer, keyring administration, embedded slots and rollback
-  behavior remain incomplete.
+  API save and again before module start. Producer signing, trusted key administration and a
+  signed-only activation policy are exposed through the controller, `mythosctl`, MCP and the
+  workbench. Embedded slots and rollback behavior remain incomplete.
 - Add a PC adapter test that drives the existing runtime module through the portable lifecycle.
 - Exercise the existing guarded PC write path on a target renderer using a compact screen artifact.
 
@@ -249,8 +250,8 @@ by a clean operator runbook on every supported host.
 
 The next implementation slices are intentionally small and independently verifiable.
 
-1. Add MLAR producer signing, trusted key administration and a signed-only activation policy.
-2. Adapt `plugins/runtime-vm` to use `mythos-logic-runtime-core` for lifecycle and safety state.
+1. Adapt `plugins/runtime-vm` to use `mythos-logic-runtime-core` for lifecycle and safety state.
+2. Add embedded target signing verification, dual-bank slots and rollback proof.
 3. Add an HMI compiler route that produces a compact runtime model consumed by
    `mythos-hmi-runtime-core`.
 4. Add direct scanner callback evaluation, signed event audit context and an end-to-end fault simulator.

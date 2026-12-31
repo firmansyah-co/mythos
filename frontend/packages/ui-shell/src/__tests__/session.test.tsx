@@ -195,6 +195,7 @@ describe('settings', () => {
       'Device Discovery',
       'Runtimes',
       'Modules',
+      'Artifact Security',
       'Updates',
     ]);
     expect(view.querySelector('[data-testid="my-role"]')?.textContent).toBe('viewer');

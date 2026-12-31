@@ -68,6 +68,45 @@ enum Command {
     UnlinkSymbol { project: String, route: String },
     /// Browse the controller's global tag catalog and live link states.
     Tags,
+    /// Read trusted runtime artifact keys and the signed-only activation policy.
+    ArtifactSecurity,
+    /// Generate a producer keypair. The private key is returned once in the response.
+    ArtifactKeyGenerate { key_id: String },
+    /// Add an existing Ed25519 public key to the controller trust store.
+    ArtifactKeyAdd {
+        key_id: String,
+        #[arg(long)]
+        public_key_b64: String,
+    },
+    /// Revoke or restore a trusted producer key.
+    ArtifactKeyRevoke {
+        key_id: String,
+        #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+        revoked: bool,
+    },
+    /// Remove a trusted producer key.
+    ArtifactKeyRemove { key_id: String },
+    /// Enable or disable signed-only runtime activation.
+    ArtifactPolicy {
+        #[arg(long, action = clap::ArgAction::Set)]
+        require_signatures: bool,
+    },
+    /// Sign every program in a project's runtimes configuration with a PKCS#8 key file.
+    SignRuntimes {
+        project: String,
+        #[arg(long)]
+        key_id: String,
+        #[arg(long)]
+        private_key: PathBuf,
+        #[arg(long)]
+        artifact_revision: u64,
+        #[arg(long)]
+        revision: Option<String>,
+        #[arg(long)]
+        cold: bool,
+        #[arg(long)]
+        load: Option<String>,
+    },
     /// Read a project's OPC UA export rules.
     TagExports { project: String },
     /// Configure one local public tag. Set access to off to remove its rule.
@@ -266,6 +305,81 @@ fn online(cli: &Cli) -> Result<Value, String> {
                 return Err("use --controller for the tag owner".into());
             }
             return call(cli, "GET", "/api/v1/global-tags", None);
+        }
+        Command::ArtifactSecurity => {
+            return call(cli, "GET", "/api/v1/system/artifact-security", None);
+        }
+        Command::ArtifactKeyGenerate { key_id } => {
+            return call(
+                cli,
+                "POST",
+                "/api/v1/system/artifact-security",
+                Some(json!({"operation":"generate_key", "key_id":key_id})),
+            );
+        }
+        Command::ArtifactKeyAdd {
+            key_id,
+            public_key_b64,
+        } => {
+            return call(
+                cli,
+                "POST",
+                "/api/v1/system/artifact-security",
+                Some(
+                    json!({"operation":"add_key", "key_id":key_id, "public_key_b64":public_key_b64}),
+                ),
+            );
+        }
+        Command::ArtifactKeyRevoke { key_id, revoked } => {
+            return call(
+                cli,
+                "POST",
+                "/api/v1/system/artifact-security",
+                Some(json!({"operation":"revoke_key", "key_id":key_id, "revoked":revoked})),
+            );
+        }
+        Command::ArtifactKeyRemove { key_id } => {
+            return call(
+                cli,
+                "POST",
+                "/api/v1/system/artifact-security",
+                Some(json!({"operation":"remove_key", "key_id":key_id})),
+            );
+        }
+        Command::ArtifactPolicy { require_signatures } => {
+            return call(
+                cli,
+                "POST",
+                "/api/v1/system/artifact-security",
+                Some(json!({"operation":"set_policy", "require_signatures":require_signatures})),
+            );
+        }
+        Command::SignRuntimes {
+            project,
+            key_id,
+            private_key,
+            artifact_revision,
+            revision,
+            cold,
+            load,
+        } => {
+            let private_key_pkcs8_b64 = std::fs::read_to_string(private_key)
+                .map_err(|error| format!("cannot read private key file: {error}"))?
+                .trim()
+                .to_string();
+            return call(
+                cli,
+                "POST",
+                &project_route(project, "runtimes/sign")?,
+                Some(json!({
+                    "key_id": key_id,
+                    "private_key_pkcs8_b64": private_key_pkcs8_b64,
+                    "artifact_revision": artifact_revision,
+                    "revision": revision,
+                    "start": if *cold { Some("cold") } else { None::<&str> },
+                    "load": load,
+                })),
+            );
         }
         Command::TagExports { project } => {
             return call(cli, "GET", &project_route(project, "tag-exports")?, None)

@@ -12,7 +12,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Extension;
 use axum::Json;
+use base64::Engine;
 use mythos_pal::PlatformShm;
+use ring::signature::KeyPair;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -608,12 +610,25 @@ pub async fn put_config<S: PlatformShm + 'static>(
         }
     }
 
-    // A save stale already is refused before the modules load its programs to check them.
+    save_config(&state, project, path, config, cold, load, expected).await
+}
+
+/// Save a validated runtime configuration and apply it when this project is active. Signing uses
+/// the same path, so a signed build receives exactly the same checks, revision guard and runtime
+/// activation behavior as an ordinary save.
+async fn save_config<S: PlatformShm + 'static>(
+    state: &ApiState<S>,
+    project: String,
+    path: PathBuf,
+    config: RuntimesConfig,
+    cold: bool,
+    load: Option<String>,
+    expected: Option<&str>,
+) -> Result<Json<Value>, ApiError> {
     let now = stored_revision(&path)?;
     if stale(expected, &now) {
         return Err(changed_since(expected, &now));
     }
-
     let Some(io) = &state.io_manager else {
         return Err(failure(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -630,13 +645,11 @@ pub async fn put_config<S: PlatformShm + 'static>(
             })),
         ));
     }
-
     let bytes = serde_json::to_vec_pretty(&config)
         .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let _saving = super::CONFIG_SAVES.write().await;
     let storage = &state.storage;
     storage.editing_project(&project, || {
-        // Resolved again under the lock: never written into a directory made again for it.
         let path = storage
             .root_dir()
             .join(
@@ -645,7 +658,6 @@ pub async fn put_config<S: PlatformShm + 'static>(
                     .map_err(|e| super::write_failed(&project, e))?,
             )
             .join(RUNTIMES_FILE);
-        // Another save may have been written while the modules checked this one.
         let now = stored_revision(&path)?;
         if stale(expected, &now) {
             return Err(changed_since(expected, &now));
@@ -654,9 +666,6 @@ pub async fn put_config<S: PlatformShm + 'static>(
             .atomic_write_file(&path, &bytes)
             .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))
     })?;
-
-    // Applied only when a configuration was put in force: a reload that leaves field I/O idle
-    // (off on this node, the tag bus unavailable…) is not, and says why in the status's words.
     let (applied, changes, not_active) = match super::not_active_because(&state.storage, &project) {
         None => match io.reload_loading(cold, load.as_deref()).await {
             Ok(report) => (true, report, None),
@@ -674,6 +683,180 @@ pub async fn put_config<S: PlatformShm + 'static>(
         answer["why_not_applied"] = json!(why);
     }
     Ok(Json(answer))
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignRequest {
+    pub key_id: String,
+    /// Base64 encoded PKCS#8 Ed25519 private key. The server uses it only for this request.
+    pub private_key_pkcs8_b64: String,
+    /// Monotonic revision included in every signature and saved to every runtime instance.
+    pub artifact_revision: u64,
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub start: Option<String>,
+    #[serde(default)]
+    pub load: Option<String>,
+}
+
+/// `POST /api/v1/projects/:id/runtimes/sign` — sign every program with a trusted producer key,
+/// save the immutable revision and apply it using the ordinary runtime activation path.
+pub async fn sign<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    Path(project): Path<String>,
+    Json(request): Json<SignRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if request.artifact_revision == 0 {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "artifact_revision must be greater than zero",
+        ));
+    }
+    let (project, path) = config_path(&state, &project)?;
+    let (loaded, current_revision) = RuntimesConfig::load_with_revision(&path)
+        .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let Some(mut config) = loaded else {
+        return Err(failure(
+            StatusCode::NOT_FOUND,
+            "the project has no runtimes configuration to sign",
+        ));
+    };
+    if request
+        .revision
+        .as_deref()
+        .is_some_and(|expected| expected != current_revision)
+    {
+        return Err(changed_since(
+            request.revision.as_deref(),
+            &current_revision,
+        ));
+    }
+    let Some(io) = &state.io_manager else {
+        return Err(failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this server has no field I/O manager, so it cannot resolve runtime target profiles",
+        ));
+    };
+    let store = crate::runtimes::RetainStore::new(state.storage.clone());
+    let keyring = store
+        .artifact_security()
+        .map_err(|e| failure(StatusCode::BAD_REQUEST, e))?;
+    let key = keyring
+        .keys
+        .iter()
+        .find(|key| key.key_id == request.key_id)
+        .ok_or_else(|| {
+            failure(
+                StatusCode::BAD_REQUEST,
+                "the signing key is not trusted on this controller",
+            )
+        })?;
+    if key.revoked {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "the signing key is revoked",
+        ));
+    }
+    let private_bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        request.private_key_pkcs8_b64.trim(),
+    )
+    .map_err(|e| {
+        failure(
+            StatusCode::BAD_REQUEST,
+            format!("private key is not valid base64: {e}"),
+        )
+    })?;
+    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(&private_bytes).map_err(|_| {
+        failure(
+            StatusCode::BAD_REQUEST,
+            "private key is not a valid Ed25519 PKCS#8 key",
+        )
+    })?;
+    let public = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        &key.public_key_b64,
+    )
+    .map_err(|e| {
+        failure(
+            StatusCode::BAD_REQUEST,
+            format!("trusted public key is invalid: {e}"),
+        )
+    })?;
+    if pair.public_key().as_ref() != public.as_slice() {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "the private key does not match the trusted public key",
+        ));
+    }
+    let modules = io.runtime_modules();
+    for instance in &mut config.instances {
+        let target = modules
+            .iter()
+            .find(|module| module.manifest.provides == instance.module)
+            .and_then(|module| module.manifest.profile.get("target_profile"))
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| {
+                failure(
+                    StatusCode::BAD_REQUEST,
+                    format!("runtime '{}' has no numeric target_profile", instance.id),
+                )
+            })?;
+        instance.artifact_revision = Some(request.artifact_revision);
+        let programs: Vec<&mut mythos_module::protocol::RuntimeProgram> =
+            match &mut instance.program {
+                Some(program) => vec![program],
+                None => instance.programs.iter_mut().collect(),
+            };
+        for program in programs {
+            let bytes = crate::runtimes::artifact_signing_bytes(
+                program,
+                target,
+                instance.artifact_revision,
+            )
+            .map_err(|e| failure(StatusCode::BAD_REQUEST, e))?;
+            let signature = pair.sign(&bytes);
+            program.artifact_auth = Some(mythos_module::protocol::ArtifactAuth {
+                algorithm: "ed25519".into(),
+                key_id: request.key_id.clone(),
+                signature_b64: base64::engine::general_purpose::STANDARD.encode(signature.as_ref()),
+            });
+        }
+    }
+    config
+        .validate()
+        .map_err(|e| failure(StatusCode::BAD_REQUEST, e))?;
+    let cold = match request.start.as_deref() {
+        None => false,
+        Some("cold") => true,
+        Some(value) => {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                format!("start={value} is not supported; use 'cold'"),
+            ))
+        }
+    };
+    if let Some(load) = &request.load {
+        if !config.instances.iter().any(|instance| instance.id == *load) {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "load names no runtime of the signed configuration",
+            ));
+        }
+    }
+    save_config(
+        &state,
+        project,
+        path,
+        config,
+        cold,
+        request.load,
+        request.revision.as_deref(),
+    )
+    .await
 }
 
 #[cfg(test)]
