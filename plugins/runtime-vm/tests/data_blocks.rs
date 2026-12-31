@@ -1549,5 +1549,5 @@ fn the_manifest_says_it_hands_data_blocks_over() {
         DataSupport::of(&m.profile).expect("profile.data").tiers,
         [1]
     );
-    assert_eq!(m.version, "0.6.0");
+    assert_eq!(m.version, "0.6.1");
 }

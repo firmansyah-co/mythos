@@ -481,6 +481,16 @@
   white-space: nowrap;
 }
 
+.settings__runtime-actions {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  gap: 4px;
+}
+
+.settings__runtime-actions > :nth-child(n + 3) {
+  grid-column: 1 / -1;
+}
+
 .settings__row-actions {
   display: flex;
   align-items: center;

@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { LockOpen, Play, Square } from 'lucide-react';
+import { LockOpen, Play, RotateCcw, Square } from 'lucide-react';
 import {
   api,
   hasRole,
@@ -11,6 +11,7 @@ import {
   type TaskStatus,
 } from '../../api/client';
 import { useSession } from '../../data/session';
+import { useConfirmDialog } from '../ConfirmDialog';
 import { describeError } from './format';
 
 /** How often the list is read while the page is shown. */
@@ -546,7 +547,12 @@ interface Reading {
   atMs: number;
 }
 
-type Verb = 'run' | 'stop' | 'release';
+const actionLabel = { run: 'Run', stop: 'Stop', release: 'Release', 'cold start': 'Cold start' };
+type Verb = keyof typeof actionLabel;
+
+function canColdStart(runtime: RuntimeStatus) {
+  return isText(runtime.project) && ['run', 'stop', 'fault'].includes(runtime.mode);
+}
 type Commanded = { id: string; verb: Verb } & (
   | { answer: RuntimeCommandAnswer }
   | { released: { state?: { forced?: unknown } } }
@@ -573,6 +579,8 @@ export function RuntimesSettings() {
   const [asking, setAsking] = useState<{ id: string; verb: Verb } | null>(null);
   const [commanded, setCommanded] = useState<Commanded | null>(null);
 
+  const { ask, dialog } = useConfirmDialog();
+  const latest = useRef<Reading | null>(null);
   const alive = useRef(false);
   const pending = useRef<{ controller: AbortController; startedMs: number } | null>(null);
   const issued = useRef(0);
@@ -588,13 +596,15 @@ export function RuntimesSettings() {
       // An answer that arrives after a later one is not the newer state.
       if (!alive.current || sequence < applied.current) return;
       applied.current = sequence;
-      setReading({ list, atMs: Date.now() });
+      latest.current = { list, atMs: Date.now() };
+      setReading(latest.current);
       setReadError(null);
     } catch (cause) {
       if (!alive.current || sequence < applied.current) return;
       applied.current = sequence;
       // The last answer stays, to be shown as the last known state: it is not replaced, and it
       // is not presented as current.
+      latest.current = null;
       setReadError(describeError(cause));
     } finally {
       if (pending.current?.controller === controller) pending.current = null;
@@ -631,13 +641,16 @@ export function RuntimesSettings() {
    * only when the controller listed the runtime's project, so the core refuses it (409, its
    * words) if the runtime was replaced by another project's since that read.
    */
-  const command = async (id: string, verb: Verb, project: string | null) => {
+  const command = async (id: string, ...action: ['cold start', string] | [Exclude<Verb, 'cold start'>, string | null]) => {
+    const [verb, project] = action;
     const sequence = ++commands.current;
     setAsking({ id, verb });
     setCommanded(null);
     let result: Commanded;
     try {
-      if (verb === 'release') {
+      if (verb === 'cold start') {
+        result = { id, verb, answer: await api.coldStartRuntime(id, project) };
+      } else if (verb === 'release') {
         result = { id, verb, released: (await api.releaseRuntimeForces(id, project)) as { state?: { forced?: unknown } } };
       } else {
         result = { id, verb, answer: await (verb === 'run' ? api.runRuntime(id, project) : api.stopRuntime(id, project)) };
@@ -646,11 +659,32 @@ export function RuntimesSettings() {
       result = { id, verb, error: describeError(cause) };
     }
     if (!alive.current) return;
-    setCommanded(result);
-    // A later command may still be waiting for its answer.
-    if (sequence === commands.current) setAsking(null);
+    // An earlier Run or Cold start must never replace the answer to a later Stop.
+    if (sequence === commands.current) {
+      setCommanded(result);
+      setAsking(null);
+    }
     // What the runtime does now is the controller's to say, not the command's.
     await read();
+  };
+
+  const coldStart = async (runtime: RuntimeStatus, project: string) => {
+    const { id } = runtime;
+    if (!await ask({
+      title: `Cold start ${id}?`,
+      message: `This restarts ${id} in project ${project}, resets all variables including RETAIN and releases all forces. Field outputs may change immediately.`,
+      confirmLabel: 'Cold start',
+    })) return;
+    // The list keeps refreshing while the dialog is open. Review a replacement separately.
+    const current = latest.current;
+    const target = current?.list.runtimes.find((row) => row.id === id);
+    if (!current || Date.now() - current.atMs > RUNTIMES_STALE_AFTER_MS || !target ||
+        !canColdStart(target) || target.project !== project || target.version !== runtime.version ||
+        target.program !== runtime.program || target.module !== runtime.module) {
+      setCommanded({ id, verb: 'cold start', error: 'Runtime changed or unavailable. Review its current state and try again.' });
+      return;
+    }
+    await command(id, 'cold start', project);
   };
 
   const ageMs = reading ? Math.max(0, nowMs - reading.atMs) : 0;
@@ -661,6 +695,7 @@ export function RuntimesSettings() {
 
   return (
     <>
+      {dialog}
       <div className="settings__heading">
         <h2>Runtimes</h2>
       </div>
@@ -714,7 +749,7 @@ export function RuntimesSettings() {
       )}
       {commanded && 'error' in commanded && (
         <p className="form__error" role="alert" data-testid="runtime-command-error">
-          {commanded.verb === 'run' ? 'Run' : commanded.verb === 'stop' ? 'Stop' : 'Release'} was not taken for <span className="mono">{commanded.id}</span>:{' '}
+          {actionLabel[commanded.verb]} was not taken for <span className="mono">{commanded.id}</span>:{' '}
           {commanded.error}
         </p>
       )}
@@ -817,22 +852,19 @@ export function RuntimesSettings() {
                         <td>
                           {/* A runtime the controller did not name cannot be commanded by name. Stop is
                               never held back by a command still unanswered: it is the safe direction. */}
-                          <div className="settings__row-actions settings__whole">
+                          <div className="settings__runtime-actions">
                             <button
                               type="button"
                               className="btn"
                               disabled={!mayCommand || !named || asking?.id === id}
                               aria-label={`Run ${named ? id : UNKNOWN}`}
                               title="Put the program in RUN. From STOP or FAULT that is a warm restart: its RETAIN variables keep their values, the others take their initial values."
-                              onClick={() => {
-                                if (
-                                  named &&
-                                  window.confirm(
-                                    `Put ${id} in RUN? From STOP or FAULT that is a warm restart: its RETAIN variables keep the values they had, the others take their initial values, and the program writes its outputs.`
-                                  )
-                                ) {
-                                  void command(id, 'run', project);
-                                }
+                              onClick={async () => {
+                                if (named && await ask({
+                                  title: `Run ${id}?`,
+                                  message: `Put ${id} in RUN? From STOP or FAULT this performs a warm restart. RETAIN variables keep their values. The program writes its outputs.`,
+                                  confirmLabel: 'Run',
+                                })) void command(id, 'run', project);
                               }}
                             >
                               <Play size={13} aria-hidden /> Run
@@ -847,6 +879,16 @@ export function RuntimesSettings() {
                             >
                               <Square size={13} aria-hidden /> Stop
                             </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={!mayCommand || !named || stale || !canColdStart(runtime) || asking?.id === id}
+                              aria-label={`Cold start ${named ? id : UNKNOWN}`}
+                              title="Reset all variables including RETAIN and run. Requires a current reading and a known project."
+                              onClick={() => named && project && void coldStart(runtime, project)}
+                            >
+                              <RotateCcw size={13} aria-hidden /> Cold start
+                            </button>
                             {Array.isArray(runtime.forced) && runtime.forced.length > 0 && (
                               <button
                                 type="button"
@@ -854,15 +896,12 @@ export function RuntimesSettings() {
                                 disabled={!mayCommand || !named || stale || asking?.id === id}
                                 aria-label={`Release the forces of ${named ? id : UNKNOWN}`}
                                 title="Release every forced variable: the program decides their values again from its next scan."
-                                onClick={() => {
-                                  if (
-                                    named &&
-                                    window.confirm(
-                                      `Release every forced variable of ${id}? The program decides their values again from its next scan, so an output bound to one may change at once.`
-                                    )
-                                  ) {
-                                    void command(id, 'release', project);
-                                  }
+                                onClick={async () => {
+                                  if (named && await ask({
+                                    title: `Release every force on ${id}?`,
+                                    message: 'The program decides these values again on its next scan. Outputs may change immediately.',
+                                    confirmLabel: 'Release all',
+                                  })) void command(id, 'release', project);
                                 }}
                               >
                                 <LockOpen size={13} aria-hidden /> Release all

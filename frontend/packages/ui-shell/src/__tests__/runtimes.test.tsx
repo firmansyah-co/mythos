@@ -203,7 +203,7 @@ function controller(first: Read) {
     command: (path: string): Response =>
       answer({
         id: path.split('/')[4],
-        asked: path.endsWith('/run') ? 'run' : 'stop',
+        asked: path.split('?')[0]?.split('/').pop()?.replace('-', ' '),
         note: "it takes effect at the runtime's next exchange; read GET /api/v1/runtimes for what it is doing",
       }),
     /** The signals of the reads that were never answered. */
@@ -578,6 +578,50 @@ describe('Settings → Runtimes: run and stop', () => {
     expect(text(view, 'runtime-command-answer')).toContain('asked run');
   });
 
+  it('cold start confirms RETAIN loss and includes the reviewed project', async () => {
+    const { server, view } = await shown({ body: list([{ ...RUNNING, project: 'plant' }]) });
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    act(() => button(view, 'Cold start tank').click());
+    await settle();
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/tank.*plant.*RETAIN.*forces/));
+    expect(server.calls.filter((call) => call.method === 'POST')).toHaveLength(0);
+    confirm.mockReturnValue(true);
+    act(() => button(view, 'Cold start tank').click());
+    await settle();
+    expect(server.calls.filter((call) => call.method === 'POST')).toEqual([
+      { method: 'POST', path: '/api/v1/runtimes/tank/cold-start?project_id=plant' },
+    ]);
+    expect(text(view, 'runtime-command-answer')).toContain('asked cold start');
+    server.read = 'fails';
+    await pass(1000);
+    expect(button(view, 'Cold start tank').disabled).toBe(true);
+    expect(button(view, 'Stop tank').disabled).toBe(false);
+  });
+
+  it('refuses a cold start when a new build appears during confirmation', async () => {
+    const runtime = { ...RUNNING, project: 'plant' };
+    const { server, view } = await shown({ body: list([runtime]) });
+    vi.stubGlobal('confirm', undefined);
+    act(() => button(view, 'Cold start tank').click());
+    const dialog = one(view, 'confirm-dialog');
+    expect(dialog.textContent).toContain('RETAIN');
+    server.read = { body: list([{ ...runtime, version: 'v2' }]) };
+    await pass(1000);
+    act(() => dialog.querySelector<HTMLButtonElement>('.btn--primary')!.click());
+    await settle();
+    expect(server.calls.filter((call) => call.method === 'POST')).toHaveLength(0);
+    expect(text(view, 'runtime-command-error')).toContain('Runtime changed');
+  });
+
+  it('keeps cold start unavailable without a project or a reachable runtime', async () => {
+    const { server, view } = await shown({ body: list([RUNNING]) });
+    expect(button(view, 'Cold start tank').disabled).toBe(true);
+    server.read = { body: list([{ ...RUNNING, mode: 'unreachable', project: 'plant' }]) };
+    await pass(1000);
+    expect(button(view, 'Cold start tank').disabled).toBe(true);
+  });
+
   it('a command the controller refuses shows its error, and the list is still read again', async () => {
     const { server, view } = await shown({ body: list([RUNNING]) });
     server.command = () => answer({ error: "no runtime 'tank' is loaded on this node" }, 404);
@@ -616,6 +660,7 @@ describe('Settings → Runtimes: run and stop', () => {
     expect(all(view, 'runtime-command-asking')).toHaveLength(0);
     answerRun(original('/api/v1/runtimes/tank/run'));
     await settle();
+    expect(text(view, 'runtime-command-answer')).toContain('asked stop');
   });
 
   it('an answer without what was asked does not have it filled in', async () => {

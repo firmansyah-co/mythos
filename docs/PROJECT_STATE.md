@@ -65,7 +65,15 @@ tree that was tested. The follow-up documentation-only commit records this recei
 
 ### Portable runtime foundation
 
-- `crates/mythos-logic-runtime-core` provides no-std lifecycle and bounded VM state
+- `crates/mythos-logic-runtime-core` provides the no-std lifecycle shared by the fixed-buffer
+  runtime and PC VM scheduler. STOP and FAULT invalidate unfinished scans across all tasks.
+  Each program publishes only after its task completes in the current RUN. The host owns
+  preemption, watchdog timing, RETAIN selection and field output confirmation.
+- Settings → Runtimes and [`mythosctl runtime`](01-architecture/09-portable-runtime-separation.md#operating-a-loaded-plc)
+  control loaded PLC programs. Run from STOP or FAULT initializes fresh memory and restores
+  compatible RETAIN values. Cold start discards them and releases forces. The CLI requires the
+  project and runtime ID, and rejects a paired-node override. `mythosctl runtimes` lists live
+  status. Watch, force and release use the same controller routes as the Logic editor.
 - `crates/mythos-hmi-runtime-core` provides fixed-capacity HMI state and operator intents
 - `plugins/hmi::runtime` binds released `io_field` models through a host tag resolver and maps
   quality, force state and guarded write intents without performing host writes
@@ -88,6 +96,15 @@ tree that was tested. The follow-up documentation-only commit records this recei
   are available through the controller surfaces, while embedded verification and rollback are not
   implemented.
 - Legacy MLBC payloads remain accepted as a migration path
+
+The PC lifecycle changes at `e7feb04e` passed Windows GNU Clippy and the two-controller
+deployment smoke test, including the project guard, watch, force, release and both restart
+modes. The portable crate compiled for `thumbv6m-none-eabi` and `riscv32imc-unknown-none-elf`.
+At `351692bd`, `./scripts/check.sh --all` passed with 1,676 Rust tests, 0 failures and 6 ignored
+across 172 binaries, plus 1,400 frontend tests across 98 files, lint and production builds.
+After refreshing the four Settings navigation pictures for [#308](https://github.com/firmansyah-co/mythos/pull/308),
+Chromium passed 754 checks at `4f9e8bae`, including all 46 visual comparisons and a locally
+packaged Logic Runtime. Physical boards and firmware rollback remain unverified.
 
 ### Product profiles and deployment
 
@@ -324,7 +341,7 @@ retention management.
 | Area | Current state | Next required slice |
 | --- | --- | --- |
 | Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. The host verifies Ed25519 `artifact_auth` records against a versioned trusted keyring before module start. Artifact Security Settings, REST, MCP and `mythosctl` can generate or administer public keys, require signed-only activation and sign a project's runtimes with an explicit monotonic revision. Private producer keys are ephemeral at the controller boundary. | Add embedded dual-bank verification, rollback execution and external signature lifecycle coverage |
-| PC runtime adapter | Validates MLAR, uses the existing scheduler, rejects lower artifact revisions before module start, verifies host-side signatures and persists active/known-good revision metadata atomically across process replacement. | Drive the full scheduler lifecycle through `mythos-logic-runtime-core`, then add embedded verification and rollback execution |
+| PC runtime adapter | VM module 0.6.1 uses the portable lifecycle and honors the MLAR instruction budget. The host validates revisions and signatures and keeps active and known-good metadata. | Compare full PC and firmware traces and verify embedded recovery on a physical target |
 | HMI portable core | PC runtime requests pass through the bounded adapter and the host-authorized write and audit path. | Compact screen artifacts, target renderer and firmware conformance |
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI, scanner-owned physical-tag evaluation and monotonic event sequence numbers exist. Runtime TEXT tags still use a telemetry fallback, and delay timing uses a host monotonic clock while signed audit context remains incomplete. | Complete TEXT source handoff and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |

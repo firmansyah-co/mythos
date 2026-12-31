@@ -385,7 +385,8 @@ pub struct RuntimesConfig {
     pub instances: Vec<RuntimeInstance>,
 }
 
-fn valid_id(id: &str) -> bool {
+/// The identifier used in runtime configuration, commands and storage paths.
+pub fn is_valid_runtime_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -443,7 +444,7 @@ impl RuntimesConfig {
         // A project program's name, in lower case, with its spelling and the runtime it is in.
         let mut built: HashMap<String, (String, &str)> = HashMap::new();
         for i in &self.instances {
-            if !valid_id(&i.id) {
+            if !is_valid_runtime_id(&i.id) {
                 return Err(format!(
                     "'{}' is not a runtime id: use 1 to 64 letters, digits, '-' or '_'",
                     i.id

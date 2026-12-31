@@ -284,13 +284,90 @@ pub enum SnapshotError {
     WrongSize { expected: usize, actual: usize },
     /// A snapshot may only be restored while the runtime is stopped or freshly loaded.
     RuntimeRunning,
+    /// A snapshot cannot clear the fault latch. Initialize a fresh image first.
+    FaultRequiresColdRestart,
 }
 
 /// Why a runtime cannot be started without a cold restart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartError {
+pub enum StartError<F = Fault> {
     AlreadyRunning,
-    FaultRequiresColdRestart(Fault),
+    FaultRequiresColdRestart(F),
+}
+
+/// Identifies one uninterrupted RUN of one lifecycle. Only compare epochs from the same instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanEpoch(u64);
+
+/// Shared lifecycle for a fixed-buffer runtime or a host scheduling several programs.
+/// The host owns the memory images. A piece running outside its lock may commit a result
+/// or a fault only if the epoch it started under is still current when it takes the lock.
+pub struct Lifecycle<F> {
+    state: State,
+    fault: Option<F>,
+    epoch: ScanEpoch,
+}
+
+impl<F> Lifecycle<F> {
+    pub const fn loaded() -> Self {
+        Self {
+            state: State::Loaded,
+            fault: None,
+            epoch: ScanEpoch(0),
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    pub fn fault(&self) -> Option<&F> {
+        self.fault.as_ref()
+    }
+
+    pub fn safe_outputs_required(&self) -> bool {
+        self.state != State::Running
+    }
+
+    /// No scan can start or publish while the safe-output latch is engaged.
+    pub fn scan_epoch(&self) -> Option<ScanEpoch> {
+        (!self.safe_outputs_required()).then_some(self.epoch)
+    }
+
+    pub fn accepts(&self, epoch: ScanEpoch) -> bool {
+        self.scan_epoch() == Some(epoch)
+    }
+
+    /// Call only after the adapter has initialized a fresh image for every program.
+    pub fn image_loaded(&mut self) {
+        self.state = State::Loaded;
+        self.fault = None;
+    }
+
+    pub fn start(&mut self) -> Result<(), StartError<F>>
+    where
+        F: Clone,
+    {
+        if let Some(fault) = &self.fault {
+            return Err(StartError::FaultRequiresColdRestart(fault.clone()));
+        }
+        if self.state == State::Running {
+            return Err(StartError::AlreadyRunning);
+        }
+        self.epoch.0 = self.epoch.0.wrapping_add(1);
+        self.state = State::Running;
+        Ok(())
+    }
+
+    /// Stop invalidates all outstanding work. It does not repair a faulted image.
+    pub fn stop(&mut self) {
+        self.state = State::Stopped;
+    }
+
+    pub fn fail(&mut self, fault: F) {
+        self.state = State::Faulted;
+        self.fault = Some(fault);
+    }
 }
 
 /// Small, copyable scan telemetry that can be handed to a host without exposing VM internals.
@@ -314,8 +391,7 @@ pub struct Runtime<'a, const MEMORY: usize, const STACK: usize, const CALLS: usi
     memory: [u8; MEMORY],
     stack: [u64; STACK],
     calls: [Frame; CALLS],
-    state: State,
-    fault: Option<Fault>,
+    lifecycle: Lifecycle<Fault>,
     metrics: Metrics,
 }
 
@@ -343,8 +419,7 @@ impl<'a, const MEMORY: usize, const STACK: usize, const CALLS: usize>
             memory: [0; MEMORY],
             stack: [0; STACK],
             calls: [Frame::default(); CALLS],
-            state: State::Loaded,
-            fault: None,
+            lifecycle: Lifecycle::loaded(),
             metrics: Metrics::default(),
         };
         let memory_size = runtime.program.memory_size();
@@ -380,53 +455,36 @@ impl<'a, const MEMORY: usize, const STACK: usize, const CALLS: usize>
 
     /// The current lifecycle state.
     pub fn state(&self) -> State {
-        self.state
+        self.lifecycle.state()
     }
 
     /// The last VM fault, if one stopped this instance.
     pub fn fault(&self) -> Option<Fault> {
-        self.fault
+        self.lifecycle.fault().copied()
     }
 
-    /// Scan metrics accumulated by this instance.
     pub fn metrics(&self) -> Metrics {
         self.metrics
     }
 
-    /// Whether the host must drive all outputs to their configured safe values.
-    ///
-    /// The portable core does not know the tag map or output safe values. It therefore exposes a
-    /// hard safety latch and leaves the actual output write to the host adapter.
+    /// The host writes the safe values for its own tag map.
     pub fn safe_outputs_required(&self) -> bool {
-        !matches!(self.state, State::Running)
+        self.lifecycle.safe_outputs_required()
     }
 
-    /// Start scanning from the current memory image.
     pub fn start(&mut self) -> Result<(), StartError> {
-        match self.state {
-            State::Loaded | State::Stopped => {
-                self.state = State::Running;
-                self.fault = None;
-                Ok(())
-            }
-            State::Running => Err(StartError::AlreadyRunning),
-            State::Faulted => Err(StartError::FaultRequiresColdRestart(
-                self.fault.unwrap_or(Fault::WrongSizes),
-            )),
-        }
+        self.lifecycle.start()
     }
 
-    /// Stop scanning and engage the safe-output latch.
     pub fn stop(&mut self) {
-        self.state = State::Stopped;
+        self.lifecycle.stop();
     }
 
     /// Cold restart from the artifact's initial image, clearing scan telemetry and faults.
     pub fn cold_restart(&mut self) -> Result<(), Fault> {
         let memory_size = self.program.memory_size();
         cold_start(&self.program, &mut self.memory[..memory_size])?;
-        self.state = State::Loaded;
-        self.fault = None;
+        self.lifecycle.image_loaded();
         self.metrics = Metrics::default();
         Ok(())
     }
@@ -445,8 +503,11 @@ impl<'a, const MEMORY: usize, const STACK: usize, const CALLS: usize>
 
     /// Restore a retained image before starting the runtime.
     pub fn restore(&mut self, source: &[u8]) -> Result<(), SnapshotError> {
-        if self.state == State::Running {
+        if self.state() == State::Running {
             return Err(SnapshotError::RuntimeRunning);
+        }
+        if self.fault().is_some() {
+            return Err(SnapshotError::FaultRequiresColdRestart);
         }
         if source.len() != self.memory_size() {
             return Err(SnapshotError::WrongSize {
@@ -455,15 +516,14 @@ impl<'a, const MEMORY: usize, const STACK: usize, const CALLS: usize>
             });
         }
         self.memory_slice_mut().copy_from_slice(source);
-        self.state = State::Loaded;
-        self.fault = None;
+        self.lifecycle.image_loaded();
         Ok(())
     }
 
     /// Run one deterministic scan. A VM fault transitions the instance to `Faulted`.
     pub fn scan(&mut self, now_ns: i64, budget: u32) -> Result<ScanReport, RunError> {
-        if self.state != State::Running {
-            return Err(RunError::NotRunning(self.state));
+        if self.lifecycle.scan_epoch().is_none() {
+            return Err(RunError::NotRunning(self.state()));
         }
         let result = {
             let memory_size = self.program.memory_size();
@@ -481,8 +541,7 @@ impl<'a, const MEMORY: usize, const STACK: usize, const CALLS: usize>
                 Ok(report)
             }
             Err(fault) => {
-                self.fault = Some(fault);
-                self.state = State::Faulted;
+                self.lifecycle.fail(fault);
                 Err(RunError::Fault(fault))
             }
         }
@@ -554,6 +613,66 @@ mod tests {
             Err(error) => assert_eq!(error, LoadError::NotAProgram),
             Ok(_) => panic!("invalid bytecode was accepted"),
         }
+    }
+
+    #[test]
+    fn only_the_current_run_can_commit_scan_results_or_faults() {
+        let mut lifecycle = Lifecycle::<&str>::loaded();
+        assert!(lifecycle.safe_outputs_required());
+        assert_eq!(lifecycle.scan_epoch(), None);
+        lifecycle.start().unwrap();
+        let first = lifecycle.scan_epoch().unwrap();
+        assert_eq!(lifecycle.start(), Err(StartError::AlreadyRunning));
+        assert!(lifecycle.accepts(first));
+        lifecycle.stop();
+        assert!(!lifecycle.accepts(first));
+        lifecycle.start().unwrap();
+        assert!(!lifecycle.accepts(first));
+        let second = lifecycle.scan_epoch().unwrap();
+        lifecycle.fail("watchdog");
+        assert!(!lifecycle.accepts(second));
+        assert!(lifecycle.safe_outputs_required());
+        lifecycle.stop();
+        assert_eq!(
+            lifecycle.start(),
+            Err(StartError::FaultRequiresColdRestart("watchdog"))
+        );
+        lifecycle.image_loaded();
+        lifecycle.start().unwrap();
+        assert!(!lifecycle.accepts(second));
+        assert_eq!(lifecycle.fault(), None);
+    }
+
+    #[test]
+    fn a_faulted_image_cannot_resume_via_stop_or_restore() {
+        let bytes = include_bytes!(
+            "../../mythos-logic-compiler/tests/fixtures/format1/integers_and_control.mlbc"
+        );
+        let mut runtime = Runtime::<4096, 128, 16>::load(bytes).unwrap();
+        let mut snapshot = vec![0; runtime.memory_size()];
+        runtime.snapshot(&mut snapshot).unwrap();
+        runtime.start().unwrap();
+        assert_eq!(
+            runtime.scan(0, 1),
+            Err(RunError::Fault(Fault::BudgetExceeded))
+        );
+        assert_eq!(runtime.state(), State::Faulted);
+        assert!(runtime.safe_outputs_required());
+        assert_eq!(runtime.metrics().scans, 0);
+        runtime.stop();
+        assert_eq!(
+            runtime.restore(&snapshot),
+            Err(SnapshotError::FaultRequiresColdRestart)
+        );
+        assert_eq!(
+            runtime.start(),
+            Err(StartError::FaultRequiresColdRestart(Fault::BudgetExceeded))
+        );
+        runtime.cold_restart().unwrap();
+        runtime.restore(&snapshot).unwrap();
+        runtime.start().unwrap();
+        runtime.scan(1, 100_000).unwrap();
+        assert_eq!(runtime.metrics().scans, 1);
     }
 
     #[test]

@@ -20,7 +20,7 @@
 //!   last took; a binding `of: good` gives the program a BOOL to act on.
 //! - **A scan that faults stops the program** (FAULT, with the reason): division by zero, a
 //!   loop that never ends (the instruction budget), anything the VM refuses. RUN after that
-//!   is a cold start.
+//!   initializes new images and restores RETAIN values unless a cold start was requested.
 //! - **Stopped means it says nothing.** In STOP or FAULT every published tag is a fault with
 //!   the reason and no output is reported; the server then writes the outputs' safe values.
 
@@ -526,7 +526,7 @@ fn plan_program(program: RuntimeProgram) -> Result<Plan, PluginError> {
             .map_err(|e| invalid(format!("the MLAR artifact does not load: {e:?}")))?;
         let payload = envelope_payload(&encoded)
             .map_err(|e| invalid(format!("the MLAR artifact payload cannot be read: {e:?}")))?;
-        (payload.to_vec(), info.cycle_budget.max(1))
+        (payload.to_vec(), info.cycle_budget)
     } else {
         (encoded, BUDGET)
     };
@@ -1081,11 +1081,11 @@ fn to_sample(value: VmValue) -> SampleValue {
     }
 }
 
-fn describe(fault: Fault) -> String {
+fn describe(fault: Fault, budget: u32) -> String {
     match fault {
         Fault::WrongSizes => "the memory or stack does not match the program".to_string(),
         Fault::BudgetExceeded => format!(
-            "it executed more than {BUDGET} instructions: most likely a loop that never ends"
+            "scan instruction budget of {budget} exhausted"
         ),
         Fault::DivideByZero(at) => format!("division by zero (code offset {at})"),
         Fault::StackOverflow(at) => format!("stack overflow (code offset {at})"),
@@ -1329,7 +1329,7 @@ impl MythosPlugin for VmEngine {
 
     async fn health_check(&self) -> Result<PluginHealthReport, PluginError> {
         Ok(PluginHealthReport::healthy(match &self.running {
-            Some(r) => format!("{:?}", r.control.lock().mode),
+            Some(r) => format!("{:?}", r.control.lock().mode()),
             None => "no program is loaded".to_string(),
         }))
     }
@@ -1412,7 +1412,7 @@ impl ProtocolDriver for VmEngine {
             (p, var.offset, Put::Value(v))
         };
         let mut g = running.control.lock();
-        if g.mode != RuntimeMode::Run {
+        if g.mode() != RuntimeMode::Run {
             return Err(PluginError::InvalidTag(
                 "the program is not running, so the setpoint was not taken".to_string(),
             ));
@@ -1511,7 +1511,7 @@ impl RuntimeEngine for VmEngine {
     ) -> Result<RuntimeState, PluginError> {
         let running = self.running()?;
         let mut g = running.control.lock();
-        match (run, g.mode) {
+        match (run, g.mode()) {
             (true, RuntimeMode::Run) if !cold => {}
             (true, _) => g.restart(&running.layout, cold)?,
             (false, _) => g.stop(),
@@ -1594,7 +1594,7 @@ impl RuntimeEngine for VmEngine {
         let running = self.running()?;
         let layout = &running.layout;
         let g = running.control.lock();
-        if g.mode != RuntimeMode::Run {
+        if g.mode() != RuntimeMode::Run {
             return Err(PluginError::RuntimeError(
                 "the program is not in RUN, so it has no running values to carry on".to_string(),
             ));
@@ -1625,7 +1625,7 @@ impl RuntimeEngine for VmEngine {
         let running = self.running()?;
         let layout = &running.layout;
         let mut g = running.control.lock();
-        if g.mode != RuntimeMode::Run {
+        if g.mode() != RuntimeMode::Run {
             return Err(PluginError::RuntimeError(
                 "the program is not running: a variable is forced only while it runs, and \
                  stopping it releases every force"

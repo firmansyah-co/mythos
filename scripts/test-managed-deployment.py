@@ -191,6 +191,66 @@ def prepare(work):
             shutil.copyfile(asset, dest / asset.name)
 
 
+def logic_lifecycle(cli, api):
+    """Run a PLC with no field bindings. Check the deployed VM through the pinned CLI."""
+    project = "scheduler_test"
+    api("projects", {"id": project, "name": "Lifecycle", "description": "", "author": "fixture"})
+    root = f"projects/{project}"
+    api(f"{root}/activate", method="POST")
+    programs = f"{root}/logic/programs"
+    api(programs, {"name": "Counter", "language": "st"})
+    source = """PROGRAM Counter
+VAR RETAIN saved : DINT := 42; END_VAR
+VAR count : DINT; END_VAR
+count := count + 1;
+END_PROGRAM"""
+    api(f"{programs}/Counter/source", {"source": source}, "PUT")
+    instance = api(f"{programs}/Counter/build", method="POST")["instance"]
+    instance["run"] = False
+    applied = api(f"{root}/runtimes", {"instances": [instance]}, "PUT")
+    assert applied["applied"], applied
+    runtime_id = instance["id"]
+    command = functools.partial(cli, "runtime", project, runtime_id)
+
+    def reported(mode):
+        return any(
+            r["project"] == project and r["id"] == runtime_id and r["mode"] == mode
+            for r in cli("runtimes")["runtimes"]
+        )
+
+    def observed(value, forced):
+        watch = command("watch", "saved", "count")
+        assert watch["age_ms"] <= watch["fresh_ms"]
+        values = {v["variable"]: v for v in watch["values"]}
+        return (
+            watch["state"]["mode"] == "run"
+            and values["count"]["value"] > 0
+            and values["saved"]["value"] == value
+            and values["saved"]["forced"] is forced
+        )
+
+    wait_for(lambda: reported("stop"))
+    cli("runtime", "another_project", runtime_id, "run", fails="HTTP 409")
+    assert command("run")["asked"] == "run"
+    wait_for(lambda: reported("run"))
+    wait_for(lambda: observed(42, False))
+    command("force", "saved", "9", "--yes")
+    wait_for(lambda: observed(9, True))
+    command("release", "saved", "--yes")
+    wait_for(lambda: observed(9, False))
+    command("stop")
+    wait_for(lambda: reported("stop"))
+    command("run")
+    wait_for(lambda: reported("run"))
+    wait_for(lambda: observed(9, False))
+    command("cold-start", fails="--yes")
+    assert command("cold-start", "--yes")["asked"] == "cold start"
+    wait_for(lambda: observed(42, False))
+    command("stop")
+    wait_for(lambda: reported("stop"))
+    print("PASS PLC project guard, run, watch, force, release, stop, warm and cold restart")
+
+
 def smoke(work):
     prepare(work)
     hmi, hmi_sha = package(work, "1.0.0", "hmi-runtime")
@@ -201,7 +261,7 @@ def smoke(work):
     with (
         http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as feed,
         controller(work, "workstation") as (a, _, _, _, _),
-        controller(work, "edge") as (b, address, pin, node, _),
+        controller(work, "edge") as (b, address, pin, node, edge_api),
     ):
         threading.Thread(target=feed.serve_forever, daemon=True).start()
         inventory = a("discover")
@@ -216,6 +276,7 @@ def smoke(work):
         )
         assert candidate["candidate"] and candidate["fingerprint"] == pin
         print("PASS mDNS candidate and fingerprint")
+        logic_lifecycle(b, edge_api)
         remote = functools.partial(a, "--node", node)
         remote("status", fails="not paired")
         for role in ["viewer", "admin"]:

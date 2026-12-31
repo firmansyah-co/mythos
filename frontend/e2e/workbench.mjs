@@ -3346,7 +3346,7 @@ END_FUNCTION_BLOCK
     JSON.stringify(apiStopped));
   await shot('e2e_8b_runtime_stopped');
 
-  // Run asks first (a cold start). The dialog is answered here; what it asked is checked.
+  // Run asks first (a warm restart). The dialog is answered here; what it asked is checked.
   await evaluate(`window.__asked = []; window.confirm = (message) => { window.__asked.push(message); return true; };
     document.querySelector('button[aria-label="Run fan"]').click(); true`);
   const again = await untilRow((r) => r.mode === 'run' && r.written === '300');
@@ -3358,6 +3358,24 @@ END_FUNCTION_BLOCK
   check('Stop and Run there name the project the controller listed for the runtime',
     JSON.stringify(settingsSent) === '["POST /api/v1/runtimes/fan/stop?project_id=plant_a","POST /api/v1/runtimes/fan/run?project_id=plant_a"]',
     JSON.stringify(settingsSent));
+
+  // Exercise the product dialog, including its default focus and cancellation.
+  await evaluate(`delete window.confirm; window.__posted = [];
+    document.querySelector('button[aria-label="Cold start fan"]').click(); true`);
+  const coldPrompt = await until(`document.querySelector('[data-testid="confirm-dialog"][open]')?.textContent.includes('RETAIN')
+    && document.activeElement?.hasAttribute('data-confirm-cancel')`);
+  check('Cold start warns about RETAIN and focuses Cancel', !!coldPrompt);
+  await evaluate(`document.querySelector('[data-confirm-cancel]')?.click(); true`);
+  await until(`!document.querySelector('[data-testid="confirm-dialog"]')`);
+  check('cancelling a cold start sends nothing', await evaluate(`!window.__posted.some((s) => s.includes('/cold-start'))`));
+  await evaluate(`document.querySelector('button[aria-label="Cold start fan"]').click(); true`);
+  await until(`document.querySelector('[data-testid="confirm-dialog"]')?.open`);
+  await evaluate(`document.querySelector('[data-testid="confirm-dialog"] .btn--primary')?.click(); true`);
+  const coldAnswer = await until(`document.querySelector('[data-testid="runtime-command-answer"]')?.textContent.includes('asked cold start')`);
+  const coldPosts = await evaluate(`window.__posted.filter((s) => s.includes('/cold-start'))`);
+  check('confirmed cold start names the reviewed project and shows the controller response',
+    !!coldAnswer && JSON.stringify(coldPosts) === '["POST /api/v1/runtimes/fan/cold-start?project_id=plant_a"]',
+    JSON.stringify(coldPosts));
 
   const unload = await put('/api/v1/projects/plant_a/runtimes', { instances: [] });
   check('the program is unloaded over the API', unload.ok, String(unload.status));
