@@ -23,6 +23,7 @@ mod runtime_links;
 mod runtimes;
 mod services;
 pub mod state;
+mod symbols;
 pub mod telemetry;
 mod updates;
 pub mod web;
@@ -262,6 +263,10 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         // Tags
         // Read-only. A tag exists because the field I/O runtime registered it and feeds it;
         // there is no route to create one, because nothing would feed it.
+        .route(
+            "/api/v1/projects/:id/symbols",
+            get(symbols::list::<S>).put(symbols::edit::<S>),
+        )
         .route("/api/v1/global-tags", get(global_tags::directory::<S>))
         .route(
             "/api/v1/projects/:id/tag-exports",
@@ -444,7 +449,23 @@ async fn list_tags_handler<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
 ) -> impl IntoResponse {
     let catalog = state.tag_catalog.read().await;
-    let tags: Vec<crate::tag::TagMetadata> = catalog.iter().cloned().collect();
+    let io = state.io_status.snapshot();
+    let runtime_tags: std::collections::HashSet<_> = io
+        .connections
+        .iter()
+        .filter(|c| crate::runtimes::is_runtime_connection(&c.id))
+        .flat_map(|c| c.tags.iter())
+        .collect();
+    let tags: Vec<_> = catalog
+        .iter()
+        .map(|tag| {
+            let mut row = json!(tag);
+            if runtime_tags.contains(&tag.uri) {
+                row["runtime_source"] = json!(true);
+            }
+            row
+        })
+        .collect();
     Json(tags)
 }
 

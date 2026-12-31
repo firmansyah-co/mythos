@@ -124,7 +124,7 @@ impl RuntimeEngine for Stubborn {
         Ok(ExchangeReply {
             // A text under a tag its program does not publish: the server takes none of it.
             texts: vec![WireText::text(
-                "internal.Plant.Stubborn.unpublished",
+                "Plant.Stubborn.unpublished",
                 "a text it made up",
             )],
             state: self.state(),

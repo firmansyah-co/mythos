@@ -1811,24 +1811,15 @@ mod tests {
             .map_err(|e| e.to_string())
         };
         assert_eq!(
-            with(
-                json!([{"variable": "t.IN", "tag": "external.A.B.c"}]),
-                json!([])
-            ),
+            with(json!([{"variable": "t.IN", "tag": "A.B.c"}]), json!([])),
             Ok(())
         );
         assert_eq!(
-            with(
-                json!([]),
-                json!([{"variable": "t.Q", "tag": "internal.A.q"}])
-            ),
+            with(json!([]), json!([{"variable": "t.Q", "tag": "A.q"}])),
             Ok(()),
             "read, it is published"
         );
-        let refused = with(
-            json!([{"variable": "t.Q", "tag": "external.A.B.c"}]),
-            json!([]),
-        );
+        let refused = with(json!([{"variable": "t.Q", "tag": "A.B.c"}]), json!([]));
         assert!(
             refused
                 .as_ref()
@@ -1838,7 +1829,7 @@ mod tests {
         );
         let refused = with(
             json!([]),
-            json!([{"variable": "t.Q", "tag": "internal.A.q", "writable": true}]),
+            json!([{"variable": "t.Q", "tag": "A.q", "writable": true}]),
         );
         assert!(
             refused

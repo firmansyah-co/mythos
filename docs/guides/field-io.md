@@ -30,8 +30,8 @@ is activated.
         "slave_id": 1,
         "timeout_ms": 1000,
         "mappings": [
-          { "uri": "external.BoilerRoom.PT101.pressure", "address": 100, "function_code": 3, "scale": 0.1 },
-          { "uri": "external.BoilerRoom.TT101.temperature", "address": 102, "function_code": 3, "data_type": "f32" }
+          { "uri": "BoilerRoom.PT101.pressure", "address": 100, "function_code": 3, "scale": 0.1 },
+          { "uri": "BoilerRoom.TT101.temperature", "address": 102, "function_code": 3, "data_type": "f32" }
         ]
       }
     }
@@ -57,3 +57,8 @@ a separate process that is only read when a connection is pointed at it:
 ```bash
 cargo run -p driver-modbus --features sim --example modbus_sim -- 127.0.0.1:1502
 ```
+
+
+## Symbol ownership
+
+A Modbus mapping uses its equipment owner as the symbol prefix. VFD_Conveyor.ActualSpeed is independent of the Modbus register address. The old external.* and internal.* forms are rejected.

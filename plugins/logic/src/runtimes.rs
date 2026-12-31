@@ -752,7 +752,16 @@ fn build_runtime(
         let p = entry.name.as_str();
         let e = as_built(entry, runtime);
         check_entry(&e).map_err(|m| error(400, format!("runtime '{id}': program '{p}': {m}")))?;
-        let compiling = compile_entry(&e, &read_source(data, entry)?, &target, &project);
+        let mut compiling = compile_entry(&e, &read_source(data, entry)?, &target, &project);
+        if let Ok(compiled) = &compiling.compiled {
+            super::owner_symbols::publish(
+                id,
+                &compiled.name,
+                &mut compiling.entry,
+                &compiled.symbols,
+            );
+        }
+        let e = &compiling.entry;
         project_problems = compiling.project_problems;
         let compiled = compiling.compiled.map_err(|diagnostics| {
             (
@@ -767,7 +776,7 @@ fn build_runtime(
                 ),
             )
         })?;
-        let binding_problems = check_bindings(&e, &compiled.symbols);
+        let binding_problems = check_bindings(e, &compiled.symbols);
         if !binding_problems.is_empty() {
             return Err((
                 400,
@@ -787,7 +796,7 @@ fn build_runtime(
                 with_problems(json!({ "error": problem }), &project_problems),
             ));
         }
-        let program = runtime_program(entry, &compiled, task)?;
+        let program = runtime_program(e, &compiled, task)?;
         built.push(Built {
             entry,
             compiled,
@@ -909,7 +918,16 @@ fn check_runtime(
             answers.push(answer);
             continue;
         };
-        let compiling = compile_entry(&e, &source, target, &project);
+        let mut compiling = compile_entry(&e, &source, target, &project);
+        if let Ok(compiled) = &compiling.compiled {
+            super::owner_symbols::publish(
+                id,
+                &compiled.name,
+                &mut compiling.entry,
+                &compiled.symbols,
+            );
+        }
+        let e = &compiling.entry;
         project_problems = compiling.project_problems;
         match compiling.compiled {
             Err(diagnostics) => {
@@ -917,8 +935,8 @@ fn check_runtime(
                 all_ok = false;
             }
             Ok(compiled) => {
-                let binding_problems = check_bindings(&e, &compiled.symbols);
-                let program = runtime_program(entry, &compiled, task)?;
+                let binding_problems = check_bindings(e, &compiled.symbols);
+                let program = runtime_program(e, &compiled, task)?;
                 answer["ok"] = json!(binding_problems.is_empty());
                 answer["binding_problems"] = json!(binding_problems);
                 answer["version"] = json!(program.version);

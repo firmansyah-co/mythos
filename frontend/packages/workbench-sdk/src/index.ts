@@ -57,10 +57,11 @@ export interface ControllerView {
   error: string | null;
   /**
    * What a binding may name, whether or not the project runs: the tag URIs the open project's
-   * I/O configuration provides, as the engineer is editing it, and the `internal.` tags its
+   * I/O configuration provides, as the engineer is editing it, and the tags its
    * control programs publish, as its runtimes configuration says.
    */
   configuredTags: string[];
+  projectSymbols?: { name: string; uri: string; type: string | null }[];
   /**
    * Every tag bound to a variable an engineer forces (ADR-013 §2.5), as the controller's
    * runtimes last said: an input the program no longer takes, an output written the forced
@@ -80,6 +81,7 @@ export interface ControllerView {
 
 /** The controller's authoritative metadata for one tag. */
 export interface TagMetadata {
+  runtime_source?: boolean;
   uri: string;
   slot_id: number;
   description: string;

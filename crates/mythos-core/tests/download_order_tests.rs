@@ -60,7 +60,7 @@ static GATES: [Gate; 3] = [
     },
 ];
 
-const TAG: &str = "external.Plant.Gated.value";
+const TAG: &str = "Plant.Gated.value";
 
 /// A driver whose configuration is always taken when checked, and whose start, told to
 /// `fail`, waits at its gate and then refuses: a slice that passes the check before an install

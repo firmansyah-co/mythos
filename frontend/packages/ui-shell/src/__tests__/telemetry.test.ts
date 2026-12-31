@@ -63,17 +63,17 @@ afterEach(() => {
 describe('the tag cache', () => {
   it('replaces the snapshot with each batch, so a tag that stops being reported disappears', () => {
     const { applyBatch } = useTelemetry.getState();
-    applyBatch(JSON.parse(batch([good('external.A.B.one', 1), good('external.A.B.two', 2)])));
-    expect([...useTelemetry.getState().tags.keys()]).toEqual(['external.A.B.one', 'external.A.B.two']);
+    applyBatch(JSON.parse(batch([good('A.B.one', 1), good('A.B.two', 2)])));
+    expect([...useTelemetry.getState().tags.keys()]).toEqual(['A.B.one', 'A.B.two']);
 
-    applyBatch(JSON.parse(batch([good('external.A.B.two', 3)])));
-    expect([...useTelemetry.getState().tags.keys()]).toEqual(['external.A.B.two']);
-    expect(useTelemetry.getState().tags.get('external.A.B.two')?.value).toBe(3);
+    applyBatch(JSON.parse(batch([good('A.B.two', 3)])));
+    expect([...useTelemetry.getState().tags.keys()]).toEqual(['A.B.two']);
+    expect(useTelemetry.getState().tags.get('A.B.two')?.value).toBe(3);
   });
 
   it('ignores updates that name no tag and tolerates a batch with no updates', () => {
     const { applyBatch } = useTelemetry.getState();
-    applyBatch({ updates: [{ value: 1 }, null, good('external.A.B.one', 1)] });
+    applyBatch({ updates: [{ value: 1 }, null, good('A.B.one', 1)] });
     expect(useTelemetry.getState().tags.size).toBe(1);
     applyBatch({});
     expect(useTelemetry.getState().tags.size).toBe(0);
@@ -104,8 +104,8 @@ describe('the connection to the controller', () => {
     source.onopen?.();
     expect(useTelemetry.getState().stream).toBe('OPEN');
 
-    source.emit('tag_update', batch([good('external.A.B.one', 42)]));
-    expect(useTelemetry.getState().tags.get('external.A.B.one')?.value).toBe(42);
+    source.emit('tag_update', batch([good('A.B.one', 42)]));
+    expect(useTelemetry.getState().tags.get('A.B.one')?.value).toBe(42);
 
     source.onerror?.();
     expect(source.closed).toBe(true);
@@ -118,9 +118,9 @@ describe('the connection to the controller', () => {
     goOnline();
     const source = FakeEventSource.last();
     source.onopen?.();
-    source.emit('tag_update', batch([good('external.A.B.one', 42)]));
+    source.emit('tag_update', batch([good('A.B.one', 42)]));
     source.emit('tag_update', '{ not json');
-    expect(useTelemetry.getState().tags.get('external.A.B.one')?.value).toBe(42);
+    expect(useTelemetry.getState().tags.get('A.B.one')?.value).toBe(42);
     expect(useTelemetry.getState().stream).toBe('OPEN');
   });
 
@@ -159,7 +159,7 @@ describe('the connection to the controller', () => {
     goOnline();
     const source = FakeEventSource.last();
     source.onopen?.();
-    source.emit('tag_update', batch([good('external.A.B.one', 42)]));
+    source.emit('tag_update', batch([good('A.B.one', 42)]));
 
     goOffline();
     expect(source.closed).toBe(true);
@@ -190,7 +190,7 @@ describe('the connection to the controller', () => {
     const second = FakeEventSource.last();
     expect(second).not.toBe(first);
 
-    first.emit('tag_update', batch([good('external.A.B.ghost', 1)]));
+    first.emit('tag_update', batch([good('A.B.ghost', 1)]));
     expect(useTelemetry.getState().tags.size).toBe(0);
   });
 });

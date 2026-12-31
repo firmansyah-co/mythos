@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { formatValue, isGood, viewTag, type StreamState, type TagSample } from '../data/quality';
 import { sample } from './harness';
 
-const URI = 'external.Plant.Dev.value';
+const URI = 'Plant.Dev.value';
 
 /** Every quality a slot can carry that is not the one named GOOD state. */
 const NOT_GOOD: Array<Partial<TagSample>> = [

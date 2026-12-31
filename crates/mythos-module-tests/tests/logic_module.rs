@@ -31,9 +31,9 @@ const RUNTIME_VM: &str = env!("CARGO_BIN_EXE_runtime-vm-module-under-test");
 const LOGIC: &str = env!("CARGO_BIN_EXE_logic-module-under-test");
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
-const LEVEL: &str = "external.Plant.LT1.level";
-const SPEED: &str = "external.Plant.P1.speed";
-const T_SETPOINT: &str = "internal.Plant.Tank.setpoint";
+const LEVEL: &str = "Plant.LT1.level";
+const SPEED: &str = "Plant.P1.speed";
+const T_SETPOINT: &str = "Plant.Tank.setpoint";
 const PROGRAMS: &str = "/api/v1/projects/plant/logic/programs";
 
 const TANK: &str = "PROGRAM Tank
@@ -623,8 +623,8 @@ async fn a_program_is_written_checked_built_loaded_and_runs_the_plant() {
 /// commands `level * gains[2]` while `hold` is longer than a second, `level` otherwise.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_element_of_an_array_and_a_time_are_setpoints_of_a_built_program() {
-    const GAIN: &str = "internal.Plant.Tank.gain2";
-    const HOLD: &str = "internal.Plant.Tank.hold";
+    const GAIN: &str = "Plant.Tank.gain2";
+    const HOLD: &str = "Plant.Tank.hold";
     let rig = rig().await;
     let tank = format!("{PROGRAMS}/Tank");
     rig.eng("POST", PROGRAMS, Some(json!({"name": "Tank"})), 201)
@@ -670,7 +670,7 @@ END_PROGRAM
     let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
     assert_eq!(
         checked["binding_problems"],
-        json!(["published internal.Plant.Tank.gain2: subscript 4 of gains is outside 1..3"]),
+        json!(["published Plant.Tank.gain2: subscript 4 of gains is outside 1..3"]),
         "{checked}"
     );
     rig.eng("POST", &format!("{tank}/build"), None, 400).await;
@@ -748,8 +748,8 @@ END_PROGRAM
 /// runtime, and is not written.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_string_a_program_publishes_is_read_as_a_text_beside_the_tag_bus() {
-    const MODE: &str = "internal.Plant.Tank.mode";
-    const STATE: &str = "internal.Plant.Tank.state";
+    const MODE: &str = "Plant.Tank.mode";
+    const STATE: &str = "Plant.Tank.state";
     let rig = rig().await;
     let tank = format!("{PROGRAMS}/Tank");
     rig.eng("POST", PROGRAMS, Some(json!({"name": "Tank"})), 201)
@@ -770,8 +770,8 @@ END_PROGRAM
         200,
     )
     .await;
-    const TITLE: &str = "internal.Plant.Tank.title";
-    const ECHO: &str = "internal.Plant.Tank.echo";
+    const TITLE: &str = "Plant.Tank.title";
+    const ECHO: &str = "Plant.Tank.echo";
     let bound = |state_as: &str| {
         let mut settings = json!({
             "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
@@ -788,7 +788,7 @@ END_PROGRAM
             settings["inputs"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"variable": "state", "tag": "external.Plant.Tank.x"}));
+                .push(json!({"variable": "state", "tag": "Plant.Tank.x"}));
         }
         settings
     };
@@ -805,7 +805,7 @@ END_PROGRAM
     let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
     assert_eq!(
         checked["binding_problems"],
-        json!(["input external.Plant.Tank.x: state is of type STRING[16]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published as a text, and is neither an input nor an output)"]),
+        json!(["input Plant.Tank.x: state is of type STRING[16]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published as a text, and is neither an input nor an output)"]),
         "{checked}"
     );
     rig.eng("POST", &format!("{tank}/build"), None, 400).await;
@@ -858,12 +858,7 @@ END_PROGRAM
         let rig = &rig;
         async move {
             let answer = rig
-                .eng(
-                    "GET",
-                    "/api/v1/tags/values?prefix=internal.Plant.Tank.",
-                    None,
-                    200,
-                )
+                .eng("GET", "/api/v1/tags/values?prefix=Plant.Tank.", None, 200)
                 .await;
             answer["updates"].as_array().unwrap().clone()
         }
@@ -902,7 +897,7 @@ END_PROGRAM
         .unwrap()
         .iter()
         .filter_map(|t| t["uri"].as_str())
-        .filter(|uri| uri.starts_with("internal.Plant.Tank."))
+        .filter(|uri| uri.starts_with("Plant.Tank."))
         .collect();
     assert_eq!(listed, [MODE]);
 
@@ -977,7 +972,7 @@ END_PROGRAM
             "the value must be a number, a boolean or a text",
         ),
         (
-            "internal.Plant.Tank.none",
+            "Plant.Tank.none",
             json!("x"),
             404,
             "no running connection provides this tag",
@@ -1050,7 +1045,7 @@ END_PROGRAM
         .iter_mut()
         .find(|b| b["tag"] == STATE)
         .expect("the instance publishes the text");
-    state_binding["tag"] = json!("internal.Plant.Tank.state2");
+    state_binding["tag"] = json!("Plant.Tank.state2");
     rig.eng(
         "PUT",
         "/api/v1/projects/plant/runtimes",
@@ -1703,8 +1698,8 @@ async fn each_role_does_what_it_may_and_what_is_wrong_is_refused_and_not_saved()
         (json!({"interval_ms": 0}), "at least 1"),
         (json!({"target": "plc-9000"}), "is not a target profile"),
         (
-            json!({"published": [{"variable": "setpoint", "tag": "external.Plant.X.y"}]}),
-            "must start with 'internal.'",
+            json!({"published": [{"variable": "setpoint", "tag": "internal.Plant.X.y"}]}),
+            "must use Owner.Variable",
         ),
         (
             json!({"outputs": [{"variable": "speed", "tag": SPEED}]}),
@@ -2942,7 +2937,7 @@ async fn an_agent_adds_lists_reads_and_removes_a_package_over_mcp() {
 /// text, and the program goes on commanding its output, which stays the runtime's to write.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_published_number_retyped_as_a_string_is_downloaded_and_its_program_runs_on() {
-    const MODE: &str = "internal.Plant.Tank.mode";
+    const MODE: &str = "Plant.Tank.mode";
     let rig = rig().await;
     let tank = format!("{PROGRAMS}/Tank");
     rig.eng("POST", PROGRAMS, Some(json!({"name": "Tank"})), 201)
@@ -3025,12 +3020,7 @@ END_PROGRAM
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let answer = rig
-            .eng(
-                "GET",
-                "/api/v1/tags/values?prefix=internal.Plant.Tank.",
-                None,
-                200,
-            )
+            .eng("GET", "/api/v1/tags/values?prefix=Plant.Tank.", None, 200)
             .await;
         let mode = answer["updates"]
             .as_array()

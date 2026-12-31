@@ -971,8 +971,8 @@ VAR_EXTERNAL S : Shared; END_VAR
   speed := S.level * 10 + S.spare;
 END_PROGRAM";
 
-const LEVEL: &str = "external.P.LT1.level";
-const SPEED: &str = "external.P.P1.speed";
+const LEVEL: &str = "P.LT1.level";
+const SPEED: &str = "P.P1.speed";
 
 impl Project {
     /// The data module's files: the type `Shared` and `blocks`, each `(name, retain)` of it.
@@ -1486,8 +1486,7 @@ async fn two_programs_of_a_runtime_cannot_bind_one_output_nor_publish_one_tag() 
         json!([said])
     );
 
-    let published =
-        json!({ "outputs": [], "published": [{ "variable": "x", "tag": "internal.P.count" }] });
+    let published = json!({ "outputs": [], "published": [{ "variable": "x", "tag": "P.count" }] });
     for name in ["A", "B"] {
         let mut s = json!({ "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true });
         s["published"] = published["published"].clone();
@@ -1504,7 +1503,7 @@ async fn two_programs_of_a_runtime_cannot_bind_one_output_nor_publish_one_tag() 
     refused(
         &build_of(&logic, &p, "Line", None).await,
         400,
-        "runtime 'Line': internal.P.count is published by both 'Line/A' and 'Line/B'",
+        "runtime 'Line': P.count is published by both 'Line/A' and 'Line/B'",
     );
 }
 
@@ -1514,7 +1513,7 @@ async fn an_event_task_whose_tag_no_program_reads_into_a_bool_is_not_built() {
     let source = "PROGRAM A\nVAR_INPUT go : BOOL; n : INT; END_VAR\nVAR_OUTPUT x : INT; END_VAR\n  IF go THEN x := x + n; END_IF;\nEND_PROGRAM";
     written(&logic, &p, "A", source, json!({})).await;
     written(&logic, &p, "B", &counter("B"), json!({})).await;
-    let tag = "external.P.go";
+    let tag = "P.go";
     ok(&put(&logic, &p, "Line", json!({ "module": "vm", "target": "pc", "run": true, "tasks": [
         { "name": "edge", "kind": { "type": "event", "tag": tag }, "priority": 0, "programs": ["A"] },
         { "name": "t", "kind": { "type": "cyclic", "interval_ms": 20 }, "priority": 1, "programs": ["B"] }

@@ -3,55 +3,47 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
-fn test_canonical_external_tag_parsing() {
-    let uri = "external.BoilerRoom.PT101.pressure.pv";
-    let parsed = TagUri::parse(uri).unwrap();
-    assert_eq!(parsed.domain, TagDomain::External);
-    assert_eq!(parsed.plant_area, "BoilerRoom");
-    assert_eq!(parsed.device_or_block, "PT101");
-    assert_eq!(parsed.variable, "pressure");
-    assert_eq!(parsed.subfield.as_deref(), Some("pv"));
-}
-
-#[test]
-fn test_canonical_internal_tag_parsing() {
-    let uri = "internal.BoilerRoom.SeqController.step_timer";
-    let parsed = TagUri::parse(uri).unwrap();
-    assert_eq!(parsed.domain, TagDomain::Internal);
-    assert_eq!(parsed.plant_area, "BoilerRoom");
-    assert_eq!(parsed.device_or_block, "SeqController");
-    assert_eq!(parsed.variable, "step_timer");
-    assert_eq!(parsed.subfield, None);
+fn an_owner_keeps_its_whole_variable_path() {
+    for (uri, owner, path) in [
+        (
+            "BoilerRoom.PT101.pressure.pv",
+            "BoilerRoom",
+            "PT101.pressure.pv",
+        ),
+        (
+            "Logic1.SeqController.StepTimer",
+            "Logic1",
+            "SeqController.StepTimer",
+        ),
+        (
+            "PKS.Station2.Supmea_P200.pressure.pv",
+            "PKS",
+            "Station2.Supmea_P200.pressure.pv",
+        ),
+        ("Meter01.Power", "Meter01", "Power"),
+    ] {
+        let parsed = TagUri::parse(uri).unwrap();
+        assert_eq!(parsed.domain, TagDomain::Owned);
+        assert_eq!(parsed.owner, owner);
+        assert_eq!(parsed.path, path);
+    }
 }
 
 #[test]
 fn test_canonical_kernel_tag_parsing() {
-    let uri = "kernel.system.cycle_time_us";
-    let parsed = TagUri::parse(uri).unwrap();
+    let parsed = TagUri::parse("kernel.system.cycle_time_us").unwrap();
     assert_eq!(parsed.domain, TagDomain::Kernel);
-    assert_eq!(parsed.device_or_block, "system");
-    assert_eq!(parsed.variable, "cycle_time_us");
-}
-
-#[test]
-fn test_hierarchical_nested_plant_area() {
-    let uri = "external.PKS.Station2.Supmea_P200.pressure.pv";
-    let parsed = TagUri::parse(uri).unwrap();
-    assert_eq!(parsed.domain, TagDomain::External);
-    assert_eq!(parsed.plant_area, "PKS.Station2");
-    assert_eq!(parsed.device_or_block, "Supmea_P200");
-    assert_eq!(parsed.variable, "pressure");
-    assert_eq!(parsed.subfield.as_deref(), Some("pv"));
+    assert_eq!(parsed.path, "system.cycle_time_us");
 }
 
 #[test]
 fn test_prohibited_protocol_rejection() {
     let invalid_uris = [
-        "external.modbus.PT101.pressure",
-        "external.BoilerRoom.modbus_tcp.pressure", // device is fine, but in area:
-        "external.profinet.Pump1.speed",
-        "external.eip.Drive1.freq",
-        "external.BoilerRoom.opcua.temp",
+        "modbus.PT101.pressure",
+        "BoilerRoom.modbus_tcp.pressure", // device is fine, but in area:
+        "profinet.Pump1.speed",
+        "eip.Drive1.freq",
+        "BoilerRoom.opcua.temp",
     ];
 
     assert!(matches!(
@@ -67,14 +59,14 @@ fn test_prohibited_protocol_rejection() {
 #[test]
 fn test_tag_catalog_registration_and_lookup() {
     let mut catalog = TagCatalog::new();
-    let meta1 = TagMetadata::new("external.BoilerRoom.PT101.pressure.pv", 1)
+    let meta1 = TagMetadata::new("BoilerRoom.PT101.pressure.pv", 1)
         .unwrap()
         .with_description("Main Steam Pressure")
         .with_units("bar")
         .with_retention(RetentionMode::Persistent)
         .with_access(AccessMode::ReadOnly);
 
-    let meta2 = TagMetadata::new("internal.BoilerRoom.SeqController.step_timer", 2)
+    let meta2 = TagMetadata::new("BoilerRoom.SeqController.step_timer", 2)
         .unwrap()
         .with_retention(RetentionMode::Volatile);
 
@@ -83,14 +75,12 @@ fn test_tag_catalog_registration_and_lookup() {
 
     assert_eq!(catalog.len(), 2);
     assert_eq!(
-        catalog.get_by_uri("external.BoilerRoom.PT101.pressure.pv"),
+        catalog.get_by_uri("BoilerRoom.PT101.pressure.pv"),
         Some(&meta1)
     );
     assert_eq!(catalog.get_by_slot(1), Some(&meta1));
 
-    let external_tags = catalog.find_by_domain(TagDomain::External);
-    assert_eq!(external_tags.len(), 1);
-    assert_eq!(external_tags[0].slot_id, 1);
+    assert_eq!(catalog.find_by_domain(TagDomain::Owned).len(), 2);
 }
 
 #[test]
@@ -219,7 +209,7 @@ async fn test_axum_api_gateway_rest_and_telemetry_stream() {
     let storage = Arc::new(ControllerStorage::new(tmp_dir.path()).unwrap());
 
     let mut catalog = TagCatalog::new();
-    let meta = TagMetadata::new("external.BoilerRoom.PT101.pressure.pv", 0).unwrap();
+    let meta = TagMetadata::new("BoilerRoom.PT101.pressure.pv", 0).unwrap();
     catalog.register(meta).unwrap();
     let tag_catalog = Arc::new(RwLock::new(catalog));
 

@@ -13,7 +13,7 @@ fn setup_test_state() -> (ApiState<mythos_pal::MemoryShm>, tempfile::TempDir) {
     let tmp_dir = tempdir().unwrap();
     let storage = Arc::new(ControllerStorage::new(tmp_dir.path()).unwrap());
     let mut catalog = TagCatalog::new();
-    let meta = TagMetadata::new("external.BoilerRoom.PT101.pressure.pv", 0).unwrap();
+    let meta = TagMetadata::new("BoilerRoom.PT101.pressure.pv", 0).unwrap();
     catalog.register(meta).unwrap();
     let tag_catalog = Arc::new(RwLock::new(catalog));
 
@@ -85,7 +85,7 @@ async fn test_history_endpoint_returns_scanner_sample_window() {
         .historian
         .append_sample(mythos_core::historian::HistorianSample::new(
             123,
-            "external.BoilerRoom.PT101.pressure.pv",
+            "BoilerRoom.PT101.pressure.pv",
             "REAL",
             0,
             Some(serde_json::json!(12.5)),
@@ -93,7 +93,7 @@ async fn test_history_endpoint_returns_scanner_sample_window() {
         .unwrap();
     let router = create_router(state);
     let req = Request::builder()
-        .uri("/api/v1/history?uri=external.BoilerRoom.PT101.pressure.pv&limit=1")
+        .uri("/api/v1/history?uri=BoilerRoom.PT101.pressure.pv&limit=1")
         .body(Body::empty())
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
@@ -115,7 +115,7 @@ async fn test_audit_endpoint_returns_newest_bounded_records() {
         .append(
             "alice",
             "tag_write_attempt",
-            "external.BoilerRoom.PT101.pressure.pv",
+            "BoilerRoom.PT101.pressure.pv",
             Some(serde_json::json!(42)),
             "pending",
         )
@@ -125,7 +125,7 @@ async fn test_audit_endpoint_returns_newest_bounded_records() {
         .append(
             "alice",
             "tag_write_result",
-            "external.BoilerRoom.PT101.pressure.pv",
+            "BoilerRoom.PT101.pressure.pv",
             Some(serde_json::json!(42)),
             "confirmed",
         )

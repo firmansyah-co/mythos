@@ -245,12 +245,7 @@ async fn each_role_may_do_what_its_level_allows_and_no_more() {
     // that far.
     let write = Some(json!({"value": 1}));
     let (status, body, _) = rig
-        .send(
-            &viewer,
-            "PUT",
-            "/api/v1/tags/external.A.B.c/value",
-            write.clone(),
-        )
+        .send(&viewer, "PUT", "/api/v1/tags/A.B.c/value", write.clone())
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(
@@ -264,7 +259,7 @@ async fn each_role_may_do_what_its_level_allows_and_no_more() {
         .send(
             &viewer,
             "PUT",
-            "/api/v1/hmi/tags/external.A.B.c/value",
+            "/api/v1/hmi/tags/A.B.c/value",
             hmi_write.clone(),
         )
         .await;
@@ -274,7 +269,7 @@ async fn each_role_may_do_what_its_level_allows_and_no_more() {
             .send(
                 who,
                 "PUT",
-                "/api/v1/hmi/tags/external.A.B.c/value",
+                "/api/v1/hmi/tags/A.B.c/value",
                 hmi_write.clone(),
             )
             .await;
@@ -282,12 +277,7 @@ async fn each_role_may_do_what_its_level_allows_and_no_more() {
     }
     for who in [&operator, &engineer, &admin] {
         let (status, body, _) = rig
-            .send(
-                who,
-                "PUT",
-                "/api/v1/tags/external.A.B.c/value",
-                write.clone(),
-            )
+            .send(who, "PUT", "/api/v1/tags/A.B.c/value", write.clone())
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(body["written"], json!(false), "{body}");
@@ -296,7 +286,7 @@ async fn each_role_may_do_what_its_level_allows_and_no_more() {
     // Manual simulation is an engineering action. Operators and viewers cannot reach the
     // injection route, while an engineer reaches the handler and receives an honest unavailable
     // response because this auth-only rig has no field-I/O manager.
-    let simulation = Some(json!({"uri": "external.A.B.c", "type_name": "I32", "value": 1}));
+    let simulation = Some(json!({"uri": "A.B.c", "type_name": "I32", "value": 1}));
     for who in [&viewer, &operator] {
         let (status, body, _) = rig
             .send(
@@ -423,7 +413,7 @@ async fn a_session_locked_to_the_runtime_acts_as_an_operator_until_an_engineer_s
         .send(
             &engineer,
             "PUT",
-            "/api/v1/tags/external.A.B.c/value",
+            "/api/v1/tags/A.B.c/value",
             Some(json!({"value": 1})),
         )
         .await;
@@ -730,7 +720,7 @@ async fn audit_rotation_is_an_authenticated_engineering_action_tied_to_a_reviewe
     let engineer = rig.user(&admin, "erin", "engineer").await;
     let path = "/api/v1/system/audit/rotate";
     let audit = "/api/v1/system/audit?limit=1";
-    let write = "/api/v1/tags/external.A.B.c/value";
+    let write = "/api/v1/tags/A.B.c/value";
     let (_, token, _) = rig
         .send(
             &engineer,

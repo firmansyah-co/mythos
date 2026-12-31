@@ -21,7 +21,7 @@ import {
   useShell,
 } from './harness';
 
-const TAG = 'external.BoilerHouse.Unit1.steam_temp';
+const TAG = 'BoilerHouse.Unit1.steam_temp';
 const A = { id: 'a', type: 'text', x: 16, y: 16, width: 80, height: 32, text: 'A' };
 const B = { id: 'b', type: 'text', x: 200, y: 96, width: 120, height: 48, text: 'B' };
 const C = { id: 'c', type: 'text', x: 480, y: 40, width: 64, height: 24, text: 'C' };

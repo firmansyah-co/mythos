@@ -21,3 +21,9 @@
 .global-tags .editor__scroll > p { margin: var(--gap-4); }
 .global-tags .deploy-context { overflow-wrap: anywhere; }
 .global-tags .deploy-form p { margin: 0; line-height: 1.5; }
+.symbol-tabs { display: inline-flex; border: 1px solid var(--c-rule); border-radius: 5px; padding: 2px; gap: 2px; background: var(--c-surface); }
+.symbol-tabs button, .symbol-open { border: 0; padding: 5px 10px; border-radius: 3px; background: transparent; color: var(--c-text); cursor: pointer; }
+.symbol-tabs [aria-pressed="true"] { color: var(--c-accent); font-weight: 600; background: var(--c-surface-alt); }
+.symbol-open { display: inline-flex; align-items: center; gap: 4px; overflow-wrap: anywhere; text-align: left; font-weight: 600; padding: 2px 0; color: var(--c-accent); }
+.symbol-open:hover { text-decoration: underline; }
+.global-tags .deploy-form select { max-width: 100%; width: 100%; }

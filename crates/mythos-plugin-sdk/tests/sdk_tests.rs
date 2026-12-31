@@ -63,7 +63,7 @@ impl ProtocolDriver for MockDriver {
 
     fn declared_tags(&self) -> Vec<TagDeclaration> {
         vec![TagDeclaration {
-            uri: "external.Plant.PT101.pv".to_string(),
+            uri: "Plant.PT101.pv".to_string(),
             description: "mock register".to_string(),
             writable: false,
             text: false,
@@ -75,10 +75,10 @@ impl ProtocolDriver for MockDriver {
         self.poll_count += 1;
         // Odd cycles read a value, even cycles report the link down: both outcomes are samples.
         let sample = if self.poll_count % 2 == 1 {
-            TagSample::value("external.Plant.PT101.pv", SampleValue::U16(42))
+            TagSample::value("Plant.PT101.pv", SampleValue::U16(42))
         } else {
             TagSample::fault(
-                "external.Plant.PT101.pv",
+                "Plant.PT101.pv",
                 SampleFault::CommFailure("no answer".into()),
             )
         };
@@ -92,8 +92,8 @@ impl ProtocolDriver for MockDriver {
         _value: &serde_json::Value,
     ) -> Result<(), PluginError> {
         ctx.check_capability("tagbus:write")?;
-        if !tag_uri.starts_with("external.") {
-            return Err(PluginError::InvalidTag("Tag must be external.*".into()));
+        if !tag_uri.contains('.') {
+            return Err(PluginError::InvalidTag("Expected Owner.Variable".into()));
         }
         Ok(())
     }
@@ -151,14 +151,11 @@ async fn test_protocol_driver_lifecycle() {
 
     // Write valid tag
     assert!(driver
-        .write_tag(&ctx, "external.Plant.PT101.pv", &json!(42.0))
+        .write_tag(&ctx, "Plant.PT101.pv", &json!(42.0))
         .await
         .is_ok());
     // Write invalid tag
-    assert!(driver
-        .write_tag(&ctx, "internal.Timer", &json!(1))
-        .await
-        .is_err());
+    assert!(driver.write_tag(&ctx, "Timer", &json!(1)).await.is_err());
 
     assert!(driver.stop(&ctx).await.is_ok());
     let health_after = driver.health_check().await.unwrap();

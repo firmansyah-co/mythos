@@ -3,9 +3,9 @@ import { useProgramTags } from '../data/programTags';
 import { controllerView } from '../modules/host';
 import { loadedIoConfig, modbusConnection, resetStores } from './harness';
 
-const TAG = 'external.Plant.LT1.level';
-const SETPOINT = 'internal.Plant.Tank.setpoint';
-const SPEED = 'internal.Plant.Tank.speed';
+const TAG = 'Plant.LT1.level';
+const SETPOINT = 'Plant.Tank.setpoint';
+const SPEED = 'Plant.Tank.speed';
 
 function runtimes(answer: () => Response) {
   const calls: string[] = [];
@@ -41,7 +41,7 @@ describe("the tags a project's programs publish", () => {
   });
 
   it('the tags of every program of a runtime of several programs are offered', async () => {
-    const LEVEL_SET = 'internal.Plant.Pump.level';
+    const LEVEL_SET = 'Plant.Pump.level';
     runtimes(() =>
       Response.json({
         config: {

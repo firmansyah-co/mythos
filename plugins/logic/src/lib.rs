@@ -55,6 +55,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+mod owner_symbols;
 mod packages;
 mod runtimes;
 
@@ -327,6 +328,7 @@ struct BlockEntry {
 /// What a program of the project is compiled with besides its own source, as read.
 #[derive(Debug, Clone, Default)]
 struct Project {
+    symbols: Vec<mythos_module::symbols::Symbol>,
     /// `(source name, text)` of each user type: `data/types/X.st`, by file name in byte order.
     types: Vec<(String, String)>,
     /// `(source name, text)` of each library source: `logic/library/X.st`, by file name.
@@ -588,7 +590,12 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
         of_source(name, message)
     }));
     let (packages, unreadable_packages) = packages::of_project(logic);
+    let symbols = match logic.parent() {
+        Some(dir) => mythos_module::symbols::index(dir).map_err(|m| error(422, m))?,
+        None => vec![],
+    };
     Ok(Project {
+        symbols,
         types,
         library: library
             .texts
@@ -1238,9 +1245,9 @@ fn check_entry(entry: &ProgramEntry) -> Result<(), String> {
         }
     }
     for p in &entry.published {
-        if !p.tag.starts_with("internal.") {
+        if !mythos_module::namespace::TagUri::is_public(&p.tag) {
             return Err(format!(
-                "a published tag must start with 'internal.', which {} does not",
+                "a published tag must use Owner.Variable, which {} does not",
                 p.tag
             ));
         }
@@ -1483,7 +1490,7 @@ fn variables(entry: &ProgramEntry, symbols: &[Symbol]) -> Vec<Value> {
                 // symbols are public for backwards compatibility. Protected/private symbols are
                 // observable but cannot be written through a tag.
                 "visibility": visibility(s, entry),
-                "hidden": hidden(&s.path),
+                "hidden": hidden(&s.path) || (s.path.starts_with("MythosLink") && entry.inputs.iter().any(|i| i.variable == s.path)),
             })
         })
         .collect()
@@ -1492,6 +1499,7 @@ fn variables(entry: &ProgramEntry, symbols: &[Symbol]) -> Vec<Value> {
 /// What compiling a program gave: the program or the compiler's diagnostics, and, when the
 /// stored types and data blocks do not check, why (they were left out).
 struct Compiling {
+    entry: ProgramEntry,
     compiled: Result<mythos_logic_compiler::Compiled, Vec<Diagnostic>>,
     project_problems: Option<Vec<Diagnostic>>,
 }
@@ -1505,10 +1513,22 @@ fn compile_entry(
     target: &TargetProfile,
     project: &Project,
 ) -> Compiling {
-    let (compiled, project_problems) = with_sources(entry, source, project, |sources| {
+    let mut resolved = entry.clone();
+    let source = match owner_symbols::resolve(source, &project.symbols, &mut resolved) {
+        Ok(source) => source,
+        Err(problem) => {
+            return Compiling {
+                entry: resolved,
+                compiled: Err(vec![problem]),
+                project_problems: None,
+            }
+        }
+    };
+    let (compiled, project_problems) = with_sources(&resolved, &source, project, |sources| {
         compile_sources(sources, target)
     });
     Compiling {
+        entry: resolved,
         compiled,
         project_problems,
     }
@@ -1786,7 +1806,7 @@ fn instance_data(
 
 /// Compile `source` for the entry's target: the answer of `check`.
 fn check(entry: &ProgramEntry, source: &str, project: &Project) -> Value {
-    check_in(entry, source, project, None)
+    check_in(entry, source, project, &entry.name, None)
 }
 
 /// [`check`], of a program that a configured runtime runs in `task` when one is given: its
@@ -1795,6 +1815,7 @@ fn check_in(
     entry: &ProgramEntry,
     source: &str,
     project: &Project,
+    owner: &str,
     task: Option<&TaskConfig>,
 ) -> Value {
     let target = match TargetProfile::by_name(&entry.target) {
@@ -1811,7 +1832,16 @@ fn check_in(
             });
         }
     };
-    let compiling = compile_entry(entry, source, &target, project);
+    let mut compiling = compile_entry(entry, source, &target, project);
+    if let Ok(compiled) = &compiling.compiled {
+        owner_symbols::publish(
+            owner,
+            &compiled.name,
+            &mut compiling.entry,
+            &compiled.symbols,
+        );
+    }
+    let entry = &compiling.entry;
     let mut answer = match compiling.compiled {
         Ok(compiled) => {
             let mut problems = check_bindings(entry, &compiled.symbols);
@@ -1919,7 +1949,16 @@ fn build(
     check_entry(entry).map_err(|e| error(400, e))?;
     let target = TargetProfile::by_name(&entry.target)
         .ok_or_else(|| error(400, format!("'{}' is not a target profile", entry.target)))?;
-    let compiling = compile_entry(entry, source, &target, project);
+    let mut compiling = compile_entry(entry, source, &target, project);
+    if let Ok(compiled) = &compiling.compiled {
+        owner_symbols::publish(
+            &entry.name,
+            &compiled.name,
+            &mut compiling.entry,
+            &compiled.symbols,
+        );
+    }
+    let entry = &compiling.entry;
     let problems_of_project = compiling.project_problems;
     let compiled = compiling.compiled.map_err(|diagnostics| {
         (
@@ -2052,7 +2091,7 @@ fn settings_schema() -> Value {
             "outputs": { "type": "array", "description": "Variables written to field tags",
                 "items": binding(json!({"safe": {"type": ["number", "boolean"],
                     "description": "What the tag is written whenever the program is not running. Required"}})) },
-            "published": { "type": "array", "description": "Variables published as tags starting with internal.",
+            "published": { "type": "array", "description": "Variables published as tags named Owner.Variable",
                 "items": binding(json!({"writable": {"type": "boolean",
                     "description": "Whether an operator may write it: a setpoint"}})) }
         }
@@ -2544,7 +2583,7 @@ impl Logic {
                         Some((runtime, task)) => {
                             let mut in_runtime = entry.clone();
                             in_runtime.target.clone_from(&runtime.target);
-                            check_in(&in_runtime, &source, &project, Some(task))
+                            check_in(&in_runtime, &source, &project, &runtime.id, Some(task))
                         }
                         None => check(entry, &source, &project),
                     })
@@ -2869,13 +2908,62 @@ mod tests {
         super::build(entry, source, registered, &Project::default())
     }
 
+    #[test]
+    fn qualified_reads_are_bound_once_and_never_overwrite_locals() {
+        let dir = tempfile::tempdir().unwrap();
+        let logic = dir.path().join("logic");
+        std::fs::create_dir(&logic).unwrap();
+        std::fs::write(dir.path().join("io.json"),r#"{"connections":[{"id":"line","driver":"modbus","config":{"mappings":[{"uri":"VFD_1.Speed","data_type":"i16"}]}}]}"#).unwrap();
+        let project = read_project(&logic).unwrap();
+        let mut e = entry();
+        e.inputs.clear();
+        e.outputs.clear();
+        e.published.clear();
+        let st="PROGRAM Tank\nVAR_OUTPUT rpm : DINT; END_VAR\n(* VFD_1.Speed *) IF VFD_1.Speed.Good THEN rpm := VFD_1.Speed + vfd_1.speed; END_IF;\nEND_PROGRAM";
+        let built = super::build(&e, st, None, &project).unwrap();
+        let p = &built["instance"]["program"];
+        assert_eq!(p["inputs"].as_array().unwrap().len(), 2);
+        assert_eq!(p["inputs"][0]["of"], "good");
+        assert_eq!(p["inputs"][1]["tag"], "VFD_1.Speed");
+        assert_eq!(
+            p["published"],
+            json!([{"variable":"rpm","tag":"Tank.Tank.rpm","writable":false}])
+        );
+        assert_eq!(built["version"], super::check(&e, st, &project)["version"]);
+        assert!(super::build(
+            &e,
+            "PROGRAM Tank VFD_1.Speed := 1; END_PROGRAM",
+            None,
+            &project
+        )
+        .is_err());
+        let declared = "PROGRAM Tank VAR VFD_1 : DINT; END_VAR VFD_1 := 3; END_PROGRAM";
+        assert_eq!(
+            super::build(&e, declared, None, &project).unwrap()["instance"]["program"]["inputs"],
+            json!([])
+        );
+        let existing = "PROGRAM Tank VAR_INPUT existing : DINT; END_VAR VAR_OUTPUT rpm : DINT; END_VAR rpm := VFD_1.Speed; END_PROGRAM";
+        let existing_build = super::build(&e, existing, None, &project).unwrap();
+        assert_eq!(
+            existing_build["instance"]["program"]["inputs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            existing_build["instance"]["program"]["inputs"][0]["tag"],
+            "VFD_1.Speed"
+        );
+    }
+
     fn entry() -> ProgramEntry {
         serde_json::from_value(json!({
             "name": "Tank", "language": "st", "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
-            "inputs": [{"variable": "level", "tag": "external.P.LT1.level"},
-                       {"variable": "level_ok", "tag": "external.P.LT1.level", "of": "good"}],
-            "outputs": [{"variable": "speed", "tag": "external.P.P1.speed", "safe": 0}],
-            "published": [{"variable": "setpoint", "tag": "internal.P.Tank.setpoint", "writable": true}]
+            "inputs": [{"variable": "level", "tag": "P.LT1.level"},
+                       {"variable": "level_ok", "tag": "P.LT1.level", "of": "good"}],
+            "outputs": [{"variable": "speed", "tag": "P.P1.speed", "safe": 0}],
+            "published": [{"variable": "setpoint", "tag": "P.Tank.setpoint", "writable": true}]
         }))
         .unwrap()
     }
@@ -2938,8 +3026,8 @@ mod tests {
     fn ld_entry() -> ProgramEntry {
         serde_json::from_value(json!({
             "name": "Tank", "language": "ld", "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
-            "inputs": [{"variable": "level", "tag": "external.P.LT1.level"}],
-            "outputs": [{"variable": "speed", "tag": "external.P.P1.speed", "safe": 0}]
+            "inputs": [{"variable": "level", "tag": "P.LT1.level"}],
+            "outputs": [{"variable": "speed", "tag": "P.P1.speed", "safe": 0}]
         }))
         .unwrap()
     }
@@ -3454,13 +3542,11 @@ mod tests {
         assert!(
             with(&|e| e.outputs[0].safe = json!("off")).contains("must be a number or a boolean")
         );
-        assert!(
-            with(&|e| e.outputs[0].tag = "edge1:external.P.P1.speed".into())
-                .contains("another device's tag")
-        );
+        assert!(with(&|e| e.outputs[0].tag = "edge1:P.P1.speed".into())
+            .contains("another device's tag"));
         assert!(
             with(&|e| e.published[0].tag = "external.P.Tank.setpoint".into())
-                .contains("must start with 'internal.'")
+                .contains("must use Owner.Variable")
         );
     }
 
@@ -3565,10 +3651,10 @@ mod tests {
         assert_eq!(
             wrong["binding_problems"],
             json!([
-                "input external.P.LT1.level: the program has no variable flow",
-                "output external.P.P1.speed: hist is an ARRAY [1..4] OF INT; name one element, as in hist[…]",
-                "input external.P.LT1.level: level takes whether the tag is GOOD, so it must be a BOOL",
-                "published internal.P.Tank.setpoint: two variables are published as it"
+                "input P.LT1.level: the program has no variable flow",
+                "output P.P1.speed: hist is an ARRAY [1..4] OF INT; name one element, as in hist[…]",
+                "input P.LT1.level: level takes whether the tag is GOOD, so it must be a BOOL",
+                "published P.Tank.setpoint: two variables are published as it"
             ])
         );
         let mut e = entry();
@@ -3576,7 +3662,7 @@ mod tests {
         assert_eq!(
             check(&e, TANK)["binding_problems"],
             json!([
-                "output external.P.P1.speed: note is of type STRING[8]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published as a text, and is neither an input nor an output)"
+                "output P.P1.speed: note is of type STRING[8]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published as a text, and is neither an input nor an output)"
             ])
         );
         // A STRING is published as a text, read or as a setpoint: never an input or an output.
@@ -3591,7 +3677,7 @@ mod tests {
         assert_eq!(
             check(&e, TANK)["binding_problems"],
             json!([
-                "input external.P.LT1.level: note is of type STRING[8]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published as a text, and is neither an input nor an output)"
+                "input P.LT1.level: note is of type STRING[8]; only BOOL, integer, real and TIME variables can be bound to a tag (a STRING is published as a text, and is neither an input nor an output)"
             ])
         );
         // One element of an array is bound, named as a watch names it; never one it has not.
@@ -3630,7 +3716,7 @@ mod tests {
             e.outputs[0].variable = variable.into();
             let problems: Vec<String> = said
                 .iter()
-                .map(|why| format!("output external.P.P1.speed: {why}"))
+                .map(|why| format!("output P.P1.speed: {why}"))
                 .collect();
             assert_eq!(
                 check(&e, TANK)["binding_problems"],
@@ -3659,28 +3745,27 @@ mod tests {
 
         let mut e = entry();
         e.inputs[0].variable = "t.RUNNING".into();
-        e.inputs.push(
-            serde_json::from_value(json!({"variable": "t.IN", "tag": "external.P.X.run"})).unwrap(),
-        );
+        e.inputs
+            .push(serde_json::from_value(json!({"variable": "t.IN", "tag": "P.X.run"})).unwrap());
         e.published[0].variable = "t.Q".into();
         e.outputs[0].variable = "t.Q".into();
         assert_eq!(
             check(&e, TANK)["binding_problems"],
             json!([
-                "input external.P.LT1.level: t.RUNNING is inside a function block instance and is not one of its inputs, so only the block writes it",
-                "setpoint internal.P.Tank.setpoint: t.Q is inside a function block instance and is not one of its inputs, so only the block writes it"
+                "input P.LT1.level: t.RUNNING is inside a function block instance and is not one of its inputs, so only the block writes it",
+                "setpoint P.Tank.setpoint: t.Q is inside a function block instance and is not one of its inputs, so only the block writes it"
             ]),
             "read, as an output or a published tag that is not a setpoint, it is bound"
         );
         e.published[0].writable = false;
         assert_eq!(check(&e, TANK)["binding_problems"], json!([
-            "input external.P.LT1.level: t.RUNNING is inside a function block instance and is not one of its inputs, so only the block writes it"
+            "input P.LT1.level: t.RUNNING is inside a function block instance and is not one of its inputs, so only the block writes it"
         ]));
     }
 
     #[test]
     fn a_build_is_the_runtime_instance_and_its_version_follows_what_was_built() {
-        let registered = vec!["external.P.LT1.level".to_string()];
+        let registered = vec!["P.LT1.level".to_string()];
         let built = build(&entry(), TANK, Some(&registered)).unwrap();
         let instance = &built["instance"];
         assert_eq!(instance["id"], "Tank");
@@ -3693,7 +3778,9 @@ mod tests {
         // The output's tag is not a tag of the controller now: said, not refused.
         assert_eq!(
             built["warnings"],
-            json!(["output external.P.P1.speed is not a tag of this controller now: writes to it will fail"])
+            json!([
+                "output P.P1.speed is not a tag of this controller now: writes to it will fail"
+            ])
         );
 
         // The same again is the same version; a changed source or binding is another.
@@ -3720,7 +3807,7 @@ mod tests {
         assert_eq!(status, 400);
         assert_eq!(
             body["binding_problems"],
-            json!(["output external.P.P1.speed: the program has no variable flow"])
+            json!(["output P.P1.speed: the program has no variable flow"])
         );
     }
 
@@ -3744,7 +3831,7 @@ END_PROGRAM";
     fn writer_entry() -> ProgramEntry {
         serde_json::from_value(json!({
             "name": "Writer", "language": "st", "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
-            "inputs": [{"variable": "level", "tag": "external.P.LT1.level"}]
+            "inputs": [{"variable": "level", "tag": "P.LT1.level"}]
         }))
         .unwrap()
     }
@@ -3900,12 +3987,12 @@ END_PROGRAM";
             ]
         );
         // The versions these programs had before D3, read from the tree at 4bd8f15.
-        assert_eq!(built["version"], "d3adaba64d45");
-        assert_eq!(checked["version"], "d3adaba64d45");
+        assert_eq!(built["version"], "e60054527eed");
+        assert_eq!(checked["version"], "e60054527eed");
         for (e, source, version) in [
-            (ld_entry(), ladder("run"), "603a39003bec"),
-            (fbd_entry(), diagram("level"), "018750a43b66"),
-            (sfc_entry(), chart("90"), "a1226c2936b9"),
+            (ld_entry(), ladder("run"), "4613f63464c4"),
+            (fbd_entry(), diagram("level"), "8eab1c7f2d74"),
+            (sfc_entry(), chart("90"), "1b3ac4a47c99"),
         ] {
             assert_eq!(
                 super::build(&e, &source, None, &project).unwrap()["version"],
@@ -3937,10 +4024,10 @@ END_PROGRAM";
             out
         }
         for (e, source, version) in [
-            (entry(), TANK.to_string(), "d3adaba64d45"),
-            (ld_entry(), ladder("run"), "603a39003bec"),
-            (fbd_entry(), diagram("level"), "018750a43b66"),
-            (sfc_entry(), chart("90"), "a1226c2936b9"),
+            (entry(), TANK.to_string(), "e60054527eed"),
+            (ld_entry(), ladder("run"), "4613f63464c4"),
+            (fbd_entry(), diagram("level"), "8eab1c7f2d74"),
+            (sfc_entry(), chart("90"), "1b3ac4a47c99"),
         ] {
             let dir = project_dir();
             dir.put(
@@ -4086,8 +4173,7 @@ END_PROGRAM";
         // is built; what names no member is not.
         let mut e = writer_entry();
         e.inputs.push(
-            serde_json::from_value(json!({"variable": "S.seen", "tag": "external.P.X.seen"}))
-                .unwrap(),
+            serde_json::from_value(json!({"variable": "S.seen", "tag": "P.X.seen"})).unwrap(),
         );
         let checked = super::check(&e, WRITER, &project);
         assert_eq!(checked["binding_problems"], json!([]), "{checked}");
@@ -4106,14 +4192,13 @@ END_PROGRAM";
         );
         let mut e = writer_entry();
         e.inputs.push(
-            serde_json::from_value(json!({"variable": "S.nowhere", "tag": "external.P.X.seen"}))
-                .unwrap(),
+            serde_json::from_value(json!({"variable": "S.nowhere", "tag": "P.X.seen"})).unwrap(),
         );
         let checked = super::check(&e, WRITER, &project);
         assert_eq!(
             checked["binding_problems"],
             json!([
-                "input external.P.X.seen: the program has no variable S.nowhere",
+                "input P.X.seen: the program has no variable S.nowhere",
                 "program 'Writer': S.nowhere names no member of data block 'S': a tag cannot be read into it"
             ])
         );
@@ -4382,7 +4467,7 @@ END_PROGRAM";
             let published: Vec<Value> = variables
                 .iter()
                 .enumerate()
-                .map(|(k, v)| json!({ "variable": v, "tag": format!("internal.P.Expo.v{k}"), "writable": writable }))
+                .map(|(k, v)| json!({ "variable": v, "tag": format!("P.Expo.v{k}"), "writable": writable }))
                 .collect();
             serde_json::from_value(json!({
                 "name": "Expo", "language": "st", "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,
@@ -4447,7 +4532,7 @@ END_PROGRAM";
         let checked = super::check(&entry(&set, true), source, &project);
         assert_eq!(checked["binding_problems"], json!([]), "{checked}");
         let instance = |v: &str| {
-            format!("setpoint internal.P.Expo.v0: {v} is inside a function block instance and is not one of its inputs, so only the block writes it")
+            format!("setpoint P.Expo.v0: {v} is inside a function block instance and is not one of its inputs, so only the block writes it")
         };
         for (variable, said) in [
             ("m.running", vec![instance("m.running")]),
@@ -4478,7 +4563,7 @@ END_PROGRAM";
 
         let built = super::build(&entry(), TANK, None, &project).unwrap();
         assert_eq!(built["project_problems"], problems, "{built}");
-        assert_eq!(built["version"], "d3adaba64d45");
+        assert_eq!(built["version"], "e60054527eed");
         assert!(built["instance"].get("data").is_none());
         let checked = super::check(&entry(), TANK, &project);
         assert_eq!(checked["ok"], true);
@@ -4514,7 +4599,7 @@ END_PROGRAM";
             dir.put(&["data", "blocks.json"], text);
             let project = dir.project();
             let built = super::build(&entry(), TANK, None, &project).unwrap();
-            assert_eq!(built["version"], "d3adaba64d45");
+            assert_eq!(built["version"], "e60054527eed");
             let p = &built["project_problems"];
             assert_eq!(p.as_array().unwrap().len(), 1, "{built}");
             let message = p[0]["message"].as_str().unwrap();
@@ -5101,7 +5186,7 @@ END_FUNCTION
     /// today, whatever is wrong with the data, and the answer says what is.
     fn builds_as_today_with_problems(project: &Project) -> Value {
         let built = super::build(&entry(), TANK, None, project).unwrap();
-        assert_eq!(built["version"], "d3adaba64d45", "{built}");
+        assert_eq!(built["version"], "e60054527eed", "{built}");
         let checked = super::check(&entry(), TANK, project);
         assert_eq!(checked["ok"], true, "{checked}");
         assert_eq!(checked["project_problems"], built["project_problems"]);
@@ -5398,7 +5483,7 @@ END_FUNCTION
             format!(
                 r#"{{"programs": [{{"name": "Tank", "interval_ms": 20, "runtime": "vm",
                     "target": "pc", "run": true, "outputs": [{{"variable": "speed",
-                    "tag": "external.P.P1.speed", "safe": {safe}}}]}}]}}"#
+                    "tag": "P.P1.speed", "safe": {safe}}}]}}]}}"#
             )
         };
         dir.put(

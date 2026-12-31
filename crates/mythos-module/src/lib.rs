@@ -28,6 +28,7 @@ pub mod raw_value;
 pub mod serve;
 pub mod service;
 pub mod settle;
+pub mod symbols;
 
 pub use host::{
     discover, read_manifest, snapshot, Discovery, Fingerprint, ModuleBinary, ModuleProblem,

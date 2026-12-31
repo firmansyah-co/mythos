@@ -484,7 +484,7 @@ mod tests {
     fn sample(at: u64, value: i64) -> HistorianSample {
         HistorianSample::new(
             at,
-            "external.BoilerRoom.PT101.pressure.pv",
+            "BoilerRoom.PT101.pressure.pv",
             "DINT",
             0,
             Some(Value::from(value)),
@@ -562,7 +562,7 @@ mod tests {
         store
             .append(HistorianSample::new(
                 3,
-                "external.other",
+                "other",
                 "BOOL",
                 0,
                 Some(Value::Bool(true)),
@@ -570,7 +570,7 @@ mod tests {
             .unwrap();
         let records = store
             .query(&HistorianQuery {
-                uri: Some("external.BoilerRoom.PT101.pressure.pv".into()),
+                uri: Some("BoilerRoom.PT101.pressure.pv".into()),
                 from_ns: Some(2),
                 to_ns: None,
                 limit: 1,

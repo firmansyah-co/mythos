@@ -961,7 +961,7 @@ async fn tag_exports_are_project_local_restricted_and_reversible() {
     let (dir, storage, app) = server(&[("plant_a", "Plant A"), ("plant_b", "Plant B")]);
     let path = "/api/v1/projects/PLANT_A/tag-exports";
     assert_eq!(get_json(&app, path).await.1, json!({}));
-    let uri = "internal.Line.Counter.count";
+    let uri = "Line.Counter.count";
     for access in ["R", "W", "RW"] {
         let (status, body) = send_json(
             &app,
@@ -979,7 +979,7 @@ async fn tag_exports_are_project_local_restricted_and_reversible() {
         json!({"uri":uri,"access":"W","interval_ms":60001}),
         json!({"uri":uri,"access":"RW"}),
         json!({"uri":"kernel.runtime.scan_time","access":"R","interval_ms":100}),
-        json!({"uri":"peer:internal.Line.Counter.count","access":"R","interval_ms":100}),
+        json!({"uri":"peer:Line.Counter.count","access":"R","interval_ms":100}),
     ] {
         let (status, _) = send_json(&app, "PUT", path, Some(input)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -1039,7 +1039,7 @@ async fn global_tags_hide_kernel_state_and_do_not_upgrade_a_read_only_owner() {
     use mythos_core::tag::{AccessMode, TagMetadata};
     let (_dir, storage, _) = server(&[("line", "Line")]);
     storage.activate_project("line").unwrap();
-    let uri = "internal.Line.Counter.count";
+    let uri = "Line.Counter.count";
     let mut tags = TagCatalog::new();
     tags.register(
         TagMetadata::new(uri, 1)

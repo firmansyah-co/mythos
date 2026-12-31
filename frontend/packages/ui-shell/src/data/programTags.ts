@@ -1,16 +1,18 @@
-// The tags the open project's control programs publish (`internal.*`, ADR-013 §2.4), read from
+// The tags the open project's control programs publish (ADR-013 §2.4), read from
 // the project's runtimes configuration: what an HMI element or another program may bind to,
 // beside the tags of the project's I/O configuration. They come from the configuration, not from
 // what runs, so a project the controller does not run offers them too.
 
 import { create } from 'zustand';
-import { api, refusalText } from '../api/client';
+import { useSession } from './session';
+import { api, hasRole, refusalText, type ProjectSymbol } from '../api/client';
 import { log } from './log';
 
 export interface ProgramTagsState {
   projectId: string | null;
   /** Sorted. Empty until the first read; a failed read keeps the last one (it is configuration). */
   published: string[];
+  symbols: ProjectSymbol[];
   /** Why the last read failed, when it did. */
   error: string | null;
   load: (projectId: string) => Promise<void>;
@@ -21,14 +23,20 @@ const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, 
 
 export const useProgramTags = create<ProgramTagsState>((set, get) => ({
   projectId: null,
-  published: [],
+  published: [], symbols: [],
   error: null,
 
   load: async (projectId) => {
-    if (get().projectId !== projectId) set({ projectId, published: [], error: null });
+    if (get().projectId !== projectId) set({ projectId, published: [], symbols: [], error: null });
     try {
-      const config = await api.getRuntimesConfig(projectId);
+      const user = useSession.getState().user;
+      const [config, directory] = await Promise.all([
+        api.getRuntimesConfig(projectId),
+        user && hasRole(user.role, 'engineer') ? api.getSymbols(projectId).catch(() => null) : null,
+      ]);
       if (get().projectId !== projectId) return;
+      const symbols = directory?.symbols ?? [];
+      if (JSON.stringify(symbols) !== JSON.stringify(get().symbols)) set({ symbols });
       const published = [
         ...new Set(
           // A runtime of one program carries `program`; one of several (ADR-013 §2.19) carries
@@ -50,5 +58,5 @@ export const useProgramTags = create<ProgramTagsState>((set, get) => ({
     }
   },
 
-  reset: () => set({ projectId: null, published: [], error: null }),
+  reset: () => set({ projectId: null, published: [], symbols: [], error: null }),
 }));

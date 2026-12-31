@@ -393,7 +393,7 @@ mod tests {
             .append(
                 "alice",
                 "tag_write",
-                "external.plant.temp",
+                "plant.temp",
                 Some(serde_json::json!(42)),
                 "confirmed",
             )
@@ -402,7 +402,7 @@ mod tests {
             .append(
                 "alice",
                 "tag_write",
-                "external.plant.temp",
+                "plant.temp",
                 Some(serde_json::json!(43)),
                 "refused",
             )

@@ -204,8 +204,8 @@ async fn dead_port() -> u16 {
     port
 }
 
-const PRESSURE: &str = "external.BoilerRoom.PT101.pressure";
-const TEMPERATURE: &str = "external.BoilerRoom.TT101.temperature";
+const PRESSURE: &str = "BoilerRoom.PT101.pressure";
+const TEMPERATURE: &str = "BoilerRoom.TT101.temperature";
 
 #[tokio::test]
 async fn a_device_value_reaches_the_stream_follows_the_device_and_goes_bad_when_the_link_drops() {
@@ -371,7 +371,7 @@ async fn a_rejected_connection_contributes_no_tags_and_the_others_still_run() {
             "config": {
                 "transport": "rtu",
                 "serial_port": "/dev/ttyUSB0",
-                "mappings": [{"uri": "external.Yard.RG1.rainfall", "address": 0, "function_code": 3}]
+                "mappings": [{"uri": "Yard.RG1.rainfall", "address": 0, "function_code": 3}]
             }
         },
         {
@@ -416,7 +416,7 @@ async fn a_rejected_connection_contributes_no_tags_and_the_others_still_run() {
 
     // The rejected connection's tag does not exist anywhere a reader could find it.
     let catalog = rig.catalog.read().await;
-    assert!(catalog.get_by_uri("external.Yard.RG1.rainfall").is_none());
+    assert!(catalog.get_by_uri("Yard.RG1.rainfall").is_none());
     assert_eq!(catalog.len(), 1);
     drop(catalog);
 
@@ -468,7 +468,7 @@ async fn two_connections_cannot_both_provide_the_same_tag() {
 // A driver that reads once and then misbehaves
 // -----------------------------------------------------------------------------
 
-const HANG_URI: &str = "external.Plant.Stuck.value";
+const HANG_URI: &str = "Plant.Stuck.value";
 
 /// What the scripted driver does once its test tells it to misbehave.
 #[derive(Clone, Copy)]

@@ -685,7 +685,7 @@ mod tests {
     fn definition() -> AlarmDefinition {
         AlarmDefinition {
             id: "pressure-high".into(),
-            tag: "external.Boiler.PT101.pressure".into(),
+            tag: "Boiler.PT101.pressure".into(),
             severity: AlarmSeverity::Major,
             trigger: AlarmTrigger::High,
             threshold: 10.0,
@@ -702,19 +702,14 @@ mod tests {
         let registry = AlarmRegistry::new(dir.path());
         registry.create(definition()).unwrap();
         let _ = registry.observe(
-            "external.Boiler.PT101.pressure",
+            "Boiler.PT101.pressure",
             "BAD_COMM_FAILURE",
             Some(20.0),
             1_000_000,
         );
         assert_eq!(registry.list()[0].quality, "BAD_COMM_FAILURE");
         assert_eq!(registry.list()[0].state, "Normal");
-        let _ = registry.observe(
-            "external.Boiler.PT101.pressure",
-            "GOOD",
-            Some(20.0),
-            2_000_000,
-        );
+        let _ = registry.observe("Boiler.PT101.pressure", "GOOD", Some(20.0), 2_000_000);
         let current = registry.list().pop().unwrap();
         assert_eq!(current.state, "Active");
         assert_eq!(current.last_event.as_deref(), Some("Activated"));
@@ -738,7 +733,7 @@ mod tests {
         // monotonic clock advances while the test sleeps and activates deterministically.
         registry
             .observe(
-                "external.Boiler.PT101.pressure",
+                "Boiler.PT101.pressure",
                 "GOOD",
                 Some(20.0),
                 1_000_000_000_000,
@@ -748,7 +743,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         registry
             .observe(
-                "external.Boiler.PT101.pressure",
+                "Boiler.PT101.pressure",
                 "GOOD",
                 Some(20.0),
                 1_000_000_000_000,
@@ -770,7 +765,7 @@ mod tests {
             timestamp_ns: 2_000_000,
         }]);
         sink.try_submit(vec![AlarmObservation {
-            tag: "external.Boiler.PT101.pressure".into(),
+            tag: "Boiler.PT101.pressure".into(),
             quality: "BAD_COMM_FAILURE".into(),
             value: Some(20.0),
             timestamp_ns: 2_000_000,
@@ -798,14 +793,14 @@ mod tests {
         let (sink, task) = AlarmSink::spawn(Arc::clone(&registry), 1);
         for _ in 0..128 {
             sink.try_submit(vec![AlarmObservation {
-                tag: "external.Boiler.PT101.pressure".into(),
+                tag: "Boiler.PT101.pressure".into(),
                 quality: "GOOD".into(),
                 value: Some(20.0),
                 timestamp_ns: 2_000_000,
             }]);
         }
         sink.try_submit(vec![AlarmObservation {
-            tag: "external.Boiler.PT101.pressure".into(),
+            tag: "Boiler.PT101.pressure".into(),
             quality: "GOOD".into(),
             value: Some(f32::NAN),
             timestamp_ns: 2_000_000,
@@ -828,18 +823,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = AlarmRegistry::new(dir.path());
         registry.create(definition()).unwrap();
-        let _ = registry.observe(
-            "external.Boiler.PT101.pressure",
-            "GOOD",
-            Some(20.0),
-            2_000_000,
-        );
+        let _ = registry.observe("Boiler.PT101.pressure", "GOOD", Some(20.0), 2_000_000);
         assert!(registry.acknowledge("pressure-high").unwrap().acknowledged);
         assert!(registry.shelve("pressure-high", 10_000).is_ok());
         assert!(registry.unshelve("pressure-high").is_ok());
         let restored = AlarmRegistry::new(dir.path());
         assert_eq!(restored.list().len(), 1);
-        assert_eq!(restored.list()[0].tag, "external.Boiler.PT101.pressure");
+        assert_eq!(restored.list()[0].tag, "Boiler.PT101.pressure");
         assert_eq!(restored.events()[0].sequence, 1);
     }
 
@@ -848,12 +838,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let registry = AlarmRegistry::new(dir.path());
         registry.create(definition()).unwrap();
-        let _ = registry.observe(
-            "external.Boiler.PT101.pressure",
-            "GOOD",
-            Some(20.0),
-            2_000_000,
-        );
+        let _ = registry.observe("Boiler.PT101.pressure", "GOOD", Some(20.0), 2_000_000);
         let first = registry.events()[0].sequence;
         assert_eq!(first, 1);
 

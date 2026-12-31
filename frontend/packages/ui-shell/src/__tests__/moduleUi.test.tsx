@@ -86,7 +86,7 @@ function notesModule(record: { host?: WorkbenchHost; disposed: string[] }): Work
           const text = document.createElement('p');
           text.dataset.testid = 'note-text';
           const draw = () => {
-            const value = host.telemetry.get('external.A.B.level')?.value;
+            const value = host.telemetry.get('A.B.level')?.value;
             text.textContent = `${target}: ${value === undefined ? 'NOT MEASURED' : String(value)}`;
           };
           draw();
@@ -275,7 +275,7 @@ describe('what a module registered, in the workbench', () => {
     expect(area.querySelector('.workarea__online')).toBeNull();
 
     act(() => {
-      useTelemetry.setState({ stream: 'OPEN', tags: new Map([['external.A.B.level', sample('external.A.B.level', { value: 42 })]]) });
+      useTelemetry.setState({ stream: 'OPEN', tags: new Map([['A.B.level', sample('A.B.level', { value: 42 })]]) });
     });
     expect(area.querySelector('[data-testid="note-text"]')?.textContent).toBe('pump 1: 42');
     expect(area.querySelector('.workarea__online')?.textContent).toBe('ONLINE');

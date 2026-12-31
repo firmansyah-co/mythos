@@ -19,7 +19,7 @@ import {
   useTelemetry,
 } from './harness';
 
-const TAG = 'external.BoilerHouse.Unit1.steam_temp';
+const TAG = 'BoilerHouse.Unit1.steam_temp';
 const FIELD = { id: 'f1', type: 'io_field', x: 40, y: 80, width: 200, height: 56, tag: TAG, label: 'Steam', unit: '°C' };
 const text = (id: string, value: string) => ({ id, type: 'text', x: 8, y: 16, width: 160, height: 32, text: value });
 const MOTOR = { id: 'm1', type: 'motor', props: { speed: 1450 } };

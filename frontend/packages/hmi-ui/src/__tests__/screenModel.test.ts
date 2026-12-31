@@ -18,7 +18,7 @@ const FIELD = {
   y: 80,
   width: 200,
   height: 56,
-  tag: 'external.BoilerHouse.Unit1.steam_temp',
+  tag: 'BoilerHouse.Unit1.steam_temp',
   label: 'Steam',
   unit: '°C',
 };

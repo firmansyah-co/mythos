@@ -36,6 +36,36 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Find declarations, owners, types, permissions and cross references.
+    Symbols {
+        project: String,
+        #[arg(long)]
+        search: Option<String>,
+    },
+    /// Set the display name and sharing policy of an immutable local tag key.
+    ConfigureSymbol {
+        project: String,
+        uri: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long,value_parser=["public","runtime"])]
+        scope: String,
+        #[arg(long)]
+        consumer: Vec<String>,
+    },
+    /// Import a public symbol into another plant device for read-only access.
+    LinkSymbol {
+        project: String,
+        uri: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        name: String,
+    },
+    /// Remove a read-only import from the receiver project.
+    UnlinkSymbol { project: String, route: String },
     /// Browse the controller's global tag catalog and live link states.
     Tags,
     /// Read a project's OPC UA export rules.
@@ -48,6 +78,8 @@ enum Command {
         access: String,
         #[arg(long)]
         interval_ms: Option<u64>,
+        #[arg(long, value_parser=["cyclic","on_change","on_demand"], default_value="cyclic")]
+        mode: String,
     },
     /// Connect two assigned managed runtimes as mutual viewers.
     ConnectRuntimes {
@@ -183,6 +215,52 @@ fn online(cli: &Cli) -> Result<Value, String> {
     };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::Symbols { project, search } => {
+            let mut data = call(cli, "GET", &project_route(project, "symbols")?, None)?;
+            if let (Some(search), Some(items)) = (search, data["symbols"].as_array_mut()) {
+                let needle = search.to_ascii_lowercase();
+                items.retain(|r| r.to_string().to_ascii_lowercase().contains(&needle));
+            }
+            return Ok(data);
+        }
+        Command::ConfigureSymbol {
+            project,
+            uri,
+            name,
+            scope,
+            consumer,
+        } => {
+            return call(
+                cli,
+                "PUT",
+                &project_route(project, "symbols")?,
+                Some(
+                    json!({"operation":"configure","uri":uri,"name":name,"scope":scope,"consumers":consumer}),
+                ),
+            )
+        }
+        Command::LinkSymbol {
+            project,
+            uri,
+            from,
+            to,
+            name,
+        } => {
+            return call(
+                cli,
+                "PUT",
+                &project_route(project, "symbols")?,
+                Some(json!({"operation":"link","uri":uri,"from":from,"to":to,"name":name})),
+            )
+        }
+        Command::UnlinkSymbol { project, route } => {
+            return call(
+                cli,
+                "PUT",
+                &project_route(project, "symbols")?,
+                Some(json!({"operation":"unlink","route":route})),
+            )
+        }
         Command::Tags => {
             if cli.node.is_some() {
                 return Err("use --controller for the tag owner".into());
@@ -197,12 +275,13 @@ fn online(cli: &Cli) -> Result<Value, String> {
             uri,
             access,
             interval_ms,
+            mode,
         } => {
             return call(
                 cli,
                 "PUT",
                 &project_route(project, "tag-exports")?,
-                Some(json!({"uri":uri,"access":access,"interval_ms":interval_ms})),
+                Some(json!({"uri":uri,"access":access,"interval_ms":interval_ms,"mode":mode})),
             )
         }
         Command::ConnectRuntimes {

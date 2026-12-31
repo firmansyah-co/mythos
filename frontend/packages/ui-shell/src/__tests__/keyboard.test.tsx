@@ -30,8 +30,8 @@ import {
   unmountAll,
 } from './harness';
 
-const TAG = 'external.BoilerHouse.Unit1.steam_temp';
-const TAG2 = 'external.BoilerHouse.Unit1.drum_level';
+const TAG = 'BoilerHouse.Unit1.steam_temp';
+const TAG2 = 'BoilerHouse.Unit1.drum_level';
 
 /** A key pressed on the element focused. Whether its default (a scroll, a click) was prevented. */
 function press(key: string): boolean {

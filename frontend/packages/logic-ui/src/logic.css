@@ -731,3 +731,33 @@ button.logic-diagnostic:hover {
 .sfc-actions tr.is-selected td {
   background: var(--c-select);
 }
+
+.logic-completion {
+  position: sticky;
+  top: 6px;
+  left: 6px;
+  z-index: 3;
+  width: min(360px, 95%);
+  max-height: 174px;
+  overflow: auto;
+  border: 1px solid var(--c-rule);
+  border-radius: 4px;
+  background: var(--c-surface);
+  padding: 3px;
+  box-shadow: 0 4px 15px #0002;
+}
+.logic-completion button {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  color: var(--c-text);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.logic-completion button:hover, .logic-completion button[aria-selected="true"] {
+  background: var(--c-surface-alt);
+  color: var(--c-accent);
+}

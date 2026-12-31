@@ -1500,7 +1500,7 @@ mod tests {
         }
     }
 
-    const GO: &str = "external.A.B.go";
+    const GO: &str = "A.B.go";
 
     /// One event task `edge` at priority 5, running program `ev`, which reads GO into a BOOL.
     fn event_task() -> (Layout, Vec<Work>) {

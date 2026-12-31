@@ -29,7 +29,7 @@ import {
 } from './harness';
 
 const BASE = '/api/v1/projects/plant/hmi';
-const TAG = 'external.BoilerHouse.Unit1.steam_temp';
+const TAG = 'BoilerHouse.Unit1.steam_temp';
 
 const UDT = {
   name: 'UDT_Pump',
@@ -548,7 +548,7 @@ describe("a faceplate's diagnostic popup", () => {
     expect(popup(container)!.rows.map((row) => row.state)).toEqual(['live', 'not-bound']);
 
     // An engineer binds the speed in another workbench: the open popup draws it at once.
-    const SPEED = 'external.BoilerHouse.Unit1.feed_speed';
+    const SPEED = 'BoilerHouse.Unit1.feed_speed';
     library.instances = [
       { ...PUMP_1_POPUP, bindings: [{ faceplateKey: 'temperature', tagUri: TAG }, { faceplateKey: 'speed', tagUri: SPEED }] },
       VALVE_1,
@@ -667,7 +667,7 @@ describe("a faceplate's diagnostic popup", () => {
 });
 
 describe("a faceplate's alarm view", () => {
-  const SPEED = 'external.BoilerHouse.Unit1.feed_speed';
+  const SPEED = 'BoilerHouse.Unit1.feed_speed';
   /** The alarm view: the temperature, and the speed, which PUMP_1 binds to no tag. */
   const ALARM_VIEW = {
     kind: 'ALARM',

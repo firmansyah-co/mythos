@@ -35,7 +35,7 @@ use forms::{fits, said};
 
 const CAPACITY: usize = 64;
 static SEQ: AtomicU32 = AtomicU32::new(0);
-const PRESSURE: &str = "external.BoilerRoom.PT101.pressure";
+const PRESSURE: &str = "BoilerRoom.PT101.pressure";
 
 // -----------------------------------------------------------------------------
 // Coverage
@@ -460,7 +460,7 @@ async fn an_agent_can_configure_and_read_a_device() {
     let mut reading = Value::Null;
     for _ in 0..100 {
         let (_, _, values) = rig
-            .tool("read_tag_values", json!({"prefix": "external.BoilerRoom"}))
+            .tool("read_tag_values", json!({"prefix": "BoilerRoom"}))
             .await;
         reading = values["updates"][0].clone();
         if reading["quality_name"] == "GOOD" {
@@ -474,7 +474,7 @@ async fn an_agent_can_configure_and_read_a_device() {
     assert_eq!(reading["type"], "UINT");
 
     let (_, _, none) = rig
-        .tool("read_tag_values", json!({"prefix": "external.Nowhere"}))
+        .tool("read_tag_values", json!({"prefix": "Nowhere"}))
         .await;
     assert_eq!(none["updates"], json!([]));
 
@@ -649,7 +649,7 @@ async fn an_agent_writes_a_text_through_the_tool_a_number_is_written_through() {
         let (error, answered, body) = rig
             .tool(
                 "write_tag",
-                json!({"uri": "internal.Test.No.text", "body": {"value": value}}),
+                json!({"uri": "Test.No.text", "body": {"value": value}}),
             )
             .await;
         assert!(error, "{value}: {body}");
@@ -1781,7 +1781,7 @@ async fn the_form_a_tool_says_its_answer_has_is_the_one_its_route_answers() {
     // is left with the route's reason, not with an error of its own.
     for (name, arguments, status) in [
         ("get_project", json!({"project_id": "nowhere"}), 404),
-        ("get_tag", json!({"uri": "external.No.Such.tag"}), 404),
+        ("get_tag", json!({"uri": "No.Such.tag"}), 404),
     ] {
         let result = rig.result(name, arguments).await;
         assert_eq!(result["isError"], true, "{result}");

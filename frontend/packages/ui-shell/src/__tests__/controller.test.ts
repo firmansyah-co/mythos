@@ -42,11 +42,11 @@ describe('reading the controller', () => {
   });
 
   it('stores what the controller reports', async () => {
-    const io = ioStatus([connection('plc1', ['external.A.B.c'])]);
+    const io = ioStatus([connection('plc1', ['A.B.c'])]);
     respond({
       '/api/v1/projects/active': { project_id: 'plant' },
       '/api/v1/io/status': io,
-      '/api/v1/tags': [{ uri: 'external.A.B.c', slot_id: 0, description: 'reg 1', engineering_units: '', access_mode: 'READ_ONLY' }],
+      '/api/v1/tags': [{ uri: 'A.B.c', slot_id: 0, description: 'reg 1', engineering_units: '', access_mode: 'READ_ONLY' }],
     });
 
     await useController.getState().refresh();
@@ -55,7 +55,7 @@ describe('reading the controller', () => {
     expect(state.error).toBeNull();
     expect(state.activeProjectId).toBe('plant');
     expect(state.io).toEqual(io);
-    expect(state.tagMeta.get('external.A.B.c')?.description).toBe('reg 1');
+    expect(state.tagMeta.get('A.B.c')?.description).toBe('reg 1');
   });
 
   it('keeps a null active project as null, not as unknown', async () => {
@@ -71,8 +71,8 @@ describe('reading the controller', () => {
   it('forgets everything it knew when the controller stops answering', async () => {
     useController.setState({
       activeProjectId: 'plant',
-      io: ioStatus([connection('plc1', ['external.A.B.c'])]),
-      tagMeta: new Map([['external.A.B.c', { uri: 'external.A.B.c', slot_id: 0, description: '', engineering_units: '', access_mode: 'READ_ONLY' }]]),
+      io: ioStatus([connection('plc1', ['A.B.c'])]),
+      tagMeta: new Map([['A.B.c', { uri: 'A.B.c', slot_id: 0, description: '', engineering_units: '', access_mode: 'READ_ONLY' }]]),
     });
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
 
@@ -100,7 +100,7 @@ describe('reading the controller', () => {
 
 const BASE = {
   '/api/v1/projects/active': { project_id: 'plant' },
-  '/api/v1/io/status': ioStatus([connection('plc1', ['external.A.B.c'])]),
+  '/api/v1/io/status': ioStatus([connection('plc1', ['A.B.c'])]),
   '/api/v1/tags': [],
 };
 
@@ -131,8 +131,8 @@ describe('the forced tags', () => {
       ...BASE,
       '/api/v1/runtimes': {
         runtimes: [
-          runtime('a', { forced: [{ variable: 'x', value: 1 }], forced_tags: ['internal.P.b', 'external.P.a'] }),
-          runtime('b', { forced: [{ variable: 'y', value: true }], forced_tags: ['external.P.a', 'external.P.c'] }),
+          runtime('a', { forced: [{ variable: 'x', value: 1 }], forced_tags: ['P.b', 'P.a'] }),
+          runtime('b', { forced: [{ variable: 'y', value: true }], forced_tags: ['P.a', 'P.c'] }),
           runtime('c', { forced: [], forced_tags: [] }),
         ],
         modules: [],
@@ -140,7 +140,7 @@ describe('the forced tags', () => {
       },
     });
     await useController.getState().refresh();
-    expect(useController.getState().forcedTags).toEqual(['external.P.a', 'external.P.c', 'internal.P.b']);
+    expect(useController.getState().forcedTags).toEqual(['P.a', 'P.b', 'P.c']);
     expect(useController.getState().forceReportComplete).toBe(true);
   });
 
@@ -152,7 +152,7 @@ describe('the forced tags', () => {
   });
 
   it('are not known when the runtimes cannot be read, and the rest of the controller is kept', async () => {
-    useController.setState({ forcedTags: ['external.P.a'], forceReportComplete: true });
+    useController.setState({ forcedTags: ['P.a'], forceReportComplete: true });
     respond(BASE); // /api/v1/runtimes answers 404
     await useController.getState().refresh();
     const state = useController.getState();
@@ -164,7 +164,7 @@ describe('the forced tags', () => {
   });
 
   it('are not known when the runtimes answer something that is not a list of them', async () => {
-    useController.setState({ forcedTags: ['external.P.a'], forceReportComplete: true });
+    useController.setState({ forcedTags: ['P.a'], forceReportComplete: true });
     respond({ ...BASE, '/api/v1/runtimes': { runtimes: 'none' } });
     await useController.getState().refresh();
     expect(useController.getState().forcedTags).toBeNull();
@@ -172,7 +172,7 @@ describe('the forced tags', () => {
   });
 
   it('are not known when the controller cannot be reached', async () => {
-    useController.setState({ forcedTags: ['external.P.a'], forceReportComplete: true });
+    useController.setState({ forcedTags: ['P.a'], forceReportComplete: true });
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     await useController.getState().refresh();
     expect(useController.getState().forcedTags).toBeNull();
@@ -189,12 +189,12 @@ describe('the forced tags', () => {
     ['missing forced tag list', runtime('a', { forced: [] }), null],
     ['runtime configuration problem', runtime('a', { forced: [], forced_tags: [] }), 'configuration rejected'],
   ] as const)('preserves known badges but disallows writes for %s', async (_name, other, problem) => {
-    const known = runtime('b', { forced: [{ variable: 'x', value: true }], forced_tags: ['external.P.a'] });
+    const known = runtime('b', { forced: [{ variable: 'x', value: true }], forced_tags: ['P.a'] });
     respond({ ...BASE, '/api/v1/runtimes': { runtimes: [other, known], modules: [], problem } });
     await useController.getState().refresh();
     const { forcedTags, forceReportComplete, error } = useController.getState();
     expect(error).toBeNull();
-    expect(forcedTags).toEqual(['external.P.a']);
+    expect(forcedTags).toEqual(['P.a']);
     expect(forceReportComplete).toBe(false);
   });
 

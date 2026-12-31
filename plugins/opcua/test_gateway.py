@@ -21,8 +21,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 import gateway
 
 fixture = runpy.run_path("scripts/test-managed-deployment.py")
-COUNT = "internal.Line01.Counter.count"
-SETPOINT = "internal.Line01.Counter.setpoint"
+COUNT = "Line01.Counter.count"
+SETPOINT = "Line01.Counter.setpoint"
 PLANT = "plant_a"
 
 
@@ -57,6 +57,17 @@ def commission(work, cli, api):
     cli("share-tag", PLANT, SETPOINT, "--access", "RW", "--interval-ms", "100")
     cli("share-tag", PLANT, COUNT, "--access", "R", "--interval-ms", "99", fails="HTTP 422")
     assert cli("tag-exports", PLANT)[COUNT]["interval_ms"] == 200
+    assert len(cli("symbols", PLANT, "--search", COUNT)["symbols"]) == 1
+    cli("configure-symbol", PLANT, COUNT, "--name", "Logic_Line1.Main.Count", "--scope", "public",
+        "--consumer", nodes[1][0]["id"])
+    assert cli("symbols", PLANT, "--search", "Logic_Line1")["symbols"][0]["id"] == COUNT
+    cli("link-symbol", PLANT, COUNT, "--from", "this", "--to", "panel", "--name", "Line1.Count")
+    receiver = next(d["project"] for d in api(f"projects/{PLANT}/plant")["devices"] if d["id"] == "panel")
+    imported = cli("symbols", receiver)["symbols"]
+    assert imported[0]["uri"] == "this:" + COUNT and imported[0]["name"] == "Line1.Count"
+    cli("share-tag", PLANT, SETPOINT, "--access", "RW", "--interval-ms", "100", "--mode", "on_change")
+    assert cli("tag-exports", PLANT)[SETPOINT]["mode"] == "on_change"
+    print("PASS CLI owner names, stable keys, allowed peer, typed link and on-change rule")
     assert api(f"projects/{PLANT}/plant/download", {"confirm": True})["complete"]
     (ep, logic), (panel, hmi) = nodes
     args = ("connect-runtimes", PLANT, "--logic", ep["id"], "--hmi", panel["id"])
@@ -72,6 +83,13 @@ def commission(work, cli, api):
     assert row["sample"]["value"] > 0
     assert cli("tags")["project_id"] == PLANT
     print("PASS managed Logic and HMI, deploy, approved viewer pairing, idempotence and remote tags")
+    policy = f"projects/{PLANT}/symbols"
+    change = dict(operation="configure", uri=COUNT, name="Logic_Line1.Main.Count", scope="public")
+    logic(policy, dict(change, consumers=["other"]), "PUT")
+    fixture["wait_for"](lambda: remote_counter() is None)
+    logic(policy, dict(change, consumers=[panel["id"]]), "PUT")
+    fixture["wait_for"](remote_counter)
+    print("PASS a consumer change revokes and restores live subscription access")
     assert logic("pairings/" + panel["id"], method="DELETE")["removed"] == panel["id"]
 
     def revoked():
@@ -137,7 +155,7 @@ async def verify(work, ep, logic, cli):
                 first = await asyncio.wait_for(samples.get(), 5)
                 later = await asyncio.wait_for(samples.get(), 5)
                 assert later > first
-                await rejected(sub.subscribe_data_change(client.get_node(ua.NodeId("internal.Absent.Tag.name", ns))))
+                await rejected(sub.subscribe_data_change(client.get_node(ua.NodeId("Absent.Tag.name", ns))))
             finally:
                 await sub.delete()
             print("PASS OPC UA monitored item delivers changing Logic values")
@@ -158,6 +176,12 @@ async def verify(work, ep, logic, cli):
             logic("runtimes/tick/release", {"variable": "setpoint"})
             print("PASS forced setpoint cannot be overridden through OPC UA")
             path = f"projects/{PLANT}/tag-exports"
+            logic(path, dict(uri=COUNT, access="R", interval_ms=100, mode="on_demand"), "PUT")
+            await asyncio.sleep(.5)
+            initial = await count.read_value()
+            await asyncio.sleep(.4)
+            assert await count.read_value() > initial
+            print("PASS on-demand reads follow the current owner sample")
             logic(path, dict(uri=COUNT, access="R", interval_ms=60000), "PUT")
             await asyncio.sleep(.5)
             frozen = await count.read_value()

@@ -383,9 +383,9 @@ END_PROGRAM";
   n := S.cnt;
 END_PROGRAM";
     let mut a = program(NOTED, writer);
-    a["published"] = json!([{"variable": "S.note", "tag": "internal.P.A.note"}]);
+    a["published"] = json!([{"variable": "S.note", "tag": "P.A.note"}]);
     let mut b = program(NOTED, reader);
-    b["published"] = json!([{"variable": "S.note", "tag": "internal.P.B.note"}]);
+    b["published"] = json!([{"variable": "S.note", "tag": "P.B.note"}]);
     let mut engine = start(json!({"run": true, "data": data(NOTED, false),
         "programs": [a, b],
         "tasks": [cyclic("fast", 2, 5, &["A"]), cyclic("slow", 3, 9, &["B"])]}));
@@ -406,12 +406,7 @@ END_PROGRAM";
                 other => panic!("{}: {other:?}", t.uri),
             }
         }
-        if said
-            == [
-                ("internal.P.A.note", Some("running")),
-                ("internal.P.B.note", Some("running")),
-            ]
-        {
+        if said == [("P.A.note", Some("running")), ("P.B.note", Some("running"))] {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "{said:?}");
@@ -437,9 +432,9 @@ END_PROGRAM";
   n := S.cnt;
 END_PROGRAM";
     let mut a = program(NOTED, writer);
-    a["published"] = json!([{"variable": "S.note", "tag": "internal.P.A.note", "writable": true}]);
+    a["published"] = json!([{"variable": "S.note", "tag": "P.A.note", "writable": true}]);
     let mut b = program(NOTED, reader);
-    b["published"] = json!([{"variable": "S.note", "tag": "internal.P.B.note"}]);
+    b["published"] = json!([{"variable": "S.note", "tag": "P.B.note"}]);
     let mut engine = start(json!({"run": true, "data": data(NOTED, false),
         "programs": [a, b],
         "tasks": [cyclic("fast", 2, 5, &["A"]), cyclic("slow", 3, 9, &["B"])]}));
@@ -452,13 +447,13 @@ END_PROGRAM";
     };
     let both = |text: &str| {
         vec![
-            ("internal.P.A.note".to_string(), Some(text.to_string())),
-            ("internal.P.B.note".to_string(), Some(text.to_string())),
+            ("P.A.note".to_string(), Some(text.to_string())),
+            ("P.B.note".to_string(), Some(text.to_string())),
         ]
     };
     for text in ["", "ready", "go"] {
         if !text.is_empty() {
-            finish(engine.write_tag(&ctx(), "internal.P.A.note", &json!(text))).unwrap();
+            finish(engine.write_tag(&ctx(), "P.A.note", &json!(text))).unwrap();
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -483,7 +478,7 @@ END_PROGRAM";
         std::thread::sleep(Duration::from_millis(3));
     }
     // The reader's own tag is published to be read: the text is not written through it.
-    let refused = finish(engine.write_tag(&ctx(), "internal.P.B.note", &json!("x")))
+    let refused = finish(engine.write_tag(&ctx(), "P.B.note", &json!("x")))
         .unwrap_err()
         .to_string();
     assert!(refused.contains("is not a setpoint"), "{refused}");
@@ -1276,8 +1271,8 @@ fn feeder() -> Value {
     let mut f = program(PAIR, FEEDS);
     assert_eq!(f["data"][0]["members"][0]["written"], json!(false));
     assert_eq!(f["data"][0]["members"][1]["written"], json!(false));
-    f["published"] = json!([{"variable": "S.a", "tag": "internal.X.a", "writable": true}]);
-    f["inputs"] = json!([{"variable": "s.B", "tag": "external.X.b"}]);
+    f["published"] = json!([{"variable": "S.a", "tag": "X.a", "writable": true}]);
+    f["inputs"] = json!([{"variable": "s.B", "tag": "X.b"}]);
     f
 }
 
@@ -1304,14 +1299,14 @@ fn a_tag_bound_into_a_member_is_handed_over_by_the_program_that_binds_it() {
     ] {
         let mut engine = start(json!({"run": true, "data": data(PAIR, true),
             "programs": [feeder(), program(PAIR, SUMS)], "tasks": tasks}));
-        finish(engine.write_tag(&ctx(), "internal.X.a", &json!(7))).unwrap();
+        finish(engine.write_tag(&ctx(), "X.a", &json!(7))).unwrap();
         for (b, want) in [(3, 7003), (4, 7004)] {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let reply = finish(engine.exchange(
                     &ctx(),
                     vec![WireInput {
-                        tag: "external.X.b".into(),
+                        tag: "X.b".into(),
                         value: Some(json!(b)),
                         good: true,
                     }],
@@ -1373,7 +1368,7 @@ fn a_setpoint_into_a_member_is_the_masters_at_once() {
         until(&mut engine, &["F.n", "C.got"], 10, |v| v[0] == 1);
         assert_eq!(kept_block(&mut engine).bytes, pair_hex(0, 0), "{what}");
 
-        finish(engine.write_tag(&ctx(), "internal.X.a", &json!(7))).unwrap();
+        finish(engine.write_tag(&ctx(), "X.a", &json!(7))).unwrap();
         assert_eq!(kept_block(&mut engine).bytes, pair_hex(7, 0), "{what}");
         until(&mut engine, &["C.got"], 10, |v| v == [7000]);
         // Not by a run of the writer: it has not run again.
@@ -1406,7 +1401,7 @@ END_PROGRAM";
 
 fn slow_feeder() -> Value {
     let mut f = program(PAIR, FEEDS_SLOWLY);
-    f["published"] = json!([{"variable": "S.a", "tag": "internal.X.a", "writable": true}]);
+    f["published"] = json!([{"variable": "S.a", "tag": "X.a", "writable": true}]);
     f
 }
 
@@ -1422,7 +1417,7 @@ fn a_run_in_progress_does_not_undo_a_setpoint_written_during_it() {
         "programs": [slow_feeder()], "tasks": [cycle("f", 1, &["F"])]}));
     until(&mut engine, &["n"], 10, |v| v[0] >= 1);
     for value in 1..=20 {
-        finish(engine.write_tag(&ctx(), "internal.X.a", &json!(value))).unwrap();
+        finish(engine.write_tag(&ctx(), "X.a", &json!(value))).unwrap();
         let from = int(&mut engine, "n");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -1481,7 +1476,7 @@ fn a_tag_bound_into_a_member_does_not_excuse_code_that_writes_against_its_data()
     let _one = one_at_a_time();
     let mut d = program(PAIR, SETS_B_TOO);
     d["data"][0]["members"][1]["written"] = json!(false);
-    d["published"] = json!([{"variable": "S.b", "tag": "internal.X.b", "writable": true}]);
+    d["published"] = json!([{"variable": "S.b", "tag": "X.b", "writable": true}]);
     let mut engine = start(json!({"run": true, "data": data(PAIR, false),
         "programs": [d, program(PAIR, SUMS)],
         "tasks": [cyclic("d", 5, 1, &["D"]), cyclic("c", 5, 2, &["C"])]}));

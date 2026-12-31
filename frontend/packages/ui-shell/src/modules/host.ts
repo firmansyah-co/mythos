@@ -64,7 +64,7 @@ let lastView: ControllerView | null = null;
 export function controllerView(): ControllerView {
   const controller = useController.getState();
   const io = useIoConfig.getState();
-  const programs = useProgramTags.getState().published;
+  const { published: programs, symbols } = useProgramTags.getState();
   const sources = [
     controller.activeProjectId,
     controller.io,
@@ -74,7 +74,7 @@ export function controllerView(): ControllerView {
     controller.tagMeta,
     io.draft,
     io.schemas,
-    programs,
+    programs, symbols,
   ];
   if (lastView && sources.every((source, index) => source === lastSources[index])) return lastView;
   lastSources = sources;
@@ -82,6 +82,7 @@ export function controllerView(): ControllerView {
     activeProjectId: controller.activeProjectId,
     io: controller.io,
     error: controller.error,
+    projectSymbols: (symbols ?? []).flatMap((s) => s.uri ? [{ name: s.name, uri: s.uri, type: s.data_type }] : []),
     configuredTags: [
       ...new Set([
         ...io.draft.flatMap((connection) => connectionTags(connection, io.schemas) ?? []),

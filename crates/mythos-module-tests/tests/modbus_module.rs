@@ -24,7 +24,7 @@ use tokio::sync::RwLock;
 const UNDER_TEST: &str = env!("CARGO_BIN_EXE_modbus-module-under-test");
 const FIXTURE: &str = env!("CARGO_BIN_EXE_module-fixture");
 const CAPACITY: usize = 64;
-const TAG: &str = "external.Plant.PT101.pressure";
+const TAG: &str = "Plant.PT101.pressure";
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// The file name of the executable called `name` on this platform (`name.exe` on Windows).

@@ -549,7 +549,7 @@ async fn instance_bindings_are_validated_against_the_master_and_the_tag_namespac
         json!({
             "name": "P101",
             "typeId": "fp_motor",
-            "bindings": [{"faceplateKey": "running", "tagUri": "external.boiler.p999.b_running"}]
+            "bindings": [{"faceplateKey": "running", "tagUri": "boiler.p999.b_running"}]
         }),
     )
     .await;
@@ -563,12 +563,12 @@ async fn instance_bindings_are_validated_against_the_master_and_the_tag_namespac
     assert_eq!(error["code"], "UNREGISTERED_TAG_URI");
     assert_eq!(
         error["unknownTagUris"],
-        json!(["external.boiler.p999.b_running"]),
+        json!(["boiler.p999.b_running"]),
         "every offending URI must be listed: {error}"
     );
 
     // A declared key pointing at a registered tag is accepted.
-    register_tag(&catalog, "external.boiler.p101.b_running").await;
+    register_tag(&catalog, "boiler.p101.b_running").await;
     let (status, created) = call(
         &app,
         "POST",
@@ -576,7 +576,7 @@ async fn instance_bindings_are_validated_against_the_master_and_the_tag_namespac
         json!({
             "name": "P101",
             "typeId": "fp_motor",
-            "bindings": [{"faceplateKey": "running", "tagUri": "external.boiler.p101.b_running"}]
+            "bindings": [{"faceplateKey": "running", "tagUri": "boiler.p101.b_running"}]
         }),
     )
     .await;
@@ -608,8 +608,8 @@ async fn unregistered_tag_uris_are_all_reported_and_empty_means_unassigned() {
             "name": "P101",
             "typeId": "fp_motor",
             "bindings": [
-                {"faceplateKey": "running", "tagUri": "external.boiler.p1.b_running"},
-                {"faceplateKey": "actualSpeed", "tagUri": "external.boiler.p1.r_speed"}
+                {"faceplateKey": "running", "tagUri": "boiler.p1.b_running"},
+                {"faceplateKey": "actualSpeed", "tagUri": "boiler.p1.r_speed"}
             ]
         }),
     )
@@ -700,7 +700,7 @@ async fn an_instance_save_is_announced_on_the_telemetry_stream_and_a_refused_one
     let app = build_app_with_catalog(&storage, catalog.clone()).await;
     save_draft(&app, "fp_motor", type_body("fp_motor", &["running"])).await;
     release(&app, "fp_motor").await;
-    register_tag(&catalog, "external.boiler.p101.b_running").await;
+    register_tag(&catalog, "boiler.p101.b_running").await;
 
     // The stream must be open (and therefore subscribed) before the saves.
     let response = app
@@ -737,7 +737,7 @@ async fn an_instance_save_is_announced_on_the_telemetry_stream_and_a_refused_one
         &app,
         "PUT",
         &path,
-        json!({"bindings": [{"faceplateKey": "running", "tagUri": "external.boiler.p999.b_running"}]}),
+        json!({"bindings": [{"faceplateKey": "running", "tagUri": "boiler.p999.b_running"}]}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -746,7 +746,7 @@ async fn an_instance_save_is_announced_on_the_telemetry_stream_and_a_refused_one
         &app,
         "PUT",
         &path,
-        json!({"bindings": [{"faceplateKey": "running", "tagUri": "external.boiler.p101.b_running"}]}),
+        json!({"bindings": [{"faceplateKey": "running", "tagUri": "boiler.p101.b_running"}]}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "a valid save was refused: {saved}");

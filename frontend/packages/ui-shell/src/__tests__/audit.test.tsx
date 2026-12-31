@@ -9,7 +9,7 @@ const RECORD = {
   timestamp_ms: 1_700_000_000_000,
   actor: 'alice',
   action: 'tag_write_result',
-  target: 'external.Plant.Unit1.speed',
+  target: 'Plant.Unit1.speed',
   value: 42,
   outcome: 'confirmed',
   previous_hash: 'prev',

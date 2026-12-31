@@ -20,8 +20,8 @@ import {
   useShell,
 } from './harness';
 
-const TAG = 'external.BoilerHouse.Pump1.running';
-const SPEED_TAG = 'external.BoilerHouse.Pump1.speed';
+const TAG = 'BoilerHouse.Pump1.running';
+const SPEED_TAG = 'BoilerHouse.Pump1.speed';
 const BASE = '/api/v1/projects/plant/hmi';
 
 interface Call {
@@ -644,7 +644,7 @@ describe('the faceplate instance editor', () => {
   it('says which bound tag the project no longer provides, and which binding the version does not present', async () => {
     const of = library();
     of.instances[0]!.bindings = [
-      { faceplateKey: 'running', tagUri: 'external.Gone.running' },
+      { faceplateKey: 'running', tagUri: 'Gone.running' },
       { faceplateKey: 'speed', tagUri: SPEED_TAG },
     ];
     await openPlant(of);
@@ -655,7 +655,7 @@ describe('the faceplate instance editor', () => {
       'No connection or program of this project provides this tag.'
     );
     expect((view.querySelector('select[aria-label="Tag bound to running"]') as HTMLSelectElement).value).toBe(
-      'external.Gone.running'
+      'Gone.running'
     );
     expect(testId(view, 'faceplate-instance-undeclared')?.textContent).toBe(
       `Bound, but not presented by the version this instance draws: speed → ${SPEED_TAG}. Saving the bindings drops them.`

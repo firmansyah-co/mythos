@@ -1584,18 +1584,18 @@ mod tests {
 
     #[test]
     fn a_sample_has_a_fixed_shape_on_the_wire() {
-        let value = WireSample::from(&TagSample::value("external.a.b.c", SampleValue::U16(5)));
+        let value = WireSample::from(&TagSample::value("a.b.c", SampleValue::U16(5)));
         assert_eq!(
             serde_json::to_value(&value).unwrap(),
-            json!({"uri": "external.a.b.c", "value": {"u16": 5}})
+            json!({"uri": "a.b.c", "value": {"u16": 5}})
         );
         let fault = WireSample::from(&TagSample::fault(
-            "external.a.b.c",
+            "a.b.c",
             SampleFault::DeviceFailure("x".into()),
         ));
         assert_eq!(
             serde_json::to_value(&fault).unwrap(),
-            json!({"uri": "external.a.b.c", "fault": {"device": "x"}})
+            json!({"uri": "a.b.c", "fault": {"device": "x"}})
         );
     }
 
@@ -1620,13 +1620,13 @@ mod tests {
     #[test]
     fn a_sample_with_neither_or_both_is_a_fault_not_a_value() {
         let neither = WireSample {
-            uri: "external.a.b.c".into(),
+            uri: "a.b.c".into(),
             value: None,
             fault: None,
         };
         assert!(TagSample::from(neither).reading.is_err());
         let both = WireSample {
-            uri: "external.a.b.c".into(),
+            uri: "a.b.c".into(),
             value: Some(WireValue::U16(1)),
             fault: Some(WireFault::Comm("x".into())),
         };
@@ -1636,21 +1636,21 @@ mod tests {
     #[test]
     fn a_text_has_a_fixed_shape_on_the_wire_and_an_older_reply_carries_none() {
         assert_eq!(
-            serde_json::to_value(WireText::text("internal.a.b.c", "idle")).unwrap(),
-            json!({"uri": "internal.a.b.c", "text": "idle"})
+            serde_json::to_value(WireText::text("a.b.c", "idle")).unwrap(),
+            json!({"uri": "a.b.c", "text": "idle"})
         );
         assert_eq!(
             serde_json::to_value(WireText::fault(
-                "internal.a.b.c",
+                "a.b.c",
                 &SampleFault::DeviceFailure("stopped".into())
             ))
             .unwrap(),
-            json!({"uri": "internal.a.b.c", "fault": {"device": "stopped"}})
+            json!({"uri": "a.b.c", "fault": {"device": "stopped"}})
         );
         // An empty text is a text: it is not the absence of one.
         assert_eq!(
-            WireText::text("internal.a.b.c", "").reading(),
-            ("internal.a.b.c".to_string(), Ok(String::new()))
+            WireText::text("a.b.c", "").reading(),
+            ("a.b.c".to_string(), Ok(String::new()))
         );
         assert_eq!(
             WireText::fault("u", &SampleFault::DeviceFailure("stopped".into())).reading(),
@@ -1680,17 +1680,17 @@ mod tests {
         // A number's declaration reads as it did before a text could be declared, and one from
         // a module built before then is a number's.
         let number = TagDeclaration {
-            uri: "internal.a.b.c".into(),
+            uri: "a.b.c".into(),
             description: "d".into(),
             writable: true,
             text: false,
         };
         assert_eq!(
             serde_json::to_value(WireDeclaration::from(&number)).unwrap(),
-            json!({"uri": "internal.a.b.c", "description": "d", "writable": true})
+            json!({"uri": "a.b.c", "description": "d", "writable": true})
         );
         let old: WireDeclaration =
-            serde_json::from_value(json!({"uri": "internal.a.b.c", "description": "d"})).unwrap();
+            serde_json::from_value(json!({"uri": "a.b.c", "description": "d"})).unwrap();
         assert_eq!(
             TagDeclaration::from(old),
             TagDeclaration {
@@ -1705,7 +1705,7 @@ mod tests {
         let wire = serde_json::to_value(WireDeclaration::from(&text)).unwrap();
         assert_eq!(
             wire,
-            json!({"uri": "internal.a.b.c", "description": "d", "writable": true, "text": true})
+            json!({"uri": "a.b.c", "description": "d", "writable": true, "text": true})
         );
         assert_eq!(
             TagDeclaration::from(serde_json::from_value::<WireDeclaration>(wire).unwrap()),
@@ -2102,17 +2102,17 @@ mod tests {
         let mut bound = user("r", "S", &[]);
         bound.outputs.push(OutputBinding {
             variable: "S.a".into(),
-            tag: "external.A.B.o".into(),
+            tag: "A.B.o".into(),
             safe: Value::from(0),
         });
         bound.published.push(PublishedBinding {
             variable: "S.b".into(),
-            tag: "internal.R.b".into(),
+            tag: "R.b".into(),
             writable: false,
         });
         bound.inputs.push(InputBinding {
             variable: "Sx".into(),
-            tag: "external.A.B.c".into(),
+            tag: "A.B.c".into(),
             of: InputOf::Value,
         });
         assert_eq!(check_data(&[&bound], &[block("S")]), Ok(()));
@@ -2121,14 +2121,14 @@ mod tests {
         let input_into = |p: &mut RuntimeProgram, variable: &str| {
             p.inputs.push(InputBinding {
                 variable: variable.into(),
-                tag: "external.A.B.c".into(),
+                tag: "A.B.c".into(),
                 of: InputOf::Value,
             })
         };
         let setpoint_into = |p: &mut RuntimeProgram, variable: &str| {
             p.published.push(PublishedBinding {
                 variable: variable.into(),
-                tag: "internal.R.x".into(),
+                tag: "R.x".into(),
                 writable: true,
             })
         };
@@ -2468,14 +2468,14 @@ mod tests {
                    "priority": 0, "programs": ["a"]})
         );
         let parsed: TaskConfig = serde_json::from_value(json!({
-            "name": "e", "kind": {"type": "event", "tag": "external.A.B.c"},
+            "name": "e", "kind": {"type": "event", "tag": "A.B.c"},
             "priority": 3, "watchdog_ms": 50, "programs": ["a"]
         }))
         .unwrap();
         assert_eq!(
             parsed.kind,
             TaskKind::Event {
-                tag: "external.A.B.c".into()
+                tag: "A.B.c".into()
             }
         );
         assert_eq!(parsed.watchdog_ms, Some(50));

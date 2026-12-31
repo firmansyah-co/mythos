@@ -46,8 +46,8 @@ fn runtimes_with_safe(safe: &str) -> String {
     format!(
         r#"{{"instances": [{{"id": "tank", "module": "vm", "run": true, "program": {{
             "name": "P", "version": "1", "interval_ms": 20, "code": "00",
-            "inputs": [{{"variable": "a", "tag": "external.A.B.c"}}],
-            "outputs": [{{"variable": "b", "tag": "external.A.B.d", "safe": {safe}}}],
+            "inputs": [{{"variable": "a", "tag": "A.B.c"}}],
+            "outputs": [{{"variable": "b", "tag": "A.B.d", "safe": {safe}}}],
             "published": []}}}}]}}"#
     )
 }

@@ -41,7 +41,7 @@ function TextProperties({ element, update }: PropertiesProps<TextElement>) {
   );
 }
 
-const peerTag = /^[a-zA-Z0-9_-]{1,32}:(external|internal)\./;
+const peerTag = /^[a-zA-Z0-9_-]{1,32}:(?!(?:kernel|external|internal)\.)[a-z0-9_-]+(?:\.[a-z0-9_]+)+$/i;
 
 function IoFieldProperties({ element, update, configuredTags }: PropertiesProps<IoFieldElement>) {
   const project = useWorkbench((s) => s.project?.id);
@@ -50,7 +50,10 @@ function IoFieldProperties({ element, update, configuredTags }: PropertiesProps<
   const addresses = useTelemetry((s) => project && active === project && s.stream === 'OPEN'
     ? [...s.tags.keys()].filter((uri) => peerTag.test(uri)).sort().join('\n')
     : '');
-  const peers = addresses ? addresses.split('\n') : [];
+  const symbols = useController((s) => s.projectSymbols);
+  const peers = [...new Set([...(addresses ? addresses.split('\n') : []),
+    ...(symbols ?? []).map((s) => s.uri).filter((uri) => peerTag.test(uri))])];
+  const names = new Map(symbols?.map((s) => [s.uri, s.name]));
   const remote = peerTag.test(element.tag);
   const missing = element.tag !== '' && !(remote ? peers : configuredTags).includes(element.tag);
   return (
@@ -66,12 +69,12 @@ function IoFieldProperties({ element, update, configuredTags }: PropertiesProps<
           <option value="">(not bound)</option>
           {configuredTags.map((uri) => (
             <option key={uri} value={uri}>
-              {uri}
+              {names.get(uri) ?? uri}
             </option>
           ))}
           {peers.length > 0 && (
             <optgroup label="Other devices · read only">
-              {peers.map((uri) => <option key={uri} value={uri}>{uri}</option>)}
+              {peers.map((uri) => <option key={uri} value={uri}>{names.get(uri) ?? uri}</option>)}
             </optgroup>
           )}
           {missing && <option value={element.tag}>{element.tag} — {remote ? 'unavailable' : 'provided by nothing in this project'}</option>}

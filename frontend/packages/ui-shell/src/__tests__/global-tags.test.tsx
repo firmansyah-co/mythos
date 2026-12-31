@@ -9,8 +9,8 @@ import GlobalTagBrowser from '../editors/GlobalTagBrowser';
 import { ProjectDeployment } from '../shell/settings/ProjectDeployment';
 import { ioStatus, project, render, resetStores, sample, typeInto, unmountAll } from './harness';
 
-const local = 'internal.Line.Counter.count';
-const remote = 'pump:internal.Line.Motor.speed';
+const local = 'Line.Counter.count';
+const remote = 'pump:Line.Motor.speed';
 const settle = () => act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
 
 beforeEach(() => {
@@ -78,7 +78,7 @@ describe('Global Tag Browser', () => {
     typeInto(input, '250');
     act(() => save.click());
     await settle();
-    expect(api.setTagExport).toHaveBeenCalledWith('line--pump', 'internal.Line.Motor.speed', { access: 'R', interval_ms: 250 });
+    expect(api.setTagExport).toHaveBeenCalledWith('line--pump', 'Line.Motor.speed', { access: 'R', interval_ms: 250 });
     expect(view.querySelector('[role="dialog"]')).toBeNull();
   });
 

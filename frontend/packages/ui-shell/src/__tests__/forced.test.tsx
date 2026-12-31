@@ -12,8 +12,8 @@ import { Inspector } from '../shell/Inspector';
 import { OnlineTools } from '../shell/TaskCards';
 import { connection, ioStatus, project, render, resetStores, sample, unmountAll } from './harness';
 
-const FORCED = 'external.Plant.P1.speed';
-const FREE = 'external.Plant.LT1.level';
+const FORCED = 'Plant.P1.speed';
+const FREE = 'Plant.LT1.level';
 
 function runningPlant(forcedTags: string[] | null) {
   act(() => {
