@@ -6,8 +6,8 @@
 > versioned `.mythos-system/artifact-keys.json` keyring. Artifact Security Settings, REST, MCP and
 > `mythosctl` administer the public keyring, generate one-use producer keys, set signed-only
 > activation and sign project runtime configurations with an explicit monotonic revision. Private
-> producer keys are never persisted. Embedded adapter verification and rollback remain follow-up
-> milestones. Unsigned artifacts remain accepted only while migration policy allows them.
+> producer keys are never persisted by the controller. The portable verifier and slot selector
+> support isolated, signed program trials. Board provisioning and flash recovery remain open.
 
 ## Decision
 
@@ -124,6 +124,67 @@ this signature. The MLAR v1 wire format is unchanged.
 Run `cargo test -p mythos-core --lib artifact_signature` to check the signature contract,
 target mismatch, key revocation, duplicate IDs and program identity changes.
 
+### Signed program trials
+
+Open a project, then **Settings → Artifact Security → Open trials**. Each project has a
+separate pair of slots per target profile. A Viewer can inspect the slots. Engineers and
+administrators can change them. Every trial requires a trusted signature, including when the
+PC policy allows unsigned programs.
+
+1. Select **RP2040** or **ESP32**. **Build & sign** uses a saved program that the Logic module
+   can build on its own. Programs assigned to a configured task must be built with their
+   runtime and cannot be used in this single-program trial. The saved program must compile
+   with its configured profile and its bytecode must fit the selected trial profile.
+2. Pick a trusted producer, a revision greater than the highest previously staged revision
+   and a scan budget of 1 to 5,000,000 instructions. Supply the producer's Base64 PKCS#8 key.
+   **Sign locally** uses WebCrypto Ed25519 in a secure browser context. Alternatively use
+   **Import signed package** with the file created by the CLI. **Download** saves the same
+   JSON format. Neither trial client sends the private key to the trial endpoint.
+3. Review the program, revision, build and budget. **Stage package** replaces the inactive
+   slot, including any previous fallback. **Discard** retires a staged candidate. **Test &
+   activate** verifies it again and executes one cold scan at time zero. A successful scan
+   confirms the candidate and preserves the old confirmed slot as the rollback option.
+4. **Roll back** verifies and scans the previous slot before restoring it. **Test boot**
+   discards an interrupted trial and tests the confirmed program. If the confirmed program
+   fails, the controller can recover a previous slot only after it passes both checks.
+   A blocked slot records the reason. A failed scan, discard or rollback never makes a
+   revision reusable. The highest accepted revision is 9,007,199,254,740,991.
+
+For the CLI, connect directly to the controller with the project's access token in
+`MYTHOS_TOKEN` and the verified certificate fingerprint in `MYTHOS_FINGERPRINT`. Use
+`--controller HOST:PORT` for a non-default address. The example assumes an empty trial,
+a saved program named `Counter`, and a key file for a trusted producer named `release`.
+The file may contain the Base64 PKCS#8 value or the private key generation response.
+
+```sh
+mythosctl embedded plant_a rp2040 status
+mythosctl embedded plant_a rp2040 build Counter --revision 1 --budget 100000 \
+  --key-id release --private-key /secure/release.key --out counter-1.json
+mythosctl embedded plant_a rp2040 stage counter-1.json --yes
+mythosctl embedded plant_a rp2040 activate 1
+mythosctl embedded plant_a rp2040 boot 1
+```
+
+Use `discard STAGED_REVISION` before activation or `rollback PREVIOUS_REVISION` after
+activating a second program. Pass `highest_revision` to `boot`, including after rollback.
+Use `esp32` in place of `rp2040` for the other profile.
+
+The REST endpoint is `/api/v1/projects/{id}/embedded/{target}`. GET reads the slots. POST
+takes an `operation` of `prepare`, `stage`, `activate`, `discard`, `boot` or `rollback`.
+MCP exposes `get_embedded_banks` and `manage_embedded_banks`. Sign the decoded
+`message_b64` from `prepare` with Ed25519. The JSON package supplied as `artifact` to
+`stage` contains only `key_id`, `message_b64` and `signature_b64`. The signed V1 message
+above requires a revision here. The little-endian profile bytes are `RP20` and `ES32`.
+They identify compiler resource limits, independent of any board identity.
+
+The controller stores this trial under `.mythos-system/embedded/<project>/<profile-number>/`.
+It reads back the signed slot before publishing the selector and persists a trial marker
+before the first scan. A digest binds the selected revision to the exact signed bytes.
+Each operation uses the current trust snapshot. Protect this directory as controller state.
+The revision guard assumes trusted storage and cannot detect restoration of an entire older
+directory. No live PLC, task scheduler, field I/O, retained memory or device flash participates.
+An accepted trial reports only the result of that one scan.
+
 ## HMI runtime
 
 [`mythos-hmi-runtime-core`](../../crates/mythos-hmi-runtime-core) owns fixed-capacity widget
@@ -180,8 +241,8 @@ Activation validates the complete envelope before changing the active slot. A fa
 watchdog restart or boot failure keeps the last known-good artifact active.
 
 The PC host checks revision ordering and signatures according to its trust policy. It supports
-producer signing and keyring administration. Embedded active slots and rollback execution remain
-deployment milestones.
+producer signing and keyring administration. The signed program trials exercise slot selection
+and recovery in controller files. Physical flash and watchdog recovery remain deployment milestones.
 
 ## Safety boundary
 
@@ -199,7 +260,9 @@ write must still be checked by the host and recorded in the audit stream.
 - Portable crates have unit tests that run on the host.
 - Check the no-std lifecycle with `cargo check -p mythos-logic-runtime-core --target thumbv6m-none-eabi --target riscv32imc-unknown-none-elf` with both target libraries installed.
 - `plugins/runtime-vm/tests/tasks.rs` compares MLAR budget faults and output suppression on the PC adapter and fixed-buffer runtime. `scripts/test-managed-deployment.py` exercises the CLI against a local controller with no field bindings.
-- A conformance fixture will compare PC adapter and firmware harness scans from identical bytecode
-  and inputs.
+- `scripts/logic-vm-on-emulators.sh` signs fixtures on the host, rejects bad signatures, tests
+  rollback and compares the instruction count and memory CRC on Cortex-M0 and RV32IMC with
+  the host result. It also runs the VM's multi-language scan comparisons. Real board I/O,
+  flash durability and watchdog behavior remain unverified.
 - Fault injection covers bad artifacts, resource overflow, budget exhaustion, watchdog expiry,
   retained-state mismatch and rejected HMI intents.

@@ -112,7 +112,7 @@ monotonic policy contract, revision gate in the PC runtime driver, persisted PC 
 revision metadata, Ed25519 verification, producer signing, trusted key administration, signed-only
 policy and the HMI host adapter are implemented.
 The PC operator renderer and controller use the adapter to check released tag bindings and
-numeric or BOOL write intents. Rollback, embedded rendering and firmware conformance remain open.
+numeric or BOOL write intents. Physical flash recovery, embedded rendering and full firmware conformance remain open.
 
 - `mythos-logic-runtime-core` validates a VM artifact against fixed memory, stack and call limits.
 - It exposes load, start, stop, cold restart, bounded scan, fault state, metrics, snapshot and
@@ -125,7 +125,11 @@ numeric or BOOL write intents. Rollback, embedded rendering and firmware conform
   record. It verifies opt-in `artifact_auth` records against a versioned Ed25519 keyring before
   API save and again before module start. Producer signing, trusted key administration and a
   signed-only activation policy are exposed through the controller, `mythosctl`, MCP and the
-  workbench. Embedded slots and rollback behavior remain incomplete.
+  workbench.
+- The portable verifier checks signed, revisioned VM programs. The controller hosts isolated
+  A/B trials through the GUI, CLI, REST and MCP. Emulator checks compare the recovered scan
+  against the same signed fixture on the host. The [trial guide](../01-architecture/09-portable-runtime-separation.md#signed-program-trials)
+  describes the storage and single-scan limits.
 - The PC scheduler and the fixed-buffer runtime share the portable lifecycle. A host comparison
   covers MLAR scan budgets and the safe-output latch. Settings and `mythosctl` expose PLC state
   and restart commands. Full firmware scan conformance remains open.
@@ -228,8 +232,8 @@ clear UI behavior when history is unavailable.
 - Add Modbus RTU and a capability-scoped driver contract for MQTT, OPC UA and future protocols.
 - Add field-device discovery with cancellation, timeouts and explicit user approval before writes.
 - Build a `mythos-device-agent` for PC first, then ESP32-class targets. The agent embeds the
-  portable logic and HMI cores, watchdog, retained storage, signed artifacts, dual-bank rollback
-  and a small transport adapter.
+  portable logic and HMI cores, watchdog, retained storage and a small transport adapter.
+  Connect the signed program selector to flash and test power interruption during each write.
 - Keep telemetry and updates off the deterministic scan path.
 
 **Exit gate**. An ESP32 or equivalent board can load a signed artifact, run a bounded cycle, report
@@ -252,12 +256,12 @@ by a clean operator runbook on every supported host.
 
 The next implementation slices are intentionally small and independently verifiable.
 
-1. Add embedded target signing verification, dual-bank slots and rollback proof.
-2. Add an HMI compiler route that produces a compact runtime model consumed by
+1. Add an HMI compiler route that produces a compact runtime model consumed by
    `mythos-hmi-runtime-core`.
-3. Add direct scanner callback evaluation, signed event audit context and an end-to-end fault simulator.
-4. Add the shell theme switch, semantic tree keyboard model and custom safety dialog.
-5. Add cross-target build checks and a deterministic PC-versus-firmware conformance fixture.
+2. Add direct scanner callback evaluation, signed event audit context and an end-to-end fault simulator.
+3. Add the shell theme switch, semantic tree keyboard model and custom safety dialog.
+4. Extend emulator conformance to full runtime traces and test the device agent on a board.
+   Verify signed program transfer, physical slot writes, watchdog resets and power interruption.
 
 ## Definition of product complete
 

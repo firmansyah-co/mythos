@@ -90,11 +90,16 @@ tree that was tested. The follow-up documentation-only commit records this recei
   authenticated key administration, one-use producer key generation, a signed-only activation
   policy and an API signing flow. The same operations are available in the Artifact Security
   Settings page, `mythosctl`, REST and MCP Code Mode. Private producer keys are never persisted.
-  Embedded verification and rollback execution remain incomplete.
-- `check_monotonic_activation` provides an explicit no-std revision policy contract. Persisted PC
-  activation metadata survives process replacement. Producer signing and keyring administration
-  are available through the controller surfaces, while embedded verification and rollback are not
-  implemented.
+- [Signed Logic program trials](01-architecture/09-portable-runtime-separation.md#signed-program-trials)
+  use the no-std Ed25519 verifier and two-slot selector for the RP2040 and ESP32 profiles.
+  Settings → Artifact Security → Open trials, `mythosctl embedded`, REST and MCP share the
+  controller's project-specific slots. Browser and CLI signing is local. A revision must exceed
+  every previously staged revision. Activation and rollback recheck trust, program bytes and
+  resource limits and require a successful cold scan. A failed or interrupted trial leaves the
+  previous confirmation intact. These file-backed trials run without field I/O or live PLC changes.
+- `scripts/logic-vm-on-emulators.sh` compares the recovered scan's instruction count and memory
+  checksum on the host, Cortex-M0 and RV32IMC using the same signed program for each profile.
+  Flash, watchdog and power-loss behavior on physical boards remain unverified.
 - Legacy MLBC payloads remain accepted as a migration path
 
 The PC lifecycle changes at `e7feb04e` passed Windows GNU Clippy and the two-controller
@@ -340,7 +345,7 @@ retention management.
 
 | Area | Current state | Next required slice |
 | --- | --- | --- |
-| Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. The host verifies Ed25519 `artifact_auth` records against a versioned trusted keyring before module start. Artifact Security Settings, REST, MCP and `mythosctl` can generate or administer public keys, require signed-only activation and sign a project's runtimes with an explicit monotonic revision. Private producer keys are ephemeral at the controller boundary. | Add embedded dual-bank verification, rollback execution and external signature lifecycle coverage |
+| Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. The host verifies Ed25519 `artifact_auth` records against a versioned trusted keyring before module start. Artifact Security Settings, REST, MCP and `mythosctl` can generate or administer public keys, require signed-only activation and sign a project's runtimes with an explicit monotonic revision. The signed program trial uses local signing, two slots, repeat verification and recovery on the controller. | Verify the portable selector on physical flash and extend external signature lifecycle coverage |
 | PC runtime adapter | VM module 0.6.1 uses the portable lifecycle and honors the MLAR instruction budget. The host validates revisions and signatures and keeps active and known-good metadata. | Compare full PC and firmware traces and verify embedded recovery on a physical target |
 | HMI portable core | PC runtime requests pass through the bounded adapter and the host-authorized write and audit path. | Compact screen artifacts, target renderer and firmware conformance |
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI, scanner-owned physical-tag evaluation and monotonic event sequence numbers exist. Runtime TEXT tags still use a telemetry fallback, and delay timing uses a host monotonic clock while signed audit context remains incomplete. | Complete TEXT source handoff and full signed audit trail |
@@ -352,14 +357,14 @@ retention management.
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 | Project Add taxonomy | The shared drawer creates executable PRG objects and FC/FB library declarations in ST, LD, FBD or SFC. Graphical library declarations persist as PLCopen TC6 XML, are checked with the compiler, and open the editable LD, FBD or SFC canvas with undo, palettes, network/chart editing and a collapsible XML source. ST program and FC/FB library declarations use Variables panels with Table and Script modes, while the executable or graphical body remains separate. The graphical editor supports `VAR_INPUT`, `VAR_OUTPUT`, `VAR` and FC return rows, and preserves unsupported `VAR_IN_OUT` or `VAR_TEMP` rows read-only. Device catalog/type selection, connection simulation-mode editing, HMI sub-screen/faceplate-kind choices, data alias/FB-instance choices, and library package import are not exposed there. | Complete the remaining owning-module forms and extend graphic compiler support for `VAR_IN_OUT` and `VAR_TEMP` |
 | Product profiles and installer split | Partial. Separate runtime bundles, explicit Tauri startup, discovery, pairing, remote installs and managed server lifecycle are available on compatible controllers. A process health check does not establish PLC program state. | Publish the standalone IDE, add signed manifests, bare-host provisioning and OS boot policy |
-| Microcontroller provisioning | Target profiles, no-std logic VM and artifact envelope validation exist. No physical-board firmware, device agent, flash transport or embedded rollback is verified. | Add a target capability handshake, signed artifact transfer and board conformance before claiming provisioning |
+| Microcontroller provisioning | The no-std VM verifies program signatures and exercises A/B recovery in emulators. Physical-board firmware, transfer and flash recovery remain unverified. | Add a target capability handshake, signed artifact transfer and board conformance before claiming provisioning |
 
 ## Not started for the supported product profile
 
 - Recipe workflows, power-loss historian integration proof and richer historian analytics
 - Full HMI graphics, and writes from a faceplate
 - Field-device discovery and a broad device catalog
-- ESP32-class device agent and signed dual-bank firmware update
+- ESP32-class device agent and durable program slots on physical flash
 - Encrypted backup, restore and schema migration workflow
 - Complete IEC 62443 security hardening
 - Published release feed and installers for the supported matrix
