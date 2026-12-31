@@ -24,6 +24,12 @@ export function SettingsView() {
   );
   const section = sections.find((s) => s.id === current) ?? sections[0];
   const Body = section?.component;
+  const deployment = section?.group === 'deployment';
+  const mainRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [section?.id]);
 
   useEffect(() => {
     if (!navigationOpen) return undefined;
@@ -145,7 +151,7 @@ export function SettingsView() {
           </button>
         </div>
       </aside>
-      <main className="portal__main settings__main">
+      <main ref={mainRef} className="portal__main settings__main">
         <header className="settings__topbar">
           <button
             type="button"
@@ -160,16 +166,16 @@ export function SettingsView() {
           <div className="settings__breadcrumb" aria-label="Settings location">
             <span>Settings</span>
             <ChevronRight size={14} aria-hidden />
-            <strong>{section?.label ?? 'Overview'}</strong>
+            <strong>{deployment ? 'Deployment' : section?.label ?? 'Overview'}</strong>
           </div>
         </header>
-        <div className="settings__section-summary">
+        {!deployment && <div className="settings__section-summary">
           {section && <section.icon size={20} aria-hidden />}
           <div>
             <div className="settings__summary-label">{section?.label ?? 'Settings'}</div>
             <p>{section?.description ?? 'Configure this controller.'}</p>
           </div>
-        </div>
+        </div>}
         <section className="portal__panel settings__panel">{Body && <Body />}</section>
       </main>
     </div>

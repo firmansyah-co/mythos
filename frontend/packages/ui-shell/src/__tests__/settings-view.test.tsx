@@ -26,9 +26,10 @@ afterEach(() => {
 describe('Settings navigation', () => {
   it('groups settings into a clear navigation spine', () => {
     const view = render(<SettingsView />);
-    expect(view.querySelectorAll('.settings__nav-group')).toHaveLength(4);
+    expect(view.querySelectorAll('.settings__nav-group')).toHaveLength(5);
     expect(view.textContent).toContain('General');
     expect(view.textContent).toContain('Connectivity');
+    expect(view.textContent).toContain('Deployment');
     expect(view.textContent).toContain('Runtime');
     expect(view.textContent).toContain('System');
     expect(view.querySelector('.settings__summary-label')?.textContent).toBe('Account');

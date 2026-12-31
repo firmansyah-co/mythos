@@ -3075,40 +3075,76 @@ END_FUNCTION_BLOCK
   check('Settings → Fleet says this node is paired with no other', await evaluate(`__t.has('[data-testid="fleet-empty"]')`));
   // Deployment Center uses the same administrator session and the actual target.
   await evaluate(`__t.click('Deployment Center')`);
-  check('Deployment Center identifies this controller and exposes network discovery',
-    !!(await until(`__t.has('select[aria-label="Deployment node"]') &&
-      __t.text('.deployment__target-copy')[0]?.includes(${JSON.stringify(nodeId)}) &&
-      __t.has('section[aria-label="Managed runtimes"]')`)));
+  check('Deployment Center starts on the open project, separate from packages and services',
+    !!(await until(`__t.has('section[aria-label="Project deployment"] .deploy-project') &&
+      !__t.has('select[aria-label="Deployment node"]') && !__t.has('section[aria-label="Managed runtimes"]')`)));
+  await until(`!__t.text('.deploy-comparison')[0]?.includes('Comparing…')`);
+  await shot('e2e_deployment_center');
+  // Deploy only to the single controller created by this test, never another network node.
+  const destinations = await (await api(base + '/api/v1/projects/plant_a/plant')).json();
+  if (destinations.devices?.length !== 1 || destinations.devices[0].node?.id !== nodeId ||
+      !destinations.devices[0].node?.this) throw new Error('Unexpected test deployment destination');
+  await evaluate(`__t.click('Deploy all')`);
+  check('the project confirmation identifies the assigned destination',
+    !!(await until(`__t.text('[data-testid="project-deploy-drawer"]:not([hidden]) code')[0] === ${JSON.stringify(nodeId)}`)));
+  await shot('e2e_deployment_review');
+  await evaluate(`__t.click('Deploy to 1 device')`);
+  check('the controller reports the activation status after a confirmed project deployment',
+    !!(await until(`__t.has('.deploy-result') && __t.has('[data-testid="project-deploy-drawer"][hidden]')`)));
+  await evaluate(`__t.click('Packages')`);
+  check('Packages identifies this controller and exposes its catalog',
+    !!(await until(`__t.text('.deploy-target code')[0]?.includes(${JSON.stringify(nodeId)}) &&
+      __t.has('[data-profile="logic-runtime"] button')`)));
+  await shot('e2e_deployment_packages');
   // An optional, locally built Logic Runtime archive exercises real process control.
   // The setup code never goes through the test logger or a screenshot.
   const bundle = process.env.MYTHOS_E2E_RUNTIME_BUNDLE;
   if (bundle) {
     const { createHash } = await import('node:crypto');
     const sha = createHash('sha256').update(readFileSync(bundle)).digest('hex');
-    await evaluate(`[...document.querySelectorAll('.deployment__profile-card')].find(card =>
-      card.querySelector('.mono')?.textContent === 'logic-runtime').querySelector('button').click()`);
+    await evaluate(`document.querySelector('[data-profile="logic-runtime"] button').click()`);
     await until(`__t.has('[data-testid="deployment-install-drawer"]:not([hidden])')`);
     await evaluate(`__t.type('Package source', ${JSON.stringify(bundle)}); __t.type('Deployment artifact SHA-256', '${sha}')`);
     await evaluate(`__t.click('Install profile')`);
-    const managed = 'section[aria-label="Managed runtimes"]';
-    const stateOf = (state) => until(`__t.text('${managed} .deployment__status')[0] === '${state}'`);
+    check('package installation is acknowledged by the controller',
+      !!(await until(`__t.text('[data-profile="logic-runtime"] button')[0]?.includes('Installed')`)));
+  }
+  await evaluate(`__t.click('Runtime Management')`);
+  const managed = 'section[aria-label="Managed runtimes"]';
+  check('Runtime Management has its own workspace without the package catalog',
+    !!(await until(`__t.has('${managed}') && !__t.has('[data-profile]')`)));
+  if (bundle) {
+    const stateOf = (state) => until(`__t.text('${managed} .deploy-status')[0] === '${state}'`);
     check('install leaves the selected runtime stopped', !!(await stateOf('stopped')));
     const runAction = async (label) => {
-      const control = `[...document.querySelectorAll('${managed} .deployment__device button')].find(b => b.textContent.trim() === '${label}' && !b.disabled)`;
+      const control = `[...document.querySelectorAll('${managed} .deploy-service button')].find(b => b.textContent.trim() === '${label}' && !b.disabled)`;
       if (!(await until(`!!${control}`))) throw new Error('Missing runtime control ' + label);
       await evaluate(`${control}.click()`);
       await until(`__t.has('[data-testid="runtime-action-drawer"]:not([hidden])')`);
       await evaluate(`__t.click('Confirm ${label}')`);
     };
     await runAction('Start');
-    check('start reports a healthy runtime and offers first account setup',
-      !!(await stateOf('running')) && !!(await until(`__t.has('[data-testid="runtime-action-drawer"] .settings__secret')`)));
+    check('start offers first account setup in the confirmation drawer',
+      !!(await until(`__t.has('[data-testid="runtime-action-drawer"] .settings__secret')`)));
     await evaluate(`document.querySelector('[data-testid="runtime-action-drawer"] [data-settings-drawer-close]').click()`);
+    if (await until(`__t.has('[data-testid="runtime-action-drawer"][hidden]') && !__t.has('[data-testid="runtime-action-drawer"] .settings__secret')`)) {
+      check('start reports a healthy runtime after dismissing the one-time code', !!(await stateOf('running')));
+    } else {
+      throw new Error('The runtime setup code was not dismissed');
+    }
+    await shot('e2e_runtime_management');
     await runAction('Stop');
     check('stop waits for runtime shutdown', !!(await stateOf('stopped')));
     await runAction('Uninstall');
     check('uninstall removes the service from inventory', !!(await until(`__t.text('${managed}')[0]?.includes('No managed runtimes installed')`)));
+  } else {
+    await shot('e2e_runtime_management');
   }
+  await evaluate(`__t.click('Device Discovery')`);
+  check('Device Discovery separates network candidates from previously paired nodes',
+    !!(await until(`__t.has('section[aria-label="Network devices"]') && __t.has('section[aria-label="Paired nodes"]') &&
+      !__t.has('${managed}') && !__t.has('[data-profile]')`)));
+  await shot('e2e_device_discovery');
   // 10a. Runtimes (ADR-013 §2.5): nothing is loaded; a program is loaded over the API, shown on
   // the page as the controller reports it, stopped and run again from the page, and unloaded.
   {

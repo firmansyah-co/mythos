@@ -382,10 +382,25 @@ fn a_plant_downloads_a_device_to_its_paired_node_and_compares_it() {
     );
     assert!(status == 200 || status == 201, "{status} {body}");
     assert_eq!(compare(&a)["state"], "differs", "{}", compare(&a));
+    // A different target in the reviewed list refuses the entire batch. The
+    // newer configuration must not reach b until its assignment is confirmed.
+    let expected = json!([
+        {"id": "this", "name": "This controller", "project": "plant_a", "node": a_id},
+        {"id": "edge1", "name": "Boiler edge 1", "project": "plant_a--edge1", "node": b_id}
+    ]);
+    let mut stale = expected.clone();
+    stale[1]["node"] = json!(a_id);
+    let (status, refused) = a.call(
+        "POST",
+        "/api/v1/projects/plant_a/plant/download",
+        Some(json!({"confirm": true, "expected_devices": stale})),
+    );
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(compare(&a)["state"], "differs");
     let (status, all) = a.call(
         "POST",
         "/api/v1/projects/plant_a/plant/download",
-        Some(json!({"confirm": true})),
+        Some(json!({"confirm": true, "expected_devices": expected})),
     );
     assert_eq!(status, 200, "{all}");
     assert_eq!(all["complete"], true, "{all}");

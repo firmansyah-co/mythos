@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DeploymentDiscovery, DeploymentProfile, ModuleList, RuntimeList } from '../api/client';
+import { useWorkbench } from '../data/workbench';
 import { useSession } from '../data/session';
 import { DeploymentCenterSettings } from '../shell/settings/DeploymentCenterSettings';
 import { render, resetStores, typeInto, unmountAll } from './harness';
@@ -98,11 +99,16 @@ describe('Settings → Deployment Center', () => {
     expect(view.textContent).toContain('Logic Runtime');
     expect(view.textContent).toContain('MQTT Connector');
     expect(view.textContent).toContain('Unsupported');
+    expect(view.querySelectorAll('[data-testid="deployment-profile-card"]')).toHaveLength(1);
+    expect(view.textContent).not.toContain('PLC runtime');
+    expect(view.querySelector('section[aria-label="Managed runtimes"]')).toBeNull();
+    clickButton(view, 'Inventory');
+    await settle();
     expect(view.textContent).toContain('PLC runtime');
     expect(view.textContent).toContain('linux');
     expect(view.textContent).toContain('x86_64');
     expect(view.textContent).toContain('modbus-01');
-    expect(view.querySelectorAll('[data-testid="deployment-profile-card"]')).toHaveLength(2);
+    expect(view.querySelector('[data-testid="deployment-profile-card"]')).toBeNull();
   });
 
   it('installs an available profile through the deployment API', async () => {
@@ -161,22 +167,38 @@ function choosePeer(view: HTMLElement) {
 }
 
 describe('Deployment Center management', () => {
+  beforeEach(() => {
+    useWorkbench.setState({ settingsSection: 'runtime-management' });
+  });
+
   it('keeps an mDNS candidate untrusted until an admin verifies the fingerprint', async () => {
+    useWorkbench.setState({ settingsSection: 'device-discovery' });
     const calls = controller({ local: { ...DISCOVERY, discovery: { ...DISCOVERY.discovery, network: 'listening',
-      nodes: [{ id: 'untrusted', name: 'New edge', role: 'edge', version: '1.0', addresses: ['::1'],
+      nodes: [{ id: 'untrusted', name: 'New edge', role: 'edge', version: '1.0', addresses: ['::1', '192.168.1.20'],
         https_port: 8443, fingerprint: 'a'.repeat(64), last_heard_ms: 5 }] } } });
     const view = render(<DeploymentCenterSettings />);
     await settle();
     expect(view.textContent).toContain('Unverified candidate');
     expect(view.querySelector('option[value="untrusted"]')).toBeNull();
+    expect(calls.map((c) => c.path)).toEqual(['/api/v1/deployment/discovery']);
+    const search = view.querySelector('input[type="search"]') as HTMLInputElement;
+    typeInto(search, 'no-match');
+    expect(view.textContent).not.toContain('New edge');
+    typeInto(search, '192.168.1.20');
     clickButton(view, 'Review & pair');
     expect((view.querySelector('input[aria-label="Address"]') as HTMLInputElement).value).toBe('[::1]:8443');
     typeInto(view.querySelector('input[aria-label="Pairing code"]') as HTMLInputElement, 'ABCDEFGH');
     expect((view.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true);
+    const verified = view.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    act(() => verified.click());
+    expect((view.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(false);
+    typeInto(view.querySelector('input[aria-label="Address"]') as HTMLInputElement, '192.168.1.20:8443');
+    expect(verified.checked).toBe(false);
     expect(calls.some((c) => c.path === '/api/v1/pairings')).toBe(false);
   });
 
   it('never falls back to local controls after losing a peer', async () => {
+    useWorkbench.setState({ settingsSection: 'deployment' });
     controller({ local: PAIRED });
     const view = render(<DeploymentCenterSettings />);
     await settle();
@@ -185,6 +207,60 @@ describe('Deployment Center management', () => {
     expect(view.textContent).toContain('peer offline');
     expect(view.querySelector('[data-testid="deployment-profile-card"]')).toBeNull();
     expect(view.textContent).not.toContain('PLC runtime');
+  });
+
+  it('opens a paired service target from discovery and keeps its identity in Packages', async () => {
+    useWorkbench.setState({ settingsSection: 'device-discovery' });
+    const calls = controller({ local: PAIRED, remote: REMOTE });
+    const view = render(<DeploymentCenterSettings />);
+    await settle();
+    clickButton(view, 'Manage services');
+    await settle();
+    expect(view.querySelector('[data-testid="runtime-management"]')).toBeTruthy();
+    expect(view.textContent).toContain('Version 1.1');
+    clickButton(view, 'Install runtime');
+    await settle();
+    expect(view.querySelector('[data-testid="deployment-center"]')).toBeTruthy();
+    expect(view.querySelector<HTMLSelectElement>('select')?.value).toBe('other');
+    expect(view.textContent).toContain('Installed');
+    expect(calls.every((c) => c.path === '/api/v1/deployment/discovery' || c.path === '/api/v1/deployment/peer')).toBe(true);
+  });
+
+  it('flags a new certificate for a known node and never offers to pair it as a candidate', async () => {
+    useWorkbench.setState({ settingsSection: 'device-discovery' });
+    controller({ local: { ...PAIRED, discovery: { ...PAIRED.discovery, network: 'listening', nodes: [
+      { id: 'other', name: 'New certificate', role: 'edge', version: '1.0', addresses: ['::1'],
+        https_port: 8443, fingerprint: 'c'.repeat(64), last_heard_ms: 5 },
+    ] } } });
+    const view = render(<DeploymentCenterSettings />);
+    await settle();
+    expect(view.textContent).toContain('Certificate mismatch');
+    expect(view.textContent).not.toContain('Review & pair');
+  });
+
+  it('refuses controls for a peer answering under a different identity', async () => {
+    controller({ local: PAIRED, remote: { ...REMOTE, target: DISCOVERY.target } });
+    const view = render(<DeploymentCenterSettings />);
+    await settle();
+    choosePeer(view);
+    await settle();
+    expect(view.textContent).toContain('identity differs');
+    expect(view.querySelector('.deploy-service')).toBeNull();
+  });
+
+  it('clears a revoked service target on refresh even if the remote status still answers', async () => {
+    const local = { ...PAIRED };
+    controller({ local, remote: REMOTE });
+    const view = render(<DeploymentCenterSettings />);
+    await settle();
+    choosePeer(view);
+    await settle();
+    expect(view.querySelector('.deploy-service')).toBeTruthy();
+    local.peers = [];
+    clickButton(view, 'Refresh');
+    await settle();
+    expect(view.textContent).toContain('pairing could not be verified');
+    expect(view.querySelector('.deploy-service')).toBeNull();
   });
 
   it('confirms and starts on the selected paired controller only', async () => {

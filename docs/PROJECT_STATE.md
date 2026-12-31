@@ -93,25 +93,36 @@ tree that was tested. The follow-up documentation-only commit records this recei
 - A first product-profile slice is implemented. `package-release.py`, `install.sh` and
   `install.ps1` emit and consume profile metadata plus release SHA-256 checksums for controller, Logic Runtime, HMI
   Runtime and Modbus connector packages. The controller profile remains the compatibility bundle.
-- The IDE now exposes a Deployment Center with profile inventory, local runtime/connector
-  discovery, capability states and a verified install drawer. The same discovery, profile and
-  install contracts are available through REST and MCP Code Mode.
+- The Deployment group has separate Deployment Center, Runtime Management and Device
+  Discovery workspaces. Project and Online menus open them directly. Packages, Inventory
+  and managed services retain one target while switching workspaces. The same discovery,
+  profile and install contracts are available through REST and MCP Code Mode.
+- The Project devices tab compares the open plant and offers one confirmed deployment of its saved
+  configurations. The IDE blocks conflicting assignments and pending edits. Both deployment
+  views send the reviewed device list to the controller, which rejects changed assignments
+  before the first download. Deployment is sequential and reports per-device activation.
+  Remote telemetry remains read-only over paired HTTPS. Automatic OPC UA links are pending.
 - The IDE is runtime-free by default. The Tauri host renders an unconfigured workbench unless
   `MYTHOS_IDE_CONTROLLER_URL` names an external controller. Local simulation uses the explicit
   `MYTHOS_IDE_LOCAL_CONTROLLER=1` opt-in. The shared `mythosctl deploy` command and the HTTP
   profile transport verify the same archive, checksum, target and component manifest, install
   under `profiles` and switch the selected version atomically. Only connector packs are copied
   into the host module directory. Discovery ignores byte-identical legacy profile mirrors and still reports independent duplicate providers.
-- Settings → Deployment Center and online `mythosctl` expose mDNS candidates, paired target
+- The deployment workspaces and online `mythosctl` expose mDNS candidates, paired target
   inventory, install/update, start, stop, restart, rollback and uninstall. The controller checks
   each managed server over pinned HTTPS. The first start returns its one-time setup code to
   the administrator. Each runtime profile has separate ports, identity, tag bus and persistent
   project data. Stop before changing versions or uninstalling. Managed servers exit with their
   controller. These operations are also available through REST and MCP Code Mode.
-- [Deployment guide](01-architecture/11-product-profiles-and-deployment.md) covers CLI usage,
-  one-use pairing and the two-node integration test. Remote deployment needs a reachable
-  MythOS controller with an admin pairing and a target-accessible package URL.
-- Verification for this slice used `51448ff9` for the workspace and Windows GNU lint
+- The [deployment guide](01-architecture/11-product-profiles-and-deployment.md) covers
+  project deployment, CLI usage, one-use pairing and the two-node integration test. Remote
+  package installation needs an admin pairing and a target-accessible package URL.
+  Project download requires engineer access on the destination.
+- The two-controller plant test exercises both rejection of a stale device list and a
+  successful download to two nodes. The GUI tests cover partial results, skipped devices,
+  duplicate assignments, certificate mismatches, revoked pairings and unsaved module changes.
+- Verification for [runtime management and discovery](https://github.com/firmansyah-co/mythos/pull/304)
+  used `51448ff9` for the workspace and Windows GNU lint
   (1,664 Rust tests passed, 0 failed, 6 ignored in 172 binaries). The final frontend
   check at `4b15f79a` passed 1,376 tests in 96 files, typechecking and the production build.
   The Linux two-controller integration test covered pinned pairing, role denial, concurrent
@@ -119,7 +130,7 @@ tree that was tested. The follow-up documentation-only commit records this recei
   712 browser checks with a real Logic Runtime archive, including 46 visual comparisons
   against the set recorded at `805c2bfe`. Native Windows and macOS process control and
   physical controllers were not measured in this run.
-  A separately packaged IDE artifact and remote target transport remain incomplete.
+  A separately packaged IDE artifact and bare-host provisioning remain incomplete.
 - RP2040 and ESP32 target profiles, no-std VM checks and MLAR validation exist. Physical-board
   firmware, device agent, flash transport, firmware lifecycle and rollback remain incomplete.
 - The IDE profile remains unavailable in the catalog until the desktop artifact is built and

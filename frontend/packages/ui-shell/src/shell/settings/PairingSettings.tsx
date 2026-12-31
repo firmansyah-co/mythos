@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, hasRole, ROLES, type NetworkCandidate, type PairedNode, type Role } from '../../api/client';
 import { useSession } from '../../data/session';
@@ -77,7 +77,10 @@ function MakeCode() {
 }
 
 /** Pair with another node, at an address, presenting the certificate given. */
-export function PairWith({ onPaired, candidate }: { onPaired: () => void; candidate?: NetworkCandidate }) {
+export function PairWith({ onPaired, candidate }: { onPaired: (peer: PairedNode) => void; candidate?: NetworkCandidate }) {
+  const addressList = useId();
+  const endpoints = candidate?.https_port ? candidate.addresses.map((host) =>
+    `${host.includes(':') ? `[${host}]` : host}:${candidate.https_port}`) : [];
   const [verified, setVerified] = useState(false);
   const [address, setAddress] = useState('');
   const [fingerprint, setFingerprint] = useState('');
@@ -101,7 +104,7 @@ export function PairWith({ onPaired, candidate }: { onPaired: () => void; candid
       });
       setCode('');
       if (candidate) setOpen(false);
-      onPaired();
+      onPaired(paired.peer);
     } catch (cause) {
       setResult({ ok: false, text: describeError(cause) });
     } finally {
@@ -109,15 +112,14 @@ export function PairWith({ onPaired, candidate }: { onPaired: () => void; candid
     }
   };
   return (
-    <section className={candidate ? 'deployment__pair' : 'settings__overview-card settings__block'} aria-label="Pair with a node">
+    <section className={candidate ? 'deploy-pair' : 'settings__overview-card settings__block'} aria-label="Pair with a node">
       {!candidate && <div className="settings__card-copy">
         <h3>Pair with another node</h3>
         <p className="muted">Pin a peer certificate and grant it a role on this controller.</p>
       </div>}
       <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => {
         if (candidate) {
-          const host = candidate.addresses[0];
-          setAddress(host && candidate.https_port ? `${host.includes(':') ? `[${host}]` : host}:${candidate.https_port}` : '');
+          setAddress(endpoints[0] ?? '');
           setFingerprint(candidate.fingerprint ?? '');
           setVerified(false);
           setResult(null);
@@ -131,8 +133,8 @@ export function PairWith({ onPaired, candidate }: { onPaired: () => void; candid
         open={open}
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
-        eyebrow="Pair node"
-        title="Pair with another node"
+        eyebrow={candidate ? 'Device Discovery' : 'Pair node'}
+        title={candidate ? `Pair with ${candidate.name || candidate.id}` : 'Pair with another node'}
         description="Compare the certificate fingerprint before pairing. The peer is refused if it presents a different certificate."
         testId="pairing-with-drawer"
       >
@@ -143,7 +145,11 @@ export function PairWith({ onPaired, candidate }: { onPaired: () => void; candid
       </p>
       <label className="form__row">
         <span>Address</span>
-        <input aria-label="Address" placeholder="192.168.10.21:8443" value={address} onChange={(e) => setAddress(e.target.value)} />
+        <input aria-label="Address" list={endpoints.length ? addressList : undefined} placeholder="host:port"
+          value={address} onChange={(e) => { setAddress(e.target.value); setVerified(false); }} />
+        {endpoints.length > 0 && <datalist id={addressList}>
+          {endpoints.map((item) => <option key={item} value={item} />)}
+        </datalist>}
       </label>
       <label className="form__row">
         <span>Fingerprint</span>
@@ -155,7 +161,7 @@ export function PairWith({ onPaired, candidate }: { onPaired: () => void; candid
       </label>}
       <label className="form__row">
         <span>Pairing code</span>
-        <input aria-label="Pairing code" value={code} onChange={(e) => setCode(e.target.value)} />
+        <input aria-label="Pairing code" type="password" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} />
       </label>
       <label className="form__row">
         <span>It may act here as</span>

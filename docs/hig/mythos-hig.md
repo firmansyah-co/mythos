@@ -115,12 +115,19 @@ The navigation follows these task groups in order.
 | --- | --- | --- |
 | General | Account, Node | Identity, access and this controller's identity |
 | Connectivity | Pairing, Fleet | Trust relationships and paired-node reachability |
-| Runtime | Deployment Center, Runtimes, Modules | Paired targets, installed services, programs and measured tasks |
+| Deployment | Deployment Center, Runtime Management, Device Discovery | Project deployment and packages, installed services, network discovery |
+| Runtime | Runtimes, Modules | Loaded programs, measured tasks and installed modules |
 | System | Users, Updates | Accounts, roles, release channel and installed versions |
 
-Each section has a short description in the navigation. The content header repeats the active
-section and its scope before the detailed form or table. A section may be hidden for the current
+Each section has a short description in the navigation. Short desktop windows hide these
+descriptions to keep the destinations in reach. The content header names the active section
+and its scope once before the detailed form or table. A section may be hidden for the current
 role, while the controller remains the authority for authorization.
+
+Each deployment workspace owns its actions. Keep per-target package and service commands
+separate from project-wide deployment. A project review lists the exact destinations and
+skipped devices, then reports each outcome. Discovery candidates stay visually separate
+from paired nodes until their identity has been verified.
 
 At 720 CSS pixels and below, the navigation becomes a labeled drawer opened by `Settings menu`.
 The drawer has an accessible name, closes through its close button, backdrop or Escape, and returns

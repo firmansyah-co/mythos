@@ -238,6 +238,25 @@ fn confirm_body() -> Value {
     })
 }
 
+fn download_plant_body() -> Value {
+    let mut schema = confirm_body();
+    schema["properties"]["expected_devices"] = json!({
+        "type": "array",
+        "description": "Optional guard. Include every reviewed plant device in order, using its node id or null. If the list has changed, the controller refuses the entire operation with HTTP 409.",
+        "items": {
+            "type": "object",
+            "required": ["id", "name", "project", "node"],
+            "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "project": { "type": "string" },
+                "node": { "type": ["string", "null"] }
+            }
+        }
+    });
+    schema
+}
+
 fn pairing_code_body() -> Value {
     json!({
         "type": "object",
@@ -891,7 +910,7 @@ pub const TOOLS: &[Tool] = &[
         method: "POST",
         path: "/api/v1/projects/:id/plant/download",
         query: &[],
-        body: Some(confirm_body),
+        body: Some(download_plant_body),
         read_only: false,
         destructive: true,
     },

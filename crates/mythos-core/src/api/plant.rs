@@ -568,11 +568,20 @@ pub async fn download<S: PlatformShm + 'static>(
     (status, Json(result)).into_response()
 }
 
+#[derive(Deserialize)]
+pub struct ConfirmPlant {
+    #[serde(default)]
+    confirm: bool,
+    // Older clients only send confirm. A client that reviewed the assignments
+    // can require this exact list, including devices that would be skipped.
+    expected_devices: Option<Vec<Device>>,
+}
+
 /// `POST /api/v1/projects/:id/plant/download`: every assigned device, each reported.
 pub async fn download_all<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Path(project): Path<String>,
-    Json(confirm): Json<Confirm>,
+    Json(confirm): Json<ConfirmPlant>,
 ) -> Response {
     let project = match door(&state, &project) {
         Ok(project) => project,
@@ -585,6 +594,17 @@ pub async fn download_all<S: PlatformShm + 'static>(
         Ok(p) => p,
         Err(e) => return failed(e),
     };
+    // Use the same snapshot for the check and every destination in this batch.
+    if confirm
+        .expected_devices
+        .as_ref()
+        .is_some_and(|expected| expected != &plant.devices)
+    {
+        return error(
+            StatusCode::CONFLICT,
+            "The target assignments changed. Compare again before deploying.",
+        );
+    }
     let mut results = Vec::new();
     for device in &plant.devices {
         if device.node.is_none() && !implicit {

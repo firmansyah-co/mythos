@@ -190,8 +190,10 @@ describe('settings', () => {
       'Node',
       'Pairing',
       'Fleet',
-      'Runtimes',
       'Deployment Center',
+      'Runtime Management',
+      'Device Discovery',
+      'Runtimes',
       'Modules',
       'Updates',
     ]);
