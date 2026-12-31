@@ -127,7 +127,11 @@ try {
         const test = (b, k) => { const dx = Math.max(r.right - b.right, b.left - r.left); if (dx > worst) { worst = dx; kind = k; } };
         test({ left: 0, right: innerWidth }, 'viewport');
         for (let p = c.parentElement; p; p = p.parentElement) { const st = getComputedStyle(p);
-          if (st.overflowX !== 'visible') test(p.getBoundingClientRect(), ((p.className && String(p.className).split(' ')[0]) || p.tagName) + '/' + st.overflowX); }
+          if (st.overflowX !== 'visible') test(p.getBoundingClientRect(), ((p.className && String(p.className).split(' ')[0]) || p.tagName) + '/' + st.overflowX);
+          // A viewport-fixed layer escapes its parent's scroll box. Its controls
+          // still have to fit the viewport and every clipping box inside it.
+          if (st.position === 'fixed' && p.offsetParent === null) break;
+        }
         if (worst > 0.5) out.push((c.getAttribute('data-testid') || c.getAttribute('aria-label') || c.textContent.trim().slice(0, 30)) + ' @' + kind + ' ' + Math.round(worst) + 'px');
       } return out; })()`;
   // The screens of the visual set (visual.mjs) are drawn again at both target sizes and in each
@@ -3087,6 +3091,13 @@ END_FUNCTION_BLOCK
   await evaluate(`__t.click('Deploy all')`);
   check('the project confirmation identifies the assigned destination',
     !!(await until(`__t.text('[data-testid="project-deploy-drawer"]:not([hidden]) code')[0] === ${JSON.stringify(nodeId)}`)));
+  check('the review drawer fits the viewport and its backdrop covers the sidebar',
+    !!(await until(`(() => {
+      const drawer = document.querySelector('[data-testid="project-deploy-drawer"]');
+      const box = drawer.getBoundingClientRect();
+      return box.right <= innerWidth + 0.5 && box.left >= 0 &&
+        document.elementFromPoint(10, 10) === drawer.previousElementSibling;
+    })()`)));
   await shot('e2e_deployment_review');
   await evaluate(`__t.click('Deploy to 1 device')`);
   check('the controller reports the activation status after a confirmed project deployment',
