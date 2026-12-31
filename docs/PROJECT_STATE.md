@@ -111,6 +111,14 @@ tree that was tested. The follow-up documentation-only commit records this recei
 - [Deployment guide](01-architecture/11-product-profiles-and-deployment.md) covers CLI usage,
   one-use pairing and the two-node integration test. Remote deployment needs a reachable
   MythOS controller with an admin pairing and a target-accessible package URL.
+- Verification for this slice used `51448ff9` for the workspace and Windows GNU lint
+  (1,664 Rust tests passed, 0 failed, 6 ignored in 172 binaries). The final frontend
+  check at `4b15f79a` passed 1,376 tests in 96 files, typechecking and the production build.
+  The Linux two-controller integration test covered pinned pairing, role denial, concurrent
+  Logic and HMI, and a project opened after update and rollback. Chromium 159 passed
+  712 browser checks with a real Logic Runtime archive, including 46 visual comparisons
+  against the set recorded at `805c2bfe`. Native Windows and macOS process control and
+  physical controllers were not measured in this run.
   A separately packaged IDE artifact and remote target transport remain incomplete.
 - RP2040 and ESP32 target profiles, no-std VM checks and MLAR validation exist. Physical-board
   firmware, device agent, flash transport, firmware lifecycle and rollback remain incomplete.
