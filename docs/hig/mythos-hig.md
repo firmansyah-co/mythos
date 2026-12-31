@@ -115,7 +115,7 @@ The navigation follows these task groups in order.
 | --- | --- | --- |
 | General | Account, Node | Identity, access and this controller's identity |
 | Connectivity | Pairing, Fleet | Trust relationships and paired-node reachability |
-| Runtime | Runtimes, Modules | Loaded programs, measured tasks and installed services |
+| Runtime | Deployment Center, Runtimes, Modules | Paired targets, installed services, programs and measured tasks |
 | System | Users, Updates | Accounts, roles, release channel and installed versions |
 
 Each section has a short description in the navigation. The content header repeats the active

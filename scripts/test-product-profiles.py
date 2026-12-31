@@ -28,7 +28,7 @@ PROFILES = {
         "web": True,
     },
     "logic-runtime": {
-        "bins": ["mythos", "mythosctl", "mythos-server", "mythos-module-runtime-vm", "mythos-module-logic"],
+        "bins": ["mythos", "mythosctl", "mythos-server", "mythos-module-runtime-vm", "mythos-module-logic", "mythos-module-discovery"],
         "uis": [],
         "web": False,
     },
