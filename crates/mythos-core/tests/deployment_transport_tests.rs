@@ -25,7 +25,7 @@ fn profile_bundle() -> Vec<u8> {
             "version": "0.1.0",
             "target": TARGET,
             "description": "test logic runtime",
-            "components": ["mythosctl", "mythos-module-logic"],
+            "components": ["mythosctl", "mythos-server","mythos-module-runtime-vm","mythos-module-logic"],
             "module_uis": [],
             "service": "mythos-server",
             "web": false,
@@ -36,7 +36,12 @@ fn profile_bundle() -> Vec<u8> {
         archive
             .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
             .unwrap();
-        for name in ["mythosctl", "mythos-module-logic"] {
+        for name in [
+            "mythosctl",
+            "mythos-server",
+            "mythos-module-runtime-vm",
+            "mythos-module-logic",
+        ] {
             archive
                 .start_file(format!("bin/{}", exe(name)), options)
                 .unwrap();
@@ -68,7 +73,7 @@ fn test_app(root: &Path) -> (axum::Router, Arc<ControllerStorage>, String) {
 }
 
 #[tokio::test]
-async fn deployment_api_installs_and_activates_a_verified_local_profile() {
+async fn deployment_api_installs_without_loading_runtime_modules_into_the_manager() {
     let root = tempdir().unwrap();
     let (app, storage, node_id) = test_app(root.path());
     let source = root.path().join("logic-runtime.zip");
@@ -89,24 +94,47 @@ async fn deployment_api_installs_and_activates_a_verified_local_profile() {
             .to_string(),
         ))
         .unwrap();
-    let response = app.oneshot(request).await.unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
     let answer: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(answer["status"], "installed");
-    assert_eq!(answer["restart_required"], true);
-    assert_eq!(answer["module_activation"]["status"], "activated");
+    assert_eq!(answer["restart_required"], false);
+    assert_eq!(answer["module_activation"]["status"], "on_start");
     assert!(storage
         .system_dir()
         .join("profiles/logic-runtime/0.1.0/profile.json")
         .is_file());
-    assert!(storage
+    assert!(!storage
         .system_dir()
         .join("modules")
         .join(exe("mythos-module-logic"))
         .is_file());
+    let (_, inventory) = api(&app, "discovery", None).await;
+    assert_eq!(inventory["managed"][0]["state"], "stopped");
+    assert_eq!(inventory["discovery"]["network"], "unsupported");
+    assert_eq!(inventory["discovery"]["nodes"], serde_json::json!([]));
+    for action in ["stop", "restart", "rollback", "start"] {
+        let (status, _) = api(
+            &app,
+            "runtime",
+            Some(serde_json::json!({"target":node_id,"profile":"logic-runtime","action":action})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let (_, failed) = api(&app, "discovery", None).await;
+    assert_eq!(failed["managed"][0]["state"], "failed");
+    let (status, _) = api(
+        &app,
+        "runtime",
+        Some(serde_json::json!({"target":node_id,"profile":"logic-runtime","action":"uninstall"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!storage.system_dir().join("profiles/logic-runtime").exists());
 }
 
 #[tokio::test]
@@ -171,4 +199,39 @@ async fn deployment_api_rejects_unsupported_profiles_and_bad_checksums() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert!(!storage.system_dir().join("profiles").exists());
+}
+
+async fn api(app: &axum::Router, route: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(if body.is_some() { "POST" } else { "GET" })
+        .uri(format!("/api/v1/deployment/{route}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.unwrap_or_default().to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn management_rejects_unpaired_targets_and_non_runtime_paths() {
+    let dir = tempdir().unwrap();
+    let (app, _, id) = test_app(dir.path());
+    for (route, target, profile) in [
+        ("peer", "unknown", "logic-runtime"),
+        ("runtime", "unknown", "logic-runtime"),
+        ("runtime", id.as_str(), "../elsewhere"),
+        ("runtime", id.as_str(), "connector-modbus"),
+    ] {
+        let (status, _) = api(
+            &app,
+            route,
+            Some(serde_json::json!({"action":"uninstall","target":target,"profile":profile})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
 }

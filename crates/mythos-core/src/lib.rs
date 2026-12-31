@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod datatype;
 pub mod historian;
 pub mod io;
+pub mod managed;
 pub mod mcp;
 pub mod modules;
 pub mod node;

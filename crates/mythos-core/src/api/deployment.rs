@@ -5,10 +5,12 @@
 //! device transport exists on every platform.
 
 use super::ApiState;
+use crate::auth::Identity;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::Json;
+use axum::{Extension, Json};
 use mythos_pal::PlatformShm;
+use mythos_update::profile::is_runtime;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -31,6 +33,7 @@ const LOGIC_COMPONENTS: &[&str] = &[
     "mythos-server",
     "mythos-module-runtime-vm",
     "mythos-module-logic",
+    "mythos-module-discovery",
 ];
 const HMI_COMPONENTS: &[&str] = &[
     "mythos-server",
@@ -150,7 +153,38 @@ pub async fn profiles<S: PlatformShm + 'static>() -> Json<Value> {
 }
 
 /// `GET /api/v1/deployment/discovery` — a single inventory for the Deployment Center.
-pub async fn discovery<S: PlatformShm + 'static>(State(state): State<ApiState<S>>) -> Json<Value> {
+pub async fn discovery<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    identity: Option<Extension<Identity>>,
+) -> Json<Value> {
+    let network = network_inventory(&state, identity.map(|Extension(i)| i)).await;
+    let peers: Vec<_> = state
+        .pairings
+        .as_ref()
+        .map(|p| {
+            p.peers()
+                .iter()
+                .map(crate::pairing::PeerView::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut managed = Vec::new();
+    let can_manage = std::env::var_os(crate::managed::MANAGED_ENV).is_none();
+    if can_manage {
+        let mut manager = state.managed.lock().await;
+        for profile in PROFILES.iter().filter(|p| is_runtime(p.id)) {
+            match manager
+                .inventory(&state.storage.system_dir(), profile.id)
+                .await
+            {
+                Ok(Some(row)) => managed.push(row),
+                Ok(None) => {}
+                Err(e) => {
+                    managed.push(json!({"profile": profile.id, "state":"unknown", "problem": e}))
+                }
+            }
+        }
+    }
     let node = state.node.as_ref().map(|node| node.identity());
     let modules = super::modules::rows(&state);
     let drivers = state
@@ -219,23 +253,193 @@ pub async fn discovery<S: PlatformShm + 'static>(State(state): State<ApiState<S>
         "drivers": drivers,
         "connections": io.connections,
         "io": io,
-        "discovery": {
-            "local": true,
-            "network": "unsupported",
-            "protocol": "mdns_dns_sd",
-            "reason": "network target discovery is not attached to this workstation build"
-        }
+        "discovery": network,
+        "peers": peers,
+        "managed": managed,
+        "can_manage": can_manage
     }))
+}
+
+async fn network_inventory<S: PlatformShm + 'static>(
+    state: &ApiState<S>,
+    identity: Option<Identity>,
+) -> Value {
+    let mut inventory = json!({"local": true, "protocol":"mdns_dns_sd", "network":"unsupported",
+        "reason":"Discovery module is not running on this node.", "nodes":[]});
+    let Some(service) = state.services.as_ref().and_then(|s| s.get("discovery")) else {
+        return inventory;
+    };
+    let reply = crate::services::forward(
+        &service,
+        crate::services::Forward {
+            scope: mythos_module::protocol::RouteScope::Global,
+            method: "GET".into(),
+            rest: "/nodes".into(),
+            query: Default::default(),
+            body: None,
+            identity,
+            project: None,
+            catalog: None,
+        },
+    )
+    .await;
+    if reply.status == 200 && reply.body["listening"] == true && reply.body["nodes"].is_array() {
+        inventory["network"] = json!("listening");
+        inventory["nodes"] = reply.body["nodes"].clone();
+        inventory["reason"] = reply.body["error"].clone();
+    } else {
+        inventory["network"] = json!("unavailable");
+        inventory["reason"] = json!(reply.body["error"]
+            .as_str()
+            .unwrap_or("mDNS listener is unavailable"));
+    }
+    inventory
+}
+
+type DeploymentError = (StatusCode, Json<Value>);
+fn refusal(status: StatusCode, error: impl ToString) -> DeploymentError {
+    (status, Json(json!({"error":error.to_string()})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeRequest {
+    target: String,
+    profile: String,
+    action: String,
+}
+
+pub async fn runtime<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    Json(request): Json<RuntimeRequest>,
+) -> Result<Json<Value>, DeploymentError> {
+    if !state
+        .node
+        .as_ref()
+        .is_some_and(|n| n.identity().id == request.target)
+    {
+        return Err(refusal(
+            StatusCode::CONFLICT,
+            "runtime target is not this node",
+        ));
+    }
+    let root = state.storage.system_dir();
+    let result = state
+        .managed
+        .lock()
+        .await
+        .change(&root, &request.profile, &request.action, &request.target)
+        .await;
+    result
+        .map(Json)
+        .map_err(|e| refusal(StatusCode::CONFLICT, e))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerRequest {
+    target: String,
+    action: String,
+    profile: Option<String>,
+    source: Option<String>,
+    sha256: Option<String>,
+}
+
+/// Fixed, single-hop operations only. Never accept a path, bearer or destination
+/// supplied by a discovery announcement. The peer applies its own access policy.
+pub async fn peer<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    identity: Option<Extension<Identity>>,
+    Json(request): Json<PeerRequest>,
+) -> Result<Json<Value>, DeploymentError> {
+    if identity.is_some_and(|i| i.via.starts_with("pairing:")) {
+        return Err(refusal(
+            StatusCode::FORBIDDEN,
+            "paired nodes cannot relay operations",
+        ));
+    }
+    let peer = state
+        .pairings
+        .as_ref()
+        .and_then(|p| p.peer(&request.target))
+        .ok_or_else(|| refusal(StatusCode::CONFLICT, "target is not paired"))?;
+    let (method, path, body) = match request.action.as_str() {
+        "status" => ("GET", "/api/v1/deployment/discovery", None),
+        "install" => {
+            if !request.source.as_deref().is_some_and(web_source) {
+                return Err(refusal(
+                    StatusCode::BAD_REQUEST,
+                    "remote packages require an HTTP(S) URL reachable from the target",
+                ));
+            }
+            (
+                "POST",
+                "/api/v1/deployment/install",
+                Some(
+                    json!({"target":request.target, "source":request.source, "sha256":request.sha256,"profile":request.profile}),
+                ),
+            )
+        }
+        "start" | "stop" | "restart" | "rollback" | "uninstall" => (
+            "POST",
+            "/api/v1/deployment/runtime",
+            Some(
+                json!({"target":request.target, "action":request.action, "profile":request.profile}),
+            ),
+        ),
+        _ => {
+            return Err(refusal(
+                StatusCode::BAD_REQUEST,
+                "unknown deployment action",
+            ))
+        }
+    };
+    let reply = crate::callhome::ask(state.call_home.as_deref(), &peer, method, path, body)
+        .await
+        .map_err(|e| {
+            refusal(
+                StatusCode::BAD_GATEWAY,
+                format!("{e}. Refresh target status before retrying."),
+            )
+        })?;
+    if reply.status == 401 {
+        // This is the pairing credential, not the local browser session.
+        return Err(refusal(
+            StatusCode::BAD_GATEWAY,
+            "target refused the pairing credential",
+        ));
+    }
+    if reply.status != 200 {
+        return Err((
+            StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(reply.body),
+        ));
+    }
+    let answered = if request.action == "status" {
+        &reply.body["target"]["id"]
+    } else {
+        &reply.body["target"]
+    };
+    if answered.as_str() != Some(peer.id.as_str()) {
+        return Err(refusal(
+            StatusCode::BAD_GATEWAY,
+            "the responding node identity does not match the pairing",
+        ));
+    }
+    Ok(Json(reply.body))
+}
+
+fn web_source(source: &str) -> bool {
+    source.starts_with("https://") || source.starts_with("http://")
 }
 
 /// `POST /api/v1/deployment/install` — install a verified profile on this node.
 ///
 /// The API and `mythosctl` use the same archive verifier. Installation is atomic and writes to
-/// the controller's profile root, then marks the selected version current. The running process is
-/// left untouched, so callers receive `restart_required` instead of a false claim that the new
-/// runtime is already executing.
+/// the controller's profile root. Runtime services require an explicit start.
 pub async fn install<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
+    identity: Option<Extension<Identity>>,
     Json(request): Json<InstallRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(profile) = PROFILES
@@ -299,14 +503,32 @@ pub async fn install<S: PlatformShm + 'static>(
             })),
         ));
     };
-    let record = mythos_update::profile::install_profile_bundle(
-        &state.storage.system_dir(),
-        profile.id,
-        Some(mythos_update::release::TARGET),
-        source,
-        sha256,
-        true,
-    )
+    if identity.is_some_and(|i| i.via.starts_with("pairing:")) && !web_source(source) {
+        return Err(refusal(
+            StatusCode::BAD_REQUEST,
+            "paired installs require an HTTP(S) URL",
+        ));
+    }
+    if is_runtime(profile.id) && std::env::var_os(crate::managed::MANAGED_ENV).is_some() {
+        return Err(refusal(
+            StatusCode::CONFLICT,
+            "choose the parent controller to install a runtime",
+        ));
+    }
+    let root = state.storage.system_dir();
+    let (source, sha256) = (source.to_owned(), sha256.to_owned());
+    let record = tokio::task::spawn_blocking(move || {
+        mythos_update::profile::install_profile_bundle(
+            &root,
+            profile.id,
+            Some(mythos_update::release::TARGET),
+            &source,
+            &sha256,
+            true,
+        )
+    })
+    .await
+    .map_err(|e| refusal(StatusCode::INTERNAL_SERVER_ERROR, e))?
     .map_err(|error| {
         let status = match &error {
             mythos_update::profile::ProfileInstallError::SourceRead(_)
@@ -337,7 +559,13 @@ pub async fn install<S: PlatformShm + 'static>(
             })),
         )
     })?;
-    let module_activation = activate_profile_modules(&state, &record).await;
+    let runtime = is_runtime(profile.id);
+    let module_activation = if runtime {
+        state.managed.lock().await.installed(profile.id);
+        json!({"status":"on_start"})
+    } else {
+        activate_profile_modules(&state, &record).await
+    };
     Ok(Json(json!({
         "status": "installed",
         "profile": record.profile,
@@ -346,16 +574,16 @@ pub async fn install<S: PlatformShm + 'static>(
         "version": record.version,
         "directory": record.directory,
         "current": record.current,
-        "restart_required": true,
+        "restart_required": false,
         "components": record.components,
         "module_uis": record.module_uis,
         "module_activation": module_activation,
-        "message": "Profile installed and activated for the next controller restart."
+        "message": if runtime { "Installed. Start the runtime explicitly." } else if module_activation["status"] == "activated" { "Connector installed. Check the component inventory." } else { "Installed, but connector activation is pending." }
     })))
 }
 
 /// Make module components available to the running controller's supervised module directory.
-/// The server executable itself remains untouched and is reported through `restart_required`.
+/// Runtime packages stay isolated and never pass through this connector-only path.
 async fn activate_profile_modules<S: PlatformShm + 'static>(
     state: &ApiState<S>,
     record: &mythos_update::profile::ProfileInstallResult,
