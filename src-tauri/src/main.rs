@@ -1,7 +1,7 @@
 //! # MythOS Industrial Workbench - Tauri v2 Desktop Wrapper
 //!
-//! Spawns MythOS microkernel daemon on an embedded local TCP port,
-//! serves the local UI shell via native webview, and handles clean shutdown hooks.
+//! Hosts the runtime-free IDE shell, with an explicit local-controller opt-in for simulation,
+//! and handles clean shutdown hooks.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

@@ -290,7 +290,7 @@ export function DeploymentCenterSettings() {
         <div><p className="deployment__eyebrow">Workflow</p><h3>One deployment door</h3><p className="muted">Use this GUI for verified profile installation. Headless environments use <span className="mono">mythosctl</span> against the same component manifest. Microcontrollers require a target adapter and signed artifact, not an OS installer.</p>{state.installer?.one_line && <code className="deployment__command">{state.installer.command}</code>}</div>
         <div className="deployment__workflow-pills"><span><CheckCircle2 size={14} aria-hidden /> HTTPS management</span><span><CheckCircle2 size={14} aria-hidden /> Capability negotiation</span><span><CheckCircle2 size={14} aria-hidden /> Explicit service start</span></div>
       </section>
-      <InstallDrawer open={selected !== null} profile={selected} target={targetId} mayChange={mayChange} onClose={() => setSelected(null)} onInstalled={() => { setNotice('Profile installation completed. Scan again to refresh target state.'); setSelected(null); setLoadVersion((version) => version + 1); }} />
+      <InstallDrawer open={selected !== null} profile={selected} target={targetId} mayChange={mayChange} onClose={() => setSelected(null)} onInstalled={() => { setNotice('Profile installation completed. Module components and UIs are active when reported, and a controller restart may be required.'); setSelected(null); setLoadVersion((version) => version + 1); }} />
       {notice && <div className="notice deployment__notice" role="status">{notice}</div>}
     </>
   );

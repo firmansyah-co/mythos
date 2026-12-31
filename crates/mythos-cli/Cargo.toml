@@ -11,6 +11,10 @@ description = "MythOS Multi-Channel Lifecycle Manager, Plugin CLI and Distributi
 name = "mythos"
 path = "src/main.rs"
 
+[[bin]]
+name = "mythosctl"
+path = "src/mythosctl.rs"
+
 [lints]
 workspace = true
 

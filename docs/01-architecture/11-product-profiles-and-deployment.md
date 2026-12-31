@@ -1,8 +1,9 @@
 # Product profiles and deployment
 
 > **Status: Partial implementation.** Profile-aware packaging, one-line profile selection,
-> Deployment Center inventory and REST/MCP discovery contracts are implemented. The desktop host
-> split and target installer transport remain open.
+> Deployment Center inventory, shared verified profile transport, `mythosctl deploy`, and the
+> runtime-free desktop startup contract are implemented. IDE artifact publication, remote target
+> transport, signed manifests and service lifecycle activation remain open.
 
 ## Decision
 
@@ -138,8 +139,8 @@ migration steps are:
 3. Move headless runtime startup into the Logic Runtime and HMI Runtime profiles.
 4. Make `package-release.py`, `install.sh` and `install.ps1` consume profiles. Tauri bundles and
    the IDE artifact still need their own profile.
-5. Add Deployment Center and the shared `mythosctl` command. Deployment Center inventory and
-   discovery are now present, while installation remains fail-closed without a target transport.
+5. Add Deployment Center and the shared `mythosctl` command. Inventory, local target installation,
+   checksum/profile validation and module activation are now present. Remote transport remains.
 6. Add target capability negotiation and signed artifact deployment.
 
 Until these steps land, the existing bundle and installer must not be described as IDE-only or as
@@ -147,7 +148,9 @@ separate runtime products.
 
 ## Current implementation gap
 
-The current Tauri desktop host embeds and starts the server from `src-tauri/src/lib.rs`. The
-release packager still emits one bundle containing the CLI, server, drivers, HMI, discovery,
-logic and data modules. `NodeRole::Workstation` is a role preset, not an IDE-only product. These
-are the next implementation owners for this decision.
+The Tauri desktop host defaults to an unconfigured runtime-free workbench. It connects to an
+external controller through `MYTHOS_IDE_CONTROLLER_URL`; local simulation starts the embedded
+controller only with `MYTHOS_IDE_LOCAL_CONTROLLER=1`. Runtime profile archives include the shared
+`mythosctl` deploy binary. The release packager still emits a compatibility controller bundle,
+and the IDE artifact, remote transport, signed manifest and server service activation remain the
+next implementation owners for this decision.

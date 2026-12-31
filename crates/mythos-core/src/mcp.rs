@@ -462,8 +462,8 @@ fn deployment_install_body() -> Value {
         "properties": {
             "profile": { "type": "string", "description": "A profile from list_deployment_profiles" },
             "target": { "type": "string", "description": "OS, node id, or embedded target profile" },
-            "source": { "type": "string", "description": "Signed release manifest or package URL" },
-            "sha256": { "type": "string", "description": "SHA-256 of the signed package when source is a package URL" }
+            "source": { "type": "string", "description": "Profile archive path, file:// URL, or HTTP(S) URL" },
+            "sha256": { "type": "string", "description": "SHA-256 of the complete profile archive" }
         }
     })
 }
@@ -1038,7 +1038,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "install_deployment_profile",
         title: "Install a deployment profile",
-        description: "Validate and hand off a checksum-verified product profile installation request. The answer refuses explicitly when this node has no target installer transport, so an agent must not claim that a runtime was installed.",
+        description: "Install a checksum-verified product profile on this node using the shared profile transport. The answer reports the installed directory, module activation state and whether a controller restart is required. Remote targets still require a target transport.",
         method: "POST",
         path: "/api/v1/deployment/install",
         query: &[],
