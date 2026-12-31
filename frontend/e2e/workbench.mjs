@@ -3348,8 +3348,14 @@ END_FUNCTION_BLOCK
     check('the visual set was compared with its pictures', false,
       `MYTHOS_E2E_VISUALS=write drew ${visualsWritten} pictures into frontend/e2e/visual/ instead: look at them, then run without it`);
   }
-  await evaluate(`(() => { const b = [...document.querySelectorAll('button, a, [role="button"]')].find((el) => el.textContent.trim().includes('Sign out')); if (!b) throw new Error('no sign-out control'); b.click(); return true; })()`); await sleep(600);
-  check('signing out returns to the sign-in page', await evaluate(`Boolean(document.querySelector('[data-testid="sign-in"]'))`));
+  // The graphical library checks reloaded Project View, including the page helpers.
+  // Sign out from the Settings sidebar just as a user would.
+  for (const label of ['Project', 'Settings…', 'Sign out']) {
+    const button = `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled)`;
+    if (!(await until(`!!(${button})`, 5000))) throw new Error('Cannot reach ' + label);
+    await evaluate(`(${button}).click()`);
+  }
+  check('signing out returns to the sign-in page', !!(await until(`!!document.querySelector('[data-testid="sign-in"]')`)));
   ws.close();
 } catch (e) {
   console.log('FAIL  the script itself failed —', e.message); failures++;
