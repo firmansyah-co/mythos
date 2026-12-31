@@ -97,6 +97,15 @@ tree that was tested. The follow-up documentation-only commit records this recei
   implemented.
 - Legacy MLBC payloads remain accepted as a migration path
 
+The PC lifecycle changes at `e7feb04e` passed Windows GNU Clippy and the two-controller
+deployment smoke test, including the project guard, watch, force, release and both restart
+modes. The portable crate compiled for `thumbv6m-none-eabi` and `riscv32imc-unknown-none-elf`.
+At `351692bd`, `./scripts/check.sh --all` passed with 1,676 Rust tests, 0 failures and 6 ignored
+across 172 binaries, plus 1,400 frontend tests across 98 files, lint and production builds.
+After refreshing the four Settings navigation pictures for [#308](https://github.com/firmansyah-co/mythos/pull/308),
+Chromium passed 754 checks at `4f9e8bae`, including all 46 visual comparisons and a locally
+packaged Logic Runtime. Physical boards and firmware rollback remain unverified.
+
 ### Product profiles and deployment
 
 - The target product split is documented as IDE, Logic Runtime, HMI Runtime, connector packs,
