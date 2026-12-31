@@ -7,6 +7,7 @@ import {
   Inspector,
   useController,
   useShell,
+  useSession,
   useProgramTags,
   useTelemetry,
   connection,
@@ -426,5 +427,74 @@ describe('element properties', () => {
     typeInto(container.querySelector('input[aria-label="X"]'), '99999');
     expect(element().x).toBe(8);
     expect(container.querySelector('.field__error')?.textContent).toContain('between');
+  });
+});
+
+describe('portable screen compiler', () => {
+  const saved = screenOf('s1', 'Overview', canvasOf(FIELD));
+  const report = {
+    version: 1, format: 'MHMI', view: 'active', project: 'plant', id: 's1', name: 'Overview',
+    elements: 2, fields: 2, faceplates: 0, unbound: 1, unresolved: [TAG],
+    width: 320, height: 240, crc32: '12345678', bytes: 3, artifact_b64: 'AQID',
+  };
+  const button = (view: HTMLElement, id: string) =>
+    view.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+  const click = async (button: HTMLButtonElement) => {
+    await act(async () => { button.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+  };
+  async function open() {
+    await state().load('plant');
+    const view = render(<ScreenEditor screenId="s1" />);
+    await click(button(view,'compile-screen'));
+    return view;
+  }
+
+  it('separates the release from the draft and clears the download when changing source', async () => {
+    const calls = server({ draft: [saved], active: [screenOf('s1', 'Overview', canvasOf(TEXT))],
+      write: call => (call.body as {view: string}).view === 'active' ? Response.json(report)
+        : Response.json({ error: 'unsupported element type' }, { status: 422 }) });
+    const view = await open();
+    const source = view.querySelector<HTMLSelectElement>('[aria-label="Screen source"]')!;
+    expect(source.value).toBe('active');
+    await click(button(view,'run-compiler'));
+    expect(view.textContent).toContain('NOT BOUND');
+    expect(view.textContent).toContain('Missing from this controller');
+    expect(view.textContent).toContain('Download .mhmi');
+    typeInto(source,'draft');
+    expect(view.textContent).not.toContain('Download .mhmi');
+    await click(button(view,'run-compiler'));
+    expect(view.textContent).toContain('unsupported element type');
+    expect(view.textContent).not.toContain('Download .mhmi');
+    expect(writes(calls)).toEqual(['active','draft'].map(view => ({
+      method:'POST', path:'/api/v1/projects/plant/hmi/screens/s1/compile', body:{ view },
+    })));
+    await click(view.querySelector<HTMLButtonElement>('[aria-label="Close compiler"]')!);
+    expect(document.activeElement).toBe(button(view,'compile-screen'));
+  });
+
+  it('blocks a dirty draft without a release and sends nothing', async () => {
+    const calls = server({ draft: [saved], active: [] });
+    await state().load('plant');
+    state().addElement('s1','text');
+    const view = render(<ScreenEditor screenId="s1" />);
+    await click(button(view,'compile-screen'));
+    expect(view.textContent).toContain('Unsaved changes are excluded');
+    expect(button(view,'run-compiler').disabled).toBe(true);
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it('withholds a download for a mismatched screen', async () => {
+    server({ draft: [saved], active: [saved], write: () => Response.json({ ...report, id:'other' }) });
+    const view = await open();
+    await click(button(view,'run-compiler'));
+    expect(view.textContent).toContain('mismatched screen');
+    expect(view.textContent).not.toContain('Download .mhmi');
+  });
+
+  it('does not offer builds to an operator', async () => {
+    useSession.setState({ phase: 'signed-in', user: { username: 'otto', display_name: 'Otto', role: 'operator', via: 'session' } });
+    server({ draft:[saved], active:[saved] });
+    await state().load('plant');
+    expect(button(render(<ScreenEditor screenId="s1" />),'compile-screen')).toBeNull();
   });
 });

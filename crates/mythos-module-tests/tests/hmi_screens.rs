@@ -354,3 +354,100 @@ async fn screens_saved_before_the_hmi_was_a_module_are_still_there() {
         "the originals stay, for a server rolled back to before the module"
     );
 }
+
+#[tokio::test]
+async fn compile_saved_screens_is_project_scoped_and_never_releases_or_edits() {
+    let (app, _dir) = app_with(&["plant_a", "plant_b"]).await;
+    let base = "/api/v1/projects/plant_a/hmi/screens";
+    let (_, screen) = request(&app, "POST", base, json!({"name":"Overview"})).await;
+    let id = screen["id"].as_str().unwrap();
+    let compile = format!("{base}/{id}/compile");
+    let draft = json!({"view":"draft"});
+    let active = json!({"view":"active"});
+    for wrong in [
+        json!({}),
+        json!({"view":"anything"}),
+        json!({"view":"draft","components":[]}),
+    ] {
+        assert_eq!(
+            request(&app, "POST", &compile, wrong).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &compile.replace("plant_a", "plant_b"),
+            draft.clone()
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&app, "POST", &compile, active.clone()).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, empty) = request(&app, "POST", &compile, draft.clone()).await;
+    assert_eq!(
+        (empty["width"].as_u64(), empty["height"].as_u64()),
+        (Some(1280), Some(720))
+    );
+    let canvas = json!({"components":[
+        {"type":"io_field","id":"steam","tag":"Line.Steam","unit":"bar","label":"Pressure","x":8,"y":0,"width":160,"height":56},
+        {"type":"io_field","id":"empty","tag":"","unit":"","label":"Spare","x":8,"y":72,"width":160,"height":56}
+    ]});
+    let save = format!("{base}/{id}/draft");
+    assert_eq!(
+        request(&app, "PUT", &save, canvas.clone()).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, report) = request(&app, "POST", &compile, draft.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["format"], "MHMI");
+    assert_eq!(report["fields"], 2);
+    assert_eq!(report["unbound"], 1);
+    assert_eq!(report["unresolved"], json!(["Line.Steam"]));
+    assert_eq!(report["view"], "draft");
+    assert_eq!(
+        request(&app, "POST", &compile, active.clone()).await.0,
+        StatusCode::NOT_FOUND
+    );
+    request(
+        &app,
+        "POST",
+        "/api/v1/projects/plant_a/hmi/commit",
+        Value::Null,
+    )
+    .await;
+    let (status, release) = request(&app, "POST", &compile, active.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(release["artifact_b64"], report["artifact_b64"]);
+    let unsupported =
+        json!({"components":[{"id":"future","type":"future","x":8,"y":0,"width":160,"height":56}]});
+    request(&app, "PUT", &save, unsupported.clone()).await;
+    let (status, refusal) = request(&app, "POST", &compile, draft).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(refusal["error"].as_str().unwrap().contains("future"));
+    assert!(refusal.get("artifact_b64").is_none());
+    assert_eq!(
+        request(&app, "GET", base, Value::Null).await.1[0]["canvasData"],
+        unsupported
+    );
+    assert_eq!(request(&app, "POST", &compile, active).await.1, release);
+
+    let (_, rpc) = request(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"compile_hmi_screen",
+                "arguments":{"project_id":"plant_a","screen_id":id,"body":{"view":"active"}}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rpc["result"]["structuredContent"]["body"], release, "{rpc}");
+}

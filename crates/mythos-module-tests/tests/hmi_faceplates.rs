@@ -1182,3 +1182,61 @@ async fn a_frozen_version_missing_from_history_reports_master_data_unavailable()
         );
     }
 }
+
+#[tokio::test]
+async fn compiler_snapshots_the_pinned_and_following_faceplate_views() {
+    let (_dir, storage) = seeded();
+    let app = build_app(&storage).await;
+    let screens = format!("/api/v1/projects/{PROJECT}/hmi/screens");
+    let (_, created) = call(&app, "POST", &screens, json!({"name":"Pumps"})).await;
+    let path = format!("{screens}/{}", created["id"].as_str().unwrap());
+    let compile = format!("{path}/compile");
+    assert_eq!(
+        save_draft(&app, "motor", type_body("motor", &["running"])).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(release(&app, "motor").await.0, StatusCode::OK);
+    let pinned = place_instance(&app, "P101", "motor").await;
+    let follows = place_instance(&app, "P102", "motor").await;
+    let pin = format!("{}/{}", instances_base(), pinned["id"].as_str().unwrap());
+    assert!(call(&app, "PUT", &pin, json!({"typeVersion":1}))
+        .await
+        .0
+        .is_success());
+    let element = |instance: &Value, x: u16| {
+        json!({
+            "type":"faceplate","id":instance["name"],"instance":instance["id"],"view":"PID_SYMBOL",
+            "x":x,"y":0,"width":240,"height":144
+        })
+    };
+    let canvas = json!({"components":[element(&pinned,0),element(&follows,240)]});
+    assert_eq!(
+        call(&app, "PUT", &format!("{path}/draft"), canvas).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, first) = call(&app, "POST", &compile, json!({"view":"draft"})).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["faceplates"], 2);
+    assert_eq!(first["fields"], 2);
+    assert_eq!(
+        save_draft(
+            &app,
+            "motor",
+            type_body("motor", &["running", "actualSpeed"])
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    // A type draft cannot silently change a placed view.
+    assert_eq!(
+        call(&app, "POST", &compile, json!({"view":"draft"}))
+            .await
+            .1,
+        first
+    );
+    assert_eq!(release(&app, "motor").await.0, StatusCode::OK);
+    let (_, next) = call(&app, "POST", &compile, json!({"view":"draft"})).await;
+    assert_eq!(next["fields"], 3);
+    assert_eq!(next["unbound"], 3);
+    assert_ne!(first["artifact_b64"], next["artifact_b64"]);
+}

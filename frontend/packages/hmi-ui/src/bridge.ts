@@ -138,6 +138,26 @@ export interface StoredScreen {
   canvasData: unknown;
 }
 
+export type ScreenSource = 'active' | 'draft';
+export interface CompiledScreen {
+  format: 'MHMI';
+  version: 1;
+  project: string;
+  id: string;
+  name: string;
+  view: ScreenSource;
+  width: number;
+  height: number;
+  elements: number;
+  fields: number;
+  faceplates: number;
+  unbound: number;
+  unresolved: string[];
+  bytes: number;
+  crc32: string;
+  artifact_b64: string;
+}
+
 const screensOf = (projectId: string) => `/api/v1/projects/${encodeURIComponent(projectId)}/hmi`;
 const json = (method: string, body: unknown): RequestInit => ({
   method,
@@ -149,6 +169,11 @@ const json = (method: string, body: unknown): RequestInit => ({
 export const api = {
   listScreens: (projectId: string, view: 'draft' | 'active') =>
     host().api<StoredScreen[]>(`${screensOf(projectId)}/screens?view=${view}`),
+  compileScreen: (projectId: string, screenId: string, view: ScreenSource) =>
+    host().api<CompiledScreen>(
+      `${screensOf(projectId)}/screens/${encodeURIComponent(screenId)}/compile`,
+      json('POST', { view })
+    ),
   createScreen: (projectId: string, name: string) =>
     host().api<StoredScreen>(`${screensOf(projectId)}/screens`, json('POST', { name, is_root: false })),
   saveScreenDraft: async (projectId: string, screenId: string, canvas: unknown) => {

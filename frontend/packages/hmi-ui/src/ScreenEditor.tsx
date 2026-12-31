@@ -24,12 +24,14 @@ import {
 import { GRID, type Alignment, type Box, type KnownElement } from './screenModel';
 import { anyScreenDirty, isScreenDirty, RELEASE_WORDS, releaseState, useScreens } from './screens';
 import { editorId, useWorkbench } from './bridge';
+import { ScreenCompiler } from './ScreenCompiler';
 import { ElementBody } from './ScreenElements';
 
 
 /** Edits one HMI screen: a canvas of elements, saved as a draft and released to operators. */
 export function ScreenEditor({ screenId }: { screenId: string }) {
   const doc = useScreens((state) => state.screens.find((screen) => screen.id === screenId));
+  const projectId = useScreens((state) => state.projectId);
   const phase = useScreens((state) => state.phase);
   const loadError = useScreens((state) => state.loadError);
   const released = useScreens((state) => state.released);
@@ -268,6 +270,8 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
         >
           <Eye size={13} aria-hidden /> Preview
         </button>
+        {projectId && <ScreenCompiler key={JSON.stringify([projectId, screenId])} project={projectId}
+          screen={screenId} name={doc.name} dirty={dirty} released={state} busy={busy !== null} />}
         <button
           type="button"
           className="btn"

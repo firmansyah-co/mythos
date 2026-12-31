@@ -7,6 +7,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod screen;
+
 /// The quality of a value shown to an operator. A renderer should always show the word and may
 /// add a colour or icon as a secondary cue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

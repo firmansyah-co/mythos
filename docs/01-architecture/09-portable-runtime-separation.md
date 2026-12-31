@@ -195,6 +195,15 @@ adapter. The React package remains an editor and browser renderer. Embedded targ
 renderer adapter for LVGL, embedded-graphics or another display stack without carrying the editor
 or service module.
 
+The [screen compiler](../guides/portable-hmi-screens.md) runs inside the HMI service.
+The service selects the requested saved draft or release while holding its own edit lock,
+resolves any placed faceplate views, then encodes a bounded MHMI v1 CBOR artifact. The
+portable reader validates the checksum and the complete layout. It borrows labels and URI
+strings from the file and binds a fixed-capacity read-only runtime using the target resolver.
+A successful compilation on the workstation leaves the project and operator station unchanged.
+The browser still renders the project canvas and continues to use the controller's guarded
+write route. A physical display adapter and authenticated artifact transfer remain open.
+
 The HMI service exposes a bounded host adapter in `plugins/hmi::runtime`. It reads released
 `io_field` components, resolves their tag URI through a host-owned catalog, and binds the resolved
 numeric IDs into the portable core. Unknown URIs fail the complete bind and empty tags remain
@@ -218,8 +227,8 @@ and interlock policy, TEXT controls and embedded rendering remain open.
 All cross-module values use the canonical tag namespace. Compiled symbols expose public, local or
 protected visibility in the logic check response. Public program inputs, outputs and published
 values can cross the tag bus. Local variables remain inside their owning POU. Protected members
-remain observable for diagnostics, while tag bindings cannot write them. External and internal
-tags are public communication namespaces. Kernel tags are protected diagnostics.
+remain observable for diagnostics, while tag bindings cannot write them. Tags use owner-qualified
+addresses. Explicit remote reads add a device prefix. Kernel tags are protected diagnostics.
 
 ## Deployment contract
 
@@ -258,6 +267,9 @@ write must still be checked by the host and recorded in the audit stream.
 ## Verification
 
 - Portable crates have unit tests that run on the host.
+- The HMI compiler matches an independent MHMI fixture byte for byte. The QEMU job loads
+  it on Cortex-M0 and RV32IMC and checks initial, good and stale quality plus write refusal.
+  `scripts/test-managed-deployment.py` checks both CLI sources against the HMI service.
 - Check the no-std lifecycle with `cargo check -p mythos-logic-runtime-core --target thumbv6m-none-eabi --target riscv32imc-unknown-none-elf` with both target libraries installed.
 - `plugins/runtime-vm/tests/tasks.rs` compares MLAR budget faults and output suppression on the PC adapter and fixed-buffer runtime. `scripts/test-managed-deployment.py` exercises the CLI against a local controller with no field bindings.
 - `scripts/logic-vm-on-emulators.sh` signs fixtures on the host, rejects bad signatures, tests
