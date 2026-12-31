@@ -1,6 +1,7 @@
 //! Headless deployment and online runtime controls for the MythOS workbench.
 
 mod embedded;
+mod hmi;
 
 use clap::{Parser, Subcommand};
 use mythos_update::config::CliConfig;
@@ -38,6 +39,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// List saved HMI screens and compile read-only portable screen files.
+    Hmi {
+        project: String,
+        #[command(subcommand)]
+        action: hmi::Action,
+    },
     /// Test signed Logic programs in two host slots. No device or field I/O is accessed.
     Embedded {
         project: String,
@@ -357,6 +364,10 @@ fn online(cli: &Cli) -> Result<Value, String> {
     };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::Hmi { project, action } => {
+            let path = project_route(project, "hmi/screens")?;
+            return action.execute(cli, project, &path);
+        }
         Command::Embedded {
             project,
             target,

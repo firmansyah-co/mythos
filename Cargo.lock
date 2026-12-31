@@ -2425,6 +2425,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
+name = "minicbor"
+version = "0.26.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a309f581ade7597820083bc275075c4c6986e57e53f8d26f88507cfefc8c987"
+dependencies = [
+ "minicbor-derive",
+]
+
+[[package]]
+name = "minicbor-derive"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9882ef5c56df184b8ffc107fc6c61e33ee3a654b021961d790a78571bb9d67a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2485,6 +2505,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "mythos-core",
+ "mythos-hmi-runtime-core",
  "mythos-logic-runtime-core",
  "mythos-pal",
  "mythos-update",
@@ -2580,9 +2601,12 @@ dependencies = [
 
 [[package]]
 name = "mythos-hmi"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
+ "crc32fast",
+ "minicbor",
  "mythos-hmi-runtime-core",
  "mythos-module",
  "rand",
@@ -2596,6 +2620,10 @@ dependencies = [
 [[package]]
 name = "mythos-hmi-runtime-core"
 version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "minicbor",
+]
 
 [[package]]
 name = "mythos-logic"

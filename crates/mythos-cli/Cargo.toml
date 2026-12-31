@@ -19,6 +19,7 @@ path = "src/mythosctl.rs"
 workspace = true
 
 [dependencies]
+mythos-hmi-runtime-core.workspace = true
 mythos-core.workspace = true
 base64 = "0.22"
 ring = "0.17"

@@ -64,6 +64,17 @@ for machine in "${MACHINES[@]}"; do
     timeout 120 ${emulator//@OUT@/$actual} "$firmware" </dev/null
     cmp "$expected" "$actual"
     echo "ok   signed slot recovery on $mname: instructions and memory CRC $(cat "$actual") equal the host"
+
+    # The portable HMI uses the same bare-metal targets. Decode, bind, sample and
+    # refuse writes against the screen fixture shared with the compiler tests.
+    build_firmware_example mythos-hmi-runtime-core screen_on_target "$triple" "$script"
+    firmware="$TARGET_DIR/$triple/release/examples/screen_on_target"
+    actual="$WORK/screen.$mname.actual"
+    rm -f "$actual"
+    # shellcheck disable=SC2086
+    timeout 120 ${emulator//@OUT@/$actual} "$firmware" </dev/null
+    grep -qx 'MHMI OK' "$actual"
+    echo "ok   portable HMI on $mname: decoded, bound, checked quality and refused a write"
 done
 
 cargo build --quiet -p mythos-logic-compiler --example expected_scans

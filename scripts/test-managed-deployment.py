@@ -4,6 +4,7 @@ Run from the root after cargo build --workspace --bins and the frontend build. N
 account is used. Only the two fixture nodes are paired. Requires multicast for discovery.
 """
 
+import base64
 import contextlib
 import functools
 import hashlib
@@ -88,7 +89,7 @@ def local_api(http_port):
             headers={"Content-Type": "application/json"},
         )
         with client.open(req, timeout=10) as response:
-            return json.load(response)
+            return None if response.status == 204 else json.load(response)
 
     return api
 
@@ -286,6 +287,44 @@ def embedded_lifecycle(cli, work):
     print("PASS local signing, two target profiles, rejected scan, rollback and replay refusal")
 
 
+def hmi_compile(cli, api, work):
+    """Check both compiler sources and actual files over the pinned client."""
+    project = "hmi_test"
+    api("projects", {"id": project, "name": "HMI compiler", "description": "", "author": "fixture"})
+    root = f"projects/{project}/hmi"
+    screen = api(f"{root}/screens", {"name": "Boiler", "is_root": True})["id"]
+    path = f"{root}/screens/{screen}"
+    hmi = functools.partial(cli, "hmi", project)
+    assert hmi("list")["screens"][0]["id"] == screen
+    assert not hmi("list", "--view", "active")["screens"]
+    hmi("compile", screen, "--view", "active", fails="HTTP 404")
+    hmi("compile", "../other", "--view", "draft", fails="invalid HMI screen id")
+    field = {
+        "type": "io_field", "id": "temp", "x": 8, "y": 8, "width": 200, "height": 56,
+        "tag": "remote:Boiler.Steam", "label": "Steam", "unit": "°C",
+    }
+    api(f"{path}/draft", {"components": [field]}, "PUT")
+    api(f"{root}/commit", method="POST")
+    active = api(f"{root}/screens?view=active")
+    api(f"{path}/draft", {"components": [dict(field, tag="")]}, "PUT")
+    for view in ("active", "draft"):
+        file = work / f"boiler-{view}.mhmi"
+        args = ("compile", screen, "--view", view, "--out", file)
+        result = hmi(*args)
+        assert result["view"] == view and result["fields"] == 1
+        assert result["unresolved"] == ([field["tag"]] if view == "active" else [])
+        assert result["unbound"] == int(view == "draft")
+        reference = api(f"{path}/compile", {"view": view})
+        expected = base64.b64decode(reference["artifact_b64"], validate=True)
+        assert result["bytes"] == len(expected)
+        hmi(*args, fails="cannot create")
+        assert file.read_bytes() == expected
+    api(f"{path}/draft", {"components": [dict(field, type="unknown")]}, "PUT")
+    hmi("compile", screen, "--view", "draft", fails="HTTP 422")
+    assert api(f"{root}/screens?view=active") == active
+    print("PASS HMI screen list, draft and release files, catalog diagnostics and refusal paths")
+
+
 def smoke(work):
     prepare(work)
     hmi, hmi_sha = package(work, "1.0.0", "hmi-runtime")
@@ -313,6 +352,7 @@ def smoke(work):
         print("PASS mDNS candidate and fingerprint")
         logic_lifecycle(b, edge_api)
         embedded_lifecycle(b, work)
+        hmi_compile(b, edge_api, work)
         remote = functools.partial(a, "--node", node)
         remote("status", fails="not paired")
         for role in ["viewer", "admin"]:

@@ -11,3 +11,5 @@ description = "Portable, allocation-free HMI state and operator intent contract"
 workspace = true
 
 [dependencies]
+minicbor = { version = "0.26", default-features = false }
+crc32fast = { version = "1.4", default-features = false }

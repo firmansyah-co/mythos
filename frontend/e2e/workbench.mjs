@@ -11,7 +11,7 @@
 // removes it however the run ends (a pass, a failure, SIGINT, SIGTERM or SIGHUP), unless
 // MYTHOS_E2E_KEEP=1, when it says where it is.
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -389,6 +389,11 @@ try {
   const props = await evaluate(`__t.text('[data-testid="tag-properties"]').join(' ')`);
   check('selecting a tag shows its properties, including where it is read from', /holding register 2/.test(props) && /REAL/.test(props), props.slice(0, 200));
 
+  const until = async (expression, ms = 20000) => {
+    const end = Date.now() + ms; let value;
+    do { value = await evaluate(expression); if (value) return value; await sleep(250); } while (Date.now() < end);
+    return value;
+  };
   // 7. HMI screens: create one from the tree, place an I/O field, bind it, and watch it read.
   await evaluate(`__t.clickTestId('tree-add-screen')`); await sleep(200);
   await evaluate(`__t.type('Screen name', 'Boiler overview'); __t.press('Screen name', 'Enter'); true`); await sleep(900);
@@ -529,6 +534,41 @@ try {
   check('the editor canvas exposes no operator writes', !(await evaluate(`__t.has('[data-testid="io-field-write"]')`)));
   await shot('e2e_5_hmi_screen');
 
+  // Compile without changing the release. Check the actual browser download against
+  // a second build of that revision made directly through the HMI module.
+  {
+    const id = drafts[0].id;
+    const route = base + '/api/v1/projects/plant_a/hmi/screens/' + id + '/compile';
+    await evaluate(`__t.clickTestId('compile-screen')`);
+    await until(`__t.has('[data-testid="screen-compiler"][open]')`);
+    check('the HMI compiler starts with the released screen', await evaluate(`document.querySelector('[aria-label="Screen source"]')?.value === 'active'`));
+    await evaluate(`__t.clickTestId('run-compiler')`);
+    const compiled = await until(`__t.text('[data-testid="screen-compile-result"]')[0] || __t.text('.hmi-compile [role="alert"]')[0]`);
+    check('the released screen compiles with both elements', compiled?.includes('MHMI v1') && compiled.includes('Elements2'), compiled);
+    await shot('e2e_5c_hmi_compiler');
+    await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: outDir });
+    await evaluate(`__t.click('Download .mhmi')`);
+    const file = join(outDir, id + '-active.mhmi');
+    for (let n = 0; n < 40 && !existsSync(file); ++n) await sleep(125);
+    await send('Browser.setDownloadBehavior', { behavior: 'default' });
+    const report = await (await api(route, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ view: 'active' }),
+    })).json();
+    check('the downloaded MHMI file equals the controller build byte for byte',
+      report.id === id && report.view === 'active' && report.fields === 1 && report.unbound === 0 &&
+      existsSync(file) && readFileSync(file).toString('base64') === report.artifact_b64);
+    await evaluate(`__t.type('Screen source', 'draft')`);
+    check('switching source clears the previous download', !!await until(`!__t.has('[data-testid="screen-compile-result"]')`));
+    await evaluate(`__t.clickTestId('run-compiler')`);
+    check('the saved draft also compiles', !!await until(`__t.has('[data-testid="screen-compile-result"]')`));
+    await evaluate(`document.querySelector('button[aria-label="Close compiler"]').click()`);
+    await until(`!__t.has('[data-testid="screen-compiler"]')`);
+    check('compilation leaves the release unchanged',
+      JSON.stringify(active) === JSON.stringify(await (await api(base + '/api/v1/projects/plant_a/hmi/screens?view=active')).json()));
+    check('closing the compiler restores focus to Compile',
+      !!await until(`document.activeElement?.dataset.testid === 'compile-screen'`, 2000));
+  }
+
   // 8. The operator runtime: the released screen, full screen, with live values. It is opened with
   // a real click, since a browser fills the screen only on a user's gesture (SYS-REQ-085).
   const buttonRect = (text) => evaluate(`(() => { const b = [...document.querySelectorAll('button')]
@@ -552,11 +592,6 @@ try {
   check('it reports the stream as online', (await evaluate(`__t.text('[data-testid="runtime-stream"]')[0]`)) === 'ONLINE');
   check('the address is the runtime, so a reload returns to it', (await evaluate(`location.hash`)) === '#/runtime/plant_a');
 
-  const until = async (expression, ms = 20000) => {
-    const end = Date.now() + ms; let value;
-    do { value = await evaluate(expression); if (value) return value; await sleep(250); } while (Date.now() < end);
-    return value;
-  };
   // Exercise the real operator dialog against the simulator's writable register 10.
   // Keep the live temperature measurement unchanged and restore the original project below.
   {

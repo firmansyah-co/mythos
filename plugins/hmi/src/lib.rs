@@ -3,6 +3,7 @@
 //! directory (`<project>/hmi/`). Its workbench UI (screen editor, operator runtime) ships beside
 //! it as `modules-ui/org.mythos.hmi/`.
 
+mod compiler;
 pub mod faceplate;
 pub mod runtime;
 pub mod screens;
@@ -203,6 +204,12 @@ pub fn manifest() -> ModuleManifest {
             route("PUT", "/screens/:screen/draft", "engineer", "save_screen_draft",
                 "Replace a screen's draft canvas. Operators do not see it until release_screens.",
                 Some(canvas_schema()), &[]),
+            needing_tags(route("POST", "/screens/:screen/compile", "engineer", "compile_hmi_screen",
+                "Compile one saved draft or released screen to a read-only MHMI v1 CBOR file. Decode artifact_b64 as bytes. Returns dimensions, counts and current catalog diagnostics. Does not save, release or write tags.",
+                Some(json!({
+                    "type": "object", "required": ["view"], "additionalProperties": false,
+                    "properties": { "view": { "type": "string", "enum": ["draft", "active"] } }
+                })), &[])),
             needing_tags(route("POST", "/runtime/prepare-write", "operator", "prepare_hmi_write",
                 "Preview a write against the released screen and supplied sample. This sends nothing to a device. The host checks live state independently on write_hmi_tag.",
                 Some(json!({
@@ -539,6 +546,7 @@ impl Hmi {
                 .map_err(refused),
                 204,
             ),
+            ("POST", "/screens/:screen/compile") => reply(compiler::compile(call, data), 200),
             ("POST", "/runtime/prepare-write") => reply(runtime::prepare_write(call, data), 200),
             ("POST", "/commit") => match screens::release(data) {
                 Ok(released) => {

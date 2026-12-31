@@ -2,7 +2,7 @@
 name = "mythos-hmi"
 # A module has its own version (ADR-011 §2.6): it is released and replaced on its own,
 # and the server says which version of it runs. Bump it when the module changes.
-version = "0.1.4"
+version = "0.1.5"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -13,6 +13,9 @@ description = "The MythOS HMI: screens, faceplates and the operator runtime, as 
 workspace = true
 
 [dependencies]
+minicbor = { version = "0.26", features = ["alloc"] }
+base64 = "0.22"
+crc32fast.workspace = true
 mythos-module.workspace = true
 mythos-hmi-runtime-core.workspace = true
 async-trait.workspace = true
