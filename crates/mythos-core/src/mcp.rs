@@ -770,6 +770,48 @@ fn io_config_body() -> Value {
     })
 }
 
+fn artifact_security_edit_body() -> Value {
+    json!({
+        "type": "object",
+        "oneOf": [
+            { "required": ["operation", "key_id", "public_key_b64"], "properties": {
+                "operation": { "const": "add_key" }, "key_id": { "type": "string" },
+                "public_key_b64": { "type": "string" }
+            } },
+            { "required": ["operation", "key_id"], "properties": {
+                "operation": { "const": "generate_key" }, "key_id": { "type": "string" }
+            } },
+            { "required": ["operation", "key_id"], "properties": {
+                "operation": { "const": "revoke_key" }, "key_id": { "type": "string" },
+                "revoked": { "type": "boolean" }
+            } },
+            { "required": ["operation", "key_id"], "properties": {
+                "operation": { "const": "remove_key" }, "key_id": { "type": "string" }
+            } },
+            { "required": ["operation", "require_signatures"], "properties": {
+                "operation": { "const": "set_policy" }, "require_signatures": { "type": "boolean" }
+            } }
+        ],
+        "additionalProperties": false
+    })
+}
+
+fn sign_runtimes_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["key_id", "private_key_pkcs8_b64", "artifact_revision"],
+        "additionalProperties": false,
+        "properties": {
+            "key_id": { "type": "string" },
+            "private_key_pkcs8_b64": { "type": "string", "description": "Ephemeral base64 PKCS#8 Ed25519 private key. Never persisted by the controller." },
+            "artifact_revision": { "type": "integer", "minimum": 1 },
+            "revision": { "type": "string" },
+            "start": { "type": "string", "enum": ["cold"] },
+            "load": { "type": "string" }
+        }
+    })
+}
+
 /// Every tool, one per route.
 /// The query every command to a runtime takes: the project the caller means.
 const RUNTIME_PROJECT: &[(&str, &str)] = &[(
@@ -778,6 +820,39 @@ const RUNTIME_PROJECT: &[(&str, &str)] = &[(
 )];
 
 pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: "get_artifact_security",
+        title: "Read artifact trust policy",
+        description: "Read trusted Ed25519 public keys and whether this controller requires signatures on every runtime artifact. Private producer keys are never returned.",
+        method: "GET",
+        path: "/api/v1/system/artifact-security",
+        query: &[],
+        body: None,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "edit_artifact_security",
+        title: "Manage artifact trust policy",
+        description: "As an administrator, add, generate, revoke or remove a trusted Ed25519 key, or enable signed-only runtime activation. Generated private material is returned exactly once and is never stored.",
+        method: "POST",
+        path: "/api/v1/system/artifact-security",
+        query: &[],
+        body: Some(artifact_security_edit_body),
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "sign_project_runtimes",
+        title: "Sign a project's runtime artifacts",
+        description: "Sign every program in a project's runtimes configuration with a trusted Ed25519 producer key, assign the explicit monotonic artifact_revision, save it through the normal validation path and apply it when the project is active. The private key is used only for this request.",
+        method: "POST",
+        path: "/api/v1/projects/:id/runtimes/sign",
+        query: &[],
+        body: Some(sign_runtimes_body),
+        read_only: false,
+        destructive: true,
+    },
     Tool {
         name: "get_auth_status",
         title: "Sign-in status",

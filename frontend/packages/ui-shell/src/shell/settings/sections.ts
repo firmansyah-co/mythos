@@ -5,10 +5,11 @@
 // entry here and a component.
 
 import type { ComponentType } from 'react';
-import { Boxes, Cpu, Link2, Network, Puzzle, Radar, RefreshCcw, ServerCog, Server, UserRound, Users } from 'lucide-react';
+import { Boxes, Cpu, KeyRound, Link2, Network, Puzzle, Radar, RefreshCcw, ServerCog, Server, UserRound, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Role } from '../../api/client';
 import { AccountSettings } from './AccountSettings';
+import { ArtifactSecuritySettings } from './ArtifactSecuritySettings';
 import { DeploymentCenterSettings } from './DeploymentCenterSettings';
 import { FleetSettings } from './FleetSettings';
 import { ModulesSettings } from './ModulesSettings';
@@ -44,6 +45,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   // Anyone may see what this node executes; only an engineer runs or stops a program (ADR-013 §2.5).
   { id: 'runtimes', label: 'Runtimes', group: 'runtime', description: 'Loaded programs and measured tasks', icon: Cpu, minRole: null, component: RuntimesSettings },
   { id: 'modules', label: 'Modules', group: 'runtime', description: 'Installed services and drivers', icon: Puzzle, minRole: null, component: ModulesSettings },
+  { id: 'artifact-security', label: 'Artifact Security', group: 'runtime', description: 'Trusted keys and signed activation', icon: KeyRound, minRole: null, component: ArtifactSecuritySettings },
   { id: 'users', label: 'Users', group: 'system', description: 'Accounts, roles and access', icon: Users, minRole: 'admin', component: UsersSettings },
   // Anyone may see the versions; only an administrator changes them (the section says so).
   { id: 'updates', label: 'Updates', group: 'system', description: 'Release channel and installed versions', icon: RefreshCcw, minRole: null, component: UpdatesSettings },

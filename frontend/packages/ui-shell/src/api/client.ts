@@ -533,6 +533,27 @@ export interface RuntimeList {
   problem: string | null;
 }
 
+/** Public runtime artifact trust state. Private producer keys are never returned. */
+export interface ArtifactKey {
+  key_id: string;
+  public_key_b64: string;
+  revoked: boolean;
+}
+
+export interface ArtifactSecurity {
+  version: number;
+  require_signatures: boolean;
+  keys: ArtifactKey[];
+}
+
+export interface GeneratedArtifactKey {
+  security: ArtifactSecurity;
+  operation: 'generate_key';
+  key_id: string;
+  private_key_pkcs8_b64: string;
+  warning: string;
+}
+
 /** What `POST /api/v1/runtimes/<id>/run` and `/stop` answer. */
 export interface RuntimeCommandAnswer {
   id: string;
@@ -1045,6 +1066,26 @@ export const api = {
     }
     return body as RuntimeList;
   },
+  getArtifactSecurity: () => request<ArtifactSecurity>('/api/v1/system/artifact-security'),
+  editArtifactSecurity: (change:
+    | { operation: 'add_key'; key_id: string; public_key_b64: string }
+    | { operation: 'generate_key'; key_id: string }
+    | { operation: 'revoke_key'; key_id: string; revoked: boolean }
+    | { operation: 'remove_key'; key_id: string }
+    | { operation: 'set_policy'; require_signatures: boolean }
+  ) => request<{ security: ArtifactSecurity; operation: string; key_id?: string; private_key_pkcs8_b64?: string; warning?: string }>(
+    '/api/v1/system/artifact-security', json('POST', change)
+  ),
+  signProjectRuntimes: (projectId: string, body: {
+    key_id: string;
+    private_key_pkcs8_b64: string;
+    artifact_revision: number;
+    revision?: string;
+    start?: 'cold';
+    load?: string;
+  }) => request<{ config: unknown; revision: string; applied: boolean; changes?: unknown; why_not_applied?: string }>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/runtimes/sign`, json('POST', body)
+  ),
   // A command names `project` (`?project_id=`) when it is given: the core then carries it out only
   // for a runtime started for that project, and refuses it (409, its words) otherwise. Without
   // it, the command acts on whatever the runtime runs.

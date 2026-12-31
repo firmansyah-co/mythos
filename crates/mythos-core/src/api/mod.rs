@@ -5,6 +5,7 @@
 //! every 100 ms).
 
 pub mod alarms;
+pub mod artifacts;
 pub mod auth;
 pub mod datatypes;
 pub mod deployment;
@@ -161,6 +162,10 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         .route(
             "/api/v1/system/audit/rotate",
             post(audit_rotate_handler::<S>),
+        )
+        .route(
+            "/api/v1/system/artifact-security",
+            get(artifacts::get::<S>).post(artifacts::edit::<S>),
         )
         // Signing in, and one's own account
         .route("/api/v1/auth/status", get(auth::status::<S>))
@@ -397,6 +402,10 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         .route(
             "/api/v1/projects/:id/runtimes",
             get(runtimes::get_config::<S>).put(runtimes::put_config::<S>),
+        )
+        .route(
+            "/api/v1/projects/:id/runtimes/sign",
+            post(runtimes::sign::<S>),
         )
         // Every route of a service module (ADR-011), forwarded to its process
         .route(

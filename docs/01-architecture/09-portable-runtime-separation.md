@@ -3,9 +3,11 @@
 > Status: MLAR validation is integrated into the PC runtime adapter. Revisioned PC activations
 > persist active and known-good revision metadata atomically after successful start and output
 > claim. Programs may opt into host-side Ed25519 verification through `artifact_auth` and the
-> versioned `.mythos-system/artifact-keys.json` keyring. Build-time signing, keyring lifecycle,
-> embedded adapter verification and rollback remain follow-up milestones. Unsigned legacy artifacts
-> remain accepted only as an explicit migration policy.
+> versioned `.mythos-system/artifact-keys.json` keyring. Artifact Security Settings, REST, MCP and
+> `mythosctl` administer the public keyring, generate one-use producer keys, set signed-only
+> activation and sign project runtime configurations with an explicit monotonic revision. Private
+> producer keys are never persisted. Embedded adapter verification and rollback remain follow-up
+> milestones. Unsigned artifacts remain accepted only while migration policy allows them.
 
 ## Decision
 
@@ -44,8 +46,17 @@ This gate compares numbers only. A failed start leaves the stored revision intac
 The host checks `artifact_auth` before saving a runtime configuration through the API and
 again before starting its module. Each check reads one snapshot of the trusted keyring.
 All programs in an instance must be signed if any one is signed. Fully unsigned instances
-remain accepted for migration, including after signed configurations. This optional check
-alone cannot enforce a signed-only deployment policy.
+remain accepted for migration, including after signed configurations. This optional check alone
+cannot enforce a signed-only deployment policy. The controller policy is stored in
+`.mythos-system/artifact-security.json` and can be changed by an administrator through
+`POST /api/v1/system/artifact-security`, `mythosctl artifact-policy` or Artifact Security Settings.
+The same endpoint accepts `generate_key`, `add_key`, `revoke_key` and `remove_key`. Key generation
+returns PKCS#8 private material once and stores only the public key. Engineers can sign the stored
+project configuration with `POST /api/v1/projects/<id>/runtimes/sign` or `mythosctl sign-runtimes`.
+The request must name the trusted key, the private PKCS#8 value and a positive `artifact_revision`.
+The route derives the target profile from the installed runtime module, signs every program,
+validates the complete configuration and saves it through the normal revision-guarded activation
+path.
 
 1. Provision `<controller-root>/.mythos-system/artifact-keys.json` on the host. Set `version`
    to `1` and supply a `keys` array. Each entry has a unique, nonblank `key_id`, a

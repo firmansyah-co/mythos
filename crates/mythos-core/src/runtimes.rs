@@ -40,6 +40,7 @@ use mythos_plugin_sdk::{
     ProtocolDriver, SampleFault, TagDeclaration, TagSample,
 };
 use mythos_shm::{QualityCode, ShmReaderHandle};
+use ring::signature::KeyPair;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -1728,6 +1729,7 @@ pub struct RuntimeEnv {
 #[derive(Clone)]
 pub struct RetainStore {
     storage: Arc<ControllerStorage>,
+    artifact_security: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 /// A trusted public key used to authenticate a runtime artifact.
@@ -1741,6 +1743,21 @@ pub struct ArtifactKey {
     pub revoked: bool,
 }
 
+/// Controller-wide artifact trust state. Private signing material is deliberately absent from
+/// this snapshot and is never persisted by MythOS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactSecuritySnapshot {
+    pub version: u32,
+    pub require_signatures: bool,
+    pub keys: Vec<ArtifactKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ArtifactSecurityPolicyFile {
+    version: u32,
+    require_signatures: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ArtifactKeyringFile {
@@ -1749,7 +1766,9 @@ struct ArtifactKeyringFile {
 }
 
 const ARTIFACT_KEYRING_FILE: &str = "artifact-keys.json";
+const ARTIFACT_SECURITY_FILE: &str = "artifact-security.json";
 const ARTIFACT_KEYRING_VERSION: u32 = 1;
+const ARTIFACT_SECURITY_VERSION: u32 = 1;
 const ARTIFACT_AUTH_DOMAIN: &[u8] = b"MYTHOS-ARTIFACT-AUTH-V1\0";
 
 /// The canonical byte sequence signed for one runtime program.
@@ -1813,10 +1832,27 @@ impl RetainStore {
         self.storage.system_dir().join(ARTIFACT_KEYRING_FILE)
     }
 
+    fn artifact_security_path(&self) -> PathBuf {
+        self.storage.system_dir().join(ARTIFACT_SECURITY_FILE)
+    }
+
     fn load_artifact_keyring(&self) -> Result<ArtifactKeyringFile, String> {
         let path = self.artifact_keyring_path();
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("artifact keyring {} cannot be read: {e}", path.display()))?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ArtifactKeyringFile {
+                    version: ARTIFACT_KEYRING_VERSION,
+                    keys: Vec::new(),
+                })
+            }
+            Err(error) => {
+                return Err(format!(
+                    "artifact keyring {} cannot be read: {error}",
+                    path.display()
+                ))
+            }
+        };
         let keyring: ArtifactKeyringFile = serde_json::from_str(&text)
             .map_err(|e| format!("artifact keyring {} is invalid: {e}", path.display()))?;
         if keyring.version != ARTIFACT_KEYRING_VERSION {
@@ -1840,6 +1876,213 @@ impl RetainStore {
         }
         Ok(keyring)
     }
+
+    fn load_artifact_policy(&self) -> Result<ArtifactSecurityPolicyFile, String> {
+        let path = self.artifact_security_path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ArtifactSecurityPolicyFile {
+                    version: ARTIFACT_SECURITY_VERSION,
+                    require_signatures: false,
+                })
+            }
+            Err(error) => {
+                return Err(format!(
+                    "artifact security policy {} cannot be read: {error}",
+                    path.display()
+                ))
+            }
+        };
+        let policy: ArtifactSecurityPolicyFile = serde_json::from_str(&text).map_err(|e| {
+            format!(
+                "artifact security policy {} is invalid: {e}",
+                path.display()
+            )
+        })?;
+        if policy.version != ARTIFACT_SECURITY_VERSION {
+            return Err(format!(
+                "artifact security policy {} has unsupported version {}",
+                path.display(),
+                policy.version
+            ));
+        }
+        Ok(policy)
+    }
+
+    /// Return the public trust metadata used by runtime activation. No private signing material
+    /// is stored here or returned.
+    pub fn artifact_security(&self) -> Result<ArtifactSecuritySnapshot, String> {
+        let _guard = self
+            .artifact_security
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let keyring = self.load_artifact_keyring_or_empty()?;
+        let policy = self.load_artifact_policy()?;
+        Ok(ArtifactSecuritySnapshot {
+            version: ARTIFACT_SECURITY_VERSION,
+            require_signatures: policy.require_signatures,
+            keys: keyring.keys,
+        })
+    }
+
+    fn load_artifact_keyring_or_empty(&self) -> Result<ArtifactKeyringFile, String> {
+        self.load_artifact_keyring()
+    }
+
+    fn write_artifact_keyring(&self, keyring: &ArtifactKeyringFile) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(keyring).map_err(|e| e.to_string())?;
+        self.storage
+            .atomic_write_file(&self.artifact_keyring_path(), &bytes)
+            .map_err(|e| format!("cannot save artifact keyring: {e}"))
+    }
+
+    fn write_artifact_policy(&self, policy: &ArtifactSecurityPolicyFile) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(policy).map_err(|e| e.to_string())?;
+        self.storage
+            .atomic_write_file(&self.artifact_security_path(), &bytes)
+            .map_err(|e| format!("cannot save artifact security policy: {e}"))
+    }
+
+    /// Add a public Ed25519 key to the controller trust store.
+    pub fn add_artifact_key(
+        &self,
+        key_id: &str,
+        public_key_b64: &str,
+    ) -> Result<ArtifactSecuritySnapshot, String> {
+        let key_id = validate_artifact_key_id(key_id)?;
+        let public_key = base64::engine::general_purpose::STANDARD
+            .decode(public_key_b64.trim())
+            .map_err(|e| format!("artifact public key is not valid base64: {e}"))?;
+        if public_key.len() != 32 {
+            return Err("artifact public key must contain exactly 32 Ed25519 bytes".into());
+        }
+        let _guard = self
+            .artifact_security
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut keyring = self.load_artifact_keyring_or_empty()?;
+        let policy = self.load_artifact_policy()?;
+        if keyring.keys.iter().any(|key| key.key_id == key_id) {
+            return Err(format!("artifact key '{}' already exists", key_id));
+        }
+        keyring.keys.push(ArtifactKey {
+            key_id,
+            public_key_b64: public_key_b64.trim().to_string(),
+            revoked: false,
+        });
+        self.write_artifact_keyring(&keyring)?;
+        Ok(ArtifactSecuritySnapshot {
+            version: ARTIFACT_SECURITY_VERSION,
+            require_signatures: policy.require_signatures,
+            keys: keyring.keys,
+        })
+    }
+
+    /// Change a key's revocation state. Revocation takes effect on the next activation check.
+    pub fn revoke_artifact_key(
+        &self,
+        key_id: &str,
+        revoked: bool,
+    ) -> Result<ArtifactSecuritySnapshot, String> {
+        let key_id = validate_artifact_key_id(key_id)?;
+        let _guard = self
+            .artifact_security
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut keyring = self.load_artifact_keyring_or_empty()?;
+        let policy = self.load_artifact_policy()?;
+        let key = keyring
+            .keys
+            .iter_mut()
+            .find(|key| key.key_id == key_id)
+            .ok_or_else(|| format!("artifact key '{}' does not exist", key_id))?;
+        key.revoked = revoked;
+        self.write_artifact_keyring(&keyring)?;
+        Ok(ArtifactSecuritySnapshot {
+            version: ARTIFACT_SECURITY_VERSION,
+            require_signatures: policy.require_signatures,
+            keys: keyring.keys,
+        })
+    }
+
+    /// Remove a public key from the trust store. Existing signed artifacts using it will fail.
+    pub fn remove_artifact_key(&self, key_id: &str) -> Result<ArtifactSecuritySnapshot, String> {
+        let key_id = validate_artifact_key_id(key_id)?;
+        let _guard = self
+            .artifact_security
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut keyring = self.load_artifact_keyring_or_empty()?;
+        let policy = self.load_artifact_policy()?;
+        let before = keyring.keys.len();
+        keyring.keys.retain(|key| key.key_id != key_id);
+        if before == keyring.keys.len() {
+            return Err(format!("artifact key '{}' does not exist", key_id));
+        }
+        self.write_artifact_keyring(&keyring)?;
+        Ok(ArtifactSecuritySnapshot {
+            version: ARTIFACT_SECURITY_VERSION,
+            require_signatures: policy.require_signatures,
+            keys: keyring.keys,
+        })
+    }
+
+    /// Enable or disable the controller's signed-only activation policy.
+    pub fn require_artifact_signatures(
+        &self,
+        required: bool,
+    ) -> Result<ArtifactSecuritySnapshot, String> {
+        let _guard = self
+            .artifact_security
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let keyring = self.load_artifact_keyring_or_empty()?;
+        let policy = ArtifactSecurityPolicyFile {
+            version: ARTIFACT_SECURITY_VERSION,
+            require_signatures: required,
+        };
+        self.write_artifact_policy(&policy)?;
+        Ok(ArtifactSecuritySnapshot {
+            version: ARTIFACT_SECURITY_VERSION,
+            require_signatures: required,
+            keys: keyring.keys,
+        })
+    }
+
+    /// Generate a producer keypair, store only its public key, and return the private PKCS#8
+    /// material once to the caller. The private material is never written to controller storage.
+    pub fn generate_artifact_key(
+        &self,
+        key_id: &str,
+    ) -> Result<(ArtifactSecuritySnapshot, String), String> {
+        let key_id = validate_artifact_key_id(key_id)?;
+        let rng = ring::rand::SystemRandom::new();
+        let pair = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng)
+            .map_err(|_| "could not generate an Ed25519 artifact key".to_string())?;
+        let private_key_b64 = base64::engine::general_purpose::STANDARD.encode(pair.as_ref());
+        let parsed = ring::signature::Ed25519KeyPair::from_pkcs8(pair.as_ref())
+            .map_err(|_| "generated artifact key could not be read".to_string())?;
+        let public_key_b64 =
+            base64::engine::general_purpose::STANDARD.encode(parsed.public_key().as_ref());
+        let snapshot = self.add_artifact_key(&key_id, &public_key_b64)?;
+        Ok((snapshot, private_key_b64))
+    }
+}
+
+fn validate_artifact_key_id(key_id: &str) -> Result<String, String> {
+    let trimmed = key_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 96
+        || !trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    {
+        return Err(
+            "artifact key ID must contain 1 to 96 ASCII letters, digits, '.', '-' or '_'".into(),
+        );
+    }
+    Ok(trimmed.to_string())
 }
 
 impl ArtifactKeyringFile {
@@ -1903,7 +2146,11 @@ struct ActivationRecord {
 
 impl RetainStore {
     pub fn new(storage: Arc<ControllerStorage>) -> Self {
-        Self { storage }
+        let artifact_security = storage.artifact_security_lock();
+        Self {
+            storage,
+            artifact_security,
+        }
     }
 
     /// The file of runtime `id` of `project`. A driver asks it once, for the project it was
@@ -3257,8 +3504,23 @@ impl RuntimeDriver {
             .iter()
             .filter(|program| program.artifact_auth.is_some())
             .count();
+        let security = self
+            .env
+            .retain
+            .as_ref()
+            .map(|store| store.artifact_security())
+            .transpose()
+            .map_err(PluginError::InvalidConfiguration)?;
         if signed == 0 {
-            // Legacy artifacts remain accepted until a project opts into signature metadata.
+            if security
+                .as_ref()
+                .is_some_and(|state| state.require_signatures)
+            {
+                return Err(PluginError::InvalidConfiguration(
+                    "signed runtime artifacts are required by the controller policy".into(),
+                ));
+            }
+            // Unsigned artifacts remain accepted while the controller uses migration mode.
             return Ok(());
         }
         if signed != programs.len() {
@@ -6251,6 +6513,54 @@ mod tests {
         });
         let auth = program.artifact_auth.clone().unwrap();
         (program, auth)
+    }
+
+    #[test]
+    fn artifact_security_keeps_only_public_keys_and_changes_policy_atomically() {
+        let (_root, store, _path) = store_of_t();
+        let empty = store.artifact_security().unwrap();
+        assert!(!empty.require_signatures);
+        assert!(empty.keys.is_empty());
+        let (generated, private_key) = store.generate_artifact_key("release-2026").unwrap();
+        assert!(!private_key.is_empty());
+        assert_eq!(generated.keys.len(), 1);
+        assert_eq!(generated.keys[0].key_id, "release-2026");
+        assert!(!generated.keys[0].revoked);
+        assert!(
+            store
+                .require_artifact_signatures(true)
+                .unwrap()
+                .require_signatures
+        );
+        assert!(
+            store
+                .revoke_artifact_key("release-2026", true)
+                .unwrap()
+                .keys[0]
+                .revoked
+        );
+        assert!(store
+            .remove_artifact_key("release-2026")
+            .unwrap()
+            .keys
+            .is_empty());
+    }
+
+    #[test]
+    fn signed_only_policy_rejects_an_unsigned_runtime_before_module_start() {
+        let (_root, store, _path) = store_of_t();
+        store.require_artifact_signatures(true).unwrap();
+        let states = RuntimeStates::default();
+        let mut driver = driver_of_t_with_profile(&states, json!({"target_profile": TEST_TARGET}));
+        driver.env.retain = Some(store);
+        let error = driver
+            .verify_artifacts(&parsed(instance("t")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("signed runtime artifacts are required"),
+            "{error}"
+        );
     }
 
     #[test]

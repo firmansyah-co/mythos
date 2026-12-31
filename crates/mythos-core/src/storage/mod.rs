@@ -9,6 +9,7 @@ pub use wal::*;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 /// Where a controller keeps its projects when `MYTHOS_STORAGE_ROOT` does not say: the place each
@@ -189,6 +190,9 @@ pub struct ControllerStorage {
     /// project) keeps nothing once it is answered.
     editing:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
+    /// Serializes controller-wide security file updates such as artifact key rotation. Project
+    /// edit locks cannot protect these files because they live beside every project.
+    artifact_security: Arc<Mutex<()>>,
 }
 
 impl ControllerStorage {
@@ -200,6 +204,7 @@ impl ControllerStorage {
             root_dir: path,
             creating: std::sync::Mutex::new(()),
             editing: std::sync::Mutex::new(std::collections::HashMap::new()),
+            artifact_security: Arc::new(Mutex::new(())),
         })
     }
 
@@ -217,6 +222,11 @@ impl ControllerStorage {
     /// (`<root>/.mythos-system`). Its name is not a valid project id, so it is never one.
     pub fn system_dir(&self) -> PathBuf {
         self.root_dir.join(".mythos-system")
+    }
+
+    /// Lock shared controller security metadata for one read-modify-write transaction.
+    pub(crate) fn artifact_security_lock(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.artifact_security)
     }
 
     /// Path to the marker naming the active project (`<root>/active`).

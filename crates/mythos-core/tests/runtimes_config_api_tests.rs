@@ -204,6 +204,52 @@ async fn the_read_answers_the_revision_of_the_stored_bytes_and_of_no_bytes_witho
 }
 
 #[tokio::test]
+async fn artifact_security_api_administers_keys_and_signed_only_policy_without_persisting_private_material(
+) {
+    let rig = rig().await;
+    let (status, body) = rig
+        .request("GET", "/api/v1/system/artifact-security", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["require_signatures"], false);
+    assert_eq!(body["keys"], json!([]));
+
+    let (status, body) = rig
+        .request(
+            "POST",
+            "/api/v1/system/artifact-security",
+            Some(json!({"operation":"generate_key", "key_id":"release-2026"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["private_key_pkcs8_b64"]
+        .as_str()
+        .is_some_and(|key| !key.is_empty()));
+    assert!(body["security"]["keys"]
+        .as_array()
+        .is_some_and(|keys| keys.len() == 1));
+    assert!(rig
+        .dir
+        .path()
+        .join(".mythos-system/artifact-keys.json")
+        .exists());
+    let keyring =
+        std::fs::read_to_string(rig.dir.path().join(".mythos-system/artifact-keys.json")).unwrap();
+    assert!(!keyring.contains("private_key_pkcs8_b64"));
+
+    let (status, body) = rig
+        .request(
+            "POST",
+            "/api/v1/system/artifact-security",
+            Some(json!({"operation":"set_policy", "require_signatures":true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["security"]["require_signatures"], true);
+    rig.io.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_save_with_the_revision_it_read_is_saved_and_answers_the_revision_of_what_it_wrote() {
     let rig = rig().await;
     let read = rig.revision("plant_a").await;
