@@ -1,7 +1,7 @@
 // The inspector's Properties for an element selected on a screen being edited.
 
 import { useState } from 'react';
-import { useController, useTelemetry, useWorkbench } from './bridge';
+import { useController, useWorkbench } from './bridge';
 import { elementKind } from './elementKinds';
 import { viewOf } from './elementViews';
 import { GRID, type KnownElement } from './screenModel';
@@ -66,15 +66,8 @@ export function ElementProperties({ screenId, elementId }: { screenId: string; e
   const updateElement = useScreens((state) => state.updateElement);
   const removeElement = useScreens((state) => state.removeElement);
   const select = useWorkbench((state) => state.select);
-  const local = useController((state) => state.configuredTags);
-  const project = useWorkbench((s) => s.project?.id);
-  const active = useController((s) => s.activeProjectId);
-  // Only the HMI's read bindings accept peer addresses. Keep the selector stable
-  // when a batch changes values but the set of available URIs stays the same.
-  const peers = useTelemetry((s) => project && active === project && s.stream === 'OPEN'
-    ? [...s.tags.keys()].filter((uri) => /^[a-zA-Z0-9_-]+:(external|internal)\./.test(uri)).sort().join('\n')
-    : '');
-  const configured = peers ? [...local, ...peers.split('\n')] : local;
+  // Local tags are available while offline. The I/O field also lists live peer tags.
+  const configured = useController((state) => state.configuredTags);
 
   const element = doc?.canvas.elements.find((candidate) => candidate.id === elementId);
   if (!doc || !element || element.type === 'unknown') {
