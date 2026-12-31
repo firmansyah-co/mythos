@@ -184,6 +184,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
       items: [
         { label: 'Open or create a project…', run: showPortal },
         { label: 'Add project item…', run: () => setAddOpen(true) },
+        { label: 'Global Tag Browser', run: () => openEditor('global-tags') },
         { label: 'Deployment Center…', run: () => showSettings('deployment') },
         { label: 'Close project', run: close },
         { label: 'Settings…', run: () => showSettings() },

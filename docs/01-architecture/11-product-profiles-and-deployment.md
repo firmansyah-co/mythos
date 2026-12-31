@@ -25,7 +25,7 @@ it is installed.
 | `hmi-runtime` | Operator HMI/SCADA host, alarm, historian, audit and remote-runtime client | Explicit service choice | Operator PC, panel or server |
 | `connector-modbus` | Modbus connector capability | No service by itself | Runtime node |
 | `connector-mqtt` | Future MQTT connector capability | No service by itself | Runtime node |
-| `connector-opcua` | Future OPC UA connector capability | No service by itself | Runtime node |
+| `connector-opcua` | Planned package for OPC UA (standalone server available separately) | No service by itself | Runtime node |
 | `ide-sim` | IDE plus an explicitly selected local simulation runtime | User chooses Run or Stop | Engineer PC |
 | `controller` | Logic runtime, HMI runtime and selected connectors | Explicit service choice | Integrated edge/controller node |
 | `device-tools` | Target capability discovery, artifact transfer and recovery tools | No PLC scan runtime | Engineer PC or CI host |
@@ -71,7 +71,41 @@ the GUI. The plant API and the MCP `download_plant` tool handle project-wide dep
 
 An active plant can read other paired devices' tags over pinned HTTPS. The Plant editor
 shows link health. See [Tags across devices](../guides/feature-reference.md) for scope
-and quality semantics. Automatic OPC UA subscriptions and remote tag writes remain open.
+and quality semantics. Remote tag writes are unsupported.
+
+## Connecting Logic to HMI
+
+On a supervisor managing both nodes, assign each running runtime once and grant the supervisor
+admin access on each. In the **Deploy all** review, an administrator can select **Connect Logic
+and HMI after deployment**. The option starts off. Both devices must confirm activation.
+The supervisor checks the assigned projects and certificate pins before requesting a one-use
+Logic code. This replaces any pending Logic code. Each runtime gains viewer access to the
+other, including the other viewer APIs. Existing pairings keep their grants. Check a partial
+pairing or a changed certificate on both runtimes before retrying. A failed pairing leaves
+successful deployments intact. Pair nodes managed by different supervisors manually.
+
+Open **Project → Global Tag Browser** to filter the plant's saved I/O mappings and published
+program tags. Go online with the active project for live values, quality and link status.
+The HMI editor also offers public peer addresses while online. Runtime links use SSE over
+pinned HTTPS. OPC UA export rules are independent of these viewer grants.
+
+With the supervisor's `MYTHOS_TOKEN` and `MYTHOS_FINGERPRINT`, use these commands against the
+direct controller. Substitute the actual plant ID, reviewed node IDs, owning device project
+and local URI. Omit `--yes` to avoid issuing a pairing request.
+
+```sh
+mythosctl --controller "$supervisor" connect-runtimes "$plant" --logic "$logic" --hmi "$hmi" --yes
+mythosctl --controller "$supervisor" tags
+mythosctl --controller "$supervisor" tag-exports "$project"
+mythosctl --controller "$supervisor" share-tag "$project" "$uri" --access R --interval-ms 250
+mythosctl --controller "$supervisor" share-tag "$project" "$uri" --access off
+```
+
+The IDE and CLI save one entry at a time in `tag-exports.json` in the owning project.
+Choose `R`, `W`, `RW` or `off`. An active owner's local rules apply there. Deploy edits
+made on an engineering copy to the owner. A rule by itself never starts a network listener.
+See [OPC UA commissioning](../../plugins/opcua/README.md) for certificates, timing, write
+conditions, data quality and revocation.
 
 ## Communication protocol policy
 

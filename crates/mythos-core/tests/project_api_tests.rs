@@ -955,3 +955,135 @@ async fn what_a_paired_node_says_of_a_download_is_relayed_in_its_words() {
         "{report}"
     );
 }
+
+#[tokio::test]
+async fn tag_exports_are_project_local_restricted_and_reversible() {
+    let (dir, storage, app) = server(&[("plant_a", "Plant A"), ("plant_b", "Plant B")]);
+    let path = "/api/v1/projects/PLANT_A/tag-exports";
+    assert_eq!(get_json(&app, path).await.1, json!({}));
+    let uri = "internal.Line.Counter.count";
+    for access in ["R", "W", "RW"] {
+        let (status, body) = send_json(
+            &app,
+            "PUT",
+            path,
+            Some(json!({"uri":uri,"access":access,"interval_ms":300})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body[uri]["access"], access);
+    }
+    for input in [
+        json!({"uri":uri,"access":"read","interval_ms":300}),
+        json!({"uri":uri,"access":"R","interval_ms":99}),
+        json!({"uri":uri,"access":"W","interval_ms":60001}),
+        json!({"uri":uri,"access":"RW"}),
+        json!({"uri":"kernel.runtime.scan_time","access":"R","interval_ms":100}),
+        json!({"uri":"peer:internal.Line.Counter.count","access":"R","interval_ms":100}),
+    ] {
+        let (status, _) = send_json(&app, "PUT", path, Some(input)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(
+        get_json(&app, path).await.1[uri],
+        json!({"access":"RW","interval_ms":300})
+    );
+    assert_eq!(
+        get_json(&app, "/api/v1/projects/plant_b/tag-exports")
+            .await
+            .1,
+        json!({})
+    );
+    assert_eq!(
+        get_json(&app, "/api/v1/projects/unknown/tag-exports")
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    storage.activate_project("plant_b").unwrap();
+    let write = format!("/api/v1/tags/{uri}/value");
+    let (status, body) = send_json(
+        &app,
+        "PUT",
+        &write,
+        Some(json!({"value":3,"opcua_project":"plant_a"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["written"], false);
+    assert_eq!(
+        send_json(&app, "PUT", path, Some(json!({"uri":uri,"access":"off"})))
+            .await
+            .1,
+        json!({})
+    );
+    storage.activate_project("plant_a").unwrap();
+    let (status, body) = send_json(
+        &app,
+        "PUT",
+        &write,
+        Some(json!({"value":3,"opcua_project":"plant_a"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["written"], false);
+    std::fs::write(dir.path().join("plant_a/tag-exports.json"), b"bad config").unwrap();
+    assert_eq!(
+        get_json(&app, "/api/v1/global-tags").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+#[tokio::test]
+async fn global_tags_hide_kernel_state_and_do_not_upgrade_a_read_only_owner() {
+    use mythos_core::tag::{AccessMode, TagMetadata};
+    let (_dir, storage, _) = server(&[("line", "Line")]);
+    storage.activate_project("line").unwrap();
+    let uri = "internal.Line.Counter.count";
+    let mut tags = TagCatalog::new();
+    tags.register(
+        TagMetadata::new(uri, 1)
+            .unwrap()
+            .with_access(AccessMode::ReadOnly),
+    )
+    .unwrap();
+    tags.register(TagMetadata::new("kernel.runtime.scan_time", 2).unwrap())
+        .unwrap();
+    let app = create_router(ApiState::<mythos_pal::MemoryShm>::new(
+        storage,
+        Arc::new(RwLock::new(tags)),
+        None,
+    ));
+    let path = "/api/v1/projects/line/tag-exports";
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        path,
+        Some(json!({"uri":uri,"access":"RW","interval_ms":500})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        path,
+        Some(json!({"uri":uri,"access":"R","interval_ms":500})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tags = get_json(&app, "/api/v1/global-tags").await.1;
+    assert_eq!(tags["tags"].as_array().unwrap().len(), 1);
+    assert_eq!(tags["tags"][0]["export"]["access"], "R");
+    assert_eq!(tags["tags"][0]["sample"], Value::Null);
+    let connect = "/api/v1/projects/line/plant/connect";
+    let (status, _) = send_json(&app, "POST", connect, Some(json!({"logic":"a","hmi":"b"}))).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        connect,
+        Some(json!({"logic":"a","hmi":"b","confirm":true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}

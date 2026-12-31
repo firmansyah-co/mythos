@@ -89,8 +89,9 @@ beforeEach(() => {
   runningProject();
 });
 
-afterEach(() => {
-  unmountAll();
+afterEach(async () => {
+  // The inspector releases the module's own React root in a microtask.
+  await act(async () => { unmountAll(); });
   vi.unstubAllGlobals();
 });
 
@@ -360,6 +361,33 @@ describe('element properties', () => {
 
     typeInto(container.querySelector('select[aria-label="Tag"]'), TAG);
     expect(element().tag).toBe(TAG);
+  });
+
+  it('offers public peer tags only online in the active project and keeps a disconnected binding', async () => {
+    const remote = 'line_1:internal.Line.Counter.count';
+    const kernel = 'line_1:kernel.runtime.scan_time';
+    const container = await selected({ ...FIELD, tag: '' }, 'f1');
+    const picker = () => container.querySelector<HTMLSelectElement>('select[aria-label="Tag"]')!;
+    const choices = () => [...picker().querySelectorAll('optgroup option')].map((o) => o.textContent);
+    act(() => useTelemetry.setState({ stream: 'OPEN', tags: new Map([
+      [remote, sample(remote)], [kernel, sample(kernel)],
+    ]) }));
+    expect(choices()).toEqual([remote]);
+    typeInto(picker(), remote);
+    expect(element().tag).toBe(remote);
+    act(() => useTelemetry.setState({ stream: 'IDLE' }));
+    expect(choices()).toEqual([]);
+    expect(picker().value).toBe(remote);
+    expect(container.textContent).toContain('Remote tag unavailable');
+    act(() => {
+      useController.setState({ activeProjectId: 'other' });
+      useTelemetry.setState({ stream: 'OPEN' });
+    });
+    expect(choices()).toEqual([]);
+    act(() => useController.setState({ activeProjectId: 'plant' }));
+    expect(choices()).toEqual([remote]);
+    expect(picker().value).toBe(remote);
+    expect(container.textContent).not.toContain('Remote tag unavailable');
   });
 
   it('offers the tags the project’s programs publish, beside the I/O configuration’s', async () => {

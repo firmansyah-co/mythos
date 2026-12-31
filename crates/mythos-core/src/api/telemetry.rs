@@ -139,18 +139,34 @@ pub struct TelemetryBatch {
 /// open operator station refreshes without reloading and without a second connection.
 pub async fn telemetry_stream_handler<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
+    identity: Option<axum::Extension<crate::auth::Identity>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>> + Send + 'static> {
     // A relay task owns the tick and the broadcast receiver: the SSE response body is a
     // single stream, and both sources must feed it.
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
     let mut hmi_events = state.hmi_events.subscribe();
+    let peer = identity
+        .as_ref()
+        .and_then(|i| i.via.strip_prefix("pairing:"))
+        .map(str::to_owned);
+    let grant = peer
+        .as_ref()
+        .and_then(|id| state.pairings.as_ref()?.peer(id));
 
     tokio::spawn(async move {
         let mut tick_interval = interval(Duration::from_millis(100));
         loop {
             tokio::select! {
                 _ = tick_interval.tick() => {
-                    let event = build_telemetry_event(&state).await;
+                    // A long-lived stream must end when its original pairing is revoked.
+                    if let Some(id) = &peer {
+                        let current = state.pairings.as_ref().and_then(|p|p.peer(id));
+                        if grant.is_none() || current.as_ref().map(|p|&p.token_from_it_sha256) !=
+                            grant.as_ref().map(|p|&p.token_from_it_sha256) {
+                            break;
+                        }
+                    }
+                    let event = build_telemetry_event(&state, peer.is_some()).await;
                     if tx.send(event).await.is_err() {
                         // Every browser closed the stream; stop working for it.
                         break;
@@ -183,8 +199,20 @@ pub async fn telemetry_stream_handler<S: PlatformShm + 'static>(
 /// Build one `tag_update` event from the current SHM snapshot.
 async fn build_telemetry_event<S: PlatformShm + 'static>(
     state: &ApiState<S>,
+    paired: bool,
 ) -> Result<Event, Infallible> {
-    let batch = snapshot_batch(state).await;
+    let mut batch = snapshot_batch(state).await;
+    if paired {
+        // No forwarding through another viewer, nor private controller data.
+        let catalog = state.tag_catalog.read().await;
+        batch.updates.retain(|u| {
+            super::global_tags::public(&u.uri)
+                && (u.type_name == TEXT_TYPE
+                    || catalog
+                        .get_by_uri(&u.uri)
+                        .is_some_and(|t| t.access_mode != crate::tag::AccessMode::WriteOnly))
+        });
+    }
     let json_data = serde_json::to_string(&batch).unwrap_or_else(|_| "{}".to_string());
     Ok(Event::default().event("tag_update").data(json_data))
 }

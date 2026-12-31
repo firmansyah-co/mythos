@@ -113,7 +113,7 @@ pub const PROFILES: &[ProductProfile] = &[
     ProductProfile {
         id: "connector-opcua",
         title: "OPC UA connector",
-        description: "OPC UA client and server connector",
+        description: "Packaged OPC UA connector. The standalone server is available separately.",
         kind: "connector",
         support: "planned",
         components: EMPTY_COMPONENTS,

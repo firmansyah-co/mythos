@@ -9,6 +9,7 @@ pub mod auth;
 pub mod datatypes;
 pub mod deployment;
 mod fleet;
+mod global_tags;
 pub mod historian;
 mod hmi;
 mod io;
@@ -18,6 +19,7 @@ mod pairing;
 mod plant;
 pub mod raw_value;
 pub mod remote;
+mod runtime_links;
 mod runtimes;
 mod services;
 pub mod state;
@@ -193,6 +195,10 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
             post(plant::download::<S>),
         )
         .route(
+            "/api/v1/projects/:id/plant/connect",
+            post(runtime_links::connect::<S>),
+        )
+        .route(
             "/api/v1/projects/:id/plant/download",
             post(plant::download_all::<S>),
         )
@@ -256,6 +262,11 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         // Tags
         // Read-only. A tag exists because the field I/O runtime registered it and feeds it;
         // there is no route to create one, because nothing would feed it.
+        .route("/api/v1/global-tags", get(global_tags::directory::<S>))
+        .route(
+            "/api/v1/projects/:id/tag-exports",
+            get(global_tags::rules::<S>).put(global_tags::edit::<S>),
+        )
         .route("/api/v1/tags", get(list_tags_handler::<S>))
         // The plant's other devices whose tags are read here, and their links.
         .route("/api/v1/remote", get(remote::links::<S>))
@@ -449,6 +460,8 @@ async fn get_tag_handler<S: PlatformShm + 'static>(
 /// The body of `PUT /api/v1/tags/:uri/value`.
 #[derive(Debug, Deserialize)]
 struct WriteTagRequest {
+    /// The OPC UA bridge always names the project it was commissioned for.
+    opcua_project: Option<String>,
     /// The value in engineering units, as the tag is read: a number or a boolean; for a text
     /// tag (a STRING a program publishes as a setpoint), a text.
     value: serde_json::Value,
@@ -475,7 +488,9 @@ async fn write_tag_handler<S: PlatformShm + 'static>(
     identity: Option<axum::Extension<crate::auth::Identity>>,
     Json(request): Json<WriteTagRequest>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    write_tag_for_source(state, uri, identity, request, None).await
+    tokio::spawn(write_tag_for_source(state, uri, identity, request, None))
+        .await.unwrap_or_else(|_| (StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"written":"unknown","error":"command interrupted, verify the device before retrying"}))))
 }
 
 async fn hmi_write_tag_handler<S: PlatformShm + 'static>(
@@ -491,6 +506,7 @@ async fn hmi_write_tag_handler<S: PlatformShm + 'static>(
         uri,
         identity,
         WriteTagRequest {
+            opcua_project: None,
             value: request.value,
         },
         Some(request.context),
@@ -531,7 +547,10 @@ async fn write_tag_for_source<S: PlatformShm + 'static>(
                 "reason": context.reason.trim(),
             })
         })
-        .unwrap_or_else(|| request.value.clone());
+        .unwrap_or_else(|| match &request.opcua_project {
+            Some(project) => json!({"value":request.value,"source":"opcua","project_id":project}),
+            None => request.value.clone(),
+        });
     let audit_result = |outcome: &str| {
         state.audit.append(
             &who,
@@ -607,6 +626,17 @@ async fn write_tag_for_source<S: PlatformShm + 'static>(
         )
         .await
         {
+            Ok(check) => check,
+            Err((status, reason)) => return refuse_after_audit(status, json!(false), reason),
+        };
+        (Some((config, release)), Some(check))
+    } else if let Some(project) = &request.opcua_project {
+        let config = CONFIG_SAVES.read().await;
+        let release = state.hmi_commands.read().await;
+        if let Err((status, reason)) = global_tags::authorize_write(&state, project, &uri) {
+            return refuse_after_audit(status, json!(false), reason);
+        }
+        let check = match hmi::dispatch_check(&state, project, &uri, &request.value).await {
             Ok(check) => check,
             Err((status, reason)) => return refuse_after_audit(status, json!(false), reason),
         };

@@ -66,7 +66,7 @@ export function ElementProperties({ screenId, elementId }: { screenId: string; e
   const updateElement = useScreens((state) => state.updateElement);
   const removeElement = useScreens((state) => state.removeElement);
   const select = useWorkbench((state) => state.select);
-  // The tags a field can be bound to are the ones the project's I/O configuration provides.
+  // Local tags are available while offline. The I/O field also lists live peer tags.
   const configured = useController((state) => state.configuredTags);
 
   const element = doc?.canvas.elements.find((candidate) => candidate.id === elementId);

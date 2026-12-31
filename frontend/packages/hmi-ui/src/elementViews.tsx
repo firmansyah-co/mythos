@@ -3,6 +3,7 @@
 
 import { Box, Gauge, Type, type LucideIcon } from 'lucide-react';
 import type { ComponentType } from 'react';
+import { useController, useTelemetry, useWorkbench } from './bridge';
 import type { IoFieldElement, KnownElement, TextElement } from './screenModel';
 import { FaceplateBody, FaceplateProperties } from './FaceplateElement';
 import { IoField } from './IoField';
@@ -40,8 +41,18 @@ function TextProperties({ element, update }: PropertiesProps<TextElement>) {
   );
 }
 
+const peerTag = /^[a-zA-Z0-9_-]{1,32}:(external|internal)\./;
+
 function IoFieldProperties({ element, update, configuredTags }: PropertiesProps<IoFieldElement>) {
-  const missing = element.tag !== '' && !configuredTags.includes(element.tag);
+  const project = useWorkbench((s) => s.project?.id);
+  const active = useController((s) => s.activeProjectId);
+  // A stable selector prevents value changes from re-rendering the address picker.
+  const addresses = useTelemetry((s) => project && active === project && s.stream === 'OPEN'
+    ? [...s.tags.keys()].filter((uri) => peerTag.test(uri)).sort().join('\n')
+    : '');
+  const peers = addresses ? addresses.split('\n') : [];
+  const remote = peerTag.test(element.tag);
+  const missing = element.tag !== '' && !(remote ? peers : configuredTags).includes(element.tag);
   return (
     <>
       <dt>Tag</dt>
@@ -58,11 +69,18 @@ function IoFieldProperties({ element, update, configuredTags }: PropertiesProps<
               {uri}
             </option>
           ))}
-          {missing && <option value={element.tag}>{element.tag} — provided by nothing in this project</option>}
+          {peers.length > 0 && (
+            <optgroup label="Other devices · read only">
+              {peers.map((uri) => <option key={uri} value={uri}>{uri}</option>)}
+            </optgroup>
+          )}
+          {missing && <option value={element.tag}>{element.tag} — {remote ? 'unavailable' : 'provided by nothing in this project'}</option>}
         </select>
         {missing && (
           <span className="field__error" role="alert" data-testid="tag-not-configured">
-            No connection or program of this project provides this tag.
+            {remote
+              ? 'Remote tag unavailable. Go online with this project and check the device link.'
+              : 'No connection or program of this project provides this tag.'}
           </span>
         )}
       </dd>

@@ -101,7 +101,16 @@ tree that was tested. The follow-up documentation-only commit records this recei
   configurations. The IDE blocks conflicting assignments and pending edits. Both deployment
   views send the reviewed device list to the controller, which rejects changed assignments
   before the first download. Deployment is sequential and reports per-device activation.
-  Remote telemetry remains read-only over paired HTTPS. Automatic OPC UA links are pending.
+  Administrators can opt into a mutual viewer pairing for an assigned Logic and HMI pair
+  managed by the same supervisor after both confirm activation. Across hosts, pair manually.
+- Project → Global Tag Browser combines saved device mappings, published variables and active
+  telemetry. Remote tags are read-only over pinned HTTPS. Open streams check for revoked
+  pairings. Public remote tags can be selected in the online HMI editor.
+- A [standalone OPC UA server](../plugins/opcua/README.md) supports an approved X.509 client,
+  reads, subscriptions and explicitly enabled numeric/Boolean writes. Engineers configure
+  R/W/RW and 100–60,000 ms publication intervals per owner tag in the IDE, CLI, REST or MCP.
+  Installation from the profile catalog, an OPC UA client for inter-device links, automatic
+  cross-host commissioning and hard real-time delivery remain unsupported.
 - The IDE is runtime-free by default. The Tauri host renders an unconfigured workbench unless
   `MYTHOS_IDE_CONTROLLER_URL` names an external controller. Local simulation uses the explicit
   `MYTHOS_IDE_LOCAL_CONTROLLER=1` opt-in. The shared `mythosctl deploy` command and the HTTP

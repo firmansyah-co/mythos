@@ -74,6 +74,7 @@ pub const POLICY: &[(&str, &str, Access)] = &[
         E,
     ),
     ("POST", "/api/v1/projects/:id/plant/download", E),
+    ("POST", "/api/v1/projects/:id/plant/connect", A),
     ("GET", "/api/v1/slices/:project", V),
     ("PUT", "/api/v1/slices/:project", E),
     // Pairing (ADR-012 §2.3): an administrator pairs and unpairs; another node pairs by the code
@@ -101,6 +102,9 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     ("POST", "/api/v1/deployment/runtime", A),
     ("POST", "/api/v1/deployment/peer", A),
     // Reading the controller
+    ("GET", "/api/v1/global-tags", V),
+    ("GET", "/api/v1/projects/:id/tag-exports", V),
+    ("PUT", "/api/v1/projects/:id/tag-exports", E),
     ("GET", "/api/v1/tags", V),
     ("GET", "/api/v1/tags/values", V),
     ("GET", "/api/v1/remote", V),
@@ -220,7 +224,12 @@ mod tests {
             // its manifest declares (crate::services::forward, tested in service_module tests).
             let module_route = path.ends_with("/:module/*rest");
             if *method != "GET" && path.starts_with("/api/v1/projects") && !module_route {
-                assert_eq!(*access, E, "{method} {path}");
+                // Pairing grants trust between nodes beyond the project's lifetime.
+                let expected = match (*method, *path) {
+                    ("POST", "/api/v1/projects/:id/plant/connect") => A,
+                    _ => E,
+                };
+                assert_eq!(*access, expected, "{method} {path}");
             }
         }
     }

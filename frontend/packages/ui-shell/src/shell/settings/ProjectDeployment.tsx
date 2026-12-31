@@ -58,6 +58,10 @@ function Result({ device, report }: { device: PlantDevice; report: DeviceDownloa
 export function ProjectDeployment({ project }: { project: ProjectConfig }) {
   const user = useSession((s) => s.user);
   const mayDeploy = !user || hasRole(user.role, 'engineer');
+  const admin = !user || hasRole(user.role, 'admin');
+  const [pair, setPair] = useState(false);
+  const [endpoints, setEndpoints] = useState<{ logic: string; hmi: string } | null>(null);
+  const [pairResult, setPairResult] = useState('');
   const ioDirty = useIoConfig(isDirty);
   const modulesDirty = useModuleUi((s) => Object.keys(s.unsaved).length > 0);
   const dirty = ioDirty || modulesDirty;
@@ -78,6 +82,7 @@ export function ProjectDeployment({ project }: { project: ProjectConfig }) {
     setPlant(null);
     setStates(new Map());
     setReport(null);
+    setPairResult('');
     void api.getPlant(project.id).then(async (data) => {
       if (!active) return;
       setPlant(data);
@@ -93,6 +98,23 @@ export function ProjectDeployment({ project }: { project: ProjectConfig }) {
     return () => { active = false; };
   }, [project.id, revision]);
 
+  useEffect(() => {
+    setPair(false);
+    setEndpoints(null);
+    if (!admin || !review || !plant || plant.devices.filter((d) => d.node?.paired).length < 2) return;
+    let current = true;
+    void api.getDeploymentDiscovery().then(({ managed }) => {
+      const assignedNode = (profile: string) => {
+        const node = managed?.find((r) => r.profile === profile && r.state === 'running')?.endpoint?.id;
+        return node && plant.devices.some((d) => d.node?.id === node) ? node : null;
+      };
+      const logic = assignedNode('logic-runtime');
+      const hmi = assignedNode('hmi-runtime');
+      if (current && logic && hmi) setEndpoints({ logic, hmi });
+    }).catch(() => { /* Without verified endpoints the pairing option stays unavailable. */ });
+    return () => { current = false; };
+  }, [admin, plant, review]);
+
   function openPlant() {
     const workbench = useWorkbench.getState();
     workbench.showProject();
@@ -107,6 +129,7 @@ export function ProjectDeployment({ project }: { project: ProjectConfig }) {
     setBusy(true);
     setError('');
     setReport(null);
+    setPairResult('');
     try {
       const latest = await api.getPlant(project.id);
       if (blockers(latest).length || assignments(latest) !== assignments(plant)) {
@@ -116,6 +139,20 @@ export function ProjectDeployment({ project }: { project: ProjectConfig }) {
       }
       const result = await api.downloadPlant(project.id, plant.devices);
       setReport(result);
+      if (pair && admin && endpoints) {
+        const active = [endpoints.logic, endpoints.hmi].every((node) =>
+          result.devices.some((r) => r.device === assigned.find((d) => d.node?.id === node)?.id &&
+            r.state === 'done' && r.in_force === true && !r.id_problem));
+        if (!active) setError('Pairing skipped. Both runtimes must confirm activation.');
+        else {
+          try {
+            const linked = await api.connectRuntimes(project.id, endpoints.logic, endpoints.hmi);
+            setPairResult(linked.existing ? 'Runtime pairing already exists.' : 'Logic and HMI paired as viewers. Check link health in Global Tag Browser.');
+          } catch (cause) {
+            setError(`Runtime pairing failed. ${describeError(cause)}`);
+          }
+        }
+      }
       for (const r of result.devices) log.info(`Deploy ${project.name} · ${r.device} · ${downloadWords(r).text}`);
     } catch (cause) {
       setError(`${describeError(cause)}. Check the targets before retrying.`);
@@ -145,6 +182,7 @@ export function ProjectDeployment({ project }: { project: ProjectConfig }) {
         </div>
       </header>
       {dirty && <p className="deploy-feedback" data-tone="warn">Save your project changes before deployment.</p>}
+      {pairResult && <p className="deploy-feedback" role="status">{pairResult}</p>}
       {problems.map((problem, i) => <p key={i} role="alert" className="form__error">{problem}</p>)}
       {error && <p role="alert" className="form__error">{error}</p>}
       {!plant && !error && <p className="deploy-empty">Reading project devices…</p>}
@@ -186,6 +224,11 @@ export function ProjectDeployment({ project }: { project: ProjectConfig }) {
             <span>{d.name} · {d.id}</span><strong>{targetOf(d)}</strong><code>{d.node?.id}</code>
             <span>{comparisonLabel(states.get(d.id)?.state)}</span>
           </div>)}
+          {admin && endpoints && <div className="deploy-context">
+            <label className="settings__check"><input type="checkbox" disabled={busy} checked={pair}
+              onChange={(event) => setPair(event.target.checked)} />Connect Logic and HMI after deployment</label>
+            <span>Grant both managed nodes viewer access to each other, including published tags. This requires administrator access on both and replaces any pending Logic pairing code. Existing pairings are kept.</span>
+          </div>}
           {skipped.length > 0 && <p className="deploy-feedback" data-tone="warn">
             Unassigned devices will be skipped. {skipped.map((d) => d.name || d.id).join(', ')}
           </p>}

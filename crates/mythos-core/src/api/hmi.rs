@@ -218,15 +218,26 @@ pub(super) async fn validate<S: PlatformShm + 'static>(
         ));
     }
     // Another poll may have finished while the service resolved the released screen.
+    dispatch_check(state, &context.project_id, uri, value).await
+}
+
+/// Both command adapters keep the same freshness, force and ownership checks
+/// through dispatch. Each validates its own authorization before reaching here.
+pub(super) async fn dispatch_check<S: PlatformShm + 'static>(
+    state: &ApiState<S>,
+    project: &str,
+    uri: &str,
+    value: &Value,
+) -> Result<DispatchCheck, Failure> {
     let started = std::time::Instant::now();
-    let sample = live_sample(state, uri, value, &context.project_id).await?;
+    let sample = live_sample(state, uri, value, project).await?;
     let status = state.io_status.clone();
     let runtimes = state
         .io_manager
         .as_ref()
         .ok_or_else(|| unavailable("no I/O manager"))?
         .runtimes();
-    let project = context.project_id.clone();
+    let project = project.to_string();
     let uri = uri.to_owned();
     Ok(Box::new(move |id| {
         id == sample.source

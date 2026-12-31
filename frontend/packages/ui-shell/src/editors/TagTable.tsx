@@ -52,6 +52,7 @@ function Rows({ io, connectionId }: { io: IoStatus; connectionId?: string }) {
         <span className="muted">
           {shown.length} of {uris.length} tags
         </span>
+        {!connectionId && <button type="button" className="btn" onClick={() => useWorkbench.getState().openEditor('global-tags')}>Global Tag Browser</button>}
         {stream !== 'OPEN' && (
           <span className="badge badge--neutral" data-testid="offline-hint">
             OFFLINE — values are not being read

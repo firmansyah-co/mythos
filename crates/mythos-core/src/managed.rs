@@ -36,14 +36,20 @@ pub struct Manager {
     failures: BTreeMap<String, String>,
 }
 
+impl Endpoint {
+    pub(crate) fn address(&self) -> std::net::SocketAddr {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+        let ip = match self.bind {
+            IpAddr::V4(a) if a.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(a) if a.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
+        SocketAddr::new(ip, self.https_port)
+    }
+}
+
 async fn healthy(endpoint: &Endpoint) -> bool {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-    let ip = match endpoint.bind {
-        IpAddr::V4(a) if a.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(a) if a.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        ip => ip,
-    };
-    let address = SocketAddr::new(ip, endpoint.https_port);
+    let address = endpoint.address();
     let pin = endpoint.fingerprint.clone();
     let check = tokio::task::spawn_blocking(move || {
         crate::tls::request_pinned(address, &pin, "GET", "/api/v1/health", None, None).is_ok_and(
@@ -58,6 +64,10 @@ async fn healthy(endpoint: &Endpoint) -> bool {
 }
 
 impl Manager {
+    pub(crate) fn endpoint(&self, profile: &str) -> Option<&Endpoint> {
+        self.running.get(profile).map(|r| &r.endpoint)
+    }
+
     fn reap(&mut self, profile: &str) -> Result<(), String> {
         if let Some(r) = self.running.get_mut(profile) {
             if let Some(exit) = r.child.try_wait().map_err(|e| e.to_string())? {

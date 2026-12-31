@@ -80,10 +80,11 @@ def local_api(http_port):
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
     )
 
-    def api(path, body=None):
+    def api(path, body=None, method=None):
         req = urllib.request.Request(
             f"http://127.0.0.1:{http_port}/api/v1/{path}",
-            data=json.dumps(body).encode() if body else None,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
             headers={"Content-Type": "application/json"},
         )
         with client.open(req, timeout=10) as response:
@@ -153,7 +154,7 @@ def controller(work, role):
                 raise RuntimeError(data.get("error", "unexpected failure"))
             return data
 
-        yield cli, address, pin, node["id"]
+        yield cli, address, pin, node["id"], api
     finally:
         proc.terminate()
         try:
@@ -164,7 +165,7 @@ def controller(work, role):
         Path("/dev/shm", shm).unlink(missing_ok=True)
 
 
-def smoke(work):
+def prepare(work):
     (work / "bin").mkdir()
     (work / "feed").mkdir()
     for name in (
@@ -188,6 +189,10 @@ def smoke(work):
         dest.mkdir(parents=True)
         for asset in [source / "entry.js", *source.glob("*.css")]:
             shutil.copyfile(asset, dest / asset.name)
+
+
+def smoke(work):
+    prepare(work)
     hmi, hmi_sha = package(work, "1.0.0", "hmi-runtime")
     packages = [package(work, v) for v in ("1.0.0", "1.1.0")]
     handler = functools.partial(
@@ -195,8 +200,8 @@ def smoke(work):
     )
     with (
         http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as feed,
-        controller(work, "workstation") as (a, _, _, _),
-        controller(work, "edge") as (b, address, pin, node),
+        controller(work, "workstation") as (a, _, _, _, _),
+        controller(work, "edge") as (b, address, pin, node, _),
     ):
         threading.Thread(target=feed.serve_forever, daemon=True).start()
         inventory = a("discover")
