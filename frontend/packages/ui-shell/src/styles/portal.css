@@ -441,6 +441,7 @@
 /* Keep the timestamp column from making the actions fall outside a tablet viewport. */
 .settings__users th:nth-child(5),
 .settings__users td:nth-child(5) {
+  font-variant-numeric: tabular-nums;
   max-width: 208px;
 }
 
