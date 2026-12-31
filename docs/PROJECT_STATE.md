@@ -100,9 +100,25 @@ tree that was tested. The follow-up documentation-only commit records this recei
   `MYTHOS_IDE_CONTROLLER_URL` names an external controller. Local simulation uses the explicit
   `MYTHOS_IDE_LOCAL_CONTROLLER=1` opt-in. The shared `mythosctl deploy` command and the HTTP
   profile transport verify the same archive, checksum, target and component manifest, install
-  atomically under `.mythos-system/profiles`, and activate module components plus module UIs in
-  the controller's supervised directories. The running server reports `restart_required` for
-  server changes.
+  under `profiles` and switch the selected version atomically. Only connector packs are copied
+  into the host module directory. Discovery ignores byte-identical legacy profile mirrors and still reports independent duplicate providers.
+- Settings → Deployment Center and online `mythosctl` expose mDNS candidates, paired target
+  inventory, install/update, start, stop, restart, rollback and uninstall. The controller checks
+  each managed server over pinned HTTPS. The first start returns its one-time setup code to
+  the administrator. Each runtime profile has separate ports, identity, tag bus and persistent
+  project data. Stop before changing versions or uninstalling. Managed servers exit with their
+  controller. These operations are also available through REST and MCP Code Mode.
+- [Deployment guide](01-architecture/11-product-profiles-and-deployment.md) covers CLI usage,
+  one-use pairing and the two-node integration test. Remote deployment needs a reachable
+  MythOS controller with an admin pairing and a target-accessible package URL.
+- Verification for this slice used `51448ff9` for the workspace and Windows GNU lint
+  (1,664 Rust tests passed, 0 failed, 6 ignored in 172 binaries). The final frontend
+  check at `4b15f79a` passed 1,376 tests in 96 files, typechecking and the production build.
+  The Linux two-controller integration test covered pinned pairing, role denial, concurrent
+  Logic and HMI, and a project opened after update and rollback. Chromium 159 passed
+  712 browser checks with a real Logic Runtime archive, including 46 visual comparisons
+  against the set recorded at `805c2bfe`. Native Windows and macOS process control and
+  physical controllers were not measured in this run.
   A separately packaged IDE artifact and remote target transport remain incomplete.
 - RP2040 and ESP32 target profiles, no-std VM checks and MLAR validation exist. Physical-board
   firmware, device agent, flash transport, firmware lifecycle and rollback remain incomplete.
@@ -294,7 +310,7 @@ retention management.
 | Historian and trends | Scanner-sourced bounded durable samples, CRC recovery, retention quotas, REST/MCP query and an initial trend/alarm-history workspace exist. | Add power-loss integration proof, overflow-focused UX, richer engineering charts and recipe workflows |
 | Data blocks | Tier-one intra-runtime handover is implemented. | Cross-runtime and cross-device publication after security foundation |
 | Project Add taxonomy | The shared drawer creates executable PRG objects and FC/FB library declarations in ST, LD, FBD or SFC. Graphical library declarations persist as PLCopen TC6 XML, are checked with the compiler, and open the editable LD, FBD or SFC canvas with undo, palettes, network/chart editing and a collapsible XML source. ST program and FC/FB library declarations use Variables panels with Table and Script modes, while the executable or graphical body remains separate. The graphical editor supports `VAR_INPUT`, `VAR_OUTPUT`, `VAR` and FC return rows, and preserves unsupported `VAR_IN_OUT` or `VAR_TEMP` rows read-only. Device catalog/type selection, connection simulation-mode editing, HMI sub-screen/faceplate-kind choices, data alias/FB-instance choices, and library package import are not exposed there. | Complete the remaining owning-module forms and extend graphic compiler support for `VAR_IN_OUT` and `VAR_TEMP` |
-| Product profiles and installer split | Partial. Profile-aware release archives, profile metadata, one-line profile selection on shell and PowerShell installers, Deployment Center inventory/discovery, REST/MCP deployment routes, verified local/file/HTTP(S) profile transport, shared `mythosctl deploy`, and explicit runtime-free Tauri startup are implemented. Installed module components are copied into the supervised module directory and rescanned. The controller archive remains the compatibility profile. IDE artifact publication, remote target transport, service lifecycle activation for a newly installed server, signed manifests and remote target discovery remain open. | Publish the IDE artifact, add remote transport and service lifecycle activation, then add signed manifests and remote discovery |
+| Product profiles and installer split | Partial. Separate runtime bundles, explicit Tauri startup, discovery, pairing, remote installs and managed server lifecycle are available on compatible controllers. A process health check does not establish PLC program state. | Publish the standalone IDE, add signed manifests, bare-host provisioning and OS boot policy |
 | Microcontroller provisioning | Target profiles, no-std logic VM and artifact envelope validation exist. No physical-board firmware, device agent, flash transport or embedded rollback is verified. | Add a target capability handshake, signed artifact transfer and board conformance before claiming provisioning |
 
 ## Not started for the supported product profile

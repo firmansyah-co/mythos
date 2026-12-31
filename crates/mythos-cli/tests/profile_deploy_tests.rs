@@ -106,3 +106,39 @@ fn mythosctl_refuses_a_bad_checksum_in_json_mode() {
     assert!(body["error"].as_str().unwrap().contains("checksum"));
     assert!(!target.path().join("profiles").exists());
 }
+
+#[test]
+fn online_management_never_falls_back_to_offline_or_implicit_uninstall() {
+    for (args, message) in [
+        (
+            vec![
+                "--node",
+                "other",
+                "deploy",
+                "--profile",
+                "logic-runtime",
+                "--source",
+                "ignored",
+                "--sha256",
+                "ignored",
+            ],
+            "deploy is offline",
+        ),
+        (vec!["uninstall", "logic-runtime"], "--yes"),
+        (
+            vec!["--target-dir", "ignored", "start", "logic-runtime"],
+            "only valid for offline",
+        ),
+        (vec!["--fingerprint", "bad", "status"], "fingerprint"),
+        (vec!["--node", "other", "pair-code"], "directly"),
+    ] {
+        let output = Command::new(MYTHOSCTL)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(body["error"].as_str().unwrap().contains(message), "{body}");
+    }
+}

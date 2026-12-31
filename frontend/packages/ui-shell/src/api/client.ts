@@ -562,6 +562,36 @@ export interface DeploymentCatalog {
   };
 }
 
+export interface NetworkCandidate {
+  id: string;
+  name: string;
+  role: string;
+  version: string;
+  addresses: string[];
+  https_port: number | null;
+  fingerprint: string | null;
+  last_heard_ms: number;
+}
+
+export interface ManagedRuntime {
+  profile: string;
+  version?: string;
+  previous?: string | null;
+  pid?: number | null;
+  state: 'running' | 'stopped' | 'unhealthy' | 'failed' | 'unknown';
+  problem?: string | null;
+  endpoint?: { id: string; fingerprint: string; http_port: number; https_port: number } | null;
+}
+
+export type RuntimeAction = 'start' | 'stop' | 'restart' | 'rollback' | 'uninstall';
+export interface RuntimeAnswer {
+  target: string;
+  profile: string;
+  action: RuntimeAction;
+  runtime: ManagedRuntime | null;
+  setup_code?: string | null;
+}
+
 /** The target and capabilities discovered by the deployment service. */
 export interface DeploymentDiscovery {
   /** Current target inventory. Older controllers may omit this and return `node` instead. */
@@ -583,8 +613,12 @@ export interface DeploymentDiscovery {
   runtimes?: Array<{ id: string; name: string; version: string | null; state: string }>;
   connectors?: Array<{ id: string; name: string; version: string | null; state: string; protocol: string | null }>;
   capabilities?: string[];
+  peers?: PairedNode[];
+  managed?: ManagedRuntime[];
+  can_manage?: boolean;
   problem?: string | null;
   discovery: {
+    nodes?: NetworkCandidate[];
     local: boolean;
     network: string;
     protocol: string;
@@ -800,8 +834,14 @@ export const api = {
   listModules: () => request<ModuleList>('/api/v1/modules'),
   getDeploymentProfiles: () => request<DeploymentCatalog>('/api/v1/deployment/profiles'),
   getDeploymentDiscovery: () => request<DeploymentDiscovery>('/api/v1/deployment/discovery'),
-  installDeploymentProfile: (input: DeploymentInstallRequest) =>
-    request<DeploymentInstallResult>('/api/v1/deployment/install', json('POST', input)),
+  pairedDeployment: (target: string) =>
+    request<DeploymentDiscovery>('/api/v1/deployment/peer', json('POST', { action: 'status', target })),
+  manageRuntime: (target: string, profile: string, action: RuntimeAction, remote: boolean) =>
+    request<RuntimeAnswer>(remote ? '/api/v1/deployment/peer' : '/api/v1/deployment/runtime',
+      json('POST', { target, profile, action })),
+  installDeploymentProfile: (input: DeploymentInstallRequest, remote = false) =>
+    request<DeploymentInstallResult>(remote ? '/api/v1/deployment/peer' : '/api/v1/deployment/install',
+      json('POST', remote ? { ...input, action: 'install' } : input)),
   rescanModules: () => request<unknown>('/api/v1/modules/rescan', { method: 'POST' }),
   setModuleEnabled: (id: string, enabled: boolean) =>
     request<{ modules: ModuleRow[] }>(

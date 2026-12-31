@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { api, hasRole, ROLES, type PairedNode, type Role } from '../../api/client';
+import { api, hasRole, ROLES, type NetworkCandidate, type PairedNode, type Role } from '../../api/client';
 import { useSession } from '../../data/session';
 import { describeError, formatTime } from './format';
 import { SettingsEditDrawer } from './SettingsEditDrawer';
@@ -77,7 +77,8 @@ function MakeCode() {
 }
 
 /** Pair with another node, at an address, presenting the certificate given. */
-function PairWith({ onPaired }: { onPaired: () => void }) {
+export function PairWith({ onPaired, candidate }: { onPaired: () => void; candidate?: NetworkCandidate }) {
+  const [verified, setVerified] = useState(false);
   const [address, setAddress] = useState('');
   const [fingerprint, setFingerprint] = useState('');
   const [code, setCode] = useState('');
@@ -89,6 +90,7 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy || (candidate && !verified)) return;
     setBusy(true);
     setResult(null);
     try {
@@ -98,6 +100,7 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
         text: `Paired with ${paired.peer.name}. It may act here as ${paired.peer.granted}; this node there as ${paired.granted_there}.`,
       });
       setCode('');
+      if (candidate) setOpen(false);
       onPaired();
     } catch (cause) {
       setResult({ ok: false, text: describeError(cause) });
@@ -106,13 +109,23 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
     }
   };
   return (
-    <section className="settings__overview-card settings__block" aria-label="Pair with a node">
-      <div className="settings__card-copy">
+    <section className={candidate ? 'deployment__pair' : 'settings__overview-card settings__block'} aria-label="Pair with a node">
+      {!candidate && <div className="settings__card-copy">
         <h3>Pair with another node</h3>
         <p className="muted">Pin a peer certificate and grant it a role on this controller.</p>
-      </div>
-      <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => setOpen(true)}>
-        Pair with node
+      </div>}
+      <button ref={triggerRef} type="button" className="btn btn--primary settings__edit-trigger" onClick={() => {
+        if (candidate) {
+          const host = candidate.addresses[0];
+          setAddress(host && candidate.https_port ? `${host.includes(':') ? `[${host}]` : host}:${candidate.https_port}` : '');
+          setFingerprint(candidate.fingerprint ?? '');
+          setVerified(false);
+          setResult(null);
+          setCode('');
+        }
+        setOpen(true);
+      }}>
+        {candidate ? 'Review & pair' : 'Pair with node'}
       </button>
       <SettingsEditDrawer
         open={open}
@@ -134,8 +147,12 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
       </label>
       <label className="form__row">
         <span>Fingerprint</span>
-        <input aria-label="Fingerprint" className="mono" value={fingerprint} onChange={(e) => setFingerprint(e.target.value)} />
+        <input aria-label="Fingerprint" className="mono" value={fingerprint} onChange={(e) => { setFingerprint(e.target.value); setVerified(false); }} />
       </label>
+      {candidate && <label className="settings__check">
+        <input type="checkbox" checked={verified} onChange={(e) => setVerified(e.target.checked)} />
+        I verified this fingerprint on the target device.
+      </label>}
       <label className="form__row">
         <span>Pairing code</span>
         <input aria-label="Pairing code" value={code} onChange={(e) => setCode(e.target.value)} />
@@ -169,7 +186,7 @@ function PairWith({ onPaired }: { onPaired: () => void }) {
         <button type="button" className="btn" onClick={() => setOpen(false)}>
           Cancel
         </button>
-        <button type="submit" className="btn btn--primary" disabled={busy || !address.trim() || !fingerprint.trim() || !code.trim()}>
+        <button type="submit" className="btn btn--primary" disabled={busy || (!!candidate && !verified) || !address.trim() || !fingerprint.trim() || !code.trim()}>
           Pair
         </button>
       </div>

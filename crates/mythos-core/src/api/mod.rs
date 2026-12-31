@@ -241,6 +241,8 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
             "/api/v1/deployment/discovery",
             get(deployment::discovery::<S>),
         )
+        .route("/api/v1/deployment/runtime", post(deployment::runtime::<S>))
+        .route("/api/v1/deployment/peer", post(deployment::peer::<S>))
         .route("/api/v1/deployment/install", post(deployment::install::<S>))
         // Accounts (administrators)
         .route(

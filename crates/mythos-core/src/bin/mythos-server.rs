@@ -3,6 +3,7 @@
 //! Hosts the HTTP/SSE API and the field I/O runtime that feeds the tag bus.
 
 use mythos_core::api::create_router;
+use mythos_core::managed::{Endpoint, MANAGED_ENV, READY};
 use mythos_core::server::{bootstrap, shm_name_from_env};
 use mythos_core::storage::default_projects_dir;
 use mythos_pal::DefaultShm;
@@ -26,6 +27,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--managed" if std::env::var_os(MANAGED_ENV).is_some() => {}
             "--storage-root" => {
                 parsed.storage_root = Some(
                     args.next()
@@ -102,7 +104,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shm_name = shm_name_from_env();
 
     let server = bootstrap::<DefaultShm>(&storage_root, &shm_name).await?;
-    mythos_core::server::announce_setup_code(&server);
+    let managed = std::env::var_os(MANAGED_ENV).is_some();
+    if !managed {
+        mythos_core::server::announce_setup_code(&server);
+    }
+    let manager = server.state.managed.clone();
+    let auth = server.state.auth.clone();
     let system_dir = server.state.storage.system_dir();
     let mut state = server.state;
     if std::env::var_os("MYTHOS_STATIC_DIR").is_none() {
@@ -152,7 +159,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = SocketAddr::new(server.node.http_ip()?, port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    server.node.set_listening(listener.local_addr()?);
+    let bound = listener.local_addr()?;
+    server.node.set_listening(bound);
     let tls_addr = SocketAddr::new(server.node.listen_ip()?, https_port);
     let tls_listener = tokio::net::TcpListener::bind(&tls_addr).await?;
     let tls_bound = tls_listener.local_addr()?;
@@ -161,7 +169,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .set_listening_tls(tls_bound, cert.fingerprint.clone());
     // Now that the ports are known, the service modules are told (discovery announces them).
     server.services.node_changed().await;
-    tracing::info!("MythOS server listening on http://{}", addr);
+    tracing::info!("MythOS server listening on http://{}", bound);
     tracing::info!(
         "MythOS server listening on https://{} with certificate {}",
         tls_bound,
@@ -173,16 +181,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.clone(),
     ));
 
+    // The supervisor owns both ends of startup. Only its private pipe receives
+    // the first administrator code. A closed stdin follows the normal stop path.
+    let (closed, lease) = tokio::sync::oneshot::channel();
+    if managed {
+        let endpoint = Endpoint {
+            id: identity.id,
+            bind: tls_bound.ip(),
+            http_port: bound.port(),
+            https_port: tls_bound.port(),
+            fingerprint: cert.fingerprint,
+        };
+        let setup = auth.as_ref().and_then(|a| a.setup_code());
+        println!("{READY}{}", serde_json::to_string(&(endpoint, setup))?);
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            let _ = closed.send(());
+        });
+    }
     // Telemetry streams never end on their own, so a graceful HTTP shutdown would wait for
     // every browser to close. Stop serving on the signal instead, then let the I/O runtime mark
     // its tags "not connected" before the process exits.
     tokio::select! {
         result = axum::serve(listener, app) => result?,
+        _ = lease, if managed => tracing::info!("Runtime supervisor disconnected"),
         _ = shutdown_signal() => tracing::info!("Shutdown requested"),
     }
 
     tls_server.abort();
+    manager.lock().await.shutdown().await;
     server.io.shutdown().await;
     server.services.shutdown().await;
+    if managed {
+        let _ = DefaultShm::unlink(&shm_name);
+    }
     Ok(())
 }

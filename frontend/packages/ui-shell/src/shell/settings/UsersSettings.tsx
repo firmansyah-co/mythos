@@ -3,8 +3,15 @@ import type { FormEvent } from 'react';
 import { Trash2, UserPlus } from 'lucide-react';
 import { api, ROLES, type Role, type UserAccount } from '../../api/client';
 import { useSession } from '../../data/session';
-import { describeError, formatTime } from './format';
+import { describeError } from './format';
 import { SettingsEditDrawer } from './SettingsEditDrawer';
+
+// Fixed-width local date and time keep the role and account actions in place
+// when the hour, day or month changes from one digit to two.
+const createdAt = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
 
 const MIN_PASSWORD_LENGTH = 10;
 
@@ -173,7 +180,7 @@ function UserRow({ user, me, onChanged, onError }: {
           disabled
         </label>
       </td>
-      <td>{formatTime(user.created_unix_s)}</td>
+      <td>{createdAt.format(user.created_unix_s * 1000)}</td>
       <td className="settings__row-actions">
         <button type="button" className="btn btn--flat" onClick={() => void resetPassword()}>
           Set password

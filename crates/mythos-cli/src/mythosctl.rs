@@ -3,7 +3,8 @@
 use clap::{Parser, Subcommand};
 use mythos_update::config::CliConfig;
 use mythos_update::profile::{activate_profile_modules, install_profile_bundle};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::net::ToSocketAddrs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -20,12 +21,67 @@ struct Cli {
     /// Emit one stable JSON object instead of human-readable output.
     #[arg(long, global = true)]
     json: bool,
+    /// Controller HTTPS host:port. Set MYTHOS_TOKEN to its access token.
+    #[arg(long, global = true)]
+    controller: Option<String>,
+    /// Verified controller SHA-256 certificate fingerprint (or MYTHOS_FINGERPRINT).
+    #[arg(long, global = true)]
+    fingerprint: Option<String>,
+    /// Manage this paired node through the controller.
+    #[arg(long, global = true)]
+    node: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Read live mDNS candidates, paired nodes, and controller inventory.
+    Discover,
+    /// Read installed versions, processes and HTTPS health.
+    Status,
+    /// Generate a one-use pairing code here. Grant admin for remote deployment.
+    PairCode {
+        #[arg(long, default_value="viewer", value_parser=["viewer","operator","engineer","admin"])]
+        role: String,
+    },
+    /// Verify a peer certificate and pair. Read its one-use code from stdin.
+    Pair {
+        #[arg(long)]
+        address: String,
+        #[arg(long)]
+        peer_fingerprint: String,
+        #[arg(long, default_value="viewer", value_parser=["viewer","operator","engineer","admin"])]
+        grant: String,
+        #[arg(long)]
+        call_home: bool,
+    },
+    /// Revoke a pairing.
+    Unpair { id: String },
+    /// Install or update a stopped runtime on this controller or --node.
+    #[command(visible_alias = "update")]
+    Install {
+        #[arg(long)]
+        profile: String,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        sha256: String,
+    },
+    /// Start a runtime. The first start returns its one-time administrator setup code.
+    Start { profile: String },
+    /// Stop a runtime with normal server shutdown.
+    Stop { profile: String },
+    /// Stop, then start the same runtime and check its HTTPS health.
+    Restart { profile: String },
+    /// Select the previous version of a stopped runtime.
+    Rollback { profile: String },
+    /// Remove a stopped runtime's packages. Its projects and accounts are retained.
+    Uninstall {
+        profile: String,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Verify and deploy one profile archive to the target installation root.
     Deploy {
         /// Product profile id from profile.json, such as logic-runtime or hmi-runtime.
@@ -58,72 +114,221 @@ fn print_error(json_output: bool, error: &dyn std::error::Error) {
     }
 }
 
-fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    let target_dir = cli.target_dir.unwrap_or_else(default_target_dir);
-    match cli.command {
-        Command::Deploy {
+fn call(cli: &Cli, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let address = cli
+        .controller
+        .as_deref()
+        .unwrap_or("127.0.0.1:8443")
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or("cannot resolve controller")?;
+    let pin: String = cli
+        .fingerprint
+        .clone()
+        .or_else(|| std::env::var("MYTHOS_FINGERPRINT").ok())
+        .ok_or(
+            "provide the trusted controller certificate with --fingerprint or MYTHOS_FINGERPRINT",
+        )?
+        .split_whitespace()
+        .collect();
+    if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected a SHA-256 certificate fingerprint".into());
+    }
+    let token = std::env::var("MYTHOS_TOKEN")
+        .map_err(|_| "set MYTHOS_TOKEN to the controller access token")?;
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("invalid controller token".into());
+    }
+    let answer =
+        mythos_core::tls::request_pinned(address, &pin, method, path, Some(&token), body.as_ref())?;
+    if !(200..300).contains(&answer.status) {
+        return Err(format!("HTTP {}: {}", answer.status, answer.body));
+    }
+    Ok(answer.body)
+}
+
+fn online(cli: &Cli) -> Result<Value, String> {
+    if cli.target_dir.is_some() {
+        return Err("--target-dir is only valid for offline deploy".into());
+    }
+    let peer = "/api/v1/deployment/peer";
+    match &cli.command {
+        Command::Status | Command::Discover => {
+            return match &cli.node {
+                Some(id) => call(
+                    cli,
+                    "POST",
+                    peer,
+                    Some(json!({"target":id,"action":"status"})),
+                ),
+                None => call(cli, "GET", "/api/v1/deployment/discovery", None),
+            }
+        }
+        Command::PairCode { .. } | Command::Pair { .. } | Command::Unpair { .. }
+            if cli.node.is_some() =>
+        {
+            return Err("pairing operations apply directly to --controller".into())
+        }
+        Command::PairCode { role } => {
+            return call(
+                cli,
+                "POST",
+                "/api/v1/pairing/code",
+                Some(json!({"role":role})),
+            )
+        }
+        Command::Pair {
+            address,
+            peer_fingerprint,
+            grant,
+            call_home,
+        } => {
+            let mut code = String::new();
+            std::io::stdin()
+                .read_line(&mut code)
+                .map_err(|e| e.to_string())?;
+            return call(
+                cli,
+                "POST",
+                "/api/v1/pairings",
+                Some(
+                    json!({"address":address, "fingerprint":peer_fingerprint, "code":code.trim(), "grant":grant, "call_home":call_home}),
+                ),
+            );
+        }
+        Command::Unpair { id } => {
+            if id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err("invalid node id".into());
+            }
+            return call(cli, "DELETE", &format!("/api/v1/pairings/{id}"), None);
+        }
+        Command::Uninstall { yes: false, .. } => {
+            return Err("confirm package removal with --yes".into())
+        }
+        _ => {}
+    }
+    let target = match &cli.node {
+        Some(id) => id.clone(),
+        None => call(cli, "GET", "/api/v1/node", None)?["id"]
+            .as_str()
+            .ok_or("missing controller identity")?
+            .to_owned(),
+    };
+    let mut body = json!({"target":target});
+    let (action, profile) = match &cli.command {
+        Command::Start { profile } => ("start", profile),
+        Command::Stop { profile } => ("stop", profile),
+        Command::Restart { profile } => ("restart", profile),
+        Command::Rollback { profile } => ("rollback", profile),
+        Command::Uninstall { profile, .. } => ("uninstall", profile),
+        Command::Install {
             profile,
             source,
             sha256,
-            target,
-            no_activate,
         } => {
-            let result = install_profile_bundle(
-                &target_dir,
-                &profile,
-                target.as_deref(),
-                &source,
-                &sha256,
-                !no_activate,
-            )?;
-            let activation = if no_activate {
-                mythos_update::profile::ProfileActivationResult {
-                    modules: Vec::new(),
-                    module_uis: Vec::new(),
-                }
+            body["source"] = json!(source);
+            body["sha256"] = json!(sha256);
+            ("install", profile)
+        }
+        _ => return Err("unknown action".into()),
+    };
+    body["profile"] = json!(profile);
+    if action != "install" || cli.node.is_some() {
+        body["action"] = json!(action);
+    }
+    let path = if cli.node.is_some() {
+        peer
+    } else if action == "install" {
+        "/api/v1/deployment/install"
+    } else {
+        "/api/v1/deployment/runtime"
+    };
+    call(cli, "POST", path, Some(body))
+}
+
+fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    if !matches!(cli.command, Command::Deploy { .. }) {
+        let answer = online(&cli)?;
+        if cli.json {
+            println!("{answer}");
+        } else {
+            println!("{}", serde_json::to_string_pretty(&answer)?);
+        }
+        return Ok(());
+    }
+    if cli.node.is_some() || cli.controller.is_some() || cli.fingerprint.is_some() {
+        return Err("deploy is offline. Use install to target a controller or paired node".into());
+    }
+    let target_dir = cli.target_dir.unwrap_or_else(default_target_dir);
+    if let Command::Deploy {
+        profile,
+        source,
+        sha256,
+        target,
+        no_activate,
+    } = cli.command
+    {
+        let result = install_profile_bundle(
+            &target_dir,
+            &profile,
+            target.as_deref(),
+            &source,
+            &sha256,
+            !no_activate,
+        )?;
+        let runtime = mythos_update::profile::is_runtime(&profile);
+        let activation = if no_activate || runtime {
+            mythos_update::profile::ProfileActivationResult {
+                modules: Vec::new(),
+                module_uis: Vec::new(),
+            }
+        } else {
+            activate_profile_modules(&target_dir, &result)?
+        };
+        if cli.json {
+            println!(
+                "{}",
+                serde_json::to_string(&json!({
+                    "status": "installed",
+                    "profile": result.profile,
+                    "version": result.version,
+                    "target": result.target,
+                    "directory": result.directory,
+                    "current": result.current,
+                    "components": result.components,
+                    "module_activation": {
+                        "status": if no_activate { "skipped" } else if runtime { "on_start" } else { "activated" },
+                        "activated": activation.modules,
+                        "module_uis": activation.module_uis,
+                    },
+                }))?
+            );
+        } else {
+            println!(
+                "Installed {} {} for {} in {}.",
+                result.profile,
+                result.version,
+                result.target,
+                result.directory.display()
+            );
+            if result.current {
+                println!("The profile is now current for this target.");
             } else {
-                activate_profile_modules(&target_dir, &result)?
-            };
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string(&json!({
-                        "status": "installed",
-                        "profile": result.profile,
-                        "version": result.version,
-                        "target": result.target,
-                        "directory": result.directory,
-                        "current": result.current,
-                        "components": result.components,
-                        "module_activation": {
-                            "status": if no_activate { "skipped" } else { "activated" },
-                            "activated": activation.modules,
-                            "module_uis": activation.module_uis,
-                        },
-                    }))?
-                );
+                println!("The profile was verified without changing the current profile.");
+            }
+            if activation.modules.is_empty() && activation.module_uis.is_empty() {
+                println!("No module components were activated.");
             } else {
                 println!(
-                    "Installed {} {} for {} in {}.",
-                    result.profile,
-                    result.version,
-                    result.target,
-                    result.directory.display()
+                    "Activated module components: {} and module UIs: {}.",
+                    activation.modules.join(", "),
+                    activation.module_uis.join(", ")
                 );
-                if result.current {
-                    println!("The profile is now current for this target.");
-                } else {
-                    println!("The profile was verified without changing the current profile.");
-                }
-                if activation.modules.is_empty() && activation.module_uis.is_empty() {
-                    println!("No module components were activated.");
-                } else {
-                    println!(
-                        "Activated module components: {} and module UIs: {}.",
-                        activation.modules.join(", "),
-                        activation.module_uis.join(", ")
-                    );
-                }
             }
         }
     }

@@ -461,11 +461,25 @@ fn deployment_install_body() -> Value {
         "required": ["profile"],
         "properties": {
             "profile": { "type": "string", "description": "A profile from list_deployment_profiles" },
-            "target": { "type": "string", "description": "OS, node id, or embedded target profile" },
+            "target": { "type": "string", "description": "Target node id" },
             "source": { "type": "string", "description": "Profile archive path, file:// URL, or HTTP(S) URL" },
             "sha256": { "type": "string", "description": "SHA-256 of the complete profile archive" }
         }
     })
+}
+
+fn runtime_body() -> Value {
+    json!({"type":"object","required":["action","profile","target"],"properties":{
+        "action":{"type":"string","enum":["start","stop","restart","rollback","uninstall"]},
+        "profile":{"type":"string"},"target":{"type":"string"}
+    }})
+}
+
+fn peer_deployment_body() -> Value {
+    let mut schema = deployment_install_body();
+    schema["required"] = json!(["action", "target"]);
+    schema["properties"]["action"] = json!({"type":"string","enum":["status","install","start","stop","restart","rollback","uninstall"]});
+    schema
 }
 
 fn create_project_body() -> Value {
@@ -1038,11 +1052,33 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "install_deployment_profile",
         title: "Install a deployment profile",
-        description: "Install a checksum-verified product profile on this node using the shared profile transport. The answer reports the installed directory, module activation state and whether a controller restart is required. Remote targets still require a target transport.",
+        description: "Install a checksum-verified product profile on this node using the shared profile transport. The answer reports the installed directory, module activation state and whether a controller restart is required. Use manage_paired_deployment for paired targets.",
         method: "POST",
         path: "/api/v1/deployment/install",
         query: &[],
         body: Some(deployment_install_body),
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "manage_deployment_runtime",
+        title: "Manage an installed runtime",
+        description: "Start, stop, restart, roll back or uninstall an installed runtime. Stop it before updating, rolling back or removing it. Administrator only.",
+        method: "POST",
+        path: "/api/v1/deployment/runtime",
+        query: &[],
+        body: Some(runtime_body),
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "manage_paired_deployment",
+        title: "Manage a paired deployment",
+        description: "Read status or install and manage runtime profiles over a pinned pairing. Install requires an HTTP(S) URL and SHA-256. Changes require admin on both nodes.",
+        method: "POST",
+        path: "/api/v1/deployment/peer",
+        query: &[],
+        body: Some(peer_deployment_body),
         read_only: false,
         destructive: true,
     },

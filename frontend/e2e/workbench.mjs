@@ -3073,6 +3073,42 @@ END_FUNCTION_BLOCK
   check('and makes a pairing code to read to the node that pairs', /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(pairingCode), pairingCode);
   await evaluate(`__t.click('Fleet')`); await sleep(800);
   check('Settings → Fleet says this node is paired with no other', await evaluate(`__t.has('[data-testid="fleet-empty"]')`));
+  // Deployment Center uses the same administrator session and the actual target.
+  await evaluate(`__t.click('Deployment Center')`);
+  check('Deployment Center identifies this controller and exposes network discovery',
+    !!(await until(`__t.has('select[aria-label="Deployment node"]') &&
+      __t.text('.deployment__target-copy')[0]?.includes(${JSON.stringify(nodeId)}) &&
+      __t.has('section[aria-label="Managed runtimes"]')`)));
+  // An optional, locally built Logic Runtime archive exercises real process control.
+  // The setup code never goes through the test logger or a screenshot.
+  const bundle = process.env.MYTHOS_E2E_RUNTIME_BUNDLE;
+  if (bundle) {
+    const { createHash } = await import('node:crypto');
+    const sha = createHash('sha256').update(readFileSync(bundle)).digest('hex');
+    await evaluate(`[...document.querySelectorAll('.deployment__profile-card')].find(card =>
+      card.querySelector('.mono')?.textContent === 'logic-runtime').querySelector('button').click()`);
+    await until(`__t.has('[data-testid="deployment-install-drawer"]:not([hidden])')`);
+    await evaluate(`__t.type('Package source', ${JSON.stringify(bundle)}); __t.type('Deployment artifact SHA-256', '${sha}')`);
+    await evaluate(`__t.click('Install profile')`);
+    const managed = 'section[aria-label="Managed runtimes"]';
+    const stateOf = (state) => until(`__t.text('${managed} .deployment__status')[0] === '${state}'`);
+    check('install leaves the selected runtime stopped', !!(await stateOf('stopped')));
+    const runAction = async (label) => {
+      const control = `[...document.querySelectorAll('${managed} .deployment__device button')].find(b => b.textContent.trim() === '${label}' && !b.disabled)`;
+      if (!(await until(`!!${control}`))) throw new Error('Missing runtime control ' + label);
+      await evaluate(`${control}.click()`);
+      await until(`__t.has('[data-testid="runtime-action-drawer"]:not([hidden])')`);
+      await evaluate(`__t.click('Confirm ${label}')`);
+    };
+    await runAction('Start');
+    check('start reports a healthy runtime and offers first account setup',
+      !!(await stateOf('running')) && !!(await until(`__t.has('[data-testid="runtime-action-drawer"] .settings__secret')`)));
+    await evaluate(`document.querySelector('[data-testid="runtime-action-drawer"] [data-settings-drawer-close]').click()`);
+    await runAction('Stop');
+    check('stop waits for runtime shutdown', !!(await stateOf('stopped')));
+    await runAction('Uninstall');
+    check('uninstall removes the service from inventory', !!(await until(`__t.text('${managed}')[0]?.includes('No managed runtimes installed')`)));
+  }
   // 10a. Runtimes (ADR-013 §2.5): nothing is loaded; a program is loaded over the API, shown on
   // the page as the controller reports it, stopped and run again from the page, and unloaded.
   {
@@ -3312,8 +3348,14 @@ END_FUNCTION_BLOCK
     check('the visual set was compared with its pictures', false,
       `MYTHOS_E2E_VISUALS=write drew ${visualsWritten} pictures into frontend/e2e/visual/ instead: look at them, then run without it`);
   }
-  await evaluate(`(() => { const b = [...document.querySelectorAll('button, a, [role="button"]')].find((el) => el.textContent.trim().includes('Sign out')); if (!b) throw new Error('no sign-out control'); b.click(); return true; })()`); await sleep(600);
-  check('signing out returns to the sign-in page', await evaluate(`Boolean(document.querySelector('[data-testid="sign-in"]'))`));
+  // The graphical library checks reloaded Project View, including the page helpers.
+  // Sign out from the Settings sidebar just as a user would.
+  for (const label of ['Project', 'Settings…', 'Sign out']) {
+    const button = `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled)`;
+    if (!(await until(`!!(${button})`, 5000))) throw new Error('Cannot reach ' + label);
+    await evaluate(`(${button}).click()`);
+  }
+  check('signing out returns to the sign-in page', !!(await until(`!!document.querySelector('[data-testid="sign-in"]')`)));
   ws.close();
 } catch (e) {
   console.log('FAIL  the script itself failed —', e.message); failures++;

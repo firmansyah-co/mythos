@@ -441,6 +441,7 @@
 /* Keep the timestamp column from making the actions fall outside a tablet viewport. */
 .settings__users th:nth-child(5),
 .settings__users td:nth-child(5) {
+  font-variant-numeric: tabular-nums;
   max-width: 208px;
 }
 
@@ -1259,4 +1260,61 @@
     justify-content: flex-start;
     min-width: 0;
   }
+}
+
+.deployment__picker {
+  margin-top: 16px;
+  display: grid;
+  gap: 12px;
+}
+
+.deployment__select,
+.deployment__device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.deployment__select select {
+  max-width: 100%;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: 6px;
+  color: var(--c-text);
+  background: var(--c-surface);
+}
+
+.deployment__device {
+  justify-content: space-between;
+  padding: 12px 0;
+  border-top: 1px solid var(--c-chrome-border);
+  overflow-wrap: anywhere;
+}
+
+.deployment__device > div:first-child {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.deployment__device .deployment__status {
+  margin-left: 8px;
+}
+
+.deployment__device p {
+  margin: 5px 0;
+}
+
+.deployment__device .portal__actions {
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+.deployment__picker summary,
+.deployment__device summary {
+  color: var(--c-brand);
+  cursor: pointer;
+  font-size: var(--fs-sm);
 }

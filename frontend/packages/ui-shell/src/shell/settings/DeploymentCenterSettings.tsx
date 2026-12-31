@@ -3,6 +3,7 @@ import { Boxes, CheckCircle2, CircleAlert, Download, Network, RefreshCw, ServerC
 import { ApiError, api, hasRole, type DeploymentCatalog, type DeploymentDiscovery, type DeploymentProfile, type ModuleList, type NodeInfo, type RuntimeList } from '../../api/client';
 import { useSession } from '../../data/session';
 import { describeError } from './format';
+import { ManagedRuntimes, TargetPicker } from './DeploymentTargets';
 import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 type ReadState = {
@@ -103,13 +104,17 @@ function InstallDrawer({
   mayChange,
   onClose,
   onInstalled,
+  remote,
+  update,
 }: {
   open: boolean;
   profile: DeploymentProfile | null;
   target: string | null;
   mayChange: boolean;
   onClose: () => void;
-  onInstalled: () => void;
+  onInstalled: (message: string) => void;
+  remote: boolean;
+  update: boolean;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [source, setSource] = useState('');
@@ -126,8 +131,9 @@ function InstallDrawer({
     setSha256('');
   }, [open, profile?.id]);
 
+  const valid = !!source.trim() && (!remote || /^https?:\/\//.test(source.trim())) && /^[a-f0-9]{64}$/i.test(sha256.trim());
   const install = async () => {
-    if (!profile || !target || !source.trim() || sha256.trim().length !== 64 || !mayChange) return;
+    if (!profile || !target || !valid || !mayChange) return;
     setBusy(true);
     setMessage(null);
     setError(null);
@@ -136,14 +142,14 @@ function InstallDrawer({
         profile: profile.id,
         target,
         source: source.trim(),
-        ...(sha256.trim() ? { sha256: sha256.trim() } : {}),
-      });
+        sha256: sha256.trim(),
+      }, remote);
       if (result.status !== 'installed') {
         setError(`${result.status.toUpperCase()}: ${result.message ?? result.error ?? 'The controller did not install this profile.'}`);
         return;
       }
       setMessage(result.message ?? `${profile.title} installed.`);
-      onInstalled();
+      onInstalled(result.message ?? '');
     } catch (cause) {
       const words = cause instanceof ApiError && cause.status === 404
         ? 'The Deployment API is unavailable on this controller.'
@@ -157,23 +163,23 @@ function InstallDrawer({
   return (
     <SettingsEditDrawer
       open={open}
-      onClose={onClose}
+      onClose={() => { if (!busy) onClose(); }}
       triggerRef={triggerRef}
       eyebrow="Deployment Center"
-      title={profile ? `Install ${profile.title}` : 'Install profile'}
+      title={profile ? `${update ? 'Update' : 'Install'} ${profile.title}` : 'Install profile'}
       description="Install a checksum-verified component profile on the selected target. Installation never starts a service silently."
       testId="deployment-install-drawer"
-      footer={<button type="button" className="btn btn--flat" onClick={onClose}><X size={14} aria-hidden /> Close</button>}
+      footer={<button type="button" className="btn btn--flat" disabled={busy} onClick={onClose}><X size={14} aria-hidden /> Close</button>}
     >
       <div className="deployment__drawer-body">
         <dl className="deployment__drawer-facts">
           <div><dt>Profile</dt><dd>{profile?.title ?? UNKNOWN} <span className="mono">{profile?.id ?? UNKNOWN}</span></dd></div>
           <div><dt>Target</dt><dd className="mono">{valueOrUnknown(target)}</dd></div>
         </dl>
-          <p className="muted">The controller verifies the package manifest and checksum before it changes anything. A missing Deployment API is shown as unavailable, never as a successful install.</p>
+        <p className="muted">{remote ? 'Use an HTTP(S) URL the paired node can reach.' : 'Enter a file path on the controller or an HTTP(S) URL.'} Verify the SHA-256 against the publisher before continuing.</p>
         <label className="form__row">
-          <span>Signed artifact URL</span>
-          <input aria-label="Signed artifact URL" placeholder="https://…/mythos-logic-runtime.zip" value={source} onChange={(event) => setSource(event.target.value)} />
+          <span>Package source</span>
+          <input aria-label="Package source" placeholder="https://…/mythos-logic-runtime.zip" value={source} onChange={(event) => setSource(event.target.value)} />
         </label>
         <label className="form__row">
           <span>SHA-256 <small className="muted">required for package verification</small></span>
@@ -183,10 +189,10 @@ function InstallDrawer({
         {error && <p className="form__error" role="alert">{error}</p>}
         {message && <div className="notice" role="status">{message}</div>}
         <div className="portal__actions">
-          <button type="button" className="btn btn--primary" disabled={!profile || !target || !source.trim() || sha256.trim().length !== 64 || !mayChange || busy} onClick={() => void install()}>
-            <Download size={14} aria-hidden /> {busy ? 'Installing…' : 'Install profile'}
+          <button type="button" className="btn btn--primary" disabled={!profile || !target || !valid || !mayChange || busy} onClick={() => void install()}>
+            <Download size={14} aria-hidden /> {busy ? 'Installing…' : update ? 'Update profile' : 'Install profile'}
           </button>
-          <button type="button" className="btn btn--flat" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn btn--flat" disabled={busy} onClick={onClose}>Cancel</button>
         </div>
       </div>
     </SettingsEditDrawer>
@@ -198,20 +204,26 @@ export function DeploymentCenterSettings() {
   const user = useSession((state) => state.user);
   const mayChange = !user || hasRole(user.role, 'admin');
   const [state, setState] = useState<ReadState>({ profiles: null, installer: null, discovery: null, modules: null, runtimes: null, node: null, errors: [] });
+  const [local, setLocal] = useState<DeploymentDiscovery | null>(null);
+  const [peer, setPeer] = useState('');
+  const generation = useRef(0);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<DeploymentProfile | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loadVersion, setLoadVersion] = useState(0);
 
   const load = useCallback(async () => {
+    const revision = ++generation.current;
     setLoading(true);
-    const [profiles, discovery, modules, runtimes, node] = await Promise.allSettled([
-      api.getDeploymentProfiles(),
+    const [profiles, discovery, modules, runtimes, node, remote] = await Promise.allSettled([
+      peer ? null : api.getDeploymentProfiles(),
       api.getDeploymentDiscovery(),
-      api.listModules(),
-      api.listRuntimes(),
-      api.getNode(),
+      peer ? null : api.listModules(),
+      peer ? null : api.listRuntimes(),
+      peer ? null : api.getNode(),
+      peer ? api.pairedDeployment(peer) : null,
     ]);
+    if (revision !== generation.current) return;
     const errors: string[] = [];
     const take = <T,>(result: PromiseSettledResult<T>, label: string): T | null => {
       if (result.status === 'fulfilled') return result.value;
@@ -219,22 +231,33 @@ export function DeploymentCenterSettings() {
       return null;
     };
     const profileAnswer = take(profiles, 'Profiles');
+    const here = take(discovery, 'Target discovery');
+    setLocal(here);
+    const selectedTarget = peer ? take(remote, 'Paired target') : here;
     setState({
-      profiles: profileAnswer?.profiles ?? null,
+      profiles: peer ? selectedTarget?.profiles ?? null : profileAnswer?.profiles ?? null,
       installer: profileAnswer?.installer ?? null,
-      discovery: take(discovery, 'Target discovery'),
+      discovery: selectedTarget,
       modules: take(modules, 'Installed components'),
       runtimes: take(runtimes, 'Logic runtimes'),
       node: take(node, 'Node identity'),
       errors,
     });
     setLoading(false);
-  }, [loadVersion]);
+  }, [peer, loadVersion]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); return () => { generation.current++; }; }, [load]);
 
-  const rows = useMemo(() => discoveredRows(state), [state.discovery, state.modules]);
-  const targetId = state.discovery?.target?.id ?? state.discovery?.node?.id ?? state.node?.id ?? null;
+  const refresh = () => setLoadVersion((version) => version + 1);
+  const rows = useMemo(() => discoveredRows(state), [state]);
+  const targetId = state.discovery?.target?.id ?? state.discovery?.node?.id ?? null;
+  const installed = (id: string) => state.discovery?.managed?.find((row) => row.profile === id);
+  const selectPeer = (id: string) => {
+    setSelected(null);
+    setNotice(null);
+    setPeer(id);
+    setState({ profiles: null, installer: null, discovery: null, modules: null, runtimes: null, node: null, errors: [] });
+  };
   const profileUnavailable = state.profiles === null;
   const deploymentProblem = state.discovery?.problem ?? state.discovery?.discovery.reason;
 
@@ -249,7 +272,11 @@ export function DeploymentCenterSettings() {
           <RefreshCw size={13} aria-hidden /> {loading ? 'Scanning…' : 'Scan again'}
         </button>
       </div>
+      <TargetPicker local={local} peer={peer} onChange={selectPeer} mayChange={mayChange} refresh={refresh} loading={loading} />
       <TargetSummary state={state} />
+      {notice && <div className="notice deployment__notice" role="status">{notice}</div>}
+      {state.discovery && targetId && <ManagedRuntimes key={targetId} inventory={state.discovery} target={targetId} remote={!!peer}
+        mayChange={mayChange && !loading} refresh={refresh} onUpdate={(id) => setSelected(state.profiles?.find((p) => p.id === id) ?? null)} />}
       {deploymentProblem && <p className="form__error" role="alert">Target discovery: {deploymentProblem}</p>}
       {state.errors.length > 0 && (
         <div className="deployment__notices" role="status">
@@ -270,7 +297,7 @@ export function DeploymentCenterSettings() {
                 <p>{profileDescription(profile)}</p>
                 <div className="deployment__profile-meta"><span>Support <strong className="mono">{profile.support}</strong></span><span>Targets <strong>{profile.targets.length > 0 ? profile.targets.join(', ') : UNKNOWN}</strong></span></div>
                 <div className="deployment__profile-components">{profile.components.length > 0 ? profile.components.map((component) => <span key={component}>{component}</span>) : <span>{UNKNOWN} components</span>}</div>
-                <button type="button" className="btn btn--primary" disabled={profileStatus(profile) !== 'available' || !targetId || !mayChange} onClick={() => setSelected(profile)}><Download size={13} aria-hidden /> Install</button>
+                <button type="button" className="btn btn--primary" disabled={profileStatus(profile) !== 'available' || !targetId || !mayChange || loading || !!installed(profile.id) || (profile.kind === 'runtime' && state.discovery?.can_manage === false)} onClick={() => setSelected(profile)}><Download size={13} aria-hidden /> {installed(profile.id) ? 'Installed' : 'Install'}</button>
               </article>
             ))}
           </div>
@@ -290,8 +317,9 @@ export function DeploymentCenterSettings() {
         <div><p className="deployment__eyebrow">Workflow</p><h3>One deployment door</h3><p className="muted">Use this GUI for verified profile installation. Headless environments use <span className="mono">mythosctl</span> against the same component manifest. Microcontrollers require a target adapter and signed artifact, not an OS installer.</p>{state.installer?.one_line && <code className="deployment__command">{state.installer.command}</code>}</div>
         <div className="deployment__workflow-pills"><span><CheckCircle2 size={14} aria-hidden /> HTTPS management</span><span><CheckCircle2 size={14} aria-hidden /> Capability negotiation</span><span><CheckCircle2 size={14} aria-hidden /> Explicit service start</span></div>
       </section>
-      <InstallDrawer open={selected !== null} profile={selected} target={targetId} mayChange={mayChange} onClose={() => setSelected(null)} onInstalled={() => { setNotice('Profile installation completed. Module components and UIs are active when reported, and a controller restart may be required.'); setSelected(null); setLoadVersion((version) => version + 1); }} />
-      {notice && <div className="notice deployment__notice" role="status">{notice}</div>}
+      <InstallDrawer open={selected !== null} profile={selected} target={targetId} mayChange={mayChange}
+        remote={!!peer} update={!!selected && !!installed(selected.id)} onClose={() => setSelected(null)}
+        onInstalled={(message) => { setNotice(`Profile installation completed. ${message}`); setSelected(null); refresh(); }} />
     </>
   );
 }

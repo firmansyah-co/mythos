@@ -32,6 +32,7 @@ impl HmiEvent {
 /// Application state shared across all Axum route handlers.
 pub struct ApiState<S: PlatformShm + 'static = mythos_pal::DefaultShm> {
     pub storage: Arc<ControllerStorage>,
+    pub managed: Arc<tokio::sync::Mutex<crate::managed::Manager>>,
     pub tag_catalog: Arc<RwLock<TagCatalog>>,
     pub shm_reader: Option<Arc<RwLock<ShmReaderHandle<S>>>>,
     pub static_dir: Option<PathBuf>,
@@ -77,6 +78,7 @@ impl<S: PlatformShm + 'static> Clone for ApiState<S> {
     fn clone(&self) -> Self {
         Self {
             storage: Arc::clone(&self.storage),
+            managed: self.managed.clone(),
             tag_catalog: Arc::clone(&self.tag_catalog),
             shm_reader: self.shm_reader.clone(),
             static_dir: self.static_dir.clone(),
@@ -120,6 +122,7 @@ impl<S: PlatformShm + 'static> ApiState<S> {
         let historian_status = Arc::new(crate::historian::HistorianRuntimeStatus::default());
         Self {
             storage,
+            managed: Default::default(),
             tag_catalog,
             shm_reader: shm_reader.map(|r| Arc::new(RwLock::new(r))),
             static_dir,

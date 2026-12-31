@@ -249,6 +249,46 @@ fn candidates_in(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
+// Earlier profile installs also copied their own binaries into <root>/modules.
+// Only that mirror of <root>/profiles/<profile>/<version>/bin is redundant.
+// Independent module roots must still report conflicting providers.
+fn profile_mirror(bundled: &Path, installed: &Path) -> bool {
+    let (Some(bin), Some(modules)) = (bundled.parent(), installed.parent()) else {
+        return false;
+    };
+    let Some(root) = modules.parent() else {
+        return false;
+    };
+    let Ok(relative) = bin.strip_prefix(root.join("profiles")) else {
+        return false;
+    };
+    modules.ends_with("modules")
+        && relative.components().count() == 3
+        && relative.ends_with("bin")
+        && bundled.file_name() == installed.file_name()
+        && same_binary(bundled, installed).unwrap_or(false)
+}
+
+fn same_binary(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut first = std::fs::File::open(a)?;
+    let mut second = std::fs::File::open(b)?;
+    if first.metadata()?.len() != second.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut left, mut right) = ([0; 8192], [0; 8192]);
+    loop {
+        let n = first.read(&mut left)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        second.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+    }
+}
+
 /// What is installed in `dirs`, cheaply: each module-named executable and its fingerprint.
 ///
 /// Comparing two snapshots tells whether a module was added, removed or replaced, without
@@ -265,8 +305,8 @@ pub fn snapshot(dirs: &[PathBuf]) -> Vec<(PathBuf, Option<Fingerprint>)> {
 
 /// Find module executables in `dirs`, in order, and read their manifests.
 ///
-/// A directory that does not exist is skipped. When two modules provide the same name, the
-/// first one found is used and the other is reported as a problem.
+/// A directory that does not exist is skipped. A byte-identical installed copy
+/// beside a bundled module is redundant. Different providers are still reported.
 pub async fn discover(dirs: &[PathBuf]) -> Discovery {
     let mut discovery = Discovery::default();
     let mut provided: HashMap<(ModuleKind, String), PathBuf> = HashMap::new();
@@ -288,6 +328,9 @@ pub async fn discover(dirs: &[PathBuf]) -> Discovery {
                 Ok(manifest) => {
                     let key = (manifest.kind, manifest.provides.clone());
                     if let Some(first) = provided.get(&key) {
+                        if profile_mirror(first, &path) {
+                            continue;
+                        }
                         discovery.problems.push(ModuleProblem {
                             message: format!(
                                 "'{}' is already provided by {}",
@@ -1004,6 +1047,25 @@ mod tests {
 
         let real = Fingerprint::of(&std::env::current_exe().unwrap()).unwrap();
         serde_json::to_value(real).expect("this test's own executable serialises");
+    }
+
+    #[test]
+    fn redundant_module_copies_must_match_to_the_last_byte() {
+        let dir = std::env::temp_dir().join(format!("mythos-duplicate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("profiles/logic-runtime/1.0/bin/mythos-module-logic");
+        let b = dir.join("modules/mythos-module-logic");
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        let mut data = vec![0u8; 8193];
+        std::fs::write(&a, &data).unwrap();
+        std::fs::write(&b, &data).unwrap();
+        assert!(profile_mirror(&a, &b));
+        assert!(!profile_mirror(&b, &a));
+        data[8192] = 1;
+        std::fs::write(&b, &data).unwrap();
+        assert!(!profile_mirror(&a, &b));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

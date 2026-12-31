@@ -198,6 +198,25 @@ describe('settings', () => {
     expect(view.querySelector('[data-testid="my-role"]')?.textContent).toBe('viewer');
   });
 
+  it('keeps the Created column stable across single- and double-digit dates and hours', async () => {
+    controller({
+      setup: false,
+      user: who('admin'),
+      users: [new Date(2026, 0, 2, 9, 5, 3), new Date(2026, 11, 31, 10, 45, 50)].map((date, i) => ({
+        username: 'user' + i, display_name: 'Fixture', role: 'viewer' as const, disabled: false,
+        created_unix_s: date.getTime() / 1000,
+      })),
+    });
+    const view = render(<App />);
+    await settle();
+    act(() => useWorkbench.getState().showSettings('users'));
+    await settle();
+    const dates = Array.from(view.querySelectorAll('[data-testid="user-row"] td:nth-child(5)'), (td) => td.textContent);
+    expect(dates).toHaveLength(2);
+    expect(dates[0]).not.toEqual(dates[1]);
+    expect(dates[0]?.length).toEqual(dates[1]?.length);
+  });
+
   it('an administrator manages accounts: changing a role sends it to the controller', async () => {
     const calls = controller({
       setup: false,

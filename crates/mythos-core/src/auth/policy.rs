@@ -98,6 +98,8 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     ("GET", "/api/v1/deployment/profiles", V),
     ("GET", "/api/v1/deployment/discovery", V),
     ("POST", "/api/v1/deployment/install", A),
+    ("POST", "/api/v1/deployment/runtime", A),
+    ("POST", "/api/v1/deployment/peer", A),
     // Reading the controller
     ("GET", "/api/v1/tags", V),
     ("GET", "/api/v1/tags/values", V),

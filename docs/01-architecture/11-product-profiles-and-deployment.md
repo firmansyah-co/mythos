@@ -2,8 +2,8 @@
 
 > **Status: Partial implementation.** Profile-aware packaging, one-line profile selection,
 > Deployment Center inventory, shared verified profile transport, `mythosctl deploy`, and the
-> runtime-free desktop startup contract are implemented. IDE artifact publication, remote target
-> transport, signed manifests and service lifecycle activation remain open.
+> runtime-free desktop startup contract are implemented. The controller manages local and paired
+> runtime processes. IDE artifact publication, bare-host provisioning and signed manifests remain open.
 
 ## Decision
 
@@ -73,19 +73,72 @@ are called stable industry-facing interfaces. The runtime API remains the author
 plane. MQTT and OPC UA are data or integration planes and never bypass runtime ownership, quality,
 authorization or audit checks.
 
-Example commands are illustrative until the CLI contract is implemented.
+## Managing installed runtimes
 
-```text
-mythosctl install --profile ide
-mythosctl install --profile logic-runtime --target local
-mythosctl install --profile hmi-runtime --target 10.0.0.20
-mythosctl deploy project.mythosproj --target controller-01
-mythosctl rollback --target controller-01
+An existing MythOS controller is the management endpoint. The selected machine must already
+run a compatible controller. In Settings → Deployment Center, **Scan again** refreshes the
+local discovery module's mDNS results and the selected target's inventory. A missing listener
+is reported separately from an empty network. Only paired identities appear in the target list.
+
+1. On the target open Settings → Pairing and create a one-use code granting **admin** for
+   deployment. Compare the SHA-256 fingerprint in Settings → Node on that machine.
+2. On the management controller choose **Review & pair** for the candidate. Verify its
+   fingerprint independently before entering the code. For a manual address use Settings →
+   Pairing. A reverse grant of viewer is sufficient. The pairing stays pinned until revoked.
+3. Select the target. Install a Logic Runtime, HMI Runtime or Controller ZIP and provide its
+   SHA-256 obtained from the publisher. For a paired target the source must be an HTTP(S)
+   URL reachable from that machine. Prefer HTTPS. The target downloads and verifies the ZIP.
+4. Choose **Start**, check the target and confirm. Save the setup code for the first admin.
+   The process has its own node identity and ports. **Runtime identity** shows its certificate
+   fingerprint and ports. Its HTTP port is local by default. A running server has answered a
+   pinned HTTPS health check. Inspect program execution separately in Runtimes.
+5. **Stop** before **Update**, **Roll back** or **Uninstall**. **Restart** performs a normal
+   stop followed by start. Update selects a different version without starting it. Rollback
+   exchanges the two most recent selections. Uninstall removes the profile's packages and
+   retains its accounts, projects, ports and node identity in
+   `.mythos-system/runtime-data/<profile>`. Check process safety before interrupting field I/O.
+
+### Online CLI
+
+Set `MYTHOS_TOKEN` privately to an access token issued under Settings → Account. Set
+`MYTHOS_FINGERPRINT` to the independently verified controller fingerprint. The default HTTPS
+address is `127.0.0.1:8443`. Use `--controller host:port` for another address. Add `--json` for
+machine-readable output. The one-use pairing code is read from stdin.
+
+```sh
+# On the controller to be managed, with its own local credentials
+mythosctl pair-code --role admin
+
+# On the managing controller
+mythosctl discover
+mythosctl pair --address "$ADDRESS" --peer-fingerprint "$PIN"
+mythosctl --node "$NODE_ID" status
+mythosctl --node "$NODE_ID" install --profile logic-runtime --source "$URL" --sha256 "$SHA256"
+mythosctl --node "$NODE_ID" start logic-runtime
+mythosctl --node "$NODE_ID" restart logic-runtime
+mythosctl --node "$NODE_ID" stop logic-runtime
+mythosctl --node "$NODE_ID" update --profile logic-runtime --source "$NEW_URL" --sha256 "$NEW_SHA256"
+mythosctl --node "$NODE_ID" rollback logic-runtime
+mythosctl --node "$NODE_ID" uninstall logic-runtime --yes
+mythosctl unpair "$NODE_ID"
 ```
 
-The GUI is the normal path for desktop users. The TUI is the normal path for SSH, CI, recovery
-and headless controllers. Installation never starts a service silently. The user or an explicit
-headless flag chooses whether to start it and whether it starts on boot.
+Omit `--node` for local controller actions. The separate offline `mythosctl deploy --target-dir`
+command stages files at a filesystem root. Use the controller's `.mythos-system` directory for
+its inventory. Running profiles hold a file lock against concurrent replacement.
+
+The management routes are `GET /api/v1/deployment/discovery`, `POST /api/v1/deployment/install`,
+`POST /api/v1/deployment/runtime` and `POST /api/v1/deployment/peer`. The last route relays
+only supported actions to an existing pairing over pinned TLS or its authenticated call-home
+connection. Both controllers check permissions. After a timeout, refresh status before retrying.
+Managed servers exit on controller shutdown. Installation does not register an OS service or
+start one at boot. Packages built before support for managed startup require an update.
+
+On Linux, run `python3 scripts/test-managed-deployment.py` after the frontend build and
+`cargo build --workspace --bins` to exercise two temporary controllers with real packages.
+The test needs local multicast. Set `MYTHOS_E2E_RUNTIME_BUNDLE` to an absolute path to a
+trusted locally built Logic Runtime ZIP when running `scripts/e2e.sh` to exercise the GUI
+installation and subsequent start, stop and uninstall.
 
 ## Project and runtime artifacts
 
@@ -140,7 +193,7 @@ migration steps are:
 4. Make `package-release.py`, `install.sh` and `install.ps1` consume profiles. Tauri bundles and
    the IDE artifact still need their own profile.
 5. Add Deployment Center and the shared `mythosctl` command. Inventory, local target installation,
-   checksum/profile validation and module activation are now present. Remote transport remains.
+   checksum/profile validation, connector activation and remote deployment to paired controllers are present.
 6. Add target capability negotiation and signed artifact deployment.
 
 Until these steps land, the existing bundle and installer must not be described as IDE-only or as
@@ -152,5 +205,4 @@ The Tauri desktop host defaults to an unconfigured runtime-free workbench. It co
 external controller through `MYTHOS_IDE_CONTROLLER_URL`; local simulation starts the embedded
 controller only with `MYTHOS_IDE_LOCAL_CONTROLLER=1`. Runtime profile archives include the shared
 `mythosctl` deploy binary. The release packager still emits a compatibility controller bundle,
-and the IDE artifact, remote transport, signed manifest and server service activation remain the
-next implementation owners for this decision.
+and the IDE artifact, signed manifests, bare-host provisioning and OS service policy remain open.

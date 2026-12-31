@@ -53,7 +53,7 @@ PROFILES = {
     },
     "logic-runtime": {
         "description": "Headless logic runtime host and logic runtime module",
-        "executables": ["mythos", "mythosctl", "mythos-server", "mythos-module-runtime-vm", "mythos-module-logic"],
+        "executables": ["mythos", "mythosctl", "mythos-server", "mythos-module-runtime-vm", "mythos-module-logic", "mythos-module-discovery"],
         "uis": [],
         "web": False,
         "service": "mythos-server",
