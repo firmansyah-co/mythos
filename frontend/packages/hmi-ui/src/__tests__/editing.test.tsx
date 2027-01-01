@@ -4,6 +4,7 @@
 
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useModuleUi } from '../../../ui-shell/src/modules/registry';
 import { useWorkbench } from '../bridge';
 import { ScreenEditor } from '../ScreenEditor';
 import { GRID, serializeCanvas } from '../screenModel';
@@ -425,5 +426,106 @@ describe('resizing with the handle', () => {
     expect(container.querySelectorAll('[data-testid="resize-handle"]')).toHaveLength(1);
     click(elementIn(container, 'b'), { shiftKey: true });
     expect(container.querySelectorAll('[data-testid="resize-handle"]')).toHaveLength(0);
+  });
+});
+
+describe('canvas navigation', () => {
+  it('notifies the project-close guard about draft edits but not navigation', async () => {
+    const container = await open(A);
+    const dirty = () => Object.hasOwn(useModuleUi.getState().unsaved, 'hmi-screens');
+    const canvas = canvasIn(container);
+    key(canvas, '+');
+    click(elementIn(container, 'a'));
+    expect(dirty()).toBe(false);
+    key(canvas, 'ArrowDown');
+    expect(dirty()).toBe(true);
+    key(canvas, 'z', { ctrlKey: true });
+    expect(dirty()).toBe(false);
+  });
+
+  it('fits both axes, switches to actual size and follows resizes again on Fit', async () => {
+    let resize!: () => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const container = await open();
+    const canvas = canvasIn(container) as HTMLElement;
+    const viewport = container.querySelector('.screen__viewport')!;
+    Object.defineProperties(viewport, { clientWidth: { value: 1312 }, clientHeight: { value: 392, configurable: true } });
+    act(() => resize());
+    expect(canvas.style.transform).toBe('scale(0.5)');
+    key(canvas, '1');
+    Object.defineProperty(viewport, 'clientHeight', { value: 212 });
+    act(() => resize());
+    expect(canvas.style.transform).toBe('scale(1)');
+    key(canvas, '0');
+    expect(canvas.style.transform).toBe('scale(0.25)');
+    expect(isScreenDirty(doc())).toBe(false);
+  });
+
+  it('keeps the view out of the draft and maps drag distances back to canvas units', async () => {
+    const container = await open(A);
+    const canvas = canvasIn(container) as HTMLElement;
+    key(canvas, '-');
+    key(canvas, '-');
+    expect(canvas.style.transform).toBe('scale(0.5)');
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label^="Show grid"]')!.click());
+    expect(canvas.hasAttribute('data-grid')).toBe(false);
+    expect(doc().past).toHaveLength(0);
+    drag(elementIn(container, 'a'), [120, 120], [144, 128]);
+    expect(box('a')).toMatchObject({ x: 64, y: 32 });
+    key(canvas, 'z', { ctrlKey: true });
+    expect(box('a')).toMatchObject({ x: 16, y: 16 });
+    expect(isScreenDirty(doc())).toBe(false);
+  });
+
+  it('pans over a selected object without moving or deselecting it, including after cancellation', async () => {
+    const container = await open(A);
+    const canvas = canvasIn(container);
+    const item = elementIn(container, 'a');
+    const viewport = container.querySelector('.screen__viewport')!;
+    click(item);
+    key(canvas, 'h');
+    pointer(item, 'pointerdown', 110, 120, { button: 0 });
+    pointer(viewport, 'pointermove', 60, 80);
+    expect([viewport.scrollLeft, viewport.scrollTop]).toEqual([50, 40]);
+    pointer(viewport, 'pointercancel', 60, 80);
+    pointer(viewport, 'pointermove', 0, 0);
+    expect(viewport.scrollLeft).toBe(50);
+    key(canvas, 'Escape');
+    expect(viewport.hasAttribute('data-hand')).toBe(false);
+    pointer(item, 'pointerdown', 100, 100, { button: 1 });
+    pointer(viewport, 'pointermove', 80, 100);
+    pointer(viewport, 'pointerup', 80, 100);
+    expect(viewport.scrollLeft).toBe(70);
+    expect(selected()).toEqual(['a']);
+    expect(doc().past).toHaveLength(0);
+  });
+
+  it('accepts a toolbox drop once at the scaled, snapped position and ignores other drops', async () => {
+    const container = await open();
+    const canvas = canvasIn(container);
+    key(canvas, '-');
+    key(canvas, '-');
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 100, 640, 360));
+    const drop = (type: string, value: string) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.setData(type, value);
+      act(() => {
+        // happy-dom does not implement DragEvent's dataTransfer initializer.
+        const event = new MouseEvent('drop', { bubbles: true, cancelable: true, clientX: 282, clientY: 128 });
+        canvas.dispatchEvent(Object.assign(event, { dataTransfer }));
+      });
+    };
+    drop('text/plain', 'text');
+    drop('application/x-mythos-hmi-element', 'unknown');
+    expect(doc().past).toHaveLength(0);
+    drop('application/x-mythos-hmi-element', 'text');
+    expect(box(selected()[0]!)).toMatchObject({ x: 88, y: 40 });
+    expect(doc().past).toHaveLength(1);
+    key(canvas, 'z', { ctrlKey: true });
+    expect(drawnIds()).toEqual([]);
   });
 });

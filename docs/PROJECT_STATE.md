@@ -293,6 +293,18 @@ retention management.
   for the link and the controller, and live values. A blue banner says it is a non-actuating
   preview of the draft and gives the screen's save and release state. No field offers a write.
   Escape or **Exit preview** returns to the editor.
+- The HMI screen workspace fits both axes and offers manual zoom, pan and a dot grid.
+  The selection controls which arrangement tools are visible. The toolbox supports dragging
+  onto the canvas, and Insert works with the task cards collapsed. With no element selected,
+  the Inspector offers a list of drawable elements. With a selection, the binding and
+  geometry appear together. The canvas has separate desktop and narrow Inspector sizes.
+  Navigating the view leaves the draft, history and release unchanged. An unsaved screen
+  participates in the project-close warning even after its editor tab closes.
+  At `4c6f5322`, `./scripts/check.sh --all` passed 1,689 Rust tests with 0 failures and
+  6 ignored across 173 binaries, plus 1,413 frontend tests across 98 files, lint and builds.
+  After replacing fixed sign-in delays in the browser test, Chromium at `2bbb4a36` passed
+  787 checks including all 46 visual comparisons and a 390 px canvas and Inspector check.
+  A separate simulator run covered 320 to 1,440 px. Touch hardware remains unverified.
 - HMI module and UI 0.1.5 add **Compile** next to **Preview**. Engineers can compile a
   saved draft or released screen without changing either one. `mythosctl hmi` lists screen
   IDs and compiles the selected view. `POST /api/v1/projects/{id}/hmi/screens/{screen}/compile`

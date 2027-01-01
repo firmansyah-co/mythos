@@ -1,114 +1,9 @@
 /* The HMI module's styles: the screen editor, its elements, and the operator runtime. The
    workbench's tokens (var(--c-…)) are defined by the workbench and shared. */
 
-/* HMI screens -------------------------------------------------------------- */
+@import './screenWorkspace.css';
 
-.editor__tools-end {
-  margin-left: auto;
-}
-
-/* The screen's own actions and states: in a pane too narrow for one line they wrap onto a
-   second, so none is pushed out of reach. */
-.editor__tools--screen {
-  flex-wrap: wrap;
-  row-gap: 4px;
-  height: auto;
-  min-height: var(--toolbar-h);
-  padding-top: 4px;
-  padding-bottom: 4px;
-}
-
-.screen__viewport {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 16px;
-  background: var(--c-surface-sunken);
-}
-
-.screen__sizer {
-  position: relative;
-}
-
-.screen__canvas {
-  position: absolute;
-  top: 0;
-  left: 0;
-  transform-origin: top left;
-  background-color: var(--c-surface);
-  background-image: radial-gradient(var(--c-rule) 1px, transparent 1px);
-  border: 1px solid var(--c-chrome-border);
-  outline: 0;
-}
-
-.screen__canvas:focus-visible {
-  border-color: var(--c-focus);
-}
-
-.screen__element {
-  position: absolute;
-  cursor: move;
-  user-select: none;
-  touch-action: none;
-  outline: 1px dashed transparent;
-}
-
-.screen__element:hover {
-  outline-color: var(--c-chrome-border);
-}
-
-.screen__element.is-selected {
-  outline: 2px solid var(--c-accent);
-  outline-offset: 1px;
-}
-
-/* In a selection of several, the element the inspector shows is drawn with a double line. */
-.screen__element.is-primary {
-  outline-style: double;
-  outline-width: 4px;
-}
-
-/* Drag the bottom right corner of a single selected element to resize it. */
-.screen__resize {
-  position: absolute;
-  right: -6px;
-  bottom: -6px;
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--c-surface);
-  border-radius: 2px;
-  background: var(--c-accent);
-  cursor: nwse-resize;
-  touch-action: none;
-}
-
-.editor__tools--arrange {
-  gap: 2px;
-  flex-wrap: wrap;
-  height: auto;
-  min-height: var(--toolbar-h);
-}
-
-/* 24 px is the smallest pointer target WCAG 2.2 accepts. */
-.editor__tools--arrange .icon-btn {
-  width: 28px;
-  height: 28px;
-}
-
-.editor__tools--arrange .icon-btn:focus-visible {
-  outline: 2px solid var(--c-focus);
-  outline-offset: 1px;
-}
-
-.editor__tools--arrange .icon-btn:disabled {
-  opacity: 0.4;
-  background: transparent;
-}
-
-.editor__selection {
-  margin-left: auto;
-  font-size: var(--fs-xs);
-}
+.editor__tools-end { margin-left: auto; }
 
 /* An element's box, in the editor, the preview and the runtime alike. Where it is too small for
    what the element draws, it says CUT OFF, in its corner at its foot, where what does not fit is
@@ -298,34 +193,29 @@
 
 .toolbox {
   display: grid;
-  gap: 4px;
-  padding: 6px;
+  gap: var(--gap-1);
+  padding: var(--gap-2);
 }
 
 .toolbox__item {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  border: 1px solid var(--c-chrome-border);
+  gap: var(--gap-2);
+  padding: 9px 8px;
+  border: 1px solid var(--c-rule);
   border-radius: var(--radius);
   background: var(--c-surface);
   text-align: left;
   color: var(--c-accent);
+  cursor: grab;
 }
 
-.toolbox__item:hover {
-  background: var(--c-hover);
-}
-
-.toolbox__item span {
-  display: grid;
-  color: var(--c-text);
-}
-
-.toolbox__item small {
-  color: var(--c-text-muted);
-}
+.toolbox__item:active { cursor: grabbing; }
+.toolbox__item:hover { background: var(--c-hover); border-color: var(--c-accent); }
+.toolbox__item > svg:first-child { color: var(--c-text-muted); }
+.toolbox__item span { display: grid; color: var(--c-text); gap: 2px; }
+.toolbox__item small { font-size: var(--fs-xs); color: var(--c-text-muted); }
 
 .prop-input {
   height: 22px;

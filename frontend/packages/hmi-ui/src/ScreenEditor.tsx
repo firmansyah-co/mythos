@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import type { KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import {
   AlignCenterHorizontal,
@@ -12,44 +12,37 @@ import {
   ClipboardPaste,
   Copy,
   CopyPlus,
-  Eye,
   Redo2,
-  RotateCcw,
-  Save,
   Scissors,
-  Send,
   Trash2,
   Undo2,
 } from 'lucide-react';
 import { GRID, type Alignment, type Box, type KnownElement } from './screenModel';
-import { anyScreenDirty, isScreenDirty, RELEASE_WORDS, releaseState, useScreens } from './screens';
-import { editorId, useWorkbench } from './bridge';
-import { ScreenCompiler } from './ScreenCompiler';
+import { useScreens } from './screens';
+import { useWorkbench } from './bridge';
+import { elementKind } from './elementKinds';
+import { ScreenActions } from './ScreenActions';
+import { insertElement, TOOL_FORMAT } from './Toolbox';
+import { CanvasFooter, PointerTools } from './CanvasTools';
+import { GUTTER, useCanvasView } from './useCanvasView';
 import { ElementBody } from './ScreenElements';
 
 
 /** Edits one HMI screen: a canvas of elements, saved as a draft and released to operators. */
 export function ScreenEditor({ screenId }: { screenId: string }) {
   const doc = useScreens((state) => state.screens.find((screen) => screen.id === screenId));
-  const projectId = useScreens((state) => state.projectId);
   const phase = useScreens((state) => state.phase);
   const loadError = useScreens((state) => state.loadError);
-  const released = useScreens((state) => state.released);
   const busy = useScreens((state) => state.busy);
   const error = useScreens((state) => state.error);
-  const othersDirty = useScreens(anyScreenDirty);
-  const save = useScreens((state) => state.save);
-  const discard = useScreens((state) => state.discard);
-  const release = useScreens((state) => state.release);
-  const remove = useScreens((state) => state.remove);
   const clipboard = useScreens((state) => state.clipboard);
   const selection = useWorkbench((state) => state.selection);
   const select = useWorkbench((state) => state.select);
-  const closeEditor = useWorkbench((state) => state.closeEditor);
-  const startPreview = useWorkbench((state) => state.startPreview);
 
-  const viewport = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(1);
+  const view = useCanvasView(doc?.canvas, selection?.screenId === screenId ? selection.elementId : null);
+  const { scale } = view;
+  // Avoid a dense moiré pattern at small scales. Snapping always uses GRID.
+  const dots = scale < 0.4 ? GRID * 4 : scale < 0.9 ? GRID * 2 : GRID;
   const drag = useRef<Drag | null>(null);
 
   // An undo, a redo or a removal can take away a selected element. The selection then names
@@ -61,22 +54,6 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
     const kept = ids.filter((id) => present.has(id));
     if (kept.length !== ids.length) select(selectionOf(screenId, kept));
   }, [doc, selection, screenId, select]);
-
-  const canvasWidth = doc?.canvas.width;
-  useEffect(() => {
-    const element = viewport.current;
-    if (!element || canvasWidth === undefined) return;
-    const fit = () => {
-      const available = element.clientWidth - 32;
-      // Shrink to fit, never enlarge: one canvas unit is at most one pixel.
-      setScale(available > 0 ? Math.min(1, available / canvasWidth) : 1);
-    };
-    fit();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(fit);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [canvasWidth]);
 
   if (phase === 'idle' || phase === 'loading') {
     return <p className="editor__loading muted">Reading the project's screens…</p>;
@@ -102,9 +79,6 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
     );
   }
 
-  const dirty = isScreenDirty(doc);
-  const state = releaseState(doc, released);
-  const words = RELEASE_WORDS[state];
   const known = doc.canvas.elements.filter((element): element is KnownElement => element.type !== 'unknown');
   const present = new Set(known.map((element) => element.id));
   const selectedIds =
@@ -117,13 +91,16 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
   const editing = useScreens.getState();
   const choose = (ids: string[]) => select(selectionOf(screenId, ids));
 
-  const startDrag = (event: ReactPointerEvent<HTMLElement>, next: Drag) => {
+  const startDrag = (event: ReactPointerEvent<HTMLElement>, next: Omit<Drag, 'pointerId'>) => {
+    if (drag.current) return;
+    view.paper.current?.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture?.(event.pointerId);
     editing.beginGesture(screenId);
-    drag.current = next;
+    drag.current = { ...next, pointerId: event.pointerId };
   };
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>, element: KnownElement) => {
     event.stopPropagation();
+    if (event.button !== 0 || drag.current) return;
     const adding = event.shiftKey || event.ctrlKey || event.metaKey;
     let ids: string[];
     if (adding) {
@@ -152,11 +129,12 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
   // The handle captures the pointer; its moves and release bubble to the element's handlers.
   const onResizeDown = (event: ReactPointerEvent<HTMLSpanElement>, element: KnownElement) => {
     event.stopPropagation();
+    if (event.button !== 0) return;
     startDrag(event, { kind: 'resize', startX: event.clientX, startY: event.clientY, from: [element], pressed: null, moved: false });
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
     const active = drag.current;
-    if (!active) return;
+    if (!active || active.pointerId !== event.pointerId) return;
     const dx = (event.clientX - active.startX) / scale;
     const dy = (event.clientY - active.startY) / scale;
     if (Math.abs(dx) >= GRID / 2 || Math.abs(dy) >= GRID / 2) active.moved = true;
@@ -167,8 +145,9 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
       editing.resizeElement(screenId, box.id, box.width + dx, box.height + dy);
     }
   };
-  const onPointerUp = () => {
+  const onPointerUp = (event: ReactPointerEvent<HTMLElement>) => {
     const active = drag.current;
+    if (!active || active.pointerId !== event.pointerId) return;
     drag.current = null;
     editing.endGesture();
     if (active?.pressed && !active.moved) choose([active.pressed]);
@@ -211,6 +190,15 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
       if (typeof action === 'function') action();
       else run(action);
     };
+    if (event.altKey || drag.current) return;
+    if (!command) {
+      if (key === 'h') return act(() => view.setHand(true));
+      if (key === 'v' || (key === 'Escape' && view.hand)) return act(() => view.setHand(false));
+      if (key === '0') return act(view.fit);
+      if (key === '1') return act(view.actual);
+      if ((key === '+' || key === '=') && view.zoomIn) return act(view.zoomIn);
+      if (key === '-' && view.zoomOut) return act(view.zoomOut);
+    }
     if (command && key === 'z') return act(event.shiftKey ? 'redo' : 'undo');
     if (command && key === 'y') return act('redo');
     if (command && key === 'a') return act(() => choose(known.map((element) => element.id)));
@@ -239,7 +227,10 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
       disabled={!enabled || busy !== null}
       data-action={action}
       onMouseDown={keepFocus}
-      onClick={() => run(action)}
+      onClick={(event) => {
+        if (event.detail) view.paper.current?.focus({ preventScroll: true });
+        run(action);
+      }}
     >
       {icon}
     </button>
@@ -247,90 +238,40 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
   const many = selectedIds.length >= 2;
 
   return (
-    <div className="editor__column" data-testid="screen-editor">
-      <div className="editor__tools editor__tools--screen">
-        <button
-          type="button"
-          className="btn btn--primary"
-          disabled={!dirty || busy !== null}
-          onClick={() => void save(screenId)}
-        >
-          <Save size={13} aria-hidden /> {busy === 'saving' ? 'Saving…' : 'Save screen'}
-        </button>
-        <button type="button" className="btn" disabled={!dirty || busy !== null} onClick={() => discard(screenId)}>
-          <RotateCcw size={13} aria-hidden /> Discard changes
-        </button>
+    <div className="editor__column screen-workspace" data-testid="screen-editor">
+      <ScreenActions doc={doc} />
+      <div className="editor__tools--arrange" role="toolbar" aria-label="Arrange elements" data-testid="arrange-tools">
+        <PointerTools view={view} screenId={screenId} />
         <span className="toolbar__sep" aria-hidden />
-        <button
-          type="button"
-          className="btn"
-          data-testid="preview-screens"
-          title="See the draft as operators would, with live values. Nothing can be written from it."
-          onClick={() => startPreview(screenId)}
-        >
-          <Eye size={13} aria-hidden /> Preview
-        </button>
-        {projectId && <ScreenCompiler key={JSON.stringify([projectId, screenId])} project={projectId}
-          screen={screenId} name={doc.name} dirty={dirty} released={state} busy={busy !== null} />}
-        <button
-          type="button"
-          className="btn"
-          disabled={othersDirty || busy !== null}
-          title={
-            othersDirty
-              ? 'Save or discard the unsaved screens first: a release publishes what is saved'
-              : 'Make the saved screens what operators see'
-          }
-          onClick={() => void release()}
-        >
-          <Send size={13} aria-hidden /> {busy === 'releasing' ? 'Releasing…' : 'Release screens'}
-        </button>
-        {dirty && (
-          <span className="badge badge--warn" data-testid="screen-unsaved">
-            UNSAVED CHANGES
-          </span>
-        )}
-        <span className={`badge badge--${words.tone}`} data-testid="release-state">
-          {words.label}
-        </span>
-        <span className="editor__tools-end">
-          <button
-            type="button"
-            className="btn btn--flat"
-            aria-label="Remove screen"
-            title="Remove this screen from the project"
-            data-testid="remove-screen"
-            disabled={busy !== null}
-            onClick={() => {
-              if (!window.confirm(`Remove the screen “${doc.name}” from the project?`)) return;
-              void remove(screenId).then((removed) => {
-                if (removed) closeEditor(editorId('screen', screenId));
-              });
-            }}
-          >
-            <Trash2 size={15} aria-hidden />
-          </button>
-        </span>
-      </div>
-
-      <div className="editor__tools editor__tools--arrange" role="toolbar" aria-label="Arrange elements" data-testid="arrange-tools">
         {tool('undo', 'Undo', <Undo2 size={15} aria-hidden />, doc.past.length > 0, 'Ctrl+Z')}
         {tool('redo', 'Redo', <Redo2 size={15} aria-hidden />, doc.future.length > 0, 'Ctrl+Shift+Z')}
-        <span className="toolbar__sep" aria-hidden />
-        {tool('duplicate', 'Duplicate', <CopyPlus size={15} aria-hidden />, selectedIds.length > 0, 'Ctrl+D')}
-        {tool('cut', 'Cut', <Scissors size={15} aria-hidden />, selectedIds.length > 0, 'Ctrl+X')}
-        {tool('copy', 'Copy', <Copy size={15} aria-hidden />, selectedIds.length > 0, 'Ctrl+C')}
-        {tool('paste', 'Paste', <ClipboardPaste size={15} aria-hidden />, clipboard !== null, 'Ctrl+V')}
-        {tool('delete', 'Delete selected', <Trash2 size={15} aria-hidden />, selectedIds.length > 0, 'Delete')}
-        <span className="toolbar__sep" aria-hidden />
-        {tool('left', 'Align left edges', <AlignStartVertical size={15} aria-hidden />, many)}
-        {tool('center', 'Align horizontal centres', <AlignCenterVertical size={15} aria-hidden />, many)}
-        {tool('right', 'Align right edges', <AlignEndVertical size={15} aria-hidden />, many)}
-        {tool('top', 'Align top edges', <AlignStartHorizontal size={15} aria-hidden />, many)}
-        {tool('middle', 'Align vertical centres', <AlignCenterHorizontal size={15} aria-hidden />, many)}
-        {tool('bottom', 'Align bottom edges', <AlignEndHorizontal size={15} aria-hidden />, many)}
-        {tool('distribute-horizontal', 'Distribute horizontally', <AlignHorizontalDistributeCenter size={15} aria-hidden />, selectedIds.length >= 3)}
-        {tool('distribute-vertical', 'Distribute vertically', <AlignVerticalDistributeCenter size={15} aria-hidden />, selectedIds.length >= 3)}
+        {(selectedIds.length > 0 || clipboard) && <span className="toolbar__sep" aria-hidden />}
+        <div className="canvas-group" hidden={!selectedIds.length}>
+          {tool('duplicate', 'Duplicate', <CopyPlus size={15} aria-hidden />, selectedIds.length > 0, 'Ctrl+D')}
+          {tool('cut', 'Cut', <Scissors size={15} aria-hidden />, selectedIds.length > 0, 'Ctrl+X')}
+          {tool('copy', 'Copy', <Copy size={15} aria-hidden />, selectedIds.length > 0, 'Ctrl+C')}
+        </div>
+        <div className="canvas-group" hidden={clipboard === null}>
+          {tool('paste', 'Paste', <ClipboardPaste size={15} aria-hidden />, clipboard !== null, 'Ctrl+V')}
+        </div>
+        <div className="canvas-group" hidden={!selectedIds.length}>
+          {tool('delete', 'Delete selected', <Trash2 size={15} aria-hidden />, selectedIds.length > 0, 'Delete')}
+        </div>
+        <div className="canvas-group canvas-alignment" hidden={!many}>
+          <span className="toolbar__sep" aria-hidden />
+          <span className="muted">Align</span>
+          {tool('left', 'Align left edges', <AlignStartVertical size={15} aria-hidden />, many)}
+          {tool('center', 'Align horizontal centres', <AlignCenterVertical size={15} aria-hidden />, many)}
+          {tool('right', 'Align right edges', <AlignEndVertical size={15} aria-hidden />, many)}
+          {tool('top', 'Align top edges', <AlignStartHorizontal size={15} aria-hidden />, many)}
+          {tool('middle', 'Align vertical centres', <AlignCenterHorizontal size={15} aria-hidden />, many)}
+          {tool('bottom', 'Align bottom edges', <AlignEndHorizontal size={15} aria-hidden />, many)}
+        </div>
+        <div className="canvas-group" hidden={selectedIds.length < 3}>
+          <span className="toolbar__sep" aria-hidden />
+          {tool('distribute-horizontal', 'Distribute horizontally', <AlignHorizontalDistributeCenter size={15} aria-hidden />, selectedIds.length >= 3)}
+          {tool('distribute-vertical', 'Distribute vertically', <AlignVerticalDistributeCenter size={15} aria-hidden />, selectedIds.length >= 3)}
+        </div>
         <span className="editor__selection muted" role="status" data-testid="selection-count">
           {selectedIds.length === 0 ? 'Nothing selected' : `${selectedIds.length} selected`}
         </span>
@@ -362,13 +303,36 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
         </div>
       )}
 
-      <div className="screen__viewport" ref={viewport} onPointerDown={() => select(null)}>
+      <div className="screen__viewport" ref={view.viewport} style={{ padding: GUTTER }}
+        data-hand={view.hand || undefined} {...view.panHandlers}
+        onPointerDown={event => {
+          if (event.button === 0 && !drag.current) select(null);
+        }}>
         <div
           className="screen__sizer"
           style={{ width: doc.canvas.width * scale, height: doc.canvas.height * scale }}
         >
           <div
             className="screen__canvas"
+            ref={view.paper}
+            data-grid={view.grid || undefined}
+            onDragOver={event => {
+              if (!event.dataTransfer.types.includes(TOOL_FORMAT)) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = 'copy';
+            }}
+            onDrop={event => {
+              const kind = elementKind(event.dataTransfer.getData(TOOL_FORMAT));
+              if (!kind) return;
+              event.preventDefault();
+              const rect = event.currentTarget.getBoundingClientRect();
+              insertElement(screenId, kind.type, {
+                x: (event.clientX - rect.left) / scale - kind.width / 2,
+                y: (event.clientY - rect.top) / scale - kind.height / 2,
+              });
+              view.setHand(false);
+              event.currentTarget.focus({ preventScroll: true });
+            }}
             role="application"
             aria-label={`Screen ${doc.name}`}
             tabIndex={0}
@@ -377,7 +341,8 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
               width: doc.canvas.width,
               height: doc.canvas.height,
               transform: `scale(${scale})`,
-              backgroundSize: `${GRID * 2}px ${GRID * 2}px`,
+              backgroundSize: `${dots}px ${dots}px`,
+              backgroundPosition: `${0.5 - dots / 2}px ${0.5 - dots / 2}px`,
             }}
             onKeyDown={onKeyDown}
           >
@@ -392,17 +357,20 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
                   data-element-id={element.id}
                   data-element-type={element.type}
                   data-selected={selectedIds.includes(element.id) || undefined}
+                  data-primary={element.id === primaryId || undefined}
                   style={{ left: element.x, top: element.y, width: element.width, height: element.height }}
                   onPointerDown={(event) => onPointerDown(event, element)}
                   onPointerMove={onPointerMove}
                   onPointerUp={onPointerUp}
                   onPointerCancel={onPointerUp}
+                  onLostPointerCapture={onPointerUp}
                 >
                   <ElementBody element={element} />
                   {element.id === primaryId && selectedIds.length === 1 && (
                     <span
                       className="screen__resize"
                       data-testid="resize-handle"
+                      style={{ transform: `scale(${Math.min(3, 1 / scale)})` }}
                       aria-hidden
                       onPointerDown={(event) => onResizeDown(event, element)}
                     />
@@ -413,11 +381,7 @@ export function ScreenEditor({ screenId }: { screenId: string }) {
           </div>
         </div>
       </div>
-      <p className="editor__footnote muted">
-        {doc.canvas.width} × {doc.canvas.height} · shown at {Math.round(scale * 100)} % · drag to move,
-        Shift-click to select more, arrow keys to nudge, Shift+arrow keys to resize, Ctrl+Z to undo,
-        Ctrl+D to duplicate, Ctrl+C, Ctrl+X and Ctrl+V to copy, cut and paste, Delete to remove
-      </p>
+      <CanvasFooter view={view} canvas={doc.canvas} />
     </div>
   );
 }
@@ -435,6 +399,7 @@ type Action =
   | 'distribute-vertical';
 
 interface Drag {
+  pointerId: number;
   kind: 'move' | 'resize';
   startX: number;
   startY: number;

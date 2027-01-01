@@ -354,6 +354,18 @@ Structured Text, Ladder, FBD and SFC editors share these behaviours.
 
 The HMI editor follows the CODESYS toolbox and properties pattern with MythOS contracts.
 
+- A module can request the canvas layout through its editor registration. The project tree
+  marks the active screen. The document actions stay separate from selection and alignment.
+  Keep discard and deletion under **More screen actions**. Keep the release state visible.
+- **Fit** shows the whole screen within the available width and height, up to actual size.
+  Manual zoom stays fixed when the panes resize. **Grid** controls visibility. Snapping
+  remains at eight pixels even when only every second or fourth dot is shown.
+- On a focused canvas, H selects Pan, V selects the pointer, 0 fits and 1 restores actual size.
+  Pan and zoom change only the view. A middle-button drag can pan while using the pointer.
+- The canvas Inspector has a separate remembered height for wide and narrow layouts.
+  When the selection clears, the Properties tab shows a screen summary and an element picker.
+  A hidden Inspector remains available through the pane controls. **Insert** works with the
+  toolbox collapsed. Keep the selection and draft intact when users reopen a pane.
 - Toolbox items are grouped by semantic category.
 - Dragging an item to the canvas creates a draft element.
 - Selecting an element opens its properties and binding inspector.

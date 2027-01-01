@@ -71,7 +71,7 @@ export interface ScreensState {
   create: (name: string) => Promise<string | null>;
   remove: (screenId: string) => Promise<boolean>;
   /** Place a new element of the kind named `type` (see `elementKinds`). */
-  addElement: (screenId: string, type: string) => string | null;
+  addElement: (screenId: string, type: string, position?: { x: number; y: number }) => string | null;
   updateElement: (screenId: string, elementId: string, change: Partial<KnownElement>) => void;
   removeElement: (screenId: string, elementId: string) => void;
   /** Take back the screen's last edit. */
@@ -279,10 +279,10 @@ export const useScreens = create<ScreensState>((set, get) => {
       }
     },
 
-    addElement: (screenId, type) => {
+    addElement: (screenId, type, position) => {
       const doc = get().screens.find((candidate) => candidate.id === screenId);
       if (!doc) return null;
-      const element = newElement(doc.canvas, type);
+      const element = newElement(doc.canvas, type, position);
       if (!element) return null;
       edit(screenId, (canvas) => ({ ...canvas, elements: [...canvas.elements, element] }));
       return element.id;

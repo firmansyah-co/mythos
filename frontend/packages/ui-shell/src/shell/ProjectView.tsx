@@ -11,7 +11,7 @@ import { Inspector } from './Inspector';
 import { moveInTabRow } from './keyboard';
 import { MenuBar, type Menu } from './MenuBar';
 import { ProjectTree } from './ProjectTree';
-import { projectItemCommands, useModuleUi } from '../modules/registry';
+import { moduleEditor, projectItemCommands, useModuleUi } from '../modules/registry';
 import { ModuleTaskCards, OnlineTools } from './TaskCards';
 import { useEditorNames } from './useEditorNames';
 import { useResizable } from './useResizable';
@@ -173,7 +173,12 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
 
   const tree = useResizable({ storageKey: 'mythos.pane.tree', initial: 280, min: 180, max: 520, grow: 'right' });
   const cards = useResizable({ storageKey: 'mythos.pane.cards', initial: 260, min: 200, max: 480, grow: 'left' });
-  const inspector = useResizable({ storageKey: 'mythos.pane.inspector', initial: 230, min: 110, max: 560, grow: 'up' });
+  const active = editors.find((editor) => editor.id === activeEditorId);
+  const canvas = active && moduleEditor(modules, active.kind)?.item.layout === 'canvas';
+  const standardInspector = useResizable({ storageKey: 'mythos.pane.inspector', initial: 230, min: 110, max: 560, grow: 'up' });
+  const canvasInspector = useResizable({ storageKey: 'mythos.pane.canvasInspector', initial: 152, min: 110, max: 560, grow: 'up' });
+  const narrowInspector = useResizable({ storageKey: 'mythos.pane.narrowCanvasInspector', initial: 264, min: 110, max: 560, grow: 'up' });
+  const inspector = !canvas ? standardInspector : layout === 'desktop' ? canvasInspector : narrowInspector;
 
   if (!project) return null;
 
@@ -221,6 +226,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
     <div
       className="pv"
       data-testid="project-view"
+      data-layout={canvas ? 'canvas' : undefined}
       ref={shell}
       data-side-open={panes.tree || panes.taskCards}
       onKeyDown={(event) => {

@@ -569,6 +569,76 @@ try {
       !!await until(`document.activeElement?.dataset.testid === 'compile-screen'`, 2000));
   }
 
+  // View controls manipulate the viewport only. Exercise them after a save so
+  // that even a single stray model edit is visible as an unsaved draft.
+  {
+    const clickTool = async (selector) => {
+      const rect = await evaluate(`__t.rect(${JSON.stringify(selector)})`);
+      await mouseAt(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      await sleep(200);
+    };
+    const fits = `(() => {
+      const v = document.querySelector('.screen__viewport');
+      const c = document.querySelector('[data-testid="screen-canvas"]').getBoundingClientRect();
+      const r = v.getBoundingClientRect();
+      return c.width > 0 && c.height > 0 && c.left >= r.left && c.top >= r.top &&
+        c.right <= r.right && c.bottom <= r.bottom && v.scrollWidth <= v.clientWidth && v.scrollHeight <= v.clientHeight;
+    })()`;
+    check('Fit shows all four canvas edges without scrolling', await evaluate(fits));
+    const fieldId = await evaluate(`document.querySelector('[data-element-type="io_field"]').dataset.elementId`);
+    await evaluate(`__t.type('Select screen element', ${JSON.stringify(fieldId)})`);
+    check('the screen outline selects the I/O field and opens its binding',
+      !!await until(`document.querySelector('[aria-label="Tag"]')?.value === 'BoilerHouse.Unit1.steam_temp'`));
+    await clickTool('[aria-label^="Actual size,"]');
+    const actual = await evaluate(`__t.rect('[data-testid="screen-canvas"]')`);
+    check('actual size restores one pixel per canvas unit', actual.width === 1280 && actual.height === 720);
+    await clickTool('[aria-label="Pan canvas"]');
+    const pane = await evaluate(`__t.rect('.screen__viewport')`);
+    const point = { x: pane.x + pane.width / 2, y: pane.y + pane.height / 2 };
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x - 64, y: point.y - 48, button: 'left', buttons: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x - 64, y: point.y - 48, button: 'left', clickCount: 1 });
+    await sleep(200);
+    const panned = await evaluate(`__t.rect('[data-testid="screen-canvas"]')`);
+    check('pan moves the paper and preserves the selected field',
+      near(panned.x, actual.x - 64) && near(panned.y, actual.y - 48) &&
+      await evaluate(`__t.has('[data-element-type="io_field"][data-selected]')`), JSON.stringify({ actual, panned }));
+    await chord('v', 'KeyV', 86, 0);
+    await chord('0', 'Digit0', 48, 0);
+    check('V and 0 return to selection and fit without editing',
+      await evaluate(`${fits} && __t.has('[aria-label="Select and move"][aria-pressed="true"]') && !__t.has('[data-testid="screen-unsaved"]')`));
+    // Drag over a blank area at the fitted scale. Deliver a final move at the
+    // target so the browser has both dragenter and dragover before release.
+    const tool = await evaluate(`__t.rect('.toolbox__item')`);
+    const paper = await evaluate(`__t.rect('[data-testid="screen-canvas"]')`);
+    const start = { x: tool.x + 60, y: tool.y + 16 };
+    const end = { x: paper.x + paper.width * 0.75, y: paper.y + paper.height * 0.5 };
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...start });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...start, button: 'left', buttons: 1, clickCount: 1 });
+    for (let n = 1; n <= 8; ++n) {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1,
+        x: start.x + (end.x - start.x) * n / 8, y: start.y + (end.y - start.y) * n / 8 });
+    }
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...end, button: 'left', buttons: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left', clickCount: 1 });
+    check('the toolbox places a text field at the scaled drop point',
+      !!await until(`document.querySelectorAll('[data-element-id]').length === 3 &&
+        document.querySelector('[aria-label="X"]')?.value === '880' &&
+        document.querySelector('[aria-label="Y"]')?.value === '344'`));
+    await chord('z', 'KeyZ', 90, CTRL);
+    check('one Undo takes the drop back to the saved draft',
+      await evaluate(`document.querySelectorAll('[data-element-id]').length === 2 && !__t.has('[data-testid="screen-unsaved"]')`));
+    await clickTool('[data-element-type="io_field"]');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
+    await sleep(500);
+    await clickTool('#inspector-tab-properties');
+    check('the compact editor keeps the canvas and binding inspector reachable',
+      await evaluate(`${fits} && __t.has('[data-testid="element-properties"]')`));
+    await shot('e2e_5d_hmi_mobile');
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 });
+    await sleep(500);
+  }
+
   // 8. The operator runtime: the released screen, full screen, with live values. It is opened with
   // a real click, since a browser fills the screen only on a user's gesture (SYS-REQ-085).
   const buttonRect = (text) => evaluate(`(() => { const b = [...document.querySelectorAll('button')]
@@ -704,16 +774,18 @@ try {
   check('Exit runtime asks who leaves, and the runtime stays meanwhile',
     await evaluate(`__t.has('[data-testid="leave-runtime"]') && __t.has('[data-testid="runtime-view"]')`));
   await leaveWith('not the password');
-  await evaluate(`__t.click('Sign in and leave')`); await sleep(800);
+  await evaluate(`__t.click('Sign in and leave')`);
+  await until(`__t.has('[data-testid="leave-runtime-error"]')`, 10000);
   const leaveRefusal = await evaluate(`__t.text('[data-testid="leave-runtime-error"]')`);
   check('a wrong password is refused in the controller’s words, and the runtime stays',
     JSON.stringify(leaveRefusal) === '["unknown user or wrong password"]' &&
     await evaluate(`__t.has('[data-testid="runtime-view"]')`), JSON.stringify(leaveRefusal));
   await shot('e2e_6b_leave_runtime');
   await leaveWith(password);
-  await evaluate(`__t.click('Sign in and leave')`); await sleep(1200);
+  await evaluate(`__t.click('Sign in and leave')`);
   check('the sign-in returns to the workbench, out of the full screen',
-    await evaluate(`__t.has('[data-testid="project-view"]') && !document.fullscreenElement`));
+    await until(`__t.has('[data-testid="project-view"]') && !document.fullscreenElement`, 10000));
+  await until(`__t.has('[data-testid="tree-add-faceplate-type"]')`, 5000);
   const unlockedAs = await me();
   check('the workbench then runs as the account that signed in, unlocked',
     unlockedAs.username === user && unlockedAs.role === 'admin' && unlockedAs.locked === false, JSON.stringify(unlockedAs));
