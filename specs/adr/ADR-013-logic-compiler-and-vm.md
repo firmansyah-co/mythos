@@ -2551,3 +2551,7 @@ edit the same lines. `scripts/check-adr-evidence.sh` fails if a file is not list
 - **End-to-end cases** (the runtimes editor and the Library palette driven in a real browser by `scripts/e2e.sh`, with the two defects they found, 2026-11-24): [`36-e2e-runtimes-and-library-palette.md`](ADR-013-evidence/36-e2e-runtimes-and-library-palette.md)
 - **C8d-2** (each task's state shown, in three slices; C8d-2a: the live-values store keyed by list, and watch, force and live views of a program in a configured runtime; C8d-2c is pull request #204; 2026-12-08): [`37-c8d-2.md`](ADR-013-evidence/37-c8d-2.md)
 - **D4b** (ADR-014: the live values of a data block, per runtime, in the data module's workbench UI; 2026-12-08): [`38-d4b.md`](ADR-013-evidence/38-d4b.md)
+- [Runtime commands and project identity](ADR-013-evidence/39-commands-name-their-project.md)
+- [Module file checks and unreadable retained values](ADR-013-evidence/40-raw-value-in-module-files.md)
+- [Retained files and pending commands during updates](ADR-013-evidence/41-retain-aside-and-asks.md)
+- [Target runtime selection on load](ADR-013-evidence/42-a-load-names-its-runtime.md)

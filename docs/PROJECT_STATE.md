@@ -279,6 +279,13 @@ retention management.
   and `watch_runtime` expose loaded system/task metrics and paged variable snapshots.
   VM 0.6.2 reports the last call per user FC in each completed scan after a rebuild.
   Composite arrays expose member paths such as `bank[2].Opened`. Detailed call history remains unsupported.
+- Verification for library scopes and monitoring at `2b513488` passed Windows GNU Clippy,
+  formatting, Clippy, 1,715 Rust tests with 0 failures and 6 ignored across 173 binaries,
+  1,443 frontend tests in 102 files, typechecking and production builds. The pinned CLI
+  test at `24b57003` covered two projects, a GVL-only dependency, shared runtime data,
+  conflicting writers, private array members and project isolation. With the 12 updated
+  editor images at `b17f7ba8`, Chromium 159 passed 837 checks including 46 visual
+  comparisons. Physical devices and native Windows execution were not measured locally.
 - Project View has a centralized **Add to project** drawer available from the toolbar, Project
   menu, and Project Tree header. It groups the implemented project object families by category,
   exposes the object type before the name is entered, offers folder placement for Logic and Data, and keeps
