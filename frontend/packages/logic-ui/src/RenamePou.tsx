@@ -95,7 +95,7 @@ function Dialog({ project, name }: { project: string; name: string }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const next = value.trim();
-  const valid = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(next) && next.toLowerCase() !== name.toLowerCase();
+  const valid = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(next) && next !== name;
   const close = () => {
     if (!busy) dismiss();
   };

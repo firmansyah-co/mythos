@@ -160,7 +160,11 @@ pub(super) fn plan(data: &Path, req: Rename) -> Result<Value, Refusal> {
     let (obj, source) = selected.ok_or_else(|| error(404, "No editable POU has this name."))?;
     let old = &obj.name;
     let upper = new.to_ascii_uppercase();
-    if names.contains(&upper)
+    // IEC identifiers compare without regard to ASCII case. A case-only change is
+    // still useful as a spelling normalization, but a different object with the
+    // same folded name must remain a conflict.
+    let case_only = old != new && old.eq_ignore_ascii_case(new);
+    if (names.contains(&upper) && !case_only)
         || is_project_type(&project, new)
         || project
             .blocks

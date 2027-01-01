@@ -3202,6 +3202,57 @@ async fn rename_pou_previews_applies_and_protects_the_whole_project() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rename_pou_supports_case_only_spelling_changes() {
+    const IMPORT: &str = "/api/v1/projects/plant/logic/pous";
+    const RENAME: &str = "/api/v1/projects/plant/logic/pous/rename";
+    let rig = rig().await;
+    for source in [
+        "FUNCTION DoubleIt : INT VAR_INPUT n : INT; END_VAR DoubleIt := n * 2; END_FUNCTION",
+        "PROGRAM Caller VAR value : INT; END_VAR value := DoubleIt(4); END_PROGRAM",
+    ] {
+        rig.eng("POST", IMPORT, Some(json!({"source":source})), 201)
+            .await;
+    }
+    let preview = rig
+        .eng(
+            "POST",
+            RENAME,
+            Some(json!({"name":"DoubleIt","new_name":"doubleit","preview":true})),
+            200,
+        )
+        .await;
+    assert_eq!(preview["applied"], false);
+    assert!(rig.project.join("logic/library/DoubleIt.st").exists());
+    let applied = rig
+        .eng(
+            "POST",
+            RENAME,
+            Some(json!({
+                "name":"DoubleIt",
+                "new_name":"doubleit",
+                "revision":preview["revision"]
+            })),
+            200,
+        )
+        .await;
+    assert_eq!(applied["applied"], true);
+    let read = |p: &str| std::fs::read_to_string(rig.project.join(p)).unwrap();
+    assert!(!rig.project.join("logic/library/DoubleIt.st").exists());
+    assert!(read("logic/library/doubleit.st").contains("FUNCTION doubleit"));
+    assert!(read("logic/programs/Caller.st").contains("doubleit(4)"));
+    let check = rig
+        .eng(
+            "POST",
+            "/api/v1/projects/plant/logic/programs/Caller/check",
+            Some(json!({})),
+            200,
+        )
+        .await;
+    assert_eq!(check["ok"], true, "{check}");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rename_pou_tracks_two_graphical_calls_and_only_applies_a_review_once() {
     const IMPORT: &str = "/api/v1/projects/plant/logic/pous";
     const RENAME: &str = "/api/v1/projects/plant/logic/pous/rename";

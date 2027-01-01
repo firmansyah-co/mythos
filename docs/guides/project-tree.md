@@ -59,8 +59,10 @@ the name, kind, language and project-relative file path. Import creates an objec
 running or deploying it. Run **Check** before building.
 
 An invalid identity or multiple declarations give HTTP 400. A name already used by a project
-program or library file gives HTTP 409, including case-only differences. Saving an existing
-object must keep its name and kind. Editing the header alone cannot rename references or
+program or library file gives HTTP 409 when it belongs to a different object. A case-only
+rename of the selected object is supported as a spelling change and uses a staged move that
+works on case-sensitive and case-insensitive filesystems. Saving an existing object must keep
+its name and kind. Editing the header alone cannot rename references or
 convert an FC to an FB.
 
 Older sources stay untouched when opened. Before editing a file with several declarations,
