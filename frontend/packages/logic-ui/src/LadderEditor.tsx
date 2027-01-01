@@ -1016,6 +1016,9 @@ function NetworkView({
       )}
       <div
         className="ld-network__diagram"
+        role="group"
+        aria-label={`Network ${number} diagram`}
+        tabIndex={0}
         ref={holder}
         onClick={(e) => selectAt(e.target as Element, e.shiftKey)}
         onDragOver={(e) => e.preventDefault()}

@@ -332,6 +332,13 @@ and data in **POUs**, and screens and faceplates in **HMI**. Register a module s
 `TreeSection.view`. A section without a view appears in Devices. Only show a secondary tab
 when a module contributes to it. Keep expansion state across tabs.
 
+Within POUs, list editable objects together by user folder and display kind and language as
+badges. Keep the optional kind filter and New folder control outside the ARIA tree. Let the
+user add into the chosen folder, move by drag or keyboard menu, rename with F2 and remove
+empty folders. Include the destination in Add. Show failed placement separately from a
+failed save. Keep installed versions and read-only sources in Library Manager. Show the
+source selection and every exclusion before downloading a checked package.
+
 Use the same editor for a call and its definition. Show both paths in search, even when a parent
 is collapsed. Provide a way to reveal the active editor without taking focus away while typing.
 Keep each contextual Add action accessible by pointer, Insert and the Shift+F10 menu.
@@ -344,8 +351,15 @@ Offer Rename on a stored, editable POU
 and on its resolved task calls through F2 and the context menu. Before applying the change,
 show the source and destination, affected files and any symbol or instance changes. Invalidate
 the preview when the proposed name changes. Keep errors and the proposed name in the dialog.
-The dialog must survive the automatic collapse of the tree at phone widths. Stack variable
-fields in labelled pairs when the six-column declaration table would exceed the pane.
+The dialog must survive the automatic collapse of the tree at phone widths.
+
+Keep the variable toolbar visible above the editor, with the count, disclosure and view
+selector together. Show one surface at a time. Put runtime values and binding actions in
+Monitor. Keep force and stale indicators visible when declarations are folded. Empty
+declarations occupy only the toolbar. Default to three compact table rows, with the column
+headings fixed while scrolling. Support keyboard navigation, filtering and resizing.
+Stack fields in labelled pairs when the six-column table would exceed the pane. Keep
+keyboard help available on demand and show unsupported sections without opening help.
 
 A module should expose:
 

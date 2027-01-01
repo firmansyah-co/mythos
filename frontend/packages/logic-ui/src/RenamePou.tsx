@@ -1,3 +1,4 @@
+import { refreshFolders } from './folders';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { draw } from './draw';
 import { FileCode2, ArrowRight, X } from 'lucide-react';
@@ -72,6 +73,7 @@ async function refresh(project: string, report: Report) {
   }
   host().closeEditor(editor(report), report.name);
   const done = Promise.all([
+    refreshFolders(),
     usePrograms.getState().load(project),
     useLibrary.getState().load(project),
     useRuntimes.getState().load(project),

@@ -12,102 +12,201 @@
   min-height: 0;
 }
 
-/* The program's interface above its body, folded or not; the body takes the rest. */
+/* One persistent control strip above a bounded, independently scrolling grid. */
 .logic-interface {
   flex: none;
-  max-height: 40%;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  container: variables / inline-size;
   border-bottom: 1px solid var(--c-chrome-border);
-  background: var(--c-surface-alt);
-}
-
-.logic-interface__summary {
-  cursor: pointer;
-  padding: 4px 10px;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-}
-
-.logic-interface__summary .muted {
-  font-weight: 400;
-}
-
-.logic-variables {
-  margin: 8px;
-  border: 1px solid var(--c-chrome-border);
-  border-radius: 6px;
   background: var(--c-surface);
 }
-
-.logic-variables__header {
+.variable-bar, .variable-views, .variable-search {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--c-rule);
+  gap: 4px;
 }
-
-.logic-variables__header h4 {
-  margin: 0;
-  font-size: var(--fs-sm);
-}
-
-.logic-variables__header p {
-  margin: 2px 0 0;
-  font-size: var(--fs-xs);
-}
-
-.logic-variables__switch {
-  display: inline-flex;
+.variable-bar {
   flex: none;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--c-chrome-border);
-  border-radius: 5px;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  min-height: 32px;
+  padding: 3px 8px 3px 4px;
   background: var(--c-surface-alt);
 }
-
-.logic-variables__switch .btn {
-  padding: 3px 8px;
+.variable-bar .btn, .variable-views button {
+  gap: 4px;
+  height: 25px;
+  padding: 0 6px;
+  font-size: var(--fs-sm);
+}
+.variable-bar .icon-btn, .variable-content .icon-btn { width: 24px; height: 24px; }
+.variable-bar .variable-toggle { font-weight: 600; padding-inline: 3px; }
+.variable-count {
+  min-width: 18px;
+  padding-inline: 4px;
+  background: var(--c-chrome-strong);
+  border-radius: var(--radius);
   font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
 }
-
-.logic-variables__table-wrap,
-.logic-variables__script {
-  padding: 8px 10px 10px;
+.variable-views {
+  gap: 0;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: 4px;
+  background: var(--c-surface);
 }
-
-.logic-variables__table {
+.variable-views button {
+  position: relative;
+  border: 0;
+  border-radius: 2px;
+  height: 23px;
+  padding-inline: 9px;
+  background: transparent;
+}
+.variable-views button:hover { background: var(--c-hover); }
+.variable-views button[aria-pressed=true] {
+  background: var(--c-select);
+  color: var(--c-text);
+  box-shadow: inset 0 -2px var(--c-accent);
+  font-weight: 600;
+}
+.variable-bar .variable-add { color: var(--c-accent); }
+.variable-space { flex: 1; }
+.variable-bindings { color: var(--c-text-muted); }
+.variable-stale { color: var(--c-warn); }
+.variable-content {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-top: 1px solid var(--c-chrome-border);
+  scroll-padding-top: 24px;
+}
+.variable-content p { margin: 0; padding: 4px 9px; font-size: var(--fs-sm); }
+.variable-tips { color: var(--c-text-muted); padding-block: 3px; }
+.variable-search { padding: 3px 8px; background: var(--c-surface-alt); }
+.variable-search input {
+  height: 24px;
+  min-width: 0;
+  flex: 1;
+  padding-inline: 6px;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: var(--radius);
+}
+.variable-content .logic-variables__table { table-layout: fixed; }
+.variable-content .grid th { height: 22px; padding: 0 6px; font-size: var(--fs-xs); }
+.variable-content .grid td { height: 25px; padding: 0 5px; }
+.variable-content .logic-variables__table td { padding: 0; }
+.logic-variables__table :is(th,td):nth-child(2) { width: 17%; }
+.logic-variables__table :is(th,td):nth-child(3) { width: 26%; }
+.logic-variables__table :is(th,td):nth-child(5) { width: 54px; text-align: center; }
+.logic-variables__table :is(th,td):last-child { width: 32px; text-align: center; }
+.logic-variables__table input:not([type=checkbox]), .logic-variables__table select {
   width: 100%;
-  margin-bottom: 8px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 5px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0;
+  color: var(--c-text);
+  text-overflow: ellipsis;
 }
-
-.logic-variables__table input,
-.logic-variables__table select {
-  width: 100%;
-  min-width: 70px;
-  box-sizing: border-box;
+.logic-variables__table select option { color: var(--c-text); background: var(--c-surface); }
+.logic-variables__table input[type=checkbox] { margin: 0; vertical-align: middle; accent-color: var(--c-accent); }
+.logic-variables__table :is(input, select):enabled:hover { border-color: var(--c-chrome-border); }
+.logic-variables__table :is(input,select,button):focus-visible {
+  background: var(--c-surface);
+  outline: 2px solid var(--c-focus);
+  outline-offset: -2px;
 }
-
-.logic-variables__table th,
-.logic-variables__table td {
-  padding: 5px 6px;
-  vertical-align: middle;
-}
-
+.logic-variables__table :is(input,select):disabled { color: var(--c-text-muted); }
+.logic-variables__table input[aria-invalid=true] { outline-color: var(--c-bad); }
+.logic-variables__table .icon-btn:disabled { visibility: hidden; }
+.logic-variables__table tr:focus-within td { background: var(--c-select); }
+.logic-interface[data-view="script"] .variable-content { flex: 1 1 auto; }
 .logic-variables__textarea {
   display: block;
   width: 100%;
-  min-height: 150px;
-  box-sizing: border-box;
-  resize: vertical;
-  padding: 8px;
-  border: 1px solid var(--c-chrome-border);
-  border-radius: 4px;
-  background: var(--c-surface-sunken);
+  height: 100%;
+  min-height: 48px;
+  resize: none;
+  padding: 5px 10px;
+  border: 0;
+  background: var(--c-surface);
   color: var(--c-text);
-  line-height: 1.45;
+  line-height: 1.4;
+  tab-size: 2;
+}
+.variable-grip {
+  position: relative;
+  height: 6px;
+  flex: none;
+  cursor: row-resize;
+  touch-action: none;
+  background: var(--c-surface-alt);
+}
+.variable-grip::before {
+  content: '';
+  position: absolute;
+  width: 36px;
+  height: 2px;
+  top: 2px;
+  left: calc(50% - 18px);
+  background: var(--c-chrome-border);
+}
+.variable-grip:is(:hover,:focus-visible)::before { background: var(--c-accent); }
+@container variables (max-width: 560px) {
+  .variable-bar { gap: 2px; padding-inline: 3px; }
+  .variable-views button { padding-inline: 5px; }
+  .variable-add span { display: none; }
+  .variable-bar .variable-add { width: 24px; padding: 0; justify-content: center; }
+  .variable-bar .variable-bindings { font-size: var(--fs-xs); padding-inline: 3px; }
+  .variable-bar .variable-views + .variable-bindings[data-empty=true] { display: none; }
+  .variable-content .logic-variables__table :is(th,td) { width: auto; }
+  .variable-content .logic-variables__table td {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: auto;
+    padding: 1px 4px;
+    text-align: left;
+  }
+  .variable-content .logic-variables__table td:last-child { justify-content: flex-end; }
+  .variable-content .logic-variables__table td:nth-child(5) input { flex: none; }
+  .variable-content .logic-variables__table :is(input:not([type=checkbox]),select) {
+    border-color: var(--c-chrome-border);
+    border-radius: var(--radius);
+    background: var(--c-surface);
+  }
+  .logic-variables__table, .logic-variables__table tbody { display: block; }
+  .logic-variables__table thead {
+    position: absolute;
+    width: 1px; height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .logic-variables__table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-block: 3px;
+    border: 1px solid var(--c-rule);
+  }
+  .logic-variables__table tbody td { min-width: 0; border: 0; }
+  .logic-variables__table tbody td::before {
+    flex: none;
+    font-size: var(--fs-xs);
+    color: var(--c-text-muted);
+  }
+  .logic-variables__table td:nth-child(1)::before { content: "Name"; }
+  .logic-variables__table td:nth-child(2)::before { content: "Type"; }
+  .logic-variables__table td:nth-child(3)::before { content: "Section"; }
+  .logic-variables__table td:nth-child(4)::before { content: "Initial"; }
+  .logic-variables__table td:nth-child(5)::before { display: inline; content: "Retain"; }
+  .logic-variables__table td:last-child { text-align: right; }
+  .logic-variables__table input[type="checkbox"] { min-width: auto; width: auto; vertical-align: middle; }
 }
 
 /* One line under the toolbar: what the last request came to. */
@@ -789,38 +888,14 @@ button.logic-diagnostic:hover {
 .pou-rename__body ul { margin: 0; padding-inline-start: 16px; font-family: monospace; line-height: 1.65; }
 
 @media (max-width: 600px) {
+  /* The monitor and binding count wrap together on narrow program editors. */
+  .logic-interface[data-view=table]:has(.variable-views + .variable-bindings) { --variable-extra: 26px; }
   .logic-library-editor > .editor__tools {
     height: auto;
     flex-wrap: wrap;
     gap: 6px;
     padding-block: 6px;
   }
-  .logic-library-editor > .logic-variables { flex: none; overflow: auto; max-height: 46%; }
-  .logic-variables__table, .logic-variables__table tbody { display: block; }
-  .logic-variables__table thead {
-    position: absolute;
-    width: 1px; height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  .logic-variables__table tbody tr {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    margin-bottom: 8px;
-    border: 1px solid var(--c-rule);
-  }
-  .logic-variables__table tbody td { min-width: 0; border: 0; }
-  .logic-variables__table tbody td::before {
-    display: block; font-size: var(--fs-xs); color: var(--c-text-muted);
-    margin-bottom: 2px;
-  }
-  .logic-variables__table td:nth-child(1)::before { content: "Name"; }
-  .logic-variables__table td:nth-child(2)::before { content: "Type"; }
-  .logic-variables__table td:nth-child(3)::before { content: "Section"; }
-  .logic-variables__table td:nth-child(4)::before { content: "Initial value"; }
-  .logic-variables__table td:nth-child(5)::before { display: inline; content: "Retain"; }
-  .logic-variables__table td:last-child { text-align: right; }
-  .logic-variables__table input[type="checkbox"] { min-width: auto; width: auto; vertical-align: middle; }
 }
 
 /* The saved references are a document, so a caller can open alongside the list. */
@@ -856,4 +931,75 @@ button.logic-diagnostic:hover {
 .pou-refs li {
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px;
   padding: 3px 0; font-size: var(--fs-sm); font-variant-numeric: tabular-nums;
+}
+
+/* Project folders and reusable packages share workbench colors in both themes. */
+.logic-folder-tools, .logic-folder-buttons, .logic-packages header, .logic-packages nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.logic-folder-tools { padding: 4px 6px 6px 9px; gap: 2px; }
+.logic-folder-buttons { margin-top: 12px; justify-content: flex-end; flex-wrap: wrap; }
+.tree__node--drop { outline: 2px solid var(--c-accent); outline-offset: -2px; }
+.logic-folder-dialog {
+  width: min(360px, 92vw);
+  color: var(--c-text);
+  background: var(--c-surface);
+  border: 1px solid var(--c-chrome-border);
+  border-radius: 8px;
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+.logic-folder-dialog::backdrop { background: rgb(0 0 0 / 38%); }
+.logic-folder-dialog form, .logic-package-summary { display: grid; gap: 10px; }
+.logic-packages {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px clamp(12px, 3vw, 32px);
+  overflow-wrap: anywhere;
+}
+.logic-packages > * { max-width: 860px; margin-inline: auto; }
+.logic-packages nav { margin-block: 14px; flex-wrap: wrap; border-bottom: 1px solid var(--c-chrome-border); padding-bottom: 12px; }
+.logic-packages header strong { flex: 1; }
+.logic-packages .btn[aria-pressed=true] { color: var(--c-accent); border-color: currentColor; background: var(--c-surface-alt); }
+.logic-package-list, .logic-package-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 14px;
+  border: 0;
+  padding: 0;
+  margin-block: 16px;
+  min-width: 0;
+}
+.logic-package-list > div:first-child .btn {
+  width: 100%;
+  display: grid;
+  justify-content: stretch;
+  text-align: left;
+  white-space: normal;
+  gap: 4px;
+  height: auto;
+  padding: 10px;
+  margin-bottom: 6px;
+}
+.logic-package-summary { padding: 14px; margin-block: 12px; background: var(--c-surface-alt); border: 1px solid var(--c-chrome-border); border-radius: 6px; }
+.logic-package-list .logic-package-summary { margin-top: 0; }
+.logic-package-dep { display: block; margin-top: 6px; }
+.logic-packages summary { cursor: pointer; padding: 6px; }
+.logic-packages pre { overflow: auto; max-height: 40vh; background: var(--c-surface-alt); padding: 12px; }
+.logic-package-fields :is(input,select), .logic-package-list > div { min-width: 0; }
+.logic-packages [role=alert], .logic-folder-dialog [role=alert] { color: var(--c-bad); }
+.logic-folder-tools select {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  appearance: auto;
+  height: 26px;
+  padding-inline: 6px;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: var(--radius);
+  background: var(--c-surface);
+  color: var(--c-text);
 }

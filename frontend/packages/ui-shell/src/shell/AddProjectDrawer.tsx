@@ -19,6 +19,7 @@ export type ProjectAddCategory = 'logic' | 'hardware' | 'runtime' | 'data' | 'hm
 export type ProgramLanguage = 'st' | 'ld' | 'fbd' | 'sfc';
 
 export interface ProjectAddSelection {
+  folder?: string;
   category: ProjectAddCategory;
   type: string;
   name: string;
@@ -112,11 +113,15 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([di
 
 export function AddProjectDrawer({
   initialType,
+  initialFolder = '',
+  folders,
   open,
   onClose,
   onCreate,
 }: {
   initialType?: string;
+  initialFolder?: string;
+  folders?: string[];
   open: boolean;
   onClose: () => void;
   onCreate: (selection: ProjectAddSelection) => boolean | void | ProjectItemCreationResult | Promise<boolean | void | ProjectItemCreationResult>;
@@ -128,6 +133,7 @@ export function AddProjectDrawer({
   const [typeId, setTypeId] = useState('program');
   const [language, setLanguage] = useState<ProgramLanguage>('st');
   const [file, setFile] = useState<File>();
+  const [folder, setFolder] = useState('');
   const [name, setName] = useState('');
   const [query, setQuery] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -157,6 +163,7 @@ export function AddProjectDrawer({
       setLanguage('st');
       setFeedback(null);
       setName('');
+      setFolder(initialFolder);
       setFile(undefined);
       setQuery('');
       restoreFocusRef.current = document.activeElement as HTMLElement | null;
@@ -194,7 +201,7 @@ export function AddProjectDrawer({
       document.removeEventListener('keydown', keydown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [onClose, open, initialType]);
+  }, [onClose, open, initialType, initialFolder]);
 
   const chooseCategory = (next: AddCategory) => {
     setCategoryId(next.id);
@@ -205,6 +212,7 @@ export function AddProjectDrawer({
   };
 
   const importing = selectedType.id === 'import-pou';
+  const canPlace = folders && (category.id === 'logic' || category.id === 'data' || importing);
   const missing = importing ? !file : !name.trim();
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -214,6 +222,7 @@ export function AddProjectDrawer({
     try {
       const completed = await onCreate({
         category: category.id,
+        ...(canPlace && folder ? { folder } : {}),
         type: selectedType.id,
         name: importing ? '' : trimmed,
         ...(importing && file ? { source: await file.text() } : {}),
@@ -370,14 +379,23 @@ export function AddProjectDrawer({
                   />
                   <span className="field__hint">Use a clear name that identifies this object in the project tree.</span>
                 </label>}
-                <div className="add-drawer__location">
+                {canPlace ? <label className="field">
+                  <span className="field__label">Project folder</span>
+                  <select aria-label="Project folder" value={folder} disabled={submitting} onChange={(e) => setFolder(e.target.value)}>
+                    <option value="">Project root</option>
+                    {folders.map((path) => <option key={path} value={path}>{path}</option>)}
+                  </select>
+                  <span className="field__hint">{category.id === 'logic'
+                    ? (name.trim() ? `${name.trim()}.${language === 'st' ? 'st' : 'xml'}` : 'One POU per file.')
+                    : importing ? 'The declaration determines the file name.' : 'The object is placed on first save.'}</span>
+                </label> : <div className="add-drawer__location">
                   <span className="add-drawer__location-icon"><FilePlus2 size={15} aria-hidden /></span>
                   {category.id === 'logic' ? (
                     <span><strong>{selectedType.id === 'program' ? 'Programs' : 'Library'}</strong>
                       <small>{name.trim() ? `${name.trim()}.${language === 'st' ? 'st' : 'xml'}` : 'One POU per file. Its name determines the file name.'}</small>
                     </span>
                   ) : importing ? <span><strong>Automatic file name</strong><small>Programs for PRG, Library for FC and FB.</small></span> : <span><strong>Project root</strong><small>The selected object will appear in its module section.</small></span>}
-                </div>
+                </div>}
                 {feedback && <p className="add-drawer__feedback" role="status">{feedback}</p>}
               </div>
             </div>

@@ -886,6 +886,18 @@ export function server(backend: Backend): Call[] {
       calls.push(call);
       const intercepted = backend.intercept?.(call);
       if (intercepted) return intercepted;
+      if (method === 'GET' && path.endsWith('/logic/folders')) {
+        const objects = [
+          ...backend.programs.map(({ entry }) => ({
+            key: 'program:' + entry.name, name: entry.name, kind: 'program', language: entry.language,
+          })),
+          ...Object.entries(backend.library ?? {}).map(([name, text]) => ({
+            key: 'library:' + name, name, language: backend.libraryLanguages?.[name] ?? 'st',
+            kind: typeof text !== 'string' ? 'source' : /^FUNCTION_BLOCK/i.test(text) ? 'function-block' : 'function',
+          })),
+        ];
+        return Response.json({ folders: [], placements: {}, objects, revision: 'fixture' });
+      }
 
       if (path.endsWith('/api/v1/runtimes')) {
         if (backend.runtimes === 'hangs') return new Promise<Response>(() => undefined);

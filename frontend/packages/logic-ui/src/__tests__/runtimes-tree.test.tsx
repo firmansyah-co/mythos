@@ -262,7 +262,7 @@ describe('the Runtimes section of the project tree', () => {
     const hits = [...tree.querySelectorAll<HTMLButtonElement>('.tree-results button')];
     expect(hits).toHaveLength(2);
     expect(hits[0]?.textContent).toContain('Devices › Runtimes › Line › Task configuration › t');
-    expect(hits[1]?.textContent).toContain('POUs › Programs');
+    expect(hits[1]?.textContent).toContain('POUs › Project objects');
     click(hits[0]!);
     await settle();
     expect(call.closest('[hidden]')).toBeNull();

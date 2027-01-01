@@ -228,6 +228,7 @@ fn read_stored(data: &Path, entry: &PackageEntry) -> Result<Package, String> {
         .map_err(|e| format!("{shown} cannot be read: {e}"))?;
     let package = mythos_logic_package::read(&bytes)
         .map_err(|why| format!("{shown} no longer reads as a package: {why}"))?;
+    validate_sources(&package)?;
     if package.sha256() != entry.sha256 {
         return Err(format!(
             "{shown} does not have the SHA-256 logic/{PACKAGES_FILE} records; it was changed after it was added"
@@ -241,6 +242,52 @@ fn read_stored(data: &Path, entry: &PackageEntry) -> Result<Package, String> {
         ));
     }
     Ok(package)
+}
+
+// A v2 archive has one named FC/FB per file. Do this before accepting
+// declarations for collision checks and again on reads of the pinned archive.
+fn validate_sources(package: &Package) -> Result<(), String> {
+    let manifest = package.manifest();
+    if manifest.format == 1 {
+        return Ok(());
+    }
+    let mut languages = BTreeSet::new();
+    for (path, text) in package.sources() {
+        let obj = super::pou::read(text).map_err(|(_, why)| format!("{path}: {}", why["error"]))?;
+        let ext = if obj.language == "st" { "st" } else { "xml" };
+        if obj.kind == PouKind::Program || *path != format!("src/{}.{ext}", obj.name) {
+            return Err(format!("{path} requires one matching FC or FB."));
+        }
+        if let Some(prefix) = &manifest.namespace {
+            if !obj.name.starts_with(&format!("{prefix}_")) {
+                return Err(format!(
+                    "{path} does not have the declared namespace prefix."
+                ));
+            }
+        }
+        languages.insert(obj.language);
+    }
+    if languages != manifest.languages.iter().map(String::as_str).collect() {
+        return Err("Package languages do not match the sources.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_export(data: &Path, package: &Package) -> Result<(), Refusal> {
+    validate_sources(package).map_err(|why| error(400, why))?;
+    let manifest = package.manifest();
+    let deps = dependencies_of(data, &load(data)?, &manifest.id, &manifest.depends)
+        .map_err(|why| error(409, why))?;
+    check_with(&deps, manifest, package.sources()).map_err(|diagnostics| {
+        error(
+            409,
+            format!(
+                "The exported library does not compile with the selected dependencies. {}",
+                said(&diagnostics)
+            ),
+        )
+    })?;
+    Ok(())
 }
 
 /// A package of the project as every compile is given it: its file read again and checked
@@ -304,10 +351,10 @@ pub(crate) fn of_project(data: &Path) -> (Vec<ProjectPackage>, Vec<Diagnostic>) 
                 // not read, or of a package in a cycle made by hand) is said naming both: the
                 // dependent's sources would otherwise be refused only in the compiler's words.
                 for dependency in package.manifest().depends.iter().filter(|d| {
-                    !file
-                        .packages
-                        .iter()
-                        .any(|p| p.id.eq_ignore_ascii_case(&d.id))
+                    !file.packages.iter().any(|p| {
+                        p.id.eq_ignore_ascii_case(&d.id)
+                            && (package.manifest().format == 1 || p.version == d.version)
+                    })
                 }) {
                     unreadable.push(of_source(
                         shown_path(&entry.id, &entry.version),
@@ -417,6 +464,12 @@ fn declarations(text: &str) -> Vec<(String, Kind)> {
 /// not read yet, or one whose name is broken (the parser's `lost`). A program whose name is lost
 /// is not counted: no name a package declares is compared with a program's.
 fn read_declarations(text: &str) -> (Vec<(String, Kind)>, bool) {
+    if text.trim_start().starts_with('<') {
+        return match super::pou::read(text) {
+            Ok(obj) if obj.kind != PouKind::Program => (vec![(obj.name, Kind::Block)], false),
+            _ => (vec![], true),
+        };
+    }
     let (read, _) =
         mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(text)).source();
     let lost = read.lost.iter().any(|l| *l != Lost::Program);
@@ -480,6 +533,19 @@ fn check_with(
     manifest: &Manifest,
     sources: &[(String, String)],
 ) -> Result<Vec<Value>, Vec<Diagnostic>> {
+    if manifest.format >= 2 {
+        for dep in &manifest.depends {
+            if !dependencies
+                .iter()
+                .any(|(e, _)| e.id.eq_ignore_ascii_case(&dep.id) && e.version == dep.version)
+            {
+                return Err(vec![Diagnostic::whole(format!(
+                    "{} requires {} {}.",
+                    manifest.id, dep.id, dep.version
+                ))]);
+            }
+        }
+    }
     let mut named: Vec<(String, &str)> = Vec::new();
     for (entry, package) in dependencies {
         for (path, text) in package.sources() {
@@ -489,9 +555,13 @@ fn check_with(
     for (path, text) in sources {
         named.push((source_name(&manifest.id, &manifest.version, path), text));
     }
-    let library: Vec<(&str, &str)> = named.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let (library, tc6_library): (Vec<_>, Vec<_>) = named
+        .iter()
+        .map(|(n, t)| (n.as_str(), *t))
+        .partition(|(n, _)| n.ends_with(".st"));
     let blocks = mythos_logic_compiler::library_blocks(&Sources {
         library: &library,
+        tc6_library: &tc6_library,
         ..Default::default()
     })?;
     let own: BTreeSet<String> = sources
@@ -746,6 +816,7 @@ fn assess(data: &Path, package: &Incoming) -> Result<Assessment, Refusal> {
     let mut elsewhere: Vec<(String, String)> = Vec::new();
     for (sources, place) in [
         (&project.library, "the library source"),
+        (&project.library_tc6, "the library source"),
         (&project.types, "the type"),
     ] {
         for (source, text) in sources {
@@ -786,6 +857,7 @@ fn assess(data: &Path, package: &Incoming) -> Result<Assessment, Refusal> {
 
     let sources = project.types.len()
         + project.library.len()
+        + project.library_tc6.len()
         + others.iter().map(|(_, p)| p.sources().len()).sum::<usize>()
         + package.sources.len();
 
@@ -1018,7 +1090,7 @@ fn get(data: &Path, id: &str) -> Result<Value, Refusal> {
             .map(|(path, source)| json!({ "path": path, "source": source }))
             .collect::<Vec<_>>(),
         "dependents": dependents,
-        "versions_checked": false,
+        "versions_checked": manifest.format >= 2,
     });
     match checked {
         Ok(blocks) => {
@@ -1040,6 +1112,7 @@ fn get(data: &Path, id: &str) -> Result<Value, Refusal> {
 fn check(call: &HttpCall, data: &Path) -> Result<Value, Refusal> {
     let (bytes, _) = given_file(call)?;
     let read = mythos_logic_package::read(&bytes).map_err(|why| error(400, why))?;
+    validate_sources(&read).map_err(|why| error(400, why))?;
     let package = Incoming {
         manifest: read.manifest(),
         sources: read.sources(),
@@ -1059,7 +1132,7 @@ fn check(call: &HttpCall, data: &Path) -> Result<Value, Refusal> {
             .present
             .as_ref()
             .map(|p| json!({ "version": p.version, "sha256": p.sha256 })),
-        "versions_checked": false,
+        "versions_checked": package.manifest.format >= 2,
     });
     match &assessed.checked {
         Some(Ok(blocks)) => answer["blocks"] = json!(blocks),
@@ -1079,6 +1152,7 @@ fn check(call: &HttpCall, data: &Path) -> Result<Value, Refusal> {
 fn add(call: &HttpCall, data: &Path) -> Result<(Value, PackageEntry), Refusal> {
     let (bytes, file_name) = given_file(call)?;
     let read = mythos_logic_package::read(&bytes).map_err(|why| error(400, why))?;
+    validate_sources(&read).map_err(|why| error(400, why))?;
     let package = Incoming {
         manifest: read.manifest(),
         sources: read.sources(),
@@ -1106,7 +1180,7 @@ fn add(call: &HttpCall, data: &Path) -> Result<(Value, PackageEntry), Refusal> {
     file.packages.push(entry.clone());
     save(data, &mut file)?;
     Ok((
-        json!({ "added": entry_json(&entry), "blocks": blocks, "versions_checked": false }),
+        json!({ "added": entry_json(&entry), "blocks": blocks, "versions_checked": package.manifest.format >= 2 }),
         entry,
     ))
 }
@@ -1134,6 +1208,7 @@ fn library_checks(project: &Project) -> Result<(), Vec<Diagnostic>> {
     let given = super::given(project);
     mythos_logic_compiler::library_blocks(&Sources {
         library: &given.library,
+        tc6_library: &given.tc6_library,
         data: &given.data,
         ..Default::default()
     })
@@ -1237,7 +1312,7 @@ fn users_of(data: &Path, entry: &PackageEntry) -> Use {
             None => {}
         }
     }
-    if project.library.is_empty() {
+    if project.library.is_empty() && project.library_tc6.is_empty() {
         return found;
     }
     match library_checks(&project) {
@@ -1247,7 +1322,7 @@ fn users_of(data: &Path, entry: &PackageEntry) -> Use {
                 .packages
                 .retain(|p| !p.id.eq_ignore_ascii_case(&entry.id));
             if let Err(diagnostics) = library_checks(&without) {
-                for (source, text) in &project.library {
+                for (source, text) in project.library.iter().chain(&project.library_tc6) {
                     if !diagnostics
                         .iter()
                         .any(|d| d.source.as_deref() == Some(source.as_str()))

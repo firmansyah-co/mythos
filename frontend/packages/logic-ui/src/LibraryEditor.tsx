@@ -465,6 +465,7 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
       )}
       <LibraryVariablesPanel
         rows={variableRows}
+        script={stModel?.script}
         readOnly={!may}
         graphical={doc.language !== 'st'}
         pouType={graphicalInterface?.pouType}

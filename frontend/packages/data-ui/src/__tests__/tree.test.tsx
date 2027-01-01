@@ -8,6 +8,7 @@ import {
   allByTestId,
   byTestId,
   click,
+  emit,
   endTest,
   press,
   project,
@@ -189,6 +190,24 @@ describe('the Data section of the project tree', () => {
     });
     expect(texts(tree, 'tree-block-gone')).toEqual(['Runtime oven carries data block Old, which the project no longer has.']);
     expect(byTestId(tree, 'tree-runtimes-error')).toBeNull();
+  });
+
+  it('rechecks runtime membership when a block is deleted after an unload', async () => {
+    const backend: Backend = {
+      types: { Recipe: RECIPE },
+      blocks: [{ name: 'Line1', type: 'Recipe', retain: false }],
+      config: { instances: [
+        { id: 'press', data: [{ name: 'Line1', type: 'Recipe', layout: '0123456789abcdef', size: 4, members: [] }] },
+      ] },
+    };
+    const { tree } = await opened(backend);
+    backend.config = { instances: [] };
+    backend.blocks = [];
+    emit('DATA_CHANGED', { project: 'plant', what: 'block', name: 'Line1', change: 'deleted' });
+    await settle();
+    expect(useData.getState().blocks).toEqual([]);
+    expect(useData.getState().runtimes).toEqual([]);
+    expect(allByTestId(tree, 'tree-block-gone')).toEqual([]);
   });
 
   it('a runtimes configuration that cannot be read is said under Data blocks, not taken for none', async () => {

@@ -28,6 +28,8 @@ export interface StInterfaceModel {
 }
 
 const SECTION_RE = /\b(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_GLOBAL|VAR_TEMP|VAR_STAT|VAR)\b([^]*?)\bEND_VAR\b/gi;
+// For compact imports a declaration may begin on the POU header line.
+const INLINE_HEADER = /^(\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+[A-Za-z_]\w*(?:[ \t]*:[ \t]*[A-Za-z_]\w*)?)[ \t]+(?=VAR(?:_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT)?\b)/i;
 const HEADER_RE = /^(\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\b[^\r\n]*)(?:\r?\n|$)/i;
 const FOOTER_RE = /^\s*END_(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s*$/im;
 const NAME_RE = /^[A-Za-z_]\w*$/;
@@ -75,9 +77,10 @@ export function serializeStDeclarations(rows: StVariableRow[]): string {
 /** Parse an IEC source into the declaration model and executable body. */
 export function parseStInterface(input: string): StInterfaceModel {
   const source = lineEnds(input);
-  const headerMatch = HEADER_RE.exec(source);
+  const inline = INLINE_HEADER.exec(source);
+  const headerMatch = inline ?? HEADER_RE.exec(source);
   const headerEnd = headerMatch ? headerMatch[0].length : 0;
-  const footerMatch = FOOTER_RE.exec(source);
+  const footerMatch = FOOTER_RE.exec(source) ?? (inline && /\bEND_(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s*$/i.exec(source));
   const footerStart = footerMatch?.index ?? source.length;
   const footer = footerMatch ? source.slice(footerStart, footerStart + footerMatch[0].length).trim() : '';
   const trailer = footerMatch ? source.slice(footerStart + footerMatch[0].length).replace(/^\n/, '') : '';
@@ -113,7 +116,7 @@ export function parseStInterface(input: string): StInterfaceModel {
   const declarationStart = first?.index ?? headerEnd;
   const bodyStart = (last.index ?? headerEnd) + last[0].length;
   const body = source.slice(bodyStart, footerStart).replace(/^\n+|\n+$/g, '');
-  const bodyLine = source.slice(0, bodyStart).split('\n').length + 1;
+  const bodyLine = source.slice(0, bodyStart).split('\n').length + (source[bodyStart] === '\n' ? 1 : 0);
   const script = source.slice(declarationStart, bodyStart).trim();
   return { prologue, header, footer, trailer, body, bodyLine, bodyEndLine: source.slice(0, footerStart).split('\n').length, rows, script, parsed: true };
 }

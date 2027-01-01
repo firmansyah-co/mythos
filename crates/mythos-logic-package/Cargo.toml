@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Reads a MythOS library package (ADR-015): a zip of a manifest, checksums and Structured Text sources, given whole or refused with words"
+description = "Reads a MythOS library package (ADR-015): a zip of a manifest, checksums and ST or PLCopen XML sources, given whole or refused with words"
 
 [lints]
 workspace = true

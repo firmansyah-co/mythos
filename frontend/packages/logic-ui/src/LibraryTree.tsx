@@ -23,7 +23,7 @@ const languageMark = (language: LibraryLanguage = 'st') => (
  * with the count the module gave; one that could not be checked is NOT CHECKED, with why; one
  * that checks carries no mark, since that says nothing of the programs (each is checked apart).
  */
-function StoredState({ stored }: { stored: StoredCheck | null }) {
+export function StoredState({ stored }: { stored: StoredCheck | null }) {
   if (stored === null) return null;
   if (stored.answer === null) {
     return (
@@ -51,9 +51,7 @@ function StoredState({ stored }: { stored: StoredCheck | null }) {
 
 export function LibraryTree({
   openEditor,
-  addItem,
 }: {
-  addItem?: (type: string) => void;
   openEditor: (name: string) => void;
 }) {
   const project = useProject((state) => state.project);
@@ -120,55 +118,25 @@ export function LibraryTree({
           : undefined
       }
     >
-      {(['function', 'function_block'] as const).map((kind) => {
-        const fc = kind === 'function';
-        const label = fc ? 'Functions' : 'Function blocks';
+      {resolved.sort((a, b) => a.block.name.localeCompare(b.block.name)).map(({ block, source }) => {
+        const fc = block.kind === 'function';
         return (
           <TreeNode
-            key={kind}
+            key={block.name}
             depth={2}
-            icon={<Folder size={14} />}
-            label={label}
-            mark={<span className="tree__mark">{fc ? 'FC' : 'FB'}</span>}
-            action={
-              editable && addItem
-                ? {
-                    label: fc ? 'Add function' : 'Add function block',
-                    run: () => addItem(fc ? 'function' : 'function-block'),
-                  }
-                : undefined
-            }
-          >
-            {resolved
-              .filter(({ block }) => block.kind === kind)
-              .map(({ block, source }) => (
-                <TreeNode
-                  key={block.name}
-                  depth={3}
-                  icon={fc ? <SquareFunction size={14} /> : <Boxes size={14} />}
-                  label={block.name}
-                  testId="tree-library-declaration"
-                  editor={source && `${LIBRARY_EDITOR}:${source}`}
-                  onOpen={source ? () => openEditor(source) : undefined}
-                  onFindReferences={source === block.name ? () => findReferences(source) : undefined}
-                  onRename={editable && source === block.name ? () => requestRename(source) : undefined}
-                  mark={
-                    source ? (
-                      <>
-                        {docs[source] && isDirty(docs[source]) && unsavedMark}
-                        <span className="tree__mark" title={block.source}>
-                          {(languages[source] ?? 'st').toUpperCase()}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="tree__mark" title={block.package ? 'Package' : 'Source unknown'}>
-                        {block.package ?? (fc ? 'FC' : 'FB')}
-                      </span>
-                    )
-                  }
-                />
-              ))}
-          </TreeNode>
+            icon={fc ? <SquareFunction size={14} /> : <Boxes size={14} />}
+            label={block.name}
+            testId="tree-library-declaration"
+            editor={source && `${LIBRARY_EDITOR}:${source}`}
+            onOpen={source ? () => openEditor(source) : undefined}
+            onFindReferences={source === block.name ? () => findReferences(source) : undefined}
+            onRename={editable && source === block.name ? () => requestRename(source) : undefined}
+            mark={<>
+              {source && docs[source] && isDirty(docs[source]) && unsavedMark}
+              <span className="tree__mark" title={block.source}>{fc ? 'FC' : 'FB'}</span>
+              {source ? languageMark(languages[source]) : <span className="tree__mark">{block.package}</span>}
+            </>}
+          />
         );
       })}
       {separate && separate.length > 0 && (

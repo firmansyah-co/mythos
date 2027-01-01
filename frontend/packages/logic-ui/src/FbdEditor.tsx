@@ -693,6 +693,9 @@ function NetworkView({
       )}
       <div
         className="ld-network__diagram"
+        role="group"
+        aria-label={`Network ${number} diagram`}
+        tabIndex={0}
         ref={holder}
         data-testid="fbd-network-diagram"
         onClick={(e) => selectAt(e.target as Element)}

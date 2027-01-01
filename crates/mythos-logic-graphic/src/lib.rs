@@ -293,6 +293,38 @@ pub fn lower_project_with_probes(
     st: Option<&Source>,
     project: &mythos_logic_st::Project,
 ) -> Result<(Unit, Vec<Probe>), Vec<Diagnostic>> {
+    lower_documents(ld, st, project, mythos_logic_st::lower_tree_in)
+}
+
+/// Lower with a mixed ST and TC6 library already checked in isolation.
+pub fn lower_in_checked_project(
+    ld: &[Source],
+    st: Option<&Source>,
+    project: &mythos_logic_st::Project,
+) -> Result<(Unit, Vec<Probe>), Vec<Diagnostic>> {
+    lower_documents(ld, st, project, mythos_logic_st::lower_in_checked_project)
+}
+
+/// Inspect a mixed library with its synthetic entry point. Keep even the ST
+/// declarations that no diagram or program calls yet.
+pub fn check_library(
+    ld: &[Source],
+    entry: &Source,
+    project: &mythos_logic_st::Project,
+) -> Result<Unit, Vec<Diagnostic>> {
+    lower_documents(ld, Some(entry), project, mythos_logic_st::check_whole).map(|(unit, _)| unit)
+}
+
+fn lower_documents(
+    ld: &[Source],
+    st: Option<&Source>,
+    project: &mythos_logic_st::Project,
+    lower: impl FnOnce(
+        ast::Source,
+        Vec<Diagnostic>,
+        &mythos_logic_st::Project,
+    ) -> Result<Unit, Vec<Diagnostic>>,
+) -> Result<(Unit, Vec<Probe>), Vec<Diagnostic>> {
     let several = ld.len() + st.is_some() as usize + project.library.len() > 1;
     let (mut tree, mut diags) = match st {
         Some(st) => parser::Parser::new(lexer::tokens(st.text)).source(),
@@ -344,7 +376,7 @@ pub fn lower_project_with_probes(
         // can name them (two underscores, §6.1.2).
         tree.types.extend(sfc::types(Span::default()));
     }
-    let mut out = match mythos_logic_st::lower_tree_in(tree, diags, project) {
+    let mut out = match lower(tree, diags, project) {
         Ok(unit) if said_about_documents.is_empty() => return Ok((unit, probes)),
         Ok(_) => Vec::new(),
         Err(diags) => diags,

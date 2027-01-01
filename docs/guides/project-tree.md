@@ -32,8 +32,26 @@ The IDE uses that spelling for the declaration, file and tree entry.
 | Function block (FB) | `logic/library/Valve.st` | `logic/library/Valve.xml` |
 
 Each source holds one top-level POU. Keep local variables and the interface with that object.
-Define shared types under **POUs → Data → User types**. Package declarations are read-only.
-If the library check fails, open the affected project source under **Library → Source files**.
+Define shared types with **Add → Data**. Package declarations are read-only.
+If the library check fails, open the affected project source under **Project objects**.
+
+## Variable declarations and monitoring
+
+Use **Variables** above the editor to fold the panel. Its count stays visible. An empty
+table needs only the toolbar. Use **+** to add a row and type over the selected name.
+The magnifier filters by variable name, type or IEC section. Escape closes the filter.
+
+- **Table** edits the declaration fields. Tab moves across a row. ↑, ↓ and Enter move
+  between text fields in the same column. Insert adds a row.
+- **Script** edits the IEC declarations. Switching views does not save or deploy a POU.
+- **Monitor** on an ST program shows compiled values, forces and tag bindings. Graphical
+  programs open on this view. A stale indicator means the last compiled list may differ
+  from the current source or project. Use **Check** to refresh it.
+
+Drag the lower edge to adjust the height limit. With the divider focused, use ↑ or ↓ to
+change it, Home or End to reach a limit, and Enter to reset. A double-click also resets
+the height. The workbench remembers the limit and collapsed state in local browser storage.
+Use **?** for keyboard hints and guidance specific to the interface.
 
 ## Importing one file
 
@@ -68,6 +86,101 @@ convert an FC to an FB.
 Older sources stay untouched when opened. Before editing a file with several declarations,
 keep a backup and separate them into individual files. A legacy name mismatch must also be
 resolved before saving. Review references and run **Check** after reorganizing a project.
+
+## Mixed project folders
+
+Open **POUs → Project objects**. Programs, functions, function blocks, user types and data
+blocks can share a folder, including at the root. The badges identify PRG, FC, FB, DUT and
+DB. Use **All object types** to filter the view. A source whose declaration cannot be
+identified appears as **Source**. Open its editor to repair it.
+
+1. Click **New folder** above the tree. Right-click a folder or use Shift+F10 to create a
+   subfolder. Use F2 on the folder to change its spelling.
+2. Use **+** or Insert on a folder to open **Add to project**. Choose the object type,
+   language and **Project folder**. Data drafts acquire a stored placement on first save.
+3. Drag an object or folder onto its destination. **Move to folder** offers the same
+   operation by keyboard. Move to **Project objects** to return to the root.
+4. Only empty folders can be removed. If another engineer changes the tree, review the
+   refreshed placement before trying again. A failed placement after a successful save
+   leaves the object available. Move it again without creating a duplicate.
+
+Paths use `/` between segments. Create the parent first. Each segment has 1–64 characters.
+The maximum depth is 12. The project stores display paths in `logic/folders.json`. Folder
+moves preserve source paths, task assignments, tag addresses and POU references. Renaming
+a POU updates its placement in the same reviewed change. An unplaced object belongs at the
+root. Installed packages have their own read-only source view in **Library Manager**.
+
+With controller access configured, the following commands organize existing objects.
+Use the exact keys reported by `list`. For a new file, `mythosctl import-pou plant_a draft.st --folder Line` imports and places the object after `Line` exists. `move` takes a full new path including the folder's
+name. `place` takes an existing folder or an empty argument for the root.
+
+```sh
+mythosctl folders plant_a list
+mythosctl folders plant_a create Line
+mythosctl folders plant_a create Line/Drives
+mythosctl folders plant_a place library:Valve Line/Drives
+mythosctl folders plant_a place program:Main Line
+mythosctl folders plant_a place type:Recipe Line
+mythosctl folders plant_a place block:Batch Line
+mythosctl folders plant_a move Line/Drives Line/Motion
+mythosctl folders plant_a list --kind function-block
+mythosctl folders plant_a place library:Valve ''
+mythosctl folders plant_a remove Line/Motion
+mythosctl folders plant_a place library:Valve Line
+```
+
+`GET /api/v1/projects/<id>/logic/folders` returns the folders, placements, objects and a
+revision. `POST` to that route with the revision and an action. Use `path` for `create`
+or `remove`, `path` and `destination` for `move`, and `object` and `destination` for
+`place`. The CLI reads the current revision automatically unless supplied with
+`folders plant_a --revision REVISION …`. MCP exposes `list_logic_folders` and
+`edit_logic_folders`.
+
+## Library Manager
+
+Choose **Export as library** on a folder, or open **POUs → Library Manager → Export folder**.
+Save edits first. Specify a package ID, name, version and license. Select installed
+dependencies to pin their exact versions. **Check export** compiles the saved FC and FB
+copies with those dependencies. The check fails if the selection needs a missing definition.
+Review the included files and excluded programs, types and data blocks before **Download ZIP**.
+
+The optional namespace prefix rewrites declarations and references in the exported copies.
+For example, `Motion` exports `Valve` as `Motion_Valve`. Use that identifier in the consumer.
+The PLC compiler has no dotted package namespace. Format 2 supports one FC or FB per
+ST or PLCopen XML file, including LD, FBD and SFC. Format 1 remains readable with its
+original ST and dependency rules.
+
+In the receiving project open **Check & install** and select the ZIP. Review the
+manifest, checksum and any diagnostics. **Install in project** adds the checked bytes.
+**Installed** shows the pinned version, sources, dependencies and known dependents.
+Review callers before confirming removal. A required package or a package with a known
+consumer cannot be removed. Check and build the receiving project before deployment.
+Checking or installing a library never loads a runtime.
+
+```sh
+mythosctl library plant_a export Line --id org.example.motion --name Motion \
+  --version 1.0.0 --license MIT --namespace Motion
+mythosctl library plant_a export Line --id org.example.motion --name Motion \
+  --version 1.0.0 --license MIT --namespace Motion --allow-excluded --out motion.zip
+mythosctl library plant_b check motion.zip
+mythosctl library plant_b install motion.zip
+mythosctl library plant_b list
+mythosctl library plant_b show org.example.motion
+mythosctl library plant_b remove org.example.motion --yes
+```
+
+Run the export example with at least one FC or FB under `Line`. Repeat `--depend ID` for
+each direct dependency. Omitting `--out` previews the manifest and exclusions. Writing a
+mixed selection requires `--allow-excluded`. The CLI refuses to overwrite a file.
+
+The same project Logic API exposes `POST /folders/export` with `path`, `id`, `name`,
+`version`, `license`, optional `namespace` and an optional `depends` array of installed
+IDs. It returns the manifest, exclusions, SHA-256 and base64 ZIP. Use `GET /packages`,
+`GET /packages/<id>`, `POST /packages/check`, `POST /packages` and `DELETE /packages/<id>`
+for package operations. Both POSTs take a base64 `file` and optional `file_name`.
+MCP offers `export_logic_folder`, `list_logic_packages`, `get_logic_package`,
+`check_logic_package`, `add_logic_package` and `remove_logic_package`. Viewers may
+list, inspect and check packages. Mutations and export require engineer access.
 
 ## Finding direct references
 
