@@ -842,7 +842,22 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// The nested clap derive exceeds a 1 MiB main stack in unoptimised builds.
+// Give parsing and dispatch the same stack budget on all supported hosts.
 fn main() -> ExitCode {
+    match std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(dispatch)
+    {
+        Ok(thread) => thread.join().unwrap_or(ExitCode::FAILURE),
+        Err(error) => {
+            eprintln!("Cannot start mythosctl: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch() -> ExitCode {
     let cli = Cli::parse();
     let json_output = cli.json;
     match run(cli) {

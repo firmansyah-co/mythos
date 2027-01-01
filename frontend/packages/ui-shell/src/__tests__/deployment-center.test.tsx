@@ -395,36 +395,56 @@ describe('Recovery', () => {
 });
 
 describe('Git recovery', () => {
-  it('shows escaped diff and XML validation before a reviewed restore', async () => {
+  it('escapes XML, clears stale previews and distinguishes preview from publication', async () => {
+    const commit = 'a'.repeat(40);
+    const calls: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
       const json = (value: unknown) => new Response(JSON.stringify(value));
       if (path === '/api/v1/projects') return json(['Line']);
       if (path === '/api/v1/pairings') return json({ peers: [] });
-      if (path === '/api/v1/recovery') return json(null);
+      if (path === '/api/v1/recovery') return json(JSON.parse(String(init?.body)).action === 'list' ? { archives: [] } : null);
       if (path === '/api/v1/recovery/git') {
         const body = JSON.parse(String(init?.body));
-        if (body.action === 'inspect') return json({ commit: 'abcdef1234567890', branch: 'main', remote: 'https://github.com/acme/line', github_url: 'https://github.com/acme/line/commit/abcdef', xml: { safe: true, files: ['logic/ladder.xml'] } });
-        if (body.action === 'diff') return json({ commit: 'abcdef1234567890', diff: '<project>\n+ <rung/>\n</project>', truncated: false, xml: { safe: true, files: ['logic/ladder.xml'] }, github_url: 'https://github.com/acme/line/compare/abcdef' });
-        return json({ commit: 'abcdef1234567890', restored: body.confirm, revision: 'git-reviewed', projects: [] });
+        calls.push(body);
+        const result = { commit, xml: { safe: true, files: ['logic/ladder.xml'] } };
+        if (body.action === 'inspect') return json({ ...result, github_url: 'https://github.com/acme/line/commit/' + commit });
+        if (body.action === 'diff') return json({ ...result, github_url: 'https://example.invalid/commit/' + commit,
+          diff: '@@ -1 +1 @@\n-<project/>\n+<project><rung/></project>', worktree: true });
+        return json({ ...result, restored: body.confirm, destination: body.destination, revision: 'reviewed',
+          projects: [{ source: 'Line', destination: body.destination, stopped: ['Vm'], files: 4 }] });
       }
-      return new Response(JSON.stringify({ error: 'not in test' }), { status: 404 });
+      return json({});
     }));
     const view = render(<DeploymentCenterSettings />);
     clickButton(view, 'Recovery');
     await settle();
-    const repo = view.querySelector('[aria-label="Git repository path"]') as HTMLInputElement;
-    const project = view.querySelector('[aria-label="Git project path"]') as HTMLInputElement;
-    typeInto(repo, '/tmp/line');
-    typeInto(project, 'Line');
+    typeInto(view.querySelector('[aria-label="Git repository path"]'), '/tmp/line');
     clickButton(view, 'Inspect');
     await settle();
-    expect(view.textContent).toContain('XML validated');
+    expect(view.textContent).toContain('XML syntax checked');
+    expect(view.textContent).toContain('Checkout branch UNKNOWN');
     expect(view.textContent).toContain('Open GitHub');
     clickButton(view, 'Show diff');
     await settle();
-    expect(view.querySelector('[aria-label="Git diff"]')?.textContent).toContain('<project>');
-    expect(view.querySelector('[aria-label="Git diff"]')?.innerHTML).toContain('&lt;project&gt;');
-    expect(view.querySelector('[aria-label="Git diff"]')?.innerHTML).not.toContain('<project>');
+    expect(view.textContent).not.toContain('Open GitHub');
+    expect(view.querySelector('.git-diff__add')?.textContent).toContain('<rung/>');
+    expect(view.querySelector('.git-diff__remove')?.textContent).toContain('<project/>');
+    expect(view.querySelector('.git-diff rung')).toBeNull();
+    typeInto(view.querySelector('[aria-label="Git restore destination"]'), 'New');
+    clickButton(view, 'Preview Git restore');
+    await settle();
+    expect(view.textContent).toContain('RUN disabled for Vm');
+    typeInto(view.querySelector('[aria-label="Git reference"]'), 'main');
+    expect(view.textContent).not.toContain('Restore inactive copy');
+    clickButton(view, 'Inspect');
+    await settle();
+    clickButton(view, 'Preview Git restore');
+    await settle();
+    clickButton(view, 'Restore inactive copy');
+    await settle();
+    expect(calls.at(-1)).toMatchObject({ reference: 'main', confirm: true, revision: 'reviewed' });
+    expect(view.textContent).toContain('Restored New as an inactive copy');
+    expect(view.textContent).not.toContain('Restore inactive copy');
   });
 });

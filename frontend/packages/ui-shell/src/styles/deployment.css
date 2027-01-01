@@ -241,4 +241,21 @@
 .git-diff__add { color: var(--c-good); background: color-mix(in srgb, var(--c-good) 12%, transparent); }
 .git-diff__remove { color: var(--c-bad); background: color-mix(in srgb, var(--c-bad) 12%, transparent); }
 .git-diff__meta, .git-diff__hunk { color: var(--c-accent); }
-.git-diff span { display: inline-block; min-width: 100%; }
+
+.git-source {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+}
+.git-source label { display: grid; gap: var(--gap-1); min-width: 0; }
+.git-source input, .git-review + .deploy-line input { min-width: 0; max-width: 100%; }
+.git-diff i {
+  display: inline-block;
+  width: 5ch;
+  margin-right: 1ch;
+  text-align: right;
+  color: var(--c-text);
+  user-select: none;
+  font-style: normal;
+}
+.git-diff span { display: block; width: max-content; min-width: 100%; }
+.recovery-source .deploy-select { flex: 1 1 225px; }

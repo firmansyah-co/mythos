@@ -126,12 +126,12 @@ Physical display hardware and firmware delivery were not tested.
 
 ### Product profiles and deployment
 
-- Git/GitHub recovery source is available beside encrypted archives. An administrator can inspect
-  a local worktree, fetch an existing remote, view bounded diffs and restore a reviewed commit as
-  an inactive project through Deployment Center or `mythosctl recovery git`. XML files use bounded
-  parser validation and escaped diff rendering. GitHub authentication remains Git's credential
-  helper concern and is never stored by MythOS. Git schema and PLCopen semantic validation remain
-  editor responsibilities.
+- Administrators can inspect and restore a commit from a trusted standalone SHA-1 Git
+  checkout on the connected host. Deployment Center and `mythosctl recovery git` compare
+  tracked working files or two commits, including device projects. Explicit GitHub fetch
+  uses a separate cache. It requires existing access for private sources. OAuth login,
+  linked worktrees, recursive submodules and graphical diagram diffs are unsupported.
+  See [Git recovery](guides/plant-recovery.md#git-and-github-recovery-source).
 - [Plant recovery](guides/plant-recovery.md) is available in Deployment Center and
   `mythosctl recovery`. Administrator-configured full saved plant archives use age
   encryption, pinned Ed25519 signatures, offline exports and optional paired replicas.

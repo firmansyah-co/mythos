@@ -30,7 +30,7 @@ pub(super) enum GitAction {
         #[arg(long)]
         reference: Option<String>,
     },
-    /// Show a bounded, escaped unified diff for a commit or two commits.
+    /// Compare a commit with its tracked working files, or --base with that commit.
     Diff {
         #[arg(long)]
         repo: PathBuf,
@@ -40,7 +40,7 @@ pub(super) enum GitAction {
         #[arg(long)]
         base: Option<String>,
     },
-    /// Fetch one explicit branch or commit from an existing Git remote.
+    /// Cache one ref from a configured GitHub remote. Returns fetched/SHA.
     Fetch {
         #[arg(long)]
         repo: PathBuf,

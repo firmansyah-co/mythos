@@ -197,8 +197,7 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         )
         .route(
             "/api/v1/recovery/git",
-            post(recovery::git_handle::<S>)
-                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+            post(recovery::git_handle::<S>).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
             "/api/v1/recovery/archives",

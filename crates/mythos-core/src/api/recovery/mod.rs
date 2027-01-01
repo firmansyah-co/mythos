@@ -135,11 +135,16 @@ pub async fn git_handle<S: PlatformShm + 'static>(
         Ok(action) => action,
         Err(_) => return respond(Err(anyhow::anyhow!("Invalid Git recovery request"))),
     };
+    let node = super::plant::own_id(&state);
     let storage = state.storage;
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let Ok(slot) = SLOTS.try_acquire() else {
+        return respond(Err(anyhow::anyhow!("Git recovery busy. Retry later")));
+    };
     respond(
-        tokio::task::spawn_blocking(move || match action {
-            git::Action::Restore { .. } => git::restore_local(&storage, action),
-            action => git::run(action),
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            git::run(&storage, node, action)
         })
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("Git recovery task failed"))),
