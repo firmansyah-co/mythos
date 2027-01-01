@@ -153,13 +153,21 @@ fn diff_checks_worktree_and_device_files_without_using_git_drivers() {
     let diff = f.request(json!({"action":"diff"})).unwrap();
     assert!(diff["diff"].as_str().unwrap().contains("+<project><coil/>"));
     assert_eq!(diff["xml"]["files"], json!(["line--mix/logic/mix.xml"]));
+    assert!(diff.get("xml_sources").is_none());
+    let diagrams = f
+        .request(json!({"action":"diff","include_xml":true}))
+        .unwrap();
+    let pair = &diagrams["xml_sources"]["line--mix/logic/mix.xml"];
+    assert_eq!(pair["before"], "<project><rung/></project>");
+    assert_eq!(pair["after"], "<project><coil/></project>");
     git(root, &["config", "--unset", "core.fsmonitor"]);
     git(root, &["commit", "-am", "second", "-q"]);
     git(root, &["pack-refs", "--all"]);
     let changes = f
-        .request(json!({"action":"diff","base":info["commit"]}))
+        .request(json!({"action":"diff","base":info["commit"],"include_xml":true}))
         .unwrap();
     assert_eq!(changes["diff"], diff["diff"]);
+    assert_eq!(changes["xml_sources"], diagrams["xml_sources"]);
 }
 
 #[test]
@@ -337,4 +345,19 @@ fn fetched_receipt_selects_cached_objects_without_moving_checkout() {
         f.request(json!({"action":"inspect"})).unwrap()["commit"],
         original["commit"]
     );
+}
+
+#[test]
+fn full_xml_pairs_are_optional_bounded_and_never_partial() {
+    let mut files = Files::new();
+    for id in 0..4 {
+        files.insert(format!("{id}.xml"), vec![b'x'; 500_000]);
+    }
+    files.insert("large.xml".into(), vec![b'x'; 512 * 1024 + 1]);
+    files.insert("plain.st".into(), b"text".to_vec());
+    let pairs = xml_pairs(&files, &Files::new()).unwrap();
+    assert_eq!(pairs.as_object().unwrap().len(), 3);
+    assert!(pairs["0.xml"]["after"].is_null());
+    assert_eq!(pairs["0.xml"]["before"].as_str().unwrap().len(), 500_000);
+    assert_eq!(xml_pairs(&files, &files).unwrap(), json!({}));
 }

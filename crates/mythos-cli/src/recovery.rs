@@ -39,6 +39,9 @@ pub(super) enum GitAction {
         reference: Option<String>,
         #[arg(long)]
         base: Option<String>,
+        /// Include bounded before/after XML documents for diagram comparison.
+        #[arg(long)]
+        include_xml: bool,
     },
     /// Cache one ref from a configured GitHub remote. Returns fetched/SHA.
     Fetch {
@@ -187,8 +190,9 @@ impl Action {
                     project,
                     reference,
                     base,
+                    include_xml,
                 } => {
-                    json!({"action":"diff","repo":repo,"project":project,"reference":reference,"base":base})
+                    json!({"action":"diff","repo":repo,"project":project,"reference":reference,"base":base,"include_xml":include_xml})
                 }
                 GitAction::Fetch {
                     repo,

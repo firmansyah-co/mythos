@@ -39,6 +39,8 @@ pub(super) enum Action {
         project: String,
         reference: Option<String>,
         base: Option<String>,
+        #[serde(default)]
+        include_xml: bool,
     },
     Fetch {
         repo: String,
@@ -233,6 +235,29 @@ fn snapshot(source: &Source, project: &str, commit: &str) -> Result<(Snapshot, T
     ))
 }
 
+// A unified hunk omits unchanged nodes and cannot reconstruct a diagram.
+// Carry both complete, already validated revisions or omit the pair entirely.
+fn xml_pairs(old: &Files, new: &Files) -> Result<Value> {
+    let mut pairs = serde_json::Map::new();
+    let mut budget = MAX_DIFF;
+    for path in old.keys().chain(new.keys()) {
+        if !path.to_ascii_lowercase().ends_with(".xml") || pairs.contains_key(path) {
+            continue;
+        }
+        let (a, b) = (old.get(path), new.get(path));
+        let size = a.map_or(0, Vec::len) + b.map_or(0, Vec::len);
+        if a == b || size > budget || size > 512 * 1024 {
+            continue;
+        }
+        let text = |data: &Vec<u8>| std::str::from_utf8(data).map(str::to_owned);
+        let before = a.map(text).transpose()?;
+        let after = b.map(text).transpose()?;
+        pairs.insert(path.clone(), json!({"before":before,"after":after}));
+        budget -= size;
+    }
+    Ok(Value::Object(pairs))
+}
+
 fn difference(old: &Files, new: &Files, deadline: Instant) -> Result<(String, bool)> {
     use std::{collections::BTreeSet, fmt::Write};
     let mut out = String::new();
@@ -350,17 +375,26 @@ pub(super) fn run(
         return Ok(result);
     }
     saved.plan(&saved.root, None)?;
-    if let Action::Diff { base, .. } = &action {
+    if let Action::Diff {
+        base, include_xml, ..
+    } = &action
+    {
         let (patch, truncated) = if let Some(base) = base {
             let baseline = source.select(base)?;
             let (prior, old) = snapshot(&source, project, &baseline)?;
             prior.plan(&prior.root, None)?;
             result["base"] = json!(baseline);
+            if *include_xml {
+                result["xml_sources"] = xml_pairs(&old.files, &tree.files)?;
+            }
             difference(&old.files, &tree.files, source.git.deadline)?
         } else {
             let work = tree.worktree(&source)?;
             result["worktree"] = json!(true);
             result["xml"]["files"] = json!(work.xml);
+            if *include_xml {
+                result["xml_sources"] = xml_pairs(&tree.files, &work.files)?;
+            }
             difference(&tree.files, &work.files, source.git.deadline)?
         };
         result["diff"] = json!(patch);
