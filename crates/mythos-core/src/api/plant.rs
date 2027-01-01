@@ -65,7 +65,7 @@ fn door_or_new<S: PlatformShm + 'static>(
 /// This node's id; `None` when it is not known: a server built without a node identity, or a
 /// `node.json` holding an empty id. Never an empty string standing for an id, so no device
 /// whose node is empty (or unknown) is taken for one on this node.
-fn own_id<S: PlatformShm + 'static>(state: &ApiState<S>) -> Option<String> {
+pub(super) fn own_id<S: PlatformShm + 'static>(state: &ApiState<S>) -> Option<String> {
     state
         .node
         .as_ref()
@@ -444,6 +444,7 @@ async fn download_one<S: PlatformShm + 'static>(
     plant_id: &str,
     device: &Device,
     implicit: bool,
+    protected: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Value {
     // Two devices of one project would run one program on two controllers.
     match plant::read(&state.storage, plant_id, None) {
@@ -462,6 +463,13 @@ async fn download_one<S: PlatformShm + 'static>(
         Ok(slice) => slice,
         Err(e) => return json!({ "device": device.id, "state": "refused", "error": e.to_string() }),
     };
+    if protected.is_some_and(|hashes| {
+        hashes.get(&device.id) != Some(&slice.hash)
+            || !plant::read(&state.storage, plant_id, own_id(state).as_deref())
+                .is_ok_and(|(p, _)| p.devices.contains(device))
+    }) {
+        return json!({"device":device.id,"state":"refused","error":"Device changed since backup. Review and retry."});
+    }
     match target {
         Target::Here => {
             match check_slice(state, &slice).await {
@@ -559,7 +567,16 @@ pub async fn download<S: PlatformShm + 'static>(
         Ok(found) => found,
         Err(e) => return failed(e),
     };
-    let result = download_one(&state, &project, &device, implicit).await;
+    let protected = match super::recovery::before_deploy(&state, &project).await {
+        Ok(guard) => guard,
+        Err(e) => {
+            return error(
+                StatusCode::PRECONDITION_FAILED,
+                format!("Recovery backup failed: {e:#}"),
+            )
+        }
+    };
+    let result = download_one(&state, &project, &device, implicit, protected.as_ref()).await;
     let status = if result["state"] == "done" {
         StatusCode::OK
     } else {
@@ -605,6 +622,15 @@ pub async fn download_all<S: PlatformShm + 'static>(
             "The target assignments changed. Compare again before deploying.",
         );
     }
+    let protected = match super::recovery::before_deploy(&state, &project).await {
+        Ok(guard) => guard,
+        Err(e) => {
+            return error(
+                StatusCode::PRECONDITION_FAILED,
+                format!("Recovery backup failed: {e:#}"),
+            )
+        }
+    };
     let mut results = Vec::new();
     for device in &plant.devices {
         if device.node.is_none() && !implicit {
@@ -613,7 +639,7 @@ pub async fn download_all<S: PlatformShm + 'static>(
             );
             continue;
         }
-        results.push(download_one(&state, &project, device, implicit).await);
+        results.push(download_one(&state, &project, device, implicit, protected.as_ref()).await);
     }
     let all_done = results
         .iter()

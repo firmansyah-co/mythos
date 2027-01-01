@@ -20,6 +20,7 @@ mod node;
 mod pairing;
 mod plant;
 pub mod raw_value;
+mod recovery;
 mod refactor;
 pub mod remote;
 mod runtime_links;
@@ -189,6 +190,16 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         // This installation as a node (ADR-012)
         .route("/api/v1/node", get(node::get::<S>).put(node::update::<S>))
         // Plant projects: devices, download, compare (ADR-012 §2.4, §2.5)
+        .route(
+            "/api/v1/recovery",
+            post(recovery::handle::<S>)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/recovery/archives",
+            post(recovery::exchange::<S>)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route("/api/v1/projects/:id/plant", get(plant::get::<S>))
         .route(
             "/api/v1/projects/:id/plant/devices/:device",

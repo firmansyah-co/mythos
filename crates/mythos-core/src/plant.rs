@@ -74,7 +74,7 @@ pub fn this_controller(project: &str, own_node: Option<&str>) -> Device {
     }
 }
 
-fn valid_device_id(id: &str) -> bool {
+pub(crate) fn valid_device_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 32
         && id

@@ -3423,6 +3423,49 @@ END_FUNCTION_BLOCK
   await evaluate(`__t.click('Deploy to 1 device')`);
   check('the controller reports the activation status after a confirmed project deployment',
     !!(await until(`__t.has('.deploy-result') && __t.has('[data-testid="project-deploy-drawer"][hidden]')`)));
+  // Only the disposable test controller receives this throwaway recovery kit.
+  await evaluate(`__t.click('Recovery')`);
+  check('Recovery opens without requiring a remote node',
+    !!(await until(`__t.text('[aria-label="Backup policy"]')[0]?.includes('No backup policy')`)));
+  await evaluate(`__t.click('Configure')`);
+  await until(`__t.has('[aria-label="Backup locations"]')`);
+  await evaluate(`(async () => {
+    const response = await fetch('/api/v1/recovery', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({action:'key'})
+    });
+    if (!response.ok) throw Error('Recovery kit generation failed');
+    const files = new DataTransfer();
+    files.items.add(new File([await response.text()], 'test-kit.json', {type:'application/json'}));
+    window.attachTestKit = () => {
+      const field = document.querySelector('input[aria-label="Recovery kit"]');
+      field.files = files.files;
+      field.dispatchEvent(new Event('change', {bubbles:true}));
+    };
+    __t.type('Backup locations','local');
+    attachTestKit();
+  })()`);
+  await sleep(150);
+  await evaluate(`__t.click('Save policy')`);
+  await until(`__t.text('[aria-label="Backup policy"]')[0]?.includes('Local only')`);
+  await evaluate(`__t.click('Back up now')`);
+  check('a saved plant is archived locally',
+    !!(await until(`__t.has('[aria-label="Recovery archives"] .deploy-row')`)));
+  await shot('e2e_recovery');
+  await evaluate(`[...document.querySelectorAll('[aria-label="Recovery archives"] button')].find(b => b.textContent.trim() === 'Restore').click()`);
+  await until(`__t.has('[aria-label="New project ID"]')`);
+  await evaluate(`__t.type('New project ID','recovered_line'); attachTestKit(); delete window.attachTestKit`);
+  await sleep(150);
+  await evaluate(`__t.click('Verify and preview')`);
+  check('the recovery preview verifies the archive without creating a project',
+    !!(await until(`__t.has('[aria-label="Restore preview"]')`)) &&
+      !(await (await api(base + '/api/v1/projects')).json()).includes('recovered_line'));
+  await shot('e2e_recovery_preview');
+  const activeBeforeRecovery = await (await api(base + '/api/v1/projects/active')).text();
+  await evaluate(`__t.click('Restore inactive copy')`);
+  check('restoring a copy leaves the running project alone',
+    !!(await until(`__t.text('.deploy-feedback')[0]?.includes('Restored recovered_line')`)) &&
+      (await (await api(base + '/api/v1/projects')).json()).includes('recovered_line') &&
+      (await (await api(base + '/api/v1/projects/active')).text()) === activeBeforeRecovery);
   await evaluate(`__t.click('Packages')`);
   check('Packages identifies this controller and exposes its catalog',
     !!(await until(`__t.text('.deploy-target code')[0]?.includes(${JSON.stringify(nodeId)}) &&

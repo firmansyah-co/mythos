@@ -25,6 +25,7 @@ Each entry has one of these states.
 
 | Decision | State | Authority |
 | --- | --- | --- |
+| Device deployment and engineering recovery are separate. A saved plant may retain encrypted copies on selected peers. Restore requires a matching offline kit, explicit review, unused IDs and separate commissioning. | Implemented | [ADR-012 §2.7](../specs/adr/ADR-012-nodes-discovery-and-plant-projects.md#27-plant-recovery) |
 | `origin/dev` is the source branch for new work. One slice uses one branch and one worktree. | Adopted | [`CLAUDE.md`](../CLAUDE.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md) |
 | Pull requests target `dev` and enter GitHub merge queue through auto-merge. Direct pushes and direct merge API calls are not the release path. | Adopted | [`CONTRIBUTING.md`](../CONTRIBUTING.md) §5 |
 | The macOS workspace suite is skipped in pull-request and merge-queue workflows because GitHub hosted capacity can cancel the job before a runner starts. It runs on branch pushes after merge, while arm64 packaging remains covered by the release workflow. | Implemented | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
