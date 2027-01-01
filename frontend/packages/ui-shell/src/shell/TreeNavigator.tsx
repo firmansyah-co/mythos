@@ -205,6 +205,12 @@ export function TreeNavigator({
   const showMenu = (row: HTMLElement) => {
     const items: MenuItem[] = [];
     if (row.dataset.treeOpen) items.push({ label: 'Open', run: () => open(row) });
+    if (row.dataset.treeFindReferences) {
+      items.push({
+        label: 'Find references  Shift+F12',
+        run: () => row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F12', shiftKey: true, bubbles: true })),
+      });
+    }
     if (row.dataset.treeRename) {
       items.push({
         label: 'Rename…  F2',

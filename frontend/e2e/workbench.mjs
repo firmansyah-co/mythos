@@ -1823,6 +1823,33 @@ END_FUNCTION_BLOCK
   await evaluate(`__t.click('Save')`);
   check('B2: the network with Big10, unsaved until then, is saved', networkUnsaved && !!(await until(`!__t.has('[data-testid="program-unsaved"]')`)), `unsaved before: ${networkUnsaved}`);
 
+  // The Logic module supplies reference navigation to the generic project tree.
+  await treeView('pous');
+  const findBig10 = await evaluate(`(() => {
+    const row = [...document.querySelectorAll('[data-testid="tree-library-declaration"]')]
+      .find((item) => item.querySelector('.tree__label')?.textContent === 'Big10');
+    if (!row) return false;
+    row.focus();
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F12', shiftKey: true, bubbles: true }));
+    return true;
+  })()`);
+  const refsReady = findBig10 && await until(`document.querySelectorAll('.pou-refs article').length === 2`, 5000);
+  const refs = await evaluate(`document.querySelector('.pou-refs')?.textContent ?? ''`);
+  check('Find references opens the saved LD and FBD callers of Big10', refsReady &&
+    refs.includes('Rung10') && refs.includes('Flow10') && refs.includes('Element '), refs);
+  if (refsReady) {
+    await shot('e2e_11f_pou_references');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
+    await until(`window.innerWidth === 390`, 2000);
+    check('reference navigation fits a 390 px workspace', await evaluate(`[...document.querySelectorAll('.pou-refs, .pou-refs .editor__scroll, .pou-refs button')].every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)`));
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 });
+    await evaluate(`__e2e.click('.pou-refs [aria-label="Open logic/programs/Rung10.xml"]')`);
+    check('a reference opens the corresponding ladder document', !!(await until(`__t.has('[data-testid="ld-editor"]')`, 5000)));
+    await evaluate(`document.getElementById('editor-tab-logic-references:Big10')?.click()`);
+    await until(`__t.has('.pou-refs')`, 3000);
+  }
+  await evaluate(`if (document.querySelector('.pou-refs')) document.querySelector('.workarea__close').click()`);
+
   // B3. A source with a mistake: the save is held, and saved anyway after the question.
   const heldSave = await saveLibrary(library(TEN, ' AND nope'), true);
   const askedAnyway = await evaluate(`window.__asked`);

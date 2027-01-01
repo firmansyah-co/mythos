@@ -25,7 +25,7 @@ import { useProgramTags } from '../data/programTags';
 import { useSession } from '../data/session';
 import { goOnline, onStreamEvent, useTelemetry } from '../data/telemetry';
 import { CORE_EDITOR_KINDS, editorId, useWorkbench } from '../data/workbench';
-import { useModuleUi, type ModuleUiState, type Owned } from './registry';
+import { moduleEditor, useModuleUi, type ModuleUiState, type Owned } from './registry';
 
 function asProject(project: ProjectConfig | null): Project | null {
   return project ? { id: project.id, name: project.name } : null;
@@ -219,6 +219,7 @@ export function createHost(module: string): WorkbenchHost {
       error: (message) => log.error(message),
     },
 
+    hasModuleEditor: (kind) => !!moduleEditor(useModuleUi.getState(), kind),
     openEditor: (kind, target) => useWorkbench.getState().openEditor(kind, target),
     closeEditor: (kind, target) => useWorkbench.getState().closeEditor(editorId(kind, target)),
     titlesChanged: () => useModuleUi.setState((state) => ({ titles: state.titles + 1 })),

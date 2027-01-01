@@ -2216,6 +2216,9 @@ pub fn manifest() -> ModuleManifest {
                     },
                     "required": ["programs"]
                 })),
+            route("GET", "/pous/:name/references", "viewer", "find_logic_pou_references",
+                "Find direct references to a saved project PROGRAM, FUNCTION or FUNCTION_BLOCK by name. Lists source locations in Structured Text, Ladder Diagram, Function Block Diagram and Sequential Function Chart, configured task assignments and data block instances. Reads saved project files only.",
+                None, &[]),
             route("POST", "/pous/rename", "engineer", "rename_logic_pou",
                 "Preview or apply a project POU rename (PROGRAM, FUNCTION or FUNCTION_BLOCK). Use preview=true first and pass its revision when applying. Updates editable references and keeps published wire keys stable. No runtime is loaded.",
                 Some(json!({"type":"object","additionalProperties":false,"required":["name","new_name"],"properties":{
@@ -2593,6 +2596,7 @@ impl Logic {
         };
         let reply = match (call.method.as_str(), call.route.as_str()) {
             ("GET", "/programs") => reply(load(data).map(|p| json!({ "programs": p.programs })), 200),
+            ("GET", "/pous/:name/references") => reply(rename::find(data, call.params.get("name").map(String::as_str).unwrap_or("")), 200),
             // The host commits the plan under the project lock, including cross-module edits.
             ("POST", "/pous/rename") => reply(body(call).and_then(|request| rename::plan(data, request)), 200),
             ("POST", "/pous") => reply(body::<SourceBody>(call).and_then(|b| {

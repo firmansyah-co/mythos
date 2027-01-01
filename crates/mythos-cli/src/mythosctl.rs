@@ -41,6 +41,8 @@ struct Cli {
 enum Command {
     /// Create one PLC object from its declaration. The input file name is ignored.
     ImportPou { project: String, file: PathBuf },
+    /// Find direct references to a saved PRG, FC or FB in the project.
+    FindReferences { project: String, name: String },
     /// Rename a PRG, FC or FB with its project references. Does not deploy.
     RenamePou {
         project: String,
@@ -378,6 +380,16 @@ fn online(cli: &Cli) -> Result<Value, String> {
     };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::FindReferences { project, name } => {
+            if name.len() > 64
+                || !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            {
+                return Err("provide a valid POU name".into());
+            }
+            let path = project_route(project, &format!("logic/pous/{name}/references"))?;
+            return call(cli, "GET", &path, None);
+        }
         Command::RenamePou {
             project,
             name,
@@ -785,6 +797,28 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_references_is_scoped_to_a_direct_project_and_one_identifier() {
+        let command = |project, name| {
+            Cli::try_parse_from(["mythosctl", "--json", "find-references", project, name]).unwrap()
+        };
+        let mut cli = command("Plant", "Pump_1");
+        assert!(cli.json);
+        assert!(
+            matches!(&cli.command, Command::FindReferences { project, name } if project == "Plant" && name == "Pump_1")
+        );
+        cli.node = Some("other".into());
+        assert!(online(&cli).unwrap_err().contains("directly connected"));
+        assert!(online(&command("../Plant", "Pump"))
+            .unwrap_err()
+            .contains("valid project"));
+        for invalid in ["../x", "Pump?x", "bad%2fpath", "0bad", ""] {
+            assert!(online(&command("Plant", invalid))
+                .unwrap_err()
+                .contains("POU name"));
+        }
+    }
 
     #[test]
     fn pou_import_takes_only_a_direct_project_and_source_file() {

@@ -69,6 +69,43 @@ Older sources stay untouched when opened. Before editing a file with several dec
 keep a backup and separate them into individual files. A legacy name mismatch must also be
 resolved before saving. Review references and run **Check** after reorganizing a project.
 
+## Finding direct references
+
+In **POUs**, select a saved program, function or function block. A resolved program call
+under **Devices** works too. Press **Shift+F12** or right-click and choose **Find references**.
+The References tab is available to viewers. Filter by name, language or symbol, then open
+the definition, a source file, a configured task or a data block. Block navigation requires
+the Data editor. Return to the tab to inspect another caller. Use **Refresh** after changes
+from another client.
+
+The CLI uses the same controller and token as import. The POU name is case-insensitive.
+
+```sh
+mythosctl --controller 127.0.0.1:8443 --json find-references plant_a FeedValve
+```
+
+The read-only route is `GET /api/v1/projects/<id>/logic/pous/<name>/references`. The MCP tool
+`find_logic_pou_references` takes `project_id` and `name`. The report identifies the definition
+and lists three groups.
+
+| Group | Contents |
+| --- | --- |
+| `files` | Each saved caller and its `sites`. ST lines and columns start at 1 and include declarations. Graphical sites give an XML line and, for blocks, the element's `local_id` when available. |
+| `tasks` | Configured runtime and task names that assign the program. |
+| `blocks` | Data blocks declared as instances of the FB. |
+
+Sites include FC calls, FB type references, direct calls through named FB variables,
+graphical blocks, ST in SFC actions and conditions, and qualified reads of published program
+symbols. Comments, quoted strings and shadowed names are excluded. The lookup follows
+direct project references only. It does not trace nested instance calls, dependencies of
+callers, library package internals or HMI consumers. Use Project Symbols for tag consumers.
+
+Only saved files participate. A running build or an unsaved draft may differ from the report.
+For a program, Logic compiles the stored source to identify automatic publications. Repair
+reported errors before using the result. An unknown name returns HTTP 404. Ambiguous
+declarations or a failed publication check return HTTP 409. A successful lookup with three
+empty groups means no direct references were found.
+
 ## Renaming a POU and updating references
 
 1. Save pending work. In **POUs**, select a program, function or function block. A resolved

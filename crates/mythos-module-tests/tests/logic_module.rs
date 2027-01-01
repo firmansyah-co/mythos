@@ -1929,6 +1929,7 @@ async fn an_agent_writes_checks_and_builds_a_program_over_mcp() {
         names,
         [
             "list_logic_programs",
+            "find_logic_pou_references",
             "rename_logic_pou",
             "import_logic_pou",
             "create_logic_program",
@@ -1998,6 +1999,16 @@ async fn an_agent_writes_checks_and_builds_a_program_over_mcp() {
     .await;
     assert!(!error, "{created}");
     assert_eq!(created["program"]["language"], "sfc", "{created}");
+    let (error, refs) = tool(
+        "find_logic_pou_references",
+        json!({"project_id":"plant","name":"filler"}),
+    )
+    .await;
+    assert!(!error, "{refs}");
+    assert_eq!(refs["name"], "Filler");
+    assert_eq!(refs["files"], json!([]));
+    assert_eq!(refs["tasks"], json!([]));
+    assert_eq!(refs["blocks"], json!([]));
     let (error, saved) = tool(
         "save_logic_source",
         json!({"project_id": "plant", "program": "Filler", "body": {"source": filler("level")}}),
@@ -3263,6 +3274,140 @@ async fn rename_pou_supports_case_only_spelling_changes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn find_pou_references_as_viewer_reports_sites_and_refuses_ambiguous_sources() {
+    let rig = rig().await;
+    const POUS: &str = "/api/v1/projects/plant/logic/pous";
+    let source = "PROGRAM Main VAR motor : Drive; y : INT; s : STRING; END_VAR\n  y := Twice(1) + twice(2); // Twice(3)\n  s := 'Twice(4)'; (* Twice(5) *) motor(); END_PROGRAM";
+    for text in [
+        "FUNCTION Twice : INT VAR_INPUT n : INT; END_VAR Twice := n * 2; END_FUNCTION",
+        "FUNCTION_BLOCK Drive VAR_OUTPUT v : INT; END_VAR v := Twice(1); END_FUNCTION_BLOCK",
+        source,
+        "PROGRAM Other VAR Twice : Drive; END_VAR Twice(); END_PROGRAM",
+    ] {
+        rig.eng("POST", POUS, Some(json!({"source":text})), 201)
+            .await;
+    }
+    std::fs::create_dir_all(rig.project.join("data")).unwrap();
+    let blocks = r#"{"blocks":[{"name":"Station","type":"Drive","retain":false}]}"#;
+    std::fs::write(rig.project.join("data/blocks.json"), blocks).unwrap();
+    let find = |name: &str| {
+        let path = format!("{POUS}/{name}/references");
+        let r = &rig;
+        async move { r.send(&r.viewer, "GET", &path, None).await }
+    };
+    let (status, refs) = find("TWICE").await;
+    assert_eq!(status, StatusCode::OK, "{refs}");
+    assert_eq!(refs["name"], "Twice");
+    assert_eq!(refs["source"], "logic/library/Twice.st");
+    let files = refs["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{refs}");
+    assert_eq!(files[0]["name"], "Drive");
+    assert_eq!(files[0]["kind"], "function-block");
+    assert_eq!(files[1]["name"], "Main");
+    assert_eq!(
+        files[1]["sites"],
+        json!([
+            {"kind":"call","line":2,"column":8},
+            {"kind":"call","line":2,"column":19}
+        ])
+    );
+    let (status, refs) = find("drive").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(refs["blocks"], json!(["Station"]));
+    assert_eq!(refs["files"][0]["sites"][0]["kind"], "instance");
+    assert_eq!(refs["files"][0]["sites"][1]["symbol"], "motor");
+    assert_eq!(refs["files"][1]["name"], "Other");
+    assert_eq!(refs["files"][1]["sites"][1]["symbol"], "Twice");
+    let read = |path: &str| std::fs::read_to_string(rig.project.join(path)).unwrap();
+    assert_eq!(read("logic/programs/Main.st"), source);
+    assert_eq!(read("data/blocks.json"), blocks);
+    assert!(!rig.project.join("runtimes.json").exists());
+    assert_eq!(find("Missing").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(find("bad-name").await.0, StatusCode::BAD_REQUEST);
+    std::fs::create_dir_all(rig.project.join("data/types")).unwrap();
+    std::fs::write(
+        rig.project.join("data/types/Drive.st"),
+        "TYPE Drive : STRUCT v : INT; END_STRUCT END_TYPE",
+    )
+    .unwrap();
+    assert_eq!(find("Drive").await.0, StatusCode::CONFLICT);
+    std::fs::write(
+        rig.project.join("logic/programs/Other.st"),
+        "PROGRAM Other END_PROGRAM PROGRAM Second END_PROGRAM",
+    )
+    .unwrap();
+    let (status, failure) = find("Twice").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(failure["error"].as_str().unwrap().contains("Other.st"));
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn case_only_rename_follows_task_and_qualified_reads() {
+    let rig = rig().await;
+    for source in [
+        "PROGRAM Writer VAR_OUTPUT result : INT; END_VAR result := 42; END_PROGRAM",
+        "PROGRAM Reader VAR x : INT; END_VAR x := 0; END_PROGRAM",
+    ] {
+        rig.eng(
+            "POST",
+            "/api/v1/projects/plant/logic/pous",
+            Some(json!({"source":source})),
+            201,
+        )
+        .await;
+    }
+    rig.eng("PUT", &format!("{RUNTIMES}/Line"), Some(line()), 200)
+        .await;
+    let build = rig
+        .eng("POST", &format!("{RUNTIMES}/Line/build"), None, 200)
+        .await;
+    let deployed = json!({"instances":[build["instance"]]}).to_string();
+    std::fs::write(rig.project.join("runtimes.json"), &deployed).unwrap();
+    let reader = "PROGRAM Reader VAR x : INT; END_VAR x := Line.Writer.result; END_PROGRAM";
+    rig.eng(
+        "PUT",
+        &format!("{PROGRAMS}/Reader/source"),
+        Some(json!({"source":reader})),
+        200,
+    )
+    .await;
+    rig.eng(
+        "POST",
+        "/api/v1/projects/plant/logic/pous/rename",
+        Some(json!({"name":"Writer","new_name":"writer"})),
+        200,
+    )
+    .await;
+    let read = |path: &str| std::fs::read_to_string(rig.project.join(path)).unwrap();
+    assert!(read("logic/tasks.json").contains("\"writer\""));
+    assert_eq!(
+        read("logic/programs/Reader.st"),
+        reader.replace("Writer", "writer")
+    );
+    let refs = rig
+        .eng(
+            "GET",
+            "/api/v1/projects/plant/logic/pous/WRITER/references",
+            None,
+            200,
+        )
+        .await;
+    assert_eq!(refs["tasks"], json!([{"runtime":"Line","task":"fast"}]));
+    assert_eq!(refs["files"][0]["name"], "Reader");
+    assert_eq!(refs["files"][0]["sites"][0]["symbol"], "Line.writer.result");
+    assert_eq!(read("runtimes.json"), deployed);
+    let build = rig
+        .eng("POST", &format!("{RUNTIMES}/Line/build"), None, 200)
+        .await;
+    assert_eq!(
+        build["instance"]["programs"][0]["published"][0]["tag"],
+        "Line.Writer.result"
+    );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rename_pou_tracks_two_graphical_calls_and_only_applies_a_review_once() {
     const IMPORT: &str = "/api/v1/projects/plant/logic/pous";
     const RENAME: &str = "/api/v1/projects/plant/logic/pous/rename";
@@ -3278,6 +3423,16 @@ async fn rename_pou_tracks_two_graphical_calls_and_only_applies_a_review_once() 
         rig.eng("POST", IMPORT, Some(json!({"source":source})), 201)
             .await;
     }
+    let refs = rig
+        .eng("GET", &format!("{IMPORT}/Door/references"), None, 200)
+        .await;
+    assert_eq!(refs["files"][0]["language"], "fbd");
+    let sites = refs["files"][0]["sites"].as_array().unwrap();
+    assert_eq!(sites.len(), 4);
+    assert_eq!(sites[0]["kind"], "instance");
+    assert_eq!(sites[2]["kind"], "call");
+    assert_eq!(sites[2]["local_id"], 3);
+    assert_eq!(sites[3]["local_id"], 11);
     let preview = rig
         .eng(
             "POST",

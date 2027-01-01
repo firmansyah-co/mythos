@@ -253,6 +253,13 @@ retention management.
   A new build and load is a separate operation. Case-only spelling changes use the same staged
   move, including on case-insensitive filesystems. Ambiguous legacy declarations are refused.
   No power-loss recovery guarantee is made for the multi-file move.
+- Logic 0.17.0 adds [Find references](guides/project-tree.md#finding-direct-references) to
+  stored POU definitions and resolved task calls. Viewers can use Shift+F12 in the IDE,
+  `mythosctl find-references`, `GET /api/v1/projects/<id>/logic/pous/<name>/references`
+  or MCP `find_logic_pou_references`. The report covers direct references in saved ST,
+  LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
+  transitive dependencies and live state are outside this lookup. A case-only rename
+  now follows assigned programs and qualified reads while retaining published wire keys.
 - Project View has a centralized **Add to project** drawer available from the toolbar, Project
   menu, and Project Tree header. It groups the implemented project object families by category,
   exposes the object type before the name is entered, shows the project-root placement, and keeps
