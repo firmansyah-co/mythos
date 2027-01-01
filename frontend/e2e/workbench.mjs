@@ -774,16 +774,18 @@ try {
   check('Exit runtime asks who leaves, and the runtime stays meanwhile',
     await evaluate(`__t.has('[data-testid="leave-runtime"]') && __t.has('[data-testid="runtime-view"]')`));
   await leaveWith('not the password');
-  await evaluate(`__t.click('Sign in and leave')`); await sleep(800);
+  await evaluate(`__t.click('Sign in and leave')`);
+  await until(`__t.has('[data-testid="leave-runtime-error"]')`, 10000);
   const leaveRefusal = await evaluate(`__t.text('[data-testid="leave-runtime-error"]')`);
   check('a wrong password is refused in the controller’s words, and the runtime stays',
     JSON.stringify(leaveRefusal) === '["unknown user or wrong password"]' &&
     await evaluate(`__t.has('[data-testid="runtime-view"]')`), JSON.stringify(leaveRefusal));
   await shot('e2e_6b_leave_runtime');
   await leaveWith(password);
-  await evaluate(`__t.click('Sign in and leave')`); await sleep(1200);
+  await evaluate(`__t.click('Sign in and leave')`);
   check('the sign-in returns to the workbench, out of the full screen',
-    await evaluate(`__t.has('[data-testid="project-view"]') && !document.fullscreenElement`));
+    await until(`__t.has('[data-testid="project-view"]') && !document.fullscreenElement`, 10000));
+  await until(`__t.has('[data-testid="tree-add-faceplate-type"]')`, 5000);
   const unlockedAs = await me();
   check('the workbench then runs as the account that signed in, unlocked',
     unlockedAs.username === user && unlockedAs.role === 'admin' && unlockedAs.locked === false, JSON.stringify(unlockedAs));
