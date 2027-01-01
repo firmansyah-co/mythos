@@ -298,6 +298,16 @@ fn commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn has_exact_entry(path: &Path) -> bool {
+        let parent = path.parent().unwrap();
+        let name = path.file_name().unwrap();
+        fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .any(|entry| entry == name)
+    }
+
     fn sample() -> Plan {
         Plan {
             name: "Valve".into(),
@@ -385,6 +395,7 @@ mod tests {
         };
         let preview = prepare(&dir, request, make_plan()).unwrap();
         assert_eq!(preview["applied"], false);
+        assert!(has_exact_entry(&dir.join("logic/library/Valve.st")));
         let request = Rename {
             name: "Valve".into(),
             new_name: "valve".into(),
@@ -393,7 +404,8 @@ mod tests {
         };
         let applied = prepare(&dir, request, make_plan()).unwrap();
         assert_eq!(applied["applied"], true);
-        assert!(!dir.join("logic/library/Valve.st").exists());
+        assert!(!has_exact_entry(&dir.join("logic/library/Valve.st")));
+        assert!(has_exact_entry(&dir.join("logic/library/valve.st")));
         assert_eq!(
             fs::read_to_string(dir.join("logic/library/valve.st")).unwrap(),
             source.replace("Valve", "valve")

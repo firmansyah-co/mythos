@@ -3222,7 +3222,16 @@ async fn rename_pou_supports_case_only_spelling_changes() {
         )
         .await;
     assert_eq!(preview["applied"], false);
-    assert!(rig.project.join("logic/library/DoubleIt.st").exists());
+    let has_exact_entry = |relative: &str| {
+        let path = rig.project.join(relative);
+        let parent = path.parent().unwrap();
+        let name = path.file_name().unwrap();
+        std::fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .any(|entry| entry == name)
+    };
+    assert!(has_exact_entry("logic/library/DoubleIt.st"));
     let applied = rig
         .eng(
             "POST",
@@ -3237,7 +3246,8 @@ async fn rename_pou_supports_case_only_spelling_changes() {
         .await;
     assert_eq!(applied["applied"], true);
     let read = |p: &str| std::fs::read_to_string(rig.project.join(p)).unwrap();
-    assert!(!rig.project.join("logic/library/DoubleIt.st").exists());
+    assert!(!has_exact_entry("logic/library/DoubleIt.st"));
+    assert!(has_exact_entry("logic/library/doubleit.st"));
     assert!(read("logic/library/doubleit.st").contains("FUNCTION doubleit"));
     assert!(read("logic/programs/Caller.st").contains("doubleit(4)"));
     let check = rig
