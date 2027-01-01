@@ -3383,6 +3383,10 @@ END_FUNCTION_BLOCK
   await evaluate(`__t.click('Commit locally')`);
   check('an offline commit captures the saved engineering files',
     !!(await until(`__t.text('.vcs-view [role="status"]')[0]?.includes('Committed ')`)));
+  // The commit receipt arrives before the new head and history have been read.
+  check('the refreshed workspace has no pending changes and enables History',
+    !!(await until(`__t.text('.vcs-view h3').includes('No saved changes') &&
+      __t.text('.vcs-view .deploy-tabs button:enabled').includes('History')`)));
   await evaluate(`__t.click('History')`);
   await until(`__t.has('.vcs-history button')`);
   await evaluate(`document.querySelector('.vcs-history button').click()`);
@@ -3401,9 +3405,14 @@ END_FUNCTION_BLOCK
   await shot('e2e_vcs_restore');
   await evaluate(`__t.click('Cancel')`);
   await evaluate(`__t.click('GitHub')`);
-  check('GitHub presents an explicit sign-in action with no token field',
-    !!(await until(`__t.text('.vcs-view button').includes('Sign in to GitHub') && !__t.has('.vcs-view input[type="password"]')`)));
+  check('GitHub sign-in is enabled without asking for an app ID or token',
+    !!(await until(`__t.text('.vcs-view button:enabled').includes('Sign in to GitHub') &&
+      !__t.has('.vcs-view [aria-label="GitHub App client ID"], .vcs-view input[type="password"]')`)));
   await shot('e2e_vcs_github');
+  await evaluate(`__t.click('Advanced')`);
+  check('Advanced exposes the optional public client ID',
+    !!(await until(`__t.has('.vcs-view [aria-label="GitHub App client ID"]')`)));
+  await evaluate(`__t.click('Advanced')`);
   await evaluate(`document.querySelector('.workarea__close').click()`);
   await sleep(200);
   await treeView('pous');

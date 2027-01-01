@@ -2,6 +2,7 @@
 //! mutate the managed bare repository. Neither Git nor GitHub applies a plant.
 mod blame;
 mod github;
+pub(crate) use github::web::callback;
 mod local;
 mod remote;
 
@@ -62,6 +63,10 @@ enum Action {
     Auth {
         command: github::Command,
         client_id: Option<String>,
+        flow: Option<github::Flow>,
+        #[serde(default)]
+        remember: bool,
+        profile: Option<String>,
     },
     Repositories {
         page: u16,
@@ -186,6 +191,19 @@ async fn execute<S: PlatformShm + 'static>(
     let Some(session) = session else {
         return super::super::respond(Err(anyhow::anyhow!("A direct admin session is required")));
     };
+    if let Action::Auth {
+        profile,
+        remember: true,
+        ..
+    } = &action
+    {
+        let browser = session.starts_with("cookie:");
+        if browser != profile.is_some() {
+            return super::super::respond(Err(anyhow::anyhow!(
+                "Use the current browser profile or CLI session to remember a login"
+            )));
+        }
+    }
     let key = vault::hash(format!(
         "{:?}\0{}\0{}",
         state.storage.system_dir(),
@@ -208,7 +226,33 @@ async fn execute<S: PlatformShm + 'static>(
 fn run(storage: &ControllerStorage, key: &str, user: &str, action: Action) -> Result<Value> {
     use Action::*;
     let project = match &action {
-        Auth { command, client_id } => return github::auth(key, *command, client_id.as_deref()),
+        Auth {
+            command,
+            client_id,
+            flow,
+            remember,
+            profile,
+        } => {
+            let slot = if *remember {
+                if let Some(profile) = profile {
+                    ensure!(
+                        profile.len() == 64 && profile.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "Invalid browser profile"
+                    );
+                    Some(vault::hash(format!(
+                        "browser\0{:?}\0{}\0{}",
+                        storage.system_dir(),
+                        user,
+                        profile
+                    )))
+                } else {
+                    Some(key.to_string())
+                }
+            } else {
+                None
+            };
+            return github::auth(key, *command, client_id.as_deref(), *flow, slot);
+        }
         Repositories { page } => return github::client(key)?.repositories(*page),
         Request { project, .. }
         | Init { project }

@@ -21,7 +21,8 @@ function input(name: string) {
   return document.querySelector('[aria-label="' + name + '"]');
 }
 
-async function github(auth: object, linked = false, failedPush = false) {
+const pending = { state: 'pending', user_code: 'ABCD-EFGH', interval: 10 };
+async function github(auth: object, linked = false, failedPush = false, login: object = pending) {
   const calls: Record<string, unknown>[] = [];
   let remote = linked;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
@@ -35,7 +36,7 @@ async function github(auth: object, linked = false, failedPush = false) {
           binding: remote ? binding : null, changes: [], files: 2, excluded: [] });
       case 'log': return json({ commits: [] });
       case 'auth':
-        if (body.command === 'login') return json({ state: 'pending', user_code: 'ABCD-EFGH', interval: 10 });
+        if (body.command === 'login') return json(login);
         if (body.command === 'logout') return json(signedOut);
         return json(auth);
       case 'repositories': return json({ repositories: [{ ...binding, branch: 'factory' }], more: false });
@@ -60,12 +61,17 @@ async function github(auth: object, linked = false, failedPush = false) {
 }
 
 describe('project version control', () => {
-  beforeEach(() => resetStores());
-  afterEach(() => { unmountAll(); vi.unstubAllGlobals(); });
+  beforeEach(() => {
+    resetStores();
+    vi.spyOn(window, 'open').mockReturnValue(null);
+  });
+  afterEach(() => { unmountAll(); vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.removeItem('mythos.github.profile'); });
 
   it('starts and cancels device authorization with only a public client ID', async () => {
     const calls = await github(signedOut);
-    expect(button('Sign in to GitHub').disabled).toBe(true);
+    expect(button('Sign in to GitHub').disabled).toBe(false);
+    expect(input('GitHub App client ID')).toBeNull();
+    await click('Advanced');
     expect(button('Publish to GitHub').disabled).toBe(true);
     typeInto(input('GitHub App client ID'), ' ID-for-device-flow ');
     await click('Sign in to GitHub');
@@ -75,6 +81,61 @@ describe('project version control', () => {
     await click('Cancel login');
     expect(calls.at(-1)).toEqual({ action: 'auth', command: 'logout' });
     expect(document.body.textContent).not.toContain('ABCD-EFGH');
+  });
+
+  it('opens device login without asking for a client ID', async () => {
+    const calls = await github(signedOut);
+    await click('Sign in to GitHub');
+    expect(calls.at(-1)).toEqual({ action: 'auth', command: 'login' });
+    expect(document.querySelector('a')?.href).toBe('https://github.com/login/device');
+    await click('Cancel login');
+    expect(calls.at(-1)).toEqual({ action: 'auth', command: 'logout' });
+  });
+
+  it('offers the official repository access page for the bundled app', async () => {
+    const url = 'https://github.com/apps/firmansyahco-mythos/installations/new';
+    await github({ ...signedIn, installation_uri: url });
+    expect(document.querySelector('a')?.href).toBe(url);
+  });
+
+  it('ignores untrusted installation links', async () => {
+    await github({ ...signedIn, installation_uri: 'https://other.invalid/' });
+    expect(document.querySelector('a')).toBeNull();
+  });
+
+  it('opens the verified browser authorization URL when the host supports it', async () => {
+    const replace = vi.fn();
+    const popup = { document: { body: { textContent: '' } }, location: { replace }, close: vi.fn(), opener: window };
+    vi.mocked(window.open).mockReturnValue(popup as unknown as Window);
+    const authorization = 'https://github.com/login/oauth/authorize?client_id=public-id&state=state&code_challenge=hash&code_challenge_method=S256&redirect_uri=https%3A%2F%2Fhost';
+    const calls = await github(signedOut, false, false, { state: 'pending', flow: 'browser', authorization_uri: authorization, interval: 2 });
+    await click('Sign in to GitHub');
+    expect(calls.at(-1)).toEqual({ action: 'auth', command: 'login' });
+    expect(popup.opener).toBeNull();
+    expect(replace).toHaveBeenCalledWith(authorization);
+    expect(document.body.textContent).toContain('Approve the request');
+    expect(document.body.textContent).not.toContain('Enter this code');
+    await click('Cancel login');
+  });
+
+  it('keeps a manual GitHub link for blocked popups and refuses an untrusted origin', async () => {
+    await github(signedOut, false, false, {
+      state: 'pending', flow: 'browser', authorization_uri: 'https://github.com.attacker.invalid/login/oauth/authorize', interval: 2,
+    });
+    await click('Sign in to GitHub');
+    expect(document.querySelector('a')).toBeNull();
+    expect(document.body.textContent).toContain('invalid GitHub sign-in URL');
+    await click('Cancel login');
+  });
+
+  it('only requests credential storage when opted in and keeps tokens out of browser storage', async () => {
+    const calls = await github(signedOut);
+    expect(localStorage.getItem('mythos.github.profile')).toBeNull();
+    await click(document.querySelector<HTMLInputElement>('.vcs-remember input')!);
+    await click('Sign in to GitHub');
+    expect(calls.at(-1)).toMatchObject({ remember: true, profile: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(localStorage.getItem('mythos.github.profile')).toBe(calls.at(-1)?.profile);
+    await click('Cancel login');
   });
 
   it('uses host configuration without requesting another ID', async () => {

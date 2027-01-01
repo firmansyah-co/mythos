@@ -92,33 +92,67 @@ mythosctl --json vcs blame line line/logic/programs/Mixer.st --reference HEAD
 
 ## Connect a GitHub account
 
-Create or use a GitHub App with [device flow enabled](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token).
-Grant the app and user access to the intended repositories. Allow read access
-to contents for fetch, write access for push, and the appropriate permissions
-for [repository creation](https://docs.github.com/en/rest/repos/repos#create-a-repository-for-the-authenticated-user)
-or [pull requests](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request)
-when needed. Organization policies, app installation scope and branch rules
-can restrict an operation.
+The IDE and CLI use the [FirmansyahCo MythOS GitHub App](https://github.com/apps/firmansyahco-mythos)
+by default. The public client ID is built in. A direct Admin session on the
+engineering host is required.
 
-- **In the IDE**, choose **GitHub**, enter the public GitHub App client ID
-  and choose **Sign in to GitHub**.
-- **In the CLI**, use `mythosctl vcs auth login --client-id "$CLIENT_ID"`.
-  The CLI also reads `MYTHOS_GITHUB_CLIENT_ID` when the flag is omitted.
-- **On the host**, set `MYTHOS_GITHUB_CLIENT_ID` in the environment of the
-  process serving the project. This setting takes precedence for all clients
-  and hides the ID field in the IDE.
+1. In **Version Control → GitHub**, choose **Sign in to GitHub**. From a
+   terminal run `mythosctl vcs auth login`.
+2. The system browser opens [GitHub device login](https://github.com/login/device).
+   Copy the one-time code from MythOS and check the app and account before
+   approving. Use **Open GitHub** if the popup is blocked. On a headless
+   machine, use `mythosctl vcs auth login --no-browser` to print the URL.
+3. Return to the IDE to see the signed-in account or run
+   `mythosctl vcs auth status`. If a repository is missing, use **Repository
+   access** or the `installation_uri` in the response to select repositories
+   for the official app on GitHub. Organization approval may be required.
+   Signing in alone does not publish your project.
 
-Enter the displayed code at [GitHub device login](https://github.com/login/device).
-Check the app and account before approving. Never enter an access token or
-client secret in MythOS. Interactive clients wait for approval.
-`mythosctl --json vcs auth login` returns a pending code. Call
-`mythosctl --json vcs auth poll` at the advertised interval.
+For automation, `mythosctl --json vcs auth login` returns the next step
+without opening a browser. While pending, call `mythosctl --json vcs auth poll`
+at the advertised interval. Keep the code and authorization URL private.
 
-The host keeps credentials in memory for up to eight hours or the shorter
-GitHub lifetime. A restart clears them. Each MythOS browser session or API
-token has its own login. Call `mythosctl vcs auth status` to check it.
-Use **Sign out of GitHub** or `mythosctl vcs auth logout` to forget it on
-this host. To revoke GitHub access, use GitHub account settings.
+### Remember and forget a login
+
+Each MythOS browser session or API token has a separate login. By default
+credentials stay in host memory until sign-out, restart or expiry. Check
+**Remember this login on the host** or pass `--remember` to save and reuse
+the token in the host OS credential store. Repeat that choice after restarting
+with the same host, user and browser profile or API token. MythOS verifies
+the saved account with GitHub before reuse. The limit is eight hours or the
+shorter GitHub lifetime. A locked or unavailable credential store can prevent
+this option from working. You can still sign in without saving.
+
+**Sign out of GitHub** and `mythosctl vcs auth logout` end the current login
+and remove its saved credential. After a restart, use **Advanced → Forget
+saved login** or `mythosctl vcs auth logout --forget`. Use GitHub account
+settings to revoke the grant itself.
+
+### Optional custom registration and browser callback
+
+For a custom app, [enable device flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token).
+Enter its public client ID under **Advanced** or pass `--client-id` to
+`vcs auth login`. The CLI also reads `MYTHOS_GITHUB_CLIENT_ID`. An ID set
+on the engineering host takes precedence and hides the ID field in the IDE.
+Allow contents read for fetch, contents write for push and the corresponding
+permissions for [repository creation](https://docs.github.com/en/rest/repos/repos#create-a-repository-for-the-authenticated-user)
+and [pull requests](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request)
+when needed. Repository selection and branch rules still apply.
+
+A trusted host can offer browser approval without a device code. Configure
+all three values on the host process serving the project.
+
+- `MYTHOS_GITHUB_CLIENT_ID` holds the registered app's public client ID.
+- `MYTHOS_GITHUB_CALLBACK_URL` must match a registered URL on the engineering
+  host with the path `/api/v1/vcs/github/callback`. Use HTTPS. HTTP is allowed
+  only for loopback when the browser and host share a machine.
+- `MYTHOS_GITHUB_CLIENT_SECRET_FILE` points to a regular file readable only
+  by the host account. Keep secrets out of clients, builds and project files.
+
+The IDE selects this flow on configured hosts. **Advanced → Use a device code**
+switches back to device login. The CLI selects browser approval with
+`mythosctl vcs auth login --browser`. The callback accepts a single response
+within ten minutes. Only the initiating Admin session can complete the exchange.
 
 ## Publish or link
 

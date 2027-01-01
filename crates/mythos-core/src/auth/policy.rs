@@ -64,6 +64,8 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     // granted the role it was given).
     ("POST", "/api/v1/recovery", A),
     ("POST", "/api/v1/recovery/git", A),
+    // Only supplies a one-time authorization code to an existing unpredictable state.
+    ("GET", "/api/v1/vcs/github/callback", Access::Public),
     ("GET", "/api/v1/vcs", A),
     ("POST", "/api/v1/vcs", A),
     ("POST", "/api/v1/recovery/archives", E),

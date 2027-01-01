@@ -95,7 +95,7 @@ def local_api(http_port):
 
 
 @contextlib.contextmanager
-def controller(work, role):
+def controller(work, role, *, server_env=None):
     storage = work / role
     http_port, https_port = port(), port()
     setup = secrets.token_hex(12)
@@ -115,7 +115,7 @@ def controller(work, role):
     proc = subprocess.Popen(
         [BIN / "mythos-server"],
         cwd=work,
-        env=env,
+        env={**env, **(server_env or {})},
         start_new_session=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

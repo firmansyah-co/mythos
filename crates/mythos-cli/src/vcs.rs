@@ -5,18 +5,31 @@ use serde_json::{json, Value};
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Auth {
-    /// Start GitHub App device login. JSON clients should use auth poll afterwards.
+    /// Authorize GitHub. The default is Device Flow. JSON clients can use auth poll.
     Login {
-        /// Public GitHub App client ID. Defaults to MYTHOS_GITHUB_CLIENT_ID.
+        /// Optional public ID. Defaults to MYTHOS_GITHUB_CLIENT_ID or FirmansyahCo MythOS.
         #[arg(long)]
         client_id: Option<String>,
+        /// Use the callback configured on the host instead of a device code.
+        #[arg(long, conflicts_with = "client_id")]
+        browser: bool,
+        /// Print the URL without opening a browser on this machine.
+        #[arg(long)]
+        no_browser: bool,
+        /// Save or reuse this session's expiring token in the host OS credential store.
+        #[arg(long)]
+        remember: bool,
     },
     /// Check a pending login once. Respect the returned interval.
     Poll,
     /// Show the GitHub account for this controller session.
     Status,
     /// Forget the credentials held for this controller session.
-    Logout,
+    Logout {
+        /// Also remove a saved login after a server restart.
+        #[arg(long)]
+        forget: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -187,17 +200,25 @@ impl Action {
                 json!({"action":"restore","project":project,"reference":reference,"destination":destination,"confirm":confirm})
             }
             Auth { command } => match command {
-                self::Auth::Login { client_id } => {
+                self::Auth::Login {
+                    client_id,
+                    browser,
+                    remember,
+                    ..
+                } => {
                     let client_id = client_id.clone().or_else(|| {
                         std::env::var("MYTHOS_GITHUB_CLIENT_ID")
                             .ok()
                             .filter(|id| !id.trim().is_empty())
                     });
-                    json!({"action":"auth","command":"login","client_id":client_id})
+                    let flow = if *browser { "browser" } else { "device" };
+                    json!({"action":"auth","command":"login","client_id":client_id,"flow":flow,"remember":remember})
                 }
                 self::Auth::Poll => json!({"action":"auth","command":"poll"}),
                 self::Auth::Status => json!({"action":"auth","command":"status"}),
-                self::Auth::Logout => json!({"action":"auth","command":"logout"}),
+                self::Auth::Logout { forget } => {
+                    json!({"action":"auth","command":"logout","remember":forget})
+                }
             },
             Link {
                 project,
@@ -248,22 +269,35 @@ impl Action {
         }
         let post = |body| call(cli, "POST", "/api/v1/vcs", Some(body));
         let mut answer = post(self.body())?;
-        if !cli.json
-            && matches!(
-                self,
-                Self::Auth {
-                    command: Auth::Login { .. }
-                }
-            )
-            && answer["state"] == "pending"
-        {
-            eprintln!(
-                "Open https://github.com/login/device and enter {}. Waiting for approval…",
-                answer["user_code"].as_str().ok_or("Missing GitHub code")?
-            );
+        let Self::Auth {
+            command: Auth::Login { no_browser, .. },
+        } = self
+        else {
+            return Ok(answer);
+        };
+        if !cli.json && answer["state"] == "pending" {
+            let url = if answer["flow"] == "browser" {
+                answer["authorization_uri"]
+                    .as_str()
+                    .filter(|url| mythos_core::auth::github_login_url(url))
+                    .ok_or("Invalid GitHub authorization URL")?
+            } else {
+                let code = answer["user_code"]
+                    .as_str()
+                    .filter(|s| {
+                        s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+                    .ok_or("Invalid GitHub device code")?;
+                eprintln!("Enter {code} on GitHub to approve your login.");
+                "https://github.com/login/device"
+            };
+            if *no_browser || open::that_detached(url).is_err() {
+                eprintln!("Open {url}");
+            }
+            eprintln!("Waiting for authorization…");
             while answer["state"] == "pending" {
                 std::thread::sleep(std::time::Duration::from_secs(
-                    answer["interval"].as_u64().unwrap_or(5).max(5),
+                    answer["interval"].as_u64().unwrap_or(5).clamp(2, 900),
                 ));
                 answer = post(json!({"action":"auth","command":"poll"}))?;
             }
@@ -321,6 +355,34 @@ pub(super) fn print_blame(answer: &Value) -> Result<(), String> {
 mod tests {
     use super::*;
     use clap::Parser;
+    #[test]
+    fn login_is_ready_without_a_client_id_and_only_opens_github() {
+        let parse = |options: &[&str]| {
+            let cli = Cli::try_parse_from(
+                ["mythosctl", "vcs", "auth", "login"]
+                    .into_iter()
+                    .chain(options.iter().copied()),
+            )
+            .unwrap();
+            let super::super::Command::Vcs { action } = cli.command else {
+                panic!()
+            };
+            action.body()
+        };
+        assert_eq!(parse(&[])["flow"], "device");
+        let web = parse(&["--browser", "--remember", "--no-browser"]);
+        assert_eq!(web["flow"], "browser");
+        assert_eq!(web["remember"], true);
+        for value in [
+            "https://github.com@other.invalid/login/device",
+            "file:///secret",
+            "https://github.com/login/oauth/authorize?client_id=x",
+            "https://github.com/login/device?x=1",
+        ] {
+            assert!(!mythos_core::auth::github_login_url(value));
+        }
+    }
+
     #[test]
     fn private_default_and_explicit_public_confirmation() {
         let args = ["mythosctl", "vcs", "publish", "plant", "org/project"];

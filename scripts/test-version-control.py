@@ -1,9 +1,55 @@
 """Exercise the installed CLI, pinned HTTPS and real Git. Never contacts GitHub."""
 import runpy
+import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
 import tempfile
 from pathlib import Path
 
 controller = runpy.run_path("scripts/test-managed-deployment.py")["controller"]
+
+
+def browser_login(work):
+    secret = work / "browser-secret"
+    secret.write_text(secrets.token_hex(20))
+    secret.chmod(0o600)
+    callback = "http://127.0.0.1:9090/api/v1/vcs/github/callback"
+    config = {
+        "MYTHOS_GITHUB_CLIENT_ID": "Iv1.test-registration",
+        "MYTHOS_GITHUB_CLIENT_SECRET_FILE": str(secret),
+        "MYTHOS_GITHUB_CALLBACK_URL": callback,
+    }
+    with controller(work, "workstation", server_env=config) as (cli, _, _, _, api):
+        assert api("vcs", {"action": "auth", "command": "status"})["browser"]
+        pending = cli("vcs", "auth", "login", "--browser", "--no-browser")
+        assert pending["flow"] == "browser" and pending["state"] == "pending"
+        assert secret.read_text() not in str(pending) and "code_verifier" not in str(pending)
+        url = urllib.parse.urlsplit(pending["authorization_uri"])
+        query = urllib.parse.parse_qs(url.query)
+        assert url.netloc == "github.com" and query["code_challenge_method"] == ["S256"]
+        assert query["client_id"] == [config["MYTHOS_GITHUB_CLIENT_ID"]]
+        assert query["redirect_uri"] == [callback] and len(query["code_challenge"][0]) == 43
+        assert api("vcs", {"action": "auth", "command": "poll"})["state"] == "signed_out"
+        assert cli("vcs", "auth", "poll")["state"] == "pending"
+        # Use a cookie-free browser. No live GitHub call or bearer credentials.
+        host = api("node")
+        def respond(state, status):
+            address = "http://127.0.0.1:" + str(host["listening"]).rsplit(":", 1)[1]
+            endpoint = address + "/api/v1/vcs/github/callback?error=access_denied&state=" + state
+            try:
+                with urllib.request.urlopen(endpoint, timeout=8) as reply:
+                    assert reply.status == status and reply.headers["Cache-Control"] == "no-store"
+                    assert state not in reply.read().decode()
+            except urllib.error.HTTPError as exc:
+                assert exc.code == status
+        state = query["state"][0]
+        respond("0" * 43, 400)
+        respond(state, 200)
+        respond(state, 400)
+        cli("vcs", "auth", "poll", fails="declined")
+        assert cli("vcs", "auth", "status")["state"] == "signed_out"
+        print("PASS GitHub browser login, PKCE, isolated sessions, callback refusal and replay protection")
 
 
 def main(work):
@@ -58,3 +104,5 @@ def main(work):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         main(Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        browser_login(Path(directory))

@@ -28,7 +28,7 @@
 .vcs-history [aria-pressed=true] small { color: inherit; }
 .vcs-commit { align-items: flex-end; }
 .vcs-commit label { display: grid; gap: 6px; flex: 1 1 230px; font-weight: 600; }
-.vcs-commit input, .vcs-stack input {
+.vcs-commit input, .vcs-stack input:not([type="checkbox"]) {
   min-width: 0; min-height: 32px; border: 1px solid var(--c-chrome-border);
   padding: 5px 9px; background: var(--c-surface); border-radius: 5px; font-weight: 400;
 }
@@ -68,3 +68,6 @@
 .vcs-line button code, .vcs-line > span { color: var(--c-accent); }
 .vcs-line small { text-align: right; padding-inline: 8px; user-select: none; }
 .vcs-line > code { white-space: pre; padding: 0 12px; }
+.vcs-account { border-radius: 50%; }
+.vcs-remember { display: flex; align-items: center; gap: 8px; color: var(--c-text); cursor: pointer; }
+.vcs-remember input { margin: 0; accent-color: var(--c-accent); }
