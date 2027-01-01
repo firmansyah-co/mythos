@@ -4,7 +4,7 @@
 // and served by the controller beside the module.
 
 import type { Dispose, ProjectItemCreationResult, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
-import { bind, type Language } from './bridge';
+import { bind, mayEngineer, type Language } from './bridge';
 import { draw } from './draw';
 import { DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, LIBRARY_EDITOR, graphicalLibraryDeclarationTemplate, libraryDeclarationTemplate, libraryEventOf, sameName, projectOf, type LibraryLanguage } from './library';
 import { LibraryEditor } from './LibraryEditor';
@@ -14,7 +14,7 @@ import { ProgramEditor } from './ProgramEditor';
 import { ProgramsTree } from './ProgramsTree';
 import { anyDirty, followsSavedSource, usePrograms } from './programs';
 import { RuntimeEditor } from './RuntimeEditor';
-import { RUNTIME_EDITOR, RUNTIMES_CHANGED_EVENT, runtimesEventOf } from './runtimes';
+import { RUNTIME_EDITOR, RUNTIMES_CHANGED_EVENT, runtimesEventOf, sameId } from './runtimes';
 import { anyRuntimeDirty, useRuntimes } from './runtimestore';
 import { RuntimesTree } from './RuntimesTree';
 // Extracted by the build into `logic.css` beside `entry.js`, which `stylesheet()` links.
@@ -177,6 +177,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.treeSection({
       id: 'logic-programs',
+      view: 'pous',
       order: 20,
       mount: (container) => draw(container, <ProgramsTree openEditor={(name) => host.openEditor(EDITOR, name)} />),
     })
@@ -184,10 +185,52 @@ export function activate(host: WorkbenchHost): Dispose {
 
   stops.push(
     host.register.projectItemCommand({
+      id: 'configured-runtime',
+      canHandle: ({ category, type }) => category === 'runtime' && type === 'runtime',
+      create: ({ name }) => {
+        const state = useRuntimes.getState();
+        if (!mayEngineer() || !state.list) return { created: false, message: 'An engineer and a readable runtime list are required.' };
+        if (state.list.runtimes.some((runtime) => sameId(runtime.id, name)) ||
+          Object.keys(state.docs).some((id) => sameId(id, name))) {
+          return { created: false, message: 'This runtime already exists. Open it in Devices.' };
+        }
+        state.openNew(name);
+        host.openEditor(RUNTIME_EDITOR, name);
+        return { created: true };
+      },
+    })
+  );
+
+  stops.push(
+    host.register.projectItemCommand({
       id: 'logic-pou',
       canHandle: (request) =>
-        request.category === 'logic' && ['program', 'function', 'function-block'].includes(request.type),
+        (request.category === 'logic' && ['program', 'function', 'function-block'].includes(request.type)) ||
+        (request.category === 'library' && request.type === 'import-pou'),
       create: async (request): Promise<ProjectItemCreationResult> => {
+        if (!mayEngineer()) return { created: false, message: 'An engineer must create a POU.' };
+        if (request.type === 'import-pou') {
+          const project = host.project()?.id;
+          if (!project || !request.source) return { created: false, message: 'Choose a nonempty POU file.' };
+          const programs = usePrograms.getState();
+          if (programs.busy || anyDirty(programs) || anyLibraryDirty(useLibrary.getState())) {
+            return { created: false, message: 'Finish pending changes to programs and library files before importing.' };
+          }
+          const imported = await host.api<{ kind: string; name: string }>(
+            `/api/v1/projects/${encodeURIComponent(project)}/logic/pous`,
+            { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: request.source }) }
+          );
+          if (host.project()?.id === project) {
+            const program = imported.kind === 'program';
+            if (program && !anyDirty(usePrograms.getState())) await programs.load(project);
+            if (!program) {
+              await useLibrary.getState().readList();
+              if (host.project()?.id === project) await useLibrary.getState().checkStored();
+            }
+            if (host.project()?.id === project) host.openEditor(program ? EDITOR : LIBRARY_EDITOR, imported.name);
+          }
+          return { created: true };
+        }
         const name = request.name.trim();
         if (request.type === 'program') {
           const language: Language = request.language === 'ld' || request.language === 'fbd' || request.language === 'sfc'
@@ -201,6 +244,9 @@ export function activate(host: WorkbenchHost): Dispose {
           return { created: true };
         }
 
+        if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)) {
+          return { created: false, message: 'Start with a letter and use up to 64 letters, digits or underscores.' };
+        }
         const language: LibraryLanguage = request.language === 'ld' || request.language === 'fbd' || request.language === 'sfc' ? request.language : 'st';
         const library = useLibrary.getState();
         const listed = library.names?.find((candidate) => sameName(candidate, name));
@@ -213,7 +259,8 @@ export function activate(host: WorkbenchHost): Dispose {
           : graphicalLibraryDeclarationTemplate(name, request.type === 'function' ? 'function' : 'function-block', language));
         const saved = await useLibrary.getState().save(name);
         if (!saved) {
-          const refusal = useLibrary.getState().docs[name]?.refusal?.refusal.error;
+          const draft = useLibrary.getState().docs[name];
+          const refusal = draft?.refusal?.refusal.error ?? draft?.checkRefusal?.error;
           return { created: false, message: refusal ?? `The Logic library source '${name}' could not be saved.` };
         }
         host.openEditor(LIBRARY_EDITOR, name);
@@ -225,7 +272,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.treeSection({
       id: 'logic-runtimes',
-      // After Programs (20), before Library (25).
+      view: 'devices',
       order: 22,
       mount: (container) => draw(container, <RuntimesTree openEditor={(id) => host.openEditor(RUNTIME_EDITOR, id)} />),
     })
@@ -234,9 +281,10 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.treeSection({
       id: 'logic-library',
+      view: 'pous',
       // After Programs (20), before the data module's Data (30).
       order: 25,
-      mount: (container) => draw(container, <LibraryTree openEditor={(name) => host.openEditor(LIBRARY_EDITOR, name)} />),
+      mount: (container, { addItem }) => draw(container, <LibraryTree addItem={addItem} openEditor={(name) => host.openEditor(LIBRARY_EDITOR, name)} />),
     })
   );
 

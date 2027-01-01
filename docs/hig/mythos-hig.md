@@ -327,6 +327,16 @@ page, an answer that is not JSON), and a request nothing answered says so.
 The tree is the navigation spine. The work area is the document surface. The inspector is the
 object context. This relationship remains consistent across Logic, HMI, Data and I/O modules.
 
+Place runtime assignments, connections and project tools in **Devices**, reusable definitions
+and data in **POUs**, and screens and faceplates in **HMI**. Register a module section with
+`TreeSection.view`. A section without a view appears in Devices. Only show a secondary tab
+when a module contributes to it. Keep expansion state across tabs.
+
+Use the same editor for a call and its definition. Show both paths in search, even when a parent
+is collapsed. Provide a way to reveal the active editor without taking focus away while typing.
+Keep each contextual Add action accessible by pointer, Insert and the Shift+F10 menu.
+A missing reference must remain visibly unresolved.
+
 A module should expose:
 
 - A tree section for its project objects

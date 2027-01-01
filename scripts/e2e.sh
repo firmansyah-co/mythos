@@ -116,6 +116,9 @@ mkdir -p "$WORK/data" "$WORK/shots"
 mkdir -p "$WORK/install/bin" "$WORK/install/modules-ui/org.mythos.test.notes" \
     "$WORK/install/modules-ui/org.mythos.hmi" "$WORK/install/modules-ui/org.mythos.discovery" \
     "$WORK/install/modules-ui/org.mythos.logic" "$WORK/install/modules-ui/org.mythos.data"
+# Keep the shell and its lazy chunks from the same build as the installed UIs.
+# A concurrent frontend gate can otherwise remove files while Chromium navigates.
+cp -R "$ROOT/frontend/packages/ui-shell/dist" "$WORK/install/shell"
 cp "$BUILD_DIR/mythos-module-modbus" "$WORK/install/bin/"
 # The HMI is a service module with its own UI (ADR-011 step 4), installed as a release installs it.
 cp "$BUILD_DIR/mythos-module-hmi" "$WORK/install/bin/"
@@ -150,7 +153,7 @@ MYTHOS_RELEASE_FEED="http://127.0.0.1:9/releases" \
 MYTHOS_SETUP_CODE="$SETUP_CODE" \
 MYTHOS_MODULE_PATH="$WORK/install/bin" MYTHOS_HTTPS_PORT=0 \
 MYTHOS_STORAGE_ROOT="$WORK/data" MYTHOS_HTTP_PORT="$HTTP_PORT" MYTHOS_SHM_NAME="$SHM" \
-MYTHOS_STATIC_DIR="$ROOT/frontend/packages/ui-shell/dist" \
+MYTHOS_STATIC_DIR="$WORK/install/shell" \
     "$BUILD_DIR/mythos-server" >"$WORK/server.log" 2>&1 & SRV=$!
 "$BUILD_DIR/examples/modbus_sim" "127.0.0.1:${SIM_PORT}" >"$WORK/sim.log" 2>&1 & SIM=$!
 

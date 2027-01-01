@@ -97,19 +97,13 @@ describe('a project the controller is not running', () => {
     expect(container.querySelector('.badge--good, .badge--warn')).toBeNull();
   });
 
-  it('organizes the project tree into visual sections without adding keyboard stops', () => {
+  it('offers only installed views and nests connection configuration and project tools', () => {
     act(() => loadedIoConfig('water_intake', { connections: [modbusConnection('intake-plc', [OWN_TAG])] }));
     const container = render(<ProjectTree />);
-
-    const sections = [...container.querySelectorAll<HTMLElement>('[data-testid^=\"tree-section-\"]')];
-    expect(sections.map((section) => section.textContent)).toEqual([
-      'Projectengineering',
-      'Connectivity1 configured',
-      'Runtime datastatus unknown',
-      'Assets & toolsno modules',
-    ]);
-    expect(sections.every((section) => section.getAttribute('role') === 'presentation')).toBe(true);
-    expect(container.querySelectorAll('[role=\"treeitem\"]').length).toBe(7);
+    expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(['Devices']);
+    expect(container.querySelector('[data-testid="tree-connection"]')?.getAttribute('aria-level')).toBe('3');
+    expect(container.querySelector('[data-testid="tree-tools"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="tree-audit"]')?.getAttribute('aria-level')).toBe('3');
   });
 
   it('the project tree lists its configured connections and no runtime under them', () => {
@@ -117,7 +111,8 @@ describe('a project the controller is not running', () => {
     const container = render(<ProjectTree />);
 
     const connections = [...container.querySelectorAll('[data-testid="tree-connection"]')];
-    expect(connections.map((node) => node.textContent)).toEqual(['intake-plc [modbus]']);
+    expect(connections[0]?.querySelector('.tree__label')?.textContent).toBe('intake-plc');
+    expect(connections[0]?.querySelector('.tree__meta')?.textContent).toBe('modbus');
     expect(container.querySelector('[data-testid="tree-runtime-tags"]')).toBeNull();
     expect(container.querySelector('[data-testid="tree-runtime-diagnostics"]')).toBeNull();
     expect(container.querySelector('[data-testid="tree-all-tags"]')).toBeNull();
@@ -274,6 +269,9 @@ describe('responsive project panes', () => {
     expect(document.activeElement).toBe(container.querySelector('.pane-strip--left'));
     click('.pane-strip--left');
     key('ArrowDown');
+    key('ArrowDown');
+    key('ArrowRight');
+    key('ArrowRight');
     key('Enter');
     expect(useWorkbench.getState().activeEditorId).toBe('audit');
     expect(document.activeElement?.id).toBe('editor-tab-audit');

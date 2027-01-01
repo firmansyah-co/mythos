@@ -394,7 +394,21 @@ try {
     do { value = await evaluate(expression); if (value) return value; await sleep(250); } while (Date.now() < end);
     return value;
   };
+  const treeView = async (view) => {
+    const tab = `document.querySelector('#tree-tab-${view}')`;
+    await until(`!!${tab}`, 5000);
+    await evaluate(`${tab}.click()`);
+    await until(`${tab}.getAttribute('aria-selected') === 'true'`, 1500);
+  };
+  const expandTree = async (id) => {
+    await evaluate(`(() => {
+      const row = document.querySelector('[data-testid="${id}"]');
+      if (row.getAttribute('aria-expanded') === 'false') row.querySelector('.tree__twisty').click();
+    })()`);
+    await sleep(100);
+  };
   // 7. HMI screens: create one from the tree, place an I/O field, bind it, and watch it read.
+  await treeView('hmi');
   await evaluate(`__t.clickTestId('tree-add-screen')`); await sleep(200);
   await evaluate(`__t.type('Screen name', 'Boiler overview'); __t.press('Screen name', 'Enter'); true`); await sleep(900);
   check('a screen created from the tree opens in the screen editor', await evaluate(`__t.has('[data-testid="screen-editor"]')`));
@@ -796,6 +810,7 @@ try {
   // it see the tabs they saw before.
   const STEAM_TAG = 'BoilerHouse.Unit1.steam_temp';
   const faceplates = `${base}/api/v1/projects/plant_a/hmi/faceplates`;
+  await treeView('hmi');
   await evaluate(`__t.clickTestId('tree-add-faceplate-type')`); await sleep(200);
   await evaluate(`__t.type('Faceplate type name', 'Steam line')`);
   await evaluate(`__t.press('Faceplate type name', 'Enter')`);
@@ -1064,6 +1079,8 @@ try {
 
   // 8a. The plant (ADR-012 §2.4): this project is one device, this controller, on this node,
   // which runs it: the comparison says so.
+  await treeView('devices');
+  await expandTree('tree-tools');
   await evaluate(`__t.dblclick('tree-plant')`); await sleep(1500);
   const plantRows = await evaluate(`__t.text('[data-testid="plant-device"] strong')`);
   check('the plant is this controller until another device is added', JSON.stringify(plantRows) === '["This controller"]', JSON.stringify(plantRows));
@@ -1141,6 +1158,7 @@ try {
 
   // 8b. A module's workbench UI (ADR-011 §2.3): the notes service module brings a tree section
   // and an editor of its own; the workbench has no code for either.
+  await treeView('devices');
   check('the notes module adds its section to the project tree', await evaluate(`__t.has('[data-testid="tree-notes"]')`));
   check('and lists the note it holds', JSON.stringify(await evaluate(`__t.text('[data-testid="tree-note"]')`)) === '["shift-log"]',
     JSON.stringify(await evaluate(`__t.text('[data-testid="tree-note"]')`)));
@@ -1197,6 +1215,7 @@ try {
   // A key at the element that has the focus, as the LD and FBD editors take their keys.
   const keyAt = (key, ctrl = false) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, ctrlKey: ${ctrl}, bubbles: true, cancelable: true })); true`);
   const newProgram = async (name, language) => {
+    await treeView('pous');
     await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
     await evaluate(`__t.type('Program name', '${name}'); __t.type('Program language', '${language}'); __t.press('Program name', 'Enter'); true`);
     return until(`__t.has('[data-testid="program-editor"]') && __t.text('.workarea__path')[0] === 'Boiler HousePrograms${name}'`);
@@ -1215,8 +1234,9 @@ try {
     && ((await (await api(`${base}/api/v1/projects/plant_a/logic/programs/Counter`)).json().catch(() => null))?.source ?? '').includes('ticks := ticks + 1'));
   check('the logic module adds Runtimes to the project tree, with a row to add one, and says none is configured',
     !!(await until(`__t.has('[data-testid="tree-runtimes"]') && __t.has('[data-testid="tree-add-runtime"]')`))
-      && (await textOf('tree-runtimes-empty')) === 'No runtime is configured: every program runs alone.',
+      && (await textOf('tree-runtimes-empty')) === 'No configured runtimes.',
     await textOf('tree-runtimes-empty'));
+  await treeView('devices');
   await evaluate(`__t.clickTestId('tree-add-runtime')`); await sleep(300);
   await evaluate(`__t.type('Runtime id', 'line1'); __t.press('Runtime id', 'Enter'); true`);
   await until(`__t.has('[data-testid="runtime-editor"]')`);
@@ -1276,8 +1296,8 @@ try {
     savedWords === 'Saved; the module made the runtime. Nothing was built or loaded.' && !(await evaluate(`__t.has('[data-testid="runtime-new"]') || __t.has('[data-testid="runtime-unsaved"]')`))
       && stored?.runtime?.module === 'vm' && stored.runtime.target === 'pc' && stored.runtime.tasks?.[0]?.programs?.[0] === 'Counter',
     `${savedWords} / ${JSON.stringify(stored)}`);
-  check('the tree lists the saved runtime', JSON.stringify(await until(`__t.text('[data-testid="tree-runtime"]').length > 0 && __t.text('[data-testid="tree-runtime"]')`)) === '["line1"]',
-    JSON.stringify(await evaluate(`__t.text('[data-testid="tree-runtime"]')`)));
+  check('the tree lists the saved runtime', JSON.stringify(await until(`__t.text('[data-testid="tree-runtime"] .tree__label').length > 0 && __t.text('[data-testid="tree-runtime"] .tree__label')`)) === '["line1"]',
+    JSON.stringify(await evaluate(`__t.text('[data-testid="tree-runtime"] .tree__label')`)));
   await evaluate(`__e2e.click('[data-testid="runtime-check"]')`);
   const checked = await until(`(() => { const t = __t.text('[data-testid="runtime-check-state"]')[0]; return t === 'CHECKS' || t === 'DOES NOT CHECK' ? t : null; })()`);
   check('Check: the module says the runtime checks', checked === 'CHECKS', `${checked} ${JSON.stringify(await evaluate(`__t.text('[data-testid="runtime-problem"], [data-testid="runtime-diagnostic"], [data-testid="runtime-binding-problem"]')`))}`);
@@ -1467,7 +1487,15 @@ try {
   await shot('e2e_11h_runtime_card_tasks');
 
   // Case 2: Counter's editor shows RUN, its task and runtime, and a value that moves, live.
-  await tabTo('Counter'); await sleep(500);
+  await treeView('devices');
+  const paths = await evaluate(`[...document.querySelectorAll('[data-testid="tree-task"]')].map(row => [
+    row.querySelector('.tree__label').textContent, row.querySelector('.tree__meta').textContent,
+    row.parentNode.nextElementSibling.querySelector('[data-testid="tree-program-call"] .tree__label').textContent
+  ])`);
+  check('Devices groups calls under their configured task in execution order',
+    JSON.stringify(paths) === JSON.stringify([['fast', '100 ms', 'Counter'], ['slow', '500 ms', 'Twice']]), JSON.stringify(paths));
+  await evaluate(`document.querySelector('[data-testid="tree-program-call"]').click(); __t.dblclick('tree-program-call')`);
+  await sleep(500);
   const counterMode = await until(`__t.text('[data-testid="program-runtime"] [data-testid="runtime-mode"]')[0] === 'RUN' && 'RUN'`);
   const counterFacts = { mode: counterMode || await textOf('runtime-mode'), why: await textOf('runtime-unknown-why'), task: await textOf('program-task-runs'),
     open: await textOf('runtime-open'), version: await textOf('runtime-version'), other: await textOf('runtime-other-build') };
@@ -1634,7 +1662,7 @@ try {
   const deleted = await until(`!__t.has('[data-testid="runtime-editor"]') && __t.text('[data-testid="tree-runtimes-empty"]')[0]`);
   const askedDelete = await evaluate(`window.__asked`);
   check('Delete asks first, closes the editor, and the tree again says no runtime is configured',
-    deleted === 'No runtime is configured: every program runs alone.' && askedDelete.length === 1 && askedDelete[0].startsWith('Delete runtime line1'),
+    deleted === 'No configured runtimes.' && askedDelete.length === 1 && askedDelete[0].startsWith('Delete runtime line1'),
     `${deleted} / ${JSON.stringify(askedDelete).slice(0, 120)}`);
   // The Counter and Twice editors are still open: closed here; Twice, made for C8d-2a, is deleted
   // over the API (the page has no command that deletes a program), Counter by 8k as before.
@@ -1666,8 +1694,8 @@ VAR_OUTPUT
 END_VAR
   q := k_run AND NOT a_stop${mistake};
 END_FUNCTION_BLOCK
-
-FUNCTION_BLOCK ${LONG}
+`;
+  const longSource = `FUNCTION_BLOCK ${LONG}
 VAR_INPUT
   run : BOOL;
 END_VAR
@@ -1679,7 +1707,7 @@ END_FUNCTION_BLOCK
 `;
   const libEd = '[data-testid="library-editor"]';
   const saveLibrary = async (text, anyway = false) => {
-    await tabTo('Machines'); await sleep(500);
+    await tabTo('Big10'); await sleep(500);
     await evaluate(`__e2e.set('${libEd} textarea[aria-label="Structured Text source"]', ${JSON.stringify(text)})`); await sleep(300);
     await evaluate(`__e2e.click('[data-testid="library-save"]')`);
     if (anyway) {
@@ -1688,12 +1716,20 @@ END_FUNCTION_BLOCK
     }
     return until(`__t.text('[data-testid="library-saved"]')[0] || __t.text('[data-testid="save-refused"]')[0] || (${!anyway} && __t.text('[data-testid="save-held"]')[0])`);
   };
+  const importUrl = `${base}/api/v1/projects/plant_a/logic/pous`;
+  const importPou = (source) => api(importUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source }) });
+  const multi = await importPou(library(TEN) + longSource);
+  const single = await importPou(longSource);
+  const duplicate = await importPou(longSource);
+  check('import uses the declared name and rejects multiple POUs and overwrite',
+    multi.status === 400 && single.status === 201 && (await single.json()).file === `logic/library/${LONG}.st` && duplicate.status === 409);
   check('B1: the long block name has 40 characters or more', LONG.length >= 40, `${LONG.length} characters`);
+  await treeView('pous');
   await evaluate(`__t.clickTestId('tree-add-library')`); await sleep(300);
-  await evaluate(`__t.type('Library source name', 'Machines'); __t.press('Library source name', 'Enter'); true`);
+  await evaluate(`__t.type('Declaration', 'function-block'); __t.type('Library source name', 'Big10'); __t.press('Library source name', 'Enter'); true`);
   check('a library source added from the tree opens in the library editor', !!(await until(`__t.has('${libEd}')`)));
   const firstSave = await saveLibrary(library(TEN));
-  check('the library source with Big10 (ten inputs) and the long-named block is saved through the Library editor',
+  check('Big10 with ten inputs is saved separately in the Library editor',
     firstSave === 'Saved; the module made the source.', firstSave);
 
   // An LD program to place into; the Library group is closed at first and opened as an engineer opens it.
@@ -1826,10 +1862,12 @@ END_FUNCTION_BLOCK
   }
   // What 8j and 8k made is taken away: the library source through its editor's Delete, the
   // programs over the API, since the page has no command that deletes a program.
-  await tabTo('Machines'); await sleep(500);
+  await tabTo('Big10'); await sleep(500);
   await evaluate(`window.__asked = []; __e2e.click('[data-testid="library-delete"]')`);
-  check('the library source is deleted through its editor, after asking', !!(await until(`!__t.has('${libEd}') && !__t.text('[data-testid="tree-library-source"]').includes('Machines')`))
+  check('the library source is deleted through its editor, after asking', !!(await until(`!__t.has('${libEd}') && !__t.text('[data-testid="tree-library-source"]').includes('Big10')`))
     && (await evaluate(`window.__asked.length`)) === 1);
+  const longDelete = await api(`${base}/api/v1/projects/plant_a/logic/library/${LONG}`, { method: 'DELETE' });
+  check('the separately imported block can be deleted independently', longDelete.ok);
   for (const name of ['Rung10', 'Flow10']) { await tabTo(name); await sleep(300); await evaluate(`document.querySelector('.workarea__close').click(); true`); await sleep(400); }
   await tabTo('Boiler overview'); await sleep(400);
   const removed = [];
@@ -1924,6 +1962,7 @@ END_FUNCTION_BLOCK
   };
 
   await evaluate(`window.__req.on = true; true`);
+  await treeView('pous');
   const lineNode = await until(`[...document.querySelectorAll('[data-testid="tree-block"]')].some((n) => n.querySelector('.tree__label')?.textContent.trim() === 'Line')`);
   await evaluate(`(() => { const n = [...document.querySelectorAll('[data-testid="tree-block"]')].find((x) => x.querySelector('.tree__label')?.textContent.trim() === 'Line');
     n.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()`);
@@ -2074,6 +2113,7 @@ END_FUNCTION_BLOCK
   // module, bound to a tag of the device, built, loaded into the VM runtime, and its result is
   // read back from the tag bus. Three module processes and a simulated device; nothing stubbed.
   check('the logic module adds Programs to the project tree', await evaluate(`__t.has('[data-testid="tree-programs"]')`));
+  await treeView('pous');
   await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
   await evaluate(`__t.type('Program name', 'Doubler'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
   check('a program added from the tree opens in the program editor', await evaluate(`__t.has('[data-testid="program-editor"]')`));
@@ -2225,6 +2265,7 @@ END_FUNCTION_BLOCK
   // its element, bound to the device's counter, loaded, and its contacts drawn live: `odd`
   // follows the counter, so the contact on it changes state as the device counts.
   {
+  await treeView('pous');
   await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
   await evaluate(`__t.type('Program name', 'Ladder'); __t.type('Program language', 'ld'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
   // Since L3b-2b an engineer gets the editor: a new diagram has its rails and no network yet.
@@ -2320,6 +2361,7 @@ END_FUNCTION_BLOCK
   // follow a simulated start and stop button: each forced over the API, as a pushbutton wired
   // to the input would set it.
   {
+  await treeView('pous');
   await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
   await evaluate(`__t.type('Program name', 'Seal'); __t.type('Program language', 'ld'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
   const sealUrl = `${base}/api/v1/projects/plant_a/logic/programs/Seal`;
@@ -2457,6 +2499,7 @@ END_FUNCTION_BLOCK
   // output, a line through a connector, all following the counter. Since L3c-2 an engineer sees
   // it in the FBD editor, which draws each network with the view and its live values.
   {
+  await treeView('pous');
   await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
   await evaluate(`__t.type('Program name', 'Blender'); __t.type('Program language', 'fbd'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
   check('an FBD program added from the tree opens in the Function Block Diagram editor, with no network, no text area and no LD editor',
@@ -2568,6 +2611,7 @@ END_FUNCTION_BLOCK
   // saves, loads and runs it, and watches the motor's assignment follow a start and a stop forced
   // as a pushbutton would set them.
   {
+  await treeView('pous');
   await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
   await evaluate(`__t.type('Program name', 'Mix'); __t.type('Program language', 'fbd'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
   const mixUrl = `${base}/api/v1/projects/plant_a/logic/programs/Mix`;
@@ -2695,6 +2739,7 @@ END_FUNCTION_BLOCK
   // evaluated FALSE until it holds, the one after the step that is not active is not evaluated;
   // the next step takes over and its action is on. Stopped, nothing is drawn live.
   {
+  await treeView('pous');
   await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
   await evaluate(`__t.type('Program name', 'Sequence'); __t.type('Program language', 'sfc'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
   check('an SFC program added from the tree opens on its chart: the template’s one initial step drawn, in the chart editor, no other editor',
@@ -2814,6 +2859,7 @@ END_FUNCTION_BLOCK
   // one taken. Loaded and run: Start, Run and Pause become active in turn (the branch taken), busy
   // on while Run is. Every screenshot measures that no control is past its pane.
   {
+  await treeView('pous');
   await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
   await evaluate(`__t.type('Program name', 'Steps'); __t.type('Program language', 'sfc'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
   check('an engineer gets the chart editor on a new SFC program', await evaluate(`__t.has('[data-testid="sfc-editor"]')`));
@@ -2964,6 +3010,7 @@ END_FUNCTION_BLOCK
   const rowB = await until(`(() => { const i = __t.text('[data-testid="project-row"] td.mono, [data-testid="project-row"] td .mono').indexOf('plant_b'); return i >= 0 ? String(i) : null; })()`);
   await evaluate(`__t.dblclick('project-row', ${Number(rowB)}); true`);
   await until(`__t.has('[data-testid="tree-program"]')`);
+  await treeView('pous');
   await evaluate(`window.__posted = []; __t.dblclick('tree-program', 0); true`);
   const probeEditor = await until(`(() => { const m = __t.text('[data-testid="runtime-mode"]')[0]; const b = document.querySelector('[data-testid="runtime-run"]');
     return m && b ? { mode: m, disabled: b.disabled, title: b.title, path: __t.text('.workarea__path')[0] } : null; })()`);
@@ -3103,7 +3150,7 @@ END_FUNCTION_BLOCK
       const lastNode = await at();
       await key('ArrowUp');
       const aboveLast = await at();
-      const lastTwo = await evaluate(`[...document.querySelectorAll('[role="tree"] [role="treeitem"]')].slice(-2).map((n) => n.querySelector('.tree__label')?.textContent.trim())`);
+      const lastTwo = await evaluate(`[...document.querySelectorAll('[role="tree"] [role="treeitem"]')].filter(n => !n.closest('[hidden]')).slice(-2).map((n) => n.querySelector('.tree__label')?.textContent.trim())`);
       check('End goes to the last node, a module’s, and ArrowUp on from it',
         lastNode.module && JSON.stringify([aboveLast.name, lastNode.name]) === JSON.stringify(lastTwo), JSON.stringify({ lastNode, aboveLast, lastTwo }));
       // A module draws its nodes in a React root of its own: the tree reads each key before the
@@ -3134,11 +3181,13 @@ END_FUNCTION_BLOCK
         (await at()).selected === 'true' && Array.isArray(props) && props.includes('modbus'), JSON.stringify(props));
 
       await key('Home');
-      await key('ArrowDown');
+      for (let i = 0; i < 24 && (await at()).testid !== 'tree-tools'; i++) await key('ArrowDown');
+      if ((await at()).expanded === 'false') await key('ArrowRight');
+      await key('ArrowRight');
       const audit = await at();
       if (audit.testid === 'tree-audit') await key('Enter');
       const auditShown = await until(`__t.text('.workarea__path')[0]?.includes('Audit ledger')`, 6000);
-      check('ArrowDown reaches Audit ledger, and Enter opens it', audit.testid === 'tree-audit' && !!auditShown, JSON.stringify({ audit, path: await path() }));
+      check('Project tools reaches Audit ledger, and Enter opens it', audit.testid === 'tree-audit' && !!auditShown, JSON.stringify({ audit, path: await path() }));
 
       // The editor, then the inspector.
       const toEditor = await tabTo(() => true, 1);
@@ -3585,8 +3634,10 @@ END_FUNCTION_BLOCK
     // instead of relying on a same-page event that this client did not deliver.
     await evaluate(`window.location.hash = '#/project/plant_a'; window.location.reload(); true`); await sleep(2600);
     await evaluate(`(() => { const n = document.querySelector('[data-testid="tree-library"]'); if (n && n.getAttribute('aria-expanded') !== 'true') n.click(); return true; })()`); await sleep(500);
+    await treeView('pous');
+    await until(`document.querySelector('[data-testid="tree-library-source"], [data-testid="tree-library-declaration"]') !== null`);
     const openSource = async (name, root, shotName) => {
-      await evaluate(`(() => { const item = [...document.querySelectorAll('[data-testid="tree-library-source"]')].find((n) => n.textContent.includes(${JSON.stringify(name)})); if (!item) throw new Error('library source not listed: ' + ${JSON.stringify(name)}); item.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()`);
+      await evaluate(`(() => { const item = [...document.querySelectorAll('[data-testid="tree-library-source"], [data-testid="tree-library-declaration"][data-tree-editor]')].find((n) => n.checkVisibility() && n.textContent.includes(${JSON.stringify(name)})); if (!item) throw new Error('library source not listed: ' + ${JSON.stringify(name)}); item.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true; })()`);
       await sleep(1400);
       // A full reload drops the page-local __t convenience object, so this assertion uses the
       // browser DOM directly and still verifies the real mounted canvas.

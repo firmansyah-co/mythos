@@ -222,6 +222,25 @@ impl Rig {
         .await
     }
 
+    /// Fixtures predating the one-POU rule can have a different PROGRAM name.
+    /// Ensure the API refuses a new mismatch before exercising the old file on disk.
+    async fn legacy_program(&self, name: &str, source: &str, settings: Value) {
+        self.program(name, &format!("PROGRAM {name} END_PROGRAM"), settings)
+            .await;
+        self.eng(
+            "PUT",
+            &format!("{PROGRAMS}/{name}/source"),
+            Some(json!({"source":source})),
+            400,
+        )
+        .await;
+        std::fs::write(
+            self.project.join(format!("logic/programs/{name}.st")),
+            source,
+        )
+        .unwrap();
+    }
+
     /// A program made in the logic module with `source` and `settings`.
     async fn program(&self, name: &str, source: &str, settings: Value) {
         self.eng("POST", PROGRAMS, Some(json!({ "name": name })), 201)
@@ -625,7 +644,7 @@ async fn the_logic_module_writes_nothing_under_the_data_directory() {
     rig.build("Writer").await;
     rig.eng(
         "PUT",
-        "/api/v1/projects/plant/logic/library/Motors",
+        "/api/v1/projects/plant/logic/library/Twice",
         Some(json!({"source": "FUNCTION Twice : INT\nVAR_INPUT x : INT; END_VAR\n  Twice := x * 2;\nEND_FUNCTION\n"})),
         200,
     )
@@ -1325,14 +1344,14 @@ async fn a_program_moved_between_configured_runtimes_is_refused_until_the_old_ru
 async fn another_project_program_of_the_same_program_name_is_neither_changed_online_nor_given_its_retained_values(
 ) {
     let rig = rig().await;
-    rig.program(
+    rig.legacy_program(
         "T1",
         "PROGRAM Tank\nVAR RETAIN total : DINT; END_VAR\n  total := total + 1;\nEND_PROGRAM",
         settings(),
     )
     .await;
     // Never writes its total: whatever it holds was given to it.
-    rig.program(
+    rig.legacy_program(
         "T2",
         "PROGRAM Tank\nVAR RETAIN total : DINT; END_VAR\nVAR n : DINT; END_VAR\n  n := n + 1;\nEND_PROGRAM",
         settings(),
@@ -1399,7 +1418,7 @@ async fn another_project_program_of_the_same_program_name_is_neither_changed_onl
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_whose_source_renames_its_program_is_still_changed_online() {
     let rig = rig().await;
-    rig.program(
+    rig.legacy_program(
         "P",
         "PROGRAM Tank\nVAR RETAIN total : DINT; END_VAR\n  total := total + 1;\nEND_PROGRAM",
         settings(),
@@ -1421,9 +1440,14 @@ async fn a_program_whose_source_renames_its_program_is_still_changed_online() {
         "PUT",
         &format!("{PROGRAMS}/P/source"),
         Some(json!({ "source": "PROGRAM Vessel\nVAR RETAIN total : DINT; END_VAR\n  total := total + 1;\nEND_PROGRAM" })),
-        200,
+        400,
     )
     .await;
+    std::fs::write(
+        rig.project.join("logic/programs/P.st"),
+        "PROGRAM Vessel\nVAR RETAIN total : DINT; END_VAR\n  total := total + 1;\nEND_PROGRAM",
+    )
+    .unwrap();
     let second = rig
         .eng("POST", &format!("{RUNTIMES}/Line/build"), None, 200)
         .await;
@@ -1677,7 +1701,7 @@ async fn a_program_of_the_project_made_active_never_carries_on_from_another_proj
 ) {
     let rig = rig().await;
     let every = |ms: u64| json!({"interval_ms": ms, "runtime": "vm", "target": "pc", "run": true});
-    rig.program(
+    rig.legacy_program(
         "Main",
         "PROGRAM Pump\nVAR n : DINT; END_VAR\n  n := n + 1;\nEND_PROGRAM",
         every(20),
@@ -1739,9 +1763,16 @@ async fn a_program_of_the_project_made_active_never_carries_on_from_another_proj
         Some(
             json!({ "source": "PROGRAM Mixer\nVAR n : DINT; END_VAR\n  n := n + 1;\nEND_PROGRAM" }),
         ),
-        200,
+        400,
     )
     .await;
+    std::fs::write(
+        rig._root
+            .path()
+            .join("projects/other/logic/programs/Main.st"),
+        "PROGRAM Mixer\nVAR n : DINT; END_VAR\n  n := n + 1;\nEND_PROGRAM",
+    )
+    .unwrap();
     rig.eng(
         "PUT",
         &format!("{programs}/Main/settings"),
@@ -1789,13 +1820,13 @@ async fn a_program_of_the_project_made_active_never_carries_on_from_another_proj
 async fn a_running_instance_that_names_no_project_program_is_replaced_online_by_one_of_its_program_name_as_said(
 ) {
     let rig = rig().await;
-    rig.program(
+    rig.legacy_program(
         "T1",
         "PROGRAM Tank\nVAR n : DINT; END_VAR\n  n := n + 1;\nEND_PROGRAM",
         settings(),
     )
     .await;
-    rig.program(
+    rig.legacy_program(
         "T2",
         "PROGRAM Tank\nVAR n : DINT; m : DINT; END_VAR\n  m := m + 1;\nEND_PROGRAM",
         settings(),
@@ -1890,7 +1921,7 @@ async fn an_input_of_an_instance_block_is_written_from_a_tag_bound_in_its_caller
     let rig = rig().await;
     rig.eng(
         "PUT",
-        &format!("{LIBRARY}/Motors"),
+        &format!("{LIBRARY}/Motor"),
         Some(json!({ "source": MOTORS })),
         200,
     )
@@ -1978,7 +2009,7 @@ async fn a_block_typed_by_a_function_block_of_the_library_runs_in_its_caller_and
     let rig = rig().await;
     rig.eng(
         "PUT",
-        &format!("{LIBRARY}/Motors"),
+        &format!("{LIBRARY}/Motor"),
         Some(json!({ "source": MOTORS })),
         200,
     )
@@ -1994,7 +2025,7 @@ async fn a_block_typed_by_a_function_block_of_the_library_runs_in_its_caller_and
         .await;
     assert_eq!(
         saved["blocks"],
-        json!([{ "name": "Motor1", "type": "Motor", "retain": false, "instance": { "source": "Motors" } }]),
+        json!([{ "name": "Motor1", "type": "Motor", "retain": false, "instance": { "source": "Motor" } }]),
         "{saved}"
     );
     rig.program(
@@ -2091,11 +2122,11 @@ async fn a_block_typed_by_a_function_block_of_the_library_runs_in_its_caller_and
 
     // The library source that declares the block's function block is not deleted under it.
     let kept = rig
-        .eng("DELETE", &format!("{LIBRARY}/Motors"), None, 409)
+        .eng("DELETE", &format!("{LIBRARY}/Motor"), None, 409)
         .await;
     assert_eq!(
         kept["error"],
-        "library source 'Motors' declares the function block of data block 'Motor1' (a Motor): delete those blocks in the data module or give them another type first",
+        "library source 'Motor' declares the function block of data block 'Motor1' (a Motor): delete those blocks in the data module or give them another type first",
         "{kept}"
     );
     rig.close().await;

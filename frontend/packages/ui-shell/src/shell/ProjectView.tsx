@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type WheelEvent as ReactWheelEvent } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type WheelEvent as ReactWheelEvent } from 'react';
 import { ChevronLeft, ChevronRight, LayoutGrid, MonitorPlay, Moon, Plug, Plus, Sun, Unplug, X } from 'lucide-react';
 import { refusalText } from '@mythos/workbench-sdk';
 import { editorTitle } from '../data/derive';
@@ -60,6 +60,11 @@ function scrollTabs(event: ReactWheelEvent<HTMLDivElement>) {
 export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const shell = useRef<HTMLDivElement>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [initialType, setInitialType] = useState<string>();
+  const addItem = useCallback((type?: string) => {
+    setInitialType(type);
+    setAddOpen(true);
+  }, []);
   const setPaneLayout = useWorkbench((state) => state.setPaneLayout);
   const layout = useWorkbench((state) => state.paneLayout);
   useLayoutEffect(() => {
@@ -188,7 +193,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
       label: 'Project',
       items: [
         { label: 'Open or create a project…', run: showPortal },
-        { label: 'Add project item…', run: () => setAddOpen(true) },
+        { label: 'Add project item…', run: () => addItem() },
         { label: 'Global Tag Browser', run: () => openEditor('global-tags') },
         { label: 'Deployment Center…', run: () => showSettings('deployment') },
         { label: 'Close project', run: close },
@@ -258,7 +263,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
           aria-haspopup="dialog"
           aria-expanded={addOpen}
           data-testid="project-add-trigger-toolbar"
-          onClick={() => setAddOpen(true)}
+          onClick={() => addItem()}
         >
           <Plus size={14} aria-hidden /> Add
         </button>
@@ -348,7 +353,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
                   aria-haspopup="dialog"
                   aria-expanded={addOpen}
                   data-testid="project-add-trigger-tree"
-                  onClick={() => setAddOpen(true)}
+                  onClick={() => addItem()}
                 >
                   <Plus size={15} aria-hidden />
                 </button>
@@ -362,7 +367,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
                 </button>
               </header>
               <div className="pane__body">
-                <ProjectTree />
+                <ProjectTree addItem={addItem} />
               </div>
             </aside>
             <div className="splitter splitter--v" role="separator" aria-orientation="vertical" {...tree.handle} />
@@ -475,7 +480,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
           {lastLog?.text ?? ''}
         </span>
       </footer>
-      <AddProjectDrawer open={addOpen} onClose={() => setAddOpen(false)} onCreate={createProjectItem} />
+      <AddProjectDrawer initialType={initialType} open={addOpen} onClose={() => setAddOpen(false)} onCreate={createProjectItem} />
       {dialog}
     </div>
   );

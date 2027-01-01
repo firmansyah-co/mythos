@@ -984,114 +984,193 @@
 
 /* Project tree ------------------------------------------------------------ */
 
-.tree {
-  padding: 4px 0;
-  user-select: none;
+.pane--tree .pane__body { overflow: hidden; }
+.tree-nav {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  container-type: inline-size;
 }
-
-.tree__node {
+.tree-nav [hidden] { display: none; }
+.tree-panel, .tree-results { overflow: auto; min-height: 0; flex: 1; scrollbar-width: thin; }
+.tree-nav__tools, .tree-nav__tabs, .tree-nav__tools label, .tree-nav__tabs button {
   display: flex;
   align-items: center;
-  gap: 4px;
+}
+.tree-nav__tools { padding: 8px 6px 4px 9px; gap: 2px; }
+.tree-nav__tools label {
+  min-width: 0;
+  flex: 1;
+  padding: 0 7px;
+  height: 28px;
+  margin-right: 2px;
+  gap: 6px;
+  border: 1px solid var(--c-chrome-border);
+  border-radius: var(--radius);
+  color: var(--c-text-muted);
+  background: var(--c-surface);
+}
+.tree-nav__tools label:focus-within { outline: 2px solid var(--c-focus); }
+.tree-nav__tools input {
+  outline: none;
+  border: none;
+  background: transparent;
+  color: var(--c-text);
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+}
+.tree-nav__tools input::placeholder { color: var(--c-text-muted); }
+.tree-nav__tabs {
+  order: 2;
+  flex: none;
+  border-top: 1px solid var(--c-chrome-border);
+  background: var(--c-surface-alt);
+}
+.tree-nav__tabs button {
+  justify-content: center;
+  flex: 1;
+  gap: 5px;
+  height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--c-text-muted);
+  cursor: pointer;
+  padding: 0 3px;
+  outline-offset: -3px;
+}
+.tree-nav__tabs button:hover { background: var(--c-hover); }
+.tree-nav__tabs [aria-selected="true"] {
+  color: var(--c-accent);
+  background: var(--c-surface);
+  box-shadow: inset 0 -2px var(--c-accent);
+  font-weight: 600;
+}
+.tree { user-select: none; padding: 3px 0 8px; }
+.tree__line { position: relative; }
+.tree__node {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
   height: var(--row-h);
-  padding-right: 8px;
+  padding-right: 9px;
   cursor: default;
   white-space: nowrap;
 }
-
-/* Section labels keep a multi-runtime project scannable without adding extra keyboard
-   stops to the tree. They are visual landmarks, while every actionable object remains a
-   normal tree item. */
-.tree__section-heading {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  margin: 8px 8px 2px;
-  padding: 4px 8px;
-  border-top: 1px solid var(--c-chrome-border);
-  color: var(--c-text-muted);
-  font-size: var(--fs-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  line-height: 1.2;
-  text-transform: uppercase;
-}
-
-.tree__section-heading:first-of-type {
-  margin-top: 4px;
-  border-top: 0;
-}
-
-.tree__section-icon {
-  display: inline-flex;
-  color: var(--c-accent);
-}
-
-.tree__section-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tree__section-detail {
-  margin-left: auto;
-  overflow: hidden;
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  text-overflow: ellipsis;
-  text-transform: none;
-  white-space: nowrap;
-}
-
-.tree__node:hover {
-  background: var(--c-hover);
-}
-
-.tree__node.is-selected {
+.tree__guide { position: absolute; inset-block: 0; border-left: 1px solid var(--c-rule); pointer-events: none; }
+.tree__node[aria-level="1"], .tree__node[aria-level="2"] { font-weight: 600; }
+.tree__node:hover { background: var(--c-hover); }
+.tree__node[aria-selected="true"] {
   background: var(--c-select);
+  box-shadow: inset 3px 0 var(--c-accent);
 }
-
-.tree__twisty {
-  display: inline-flex;
-  width: 14px;
-  justify-content: center;
+.tree__node[aria-current="true"] .tree__label { font-weight: 600; }
+.tree__twisty { flex: 0 0 14px; display: inline-flex; justify-content: center; color: var(--c-text-muted); }
+.tree__node[aria-expanded] .tree__twisty { cursor: pointer; height: 100%; align-items: center; }
+.tree__icon { display: inline-flex; color: var(--c-accent); }
+.tree__label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.tree__mark, .tree__meta {
+  flex: none;
+  font: var(--fs-xs)/16px var(--font-mono);
   color: var(--c-text-muted);
-}
-
-.tree__icon {
-  display: inline-flex;
-  color: var(--c-accent);
-}
-
-.tree__label {
-  flex: 1;
   overflow: hidden;
+  max-width: 46%;
   text-overflow: ellipsis;
 }
-
 .tree__mark {
   min-width: 16px;
-  height: 16px;
   padding: 0 4px;
-  border-radius: 8px;
-  font-size: var(--fs-xs);
-  font-weight: 700;
-  line-height: 16px;
+  border-radius: 3px;
+  background: var(--c-surface-alt);
+  font-weight: 600;
   text-align: center;
 }
-
-.tree__mark--warn {
-  background: var(--c-warn);
-  color: var(--c-text-inverse);
+.tree__mark--warn { background: var(--c-warn); color: var(--c-text-inverse); }
+.tree__meta.is-warn { color: var(--c-warn); }
+.tree__node[aria-selected="true"] .tree__meta { color: var(--c-text); }
+.tree__add {
+  position: absolute;
+  right: 4px;
+  top: 0;
+  display: grid;
+  place-content: center;
+  width: var(--row-h);
+  height: var(--row-h);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius);
+  color: var(--c-accent);
+  cursor: pointer;
 }
-
+.tree__line:has(.tree__add) > .tree__node { padding-right: 30px; }
+.tree__add:hover, .tree__add:focus { background: var(--c-hover); }
+@media (min-width: 721px) {
+  .tree__line:not(:hover, :focus-within) .tree__add { opacity: 0; }
+  .tree__line:not(:hover, :focus-within) > .tree__node { padding-right: 9px; }
+}
+.tree__new { display: flex; gap: 4px; flex-wrap: wrap; padding: 4px 8px 4px 24px; }
+.tree__new input, .tree__new select {
+  border: 1px solid var(--c-chrome-border);
+  border-radius: var(--radius);
+  background: var(--c-surface);
+  color: var(--c-text);
+  height: 26px;
+  min-width: 0;
+}
+.tree__new input { flex: 1; padding-inline: 5px; }
+.tree__new [role="alert"] { flex-basis: 100%; color: var(--c-bad); }
 .tree__note {
   margin: 6px 10px 6px 26px;
   padding: 6px 8px;
   border-left: 3px solid var(--c-warn);
   background: var(--c-warn-soft);
   color: var(--c-text);
+  overflow-wrap: anywhere;
+}
+.tree__note--quiet {
+  color: var(--c-text-muted);
+  font-size: var(--fs-xs);
+  margin-block: 0 4px;
+  padding: 2px 0 2px 18px;
+  border: 0;
+  background: none;
+}
+.tree-results p { padding: 8px; color: var(--c-text-muted); }
+.tree-menu {
+  position: absolute;
+  z-index: 2;
+  right: 6px;
+  width: min(224px, 95%);
+  padding: 4px;
+  background: var(--c-surface);
+  border-radius: var(--radius);
+  border: 1px solid var(--c-chrome-border);
+  box-shadow: 0 6px 20px #11182726;
+  max-height: 100%;
+  overflow-y: auto;
+}
+.tree-menu strong, .tree-results span { display: block; color: var(--c-text-muted); font-size: var(--fs-xs); }
+.tree-menu strong { padding: 5px 8px; overflow-wrap: anywhere; }
+.tree-menu button, .tree-results button {
+  display: block;
+  background: none;
+  border: 0;
+  text-align: left;
+  color: var(--c-text);
+  cursor: pointer;
+  width: 100%;
+  overflow-wrap: anywhere;
+  padding: 6px 8px;
+  outline-offset: -2px;
+}
+.tree-menu button:hover, .tree-results button:hover { background: var(--c-hover); }
+.tree-results button { border-bottom: 1px solid var(--c-rule); padding: 8px 12px; }
+@container (max-width: 222px) {
+  .tree-nav__tabs svg { display: none; }
+  .tree-nav__tools label svg { display: none; }
+  .tree__node { gap: 2px; }
 }
 
 /* Work area --------------------------------------------------------------- */
@@ -1728,20 +1807,6 @@ td .tagvalue {
 
 .pv[data-layout="canvas"] .workarea__segment:not(:last-child) { color: var(--c-text-muted); font-weight: 400; }
 .pv[data-layout="canvas"] .workarea__segment:last-child { font-size: var(--fs-md); }
-.pv[data-layout="canvas"] .tree__section-heading {
-  background: var(--c-surface-alt);
-  padding-inline: 12px;
-  margin: 6px 0 4px;
-  border-color: var(--c-rule);
-}
-
-.pv[data-layout="canvas"] .tree__node[aria-level="2"] { font-weight: 600; }
-.pv[data-layout="canvas"] .tree__node[aria-current="true"] {
-  background: var(--c-select);
-  box-shadow: inset 3px 0 var(--c-accent);
-  font-weight: 600;
-}
-
 .pv[data-layout="canvas"] .pane--cards .card__title {
   border-block: 1px solid var(--c-rule);
   background: var(--c-surface-alt);

@@ -39,6 +39,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Create one PLC object from its declaration. The input file name is ignored.
+    ImportPou { project: String, file: PathBuf },
     /// List saved HMI screens and compile read-only portable screen files.
     Hmi {
         project: String,
@@ -364,6 +366,12 @@ fn online(cli: &Cli) -> Result<Value, String> {
     };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::ImportPou { project, file } => {
+            let path = project_route(project, "logic/pous")?;
+            let source =
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            return call(cli, "POST", &path, Some(json!({"source":source})));
+        }
         Command::Hmi { project, action } => {
             let path = project_route(project, "hmi/screens")?;
             return action.execute(cli, project, &path);
@@ -744,6 +752,22 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pou_import_takes_only_a_direct_project_and_source_file() {
+        let cli = Cli::try_parse_from(["mythosctl", "import-pou", "plant", "input.st"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::ImportPou { project, file } if project == "plant" && file == std::path::Path::new("input.st"))
+        );
+        let mut cli =
+            Cli::try_parse_from(["mythosctl", "import-pou", "plant", "input.st"]).unwrap();
+        cli.node = Some("remote".into());
+        assert!(online(&cli).unwrap_err().contains("directly connected"));
+        assert!(
+            Cli::try_parse_from(["mythosctl", "import-pou", "plant", "input.st", "OtherName"])
+                .is_err()
+        );
+    }
 
     fn runtime_request(args: &[&str]) -> Result<(String, Option<Value>), String> {
         let cli = Cli::try_parse_from(

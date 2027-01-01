@@ -20,6 +20,34 @@ const commandFor = (type: 'function' | 'function-block') => {
 };
 
 describe('the Logic project-item command', () => {
+  it('opens a new runtime draft and refuses a duplicate name without writing', async () => {
+    server({ programs: [], configured: [] });
+    useShell.setState({ project: project('plant'), view: 'project' });
+    await settle();
+    const request = { category: 'runtime', type: 'runtime', name: 'line2' };
+    const command = useModuleUi.getState().projectItemCommands.find(({ item }) => item.canHandle(request))!.item;
+    expect(await command.create(request)).toEqual({ created: true });
+    expect(useShell.getState().activeEditorId).toBe('logic-runtime:line2');
+    expect((await command.create({ ...request, name: 'LINE2' })).created).toBe(false);
+  });
+
+  it('uses the server name when importing and asks for updated library metadata', async () => {
+    const source = 'FUNCTION Scale : INT\nScale := 1;\nEND_FUNCTION';
+    const backend: Backend = { programs: [], library: {}, intercept: (call) => {
+      if (call.method !== 'POST' || !call.path.endsWith('/logic/pous')) return;
+      expect(call.body).toEqual({ source });
+      backend.library = { Scale: source };
+      return Response.json({ name: 'Scale', kind: 'function', language: 'st' }, { status: 201 });
+    } };
+    server(backend);
+    useShell.setState({ project: project('plant'), view: 'project' });
+    await settle();
+    const request = { category: 'library', type: 'import-pou', name: '', source };
+    const command = useModuleUi.getState().projectItemCommands.find(({ item }) => item.canHandle(request))!.item;
+    expect((await command.create(request)).created).toBe(true);
+    expect(useShell.getState().activeEditorId).toBe('logic-library:Scale');
+  });
+
   it.each([
     ['function', 'FUNCTION ScaleFC', 'END_FUNCTION'],
     ['function-block', 'FUNCTION_BLOCK ValveFB', 'END_FUNCTION_BLOCK'],

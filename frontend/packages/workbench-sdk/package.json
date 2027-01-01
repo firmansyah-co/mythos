@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./quality": "./src/quality.ts",
     "./alarms": "./src/alarms.ts",
+    "./tree": "./src/TreeNode.tsx",
     "./react": "./src/QualityBadge.tsx"
   },
   "types": "./src/index.ts",
@@ -20,5 +21,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "lucide-react": "^1.59.0"
   }
 }

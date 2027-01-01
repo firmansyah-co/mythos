@@ -17,13 +17,16 @@ const css = (dir: string) =>
 it("every class of the data UI is the workbench's own or data.css's", () => {
   const src = join(PACKAGES, 'data-ui/src');
   const used = new Set<string>();
-  for (const file of readdirSync(src).filter((f) => f.endsWith('.tsx'))) {
-    for (const match of read(join(src, file)).matchAll(/className=(?:"([^"]+)"|\{`([^`]+)`\})/g)) {
+  // Data ships the SDK's optional React tree renderer with its own UI.
+  const components = readdirSync(src).filter((f) => f.endsWith('.tsx')).map((f) => join(src, f));
+  components.push(join(PACKAGES, 'workbench-sdk/src/TreeNode.tsx'));
+  for (const file of components) {
+    for (const match of read(file).matchAll(/className=(?:"([^"]+)"|\{`([^`]+)`\})/g)) {
       for (const name of (match[1] ?? match[2] ?? '').split(/\s+/)) if (name && !name.includes('$')) used.add(name);
     }
   }
   // The check means nothing if it found nothing to check.
-  expect([...used]).toEqual(expect.arrayContaining(['tree__node', 'btn', 'data-tree__input']));
+  expect([...used]).toEqual(expect.arrayContaining(['tree__node', 'tree__new', 'btn', 'data-block-form']));
   const defined = css(join(PACKAGES, 'ui-shell/src')) + '\n' + read(join(src, 'data.css'));
   const isDefined = (name: string) => new RegExp(`\\.${name.replace(/[-_]/g, (c) => `\\${c}`)}(?![\\w-])`).test(defined);
   expect([...used].filter((name) => !isDefined(name)).sort()).toEqual([]);

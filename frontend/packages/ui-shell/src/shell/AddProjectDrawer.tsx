@@ -24,6 +24,7 @@ export interface ProjectAddSelection {
   name: string;
   /** The editor language for an executable PRG. FC and FB are library declaration kinds. */
   language?: ProgramLanguage;
+  source?: string;
 }
 
 interface AddType {
@@ -100,20 +101,22 @@ const CATEGORIES: AddCategory[] = [
   },
   {
     id: 'library',
-    label: 'Library',
-    description: 'Reusable Structured Text source packages',
+    label: 'Import POU',
+    description: 'ST or PLCopen XML file',
     icon: FileCode2,
-    types: [{ id: 'source', label: 'Library source', description: 'A Structured Text source that contains reusable declarations' }],
+    types: [{ id: 'import-pou', label: 'Import one PRG, FC or FB', description: 'Read the object name and language from its declaration' }],
   },
 ];
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function AddProjectDrawer({
+  initialType,
   open,
   onClose,
   onCreate,
 }: {
+  initialType?: string;
   open: boolean;
   onClose: () => void;
   onCreate: (selection: ProjectAddSelection) => boolean | void | ProjectItemCreationResult | Promise<boolean | void | ProjectItemCreationResult>;
@@ -124,6 +127,7 @@ export function AddProjectDrawer({
   const [categoryId, setCategoryId] = useState<ProjectAddCategory>('logic');
   const [typeId, setTypeId] = useState('program');
   const [language, setLanguage] = useState<ProgramLanguage>('st');
+  const [file, setFile] = useState<File>();
   const [name, setName] = useState('');
   const [query, setQuery] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -147,6 +151,14 @@ export function AddProjectDrawer({
     const drawer = drawerRef.current;
     if (!drawer) return undefined;
     if (open && !wasOpenRef.current) {
+      const initial = CATEGORIES.find((c) => c.types.some((t) => t.id === initialType));
+      setCategoryId(initial?.id ?? 'logic');
+      setTypeId(initialType ?? 'program');
+      setLanguage('st');
+      setFeedback(null);
+      setName('');
+      setFile(undefined);
+      setQuery('');
       restoreFocusRef.current = document.activeElement as HTMLElement | null;
       const first = drawer.querySelector<HTMLElement>('[data-add-drawer-autofocus]')
         ?? drawer.querySelector<HTMLElement>(FOCUSABLE);
@@ -182,25 +194,29 @@ export function AddProjectDrawer({
       document.removeEventListener('keydown', keydown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [onClose, open]);
+  }, [onClose, open, initialType]);
 
   const chooseCategory = (next: AddCategory) => {
     setCategoryId(next.id);
+    if (next.id !== categoryId) setFile(undefined);
     setTypeId(next.types[0]!.id);
     setLanguage(next.languages?.[0]?.id ?? 'st');
     setFeedback(null);
   };
 
+  const importing = selectedType.id === 'import-pou';
+  const missing = importing ? !file : !name.trim();
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || submitting) return;
+    if (missing || submitting) return;
     setSubmitting(true);
     try {
       const completed = await onCreate({
         category: category.id,
         type: selectedType.id,
-        name: trimmed,
+        name: importing ? '' : trimmed,
+        ...(importing && file ? { source: await file.text() } : {}),
         ...(category.id === 'logic' ? { language } : {}),
       });
       const refused = completed === false || (completed !== null && typeof completed === 'object' && completed.created === false);
@@ -211,6 +227,8 @@ export function AddProjectDrawer({
           ? completed.message
           : 'The owning module could not create this item.')
         : null);
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : 'Could not read the source.');
     } finally {
       setSubmitting(false);
     }
@@ -271,7 +289,7 @@ export function AddProjectDrawer({
                     key={candidate.id}
                     className={`add-drawer__category${candidate.id === category.id ? ' is-selected' : ''}`}
                     aria-pressed={candidate.id === category.id}
-                    onClick={() => chooseCategory(candidate)}
+                    disabled={submitting} onClick={() => chooseCategory(candidate)}
                   >
                     <Icon size={16} aria-hidden />
                     <span><strong>{candidate.label}</strong><small>{candidate.description}</small></span>
@@ -298,7 +316,7 @@ export function AddProjectDrawer({
                       name="project-object-type"
                       value={type.id}
                       checked={type.id === selectedType.id}
-                      onChange={() => setTypeId(type.id)}
+                      onChange={() => { setTypeId(type.id); setFeedback(null); }}
                     />
                     <span className="add-drawer__type-check"><Check size={13} aria-hidden /></span>
                     <span className="add-drawer__type-copy"><strong>{type.label}</strong><small>{type.description}</small></span>
@@ -335,19 +353,30 @@ export function AddProjectDrawer({
               )}
 
               <div className="add-drawer__identity">
-                <label className="field">
+                {importing ? <label className="field">
+                  <span className="field__label">POU file</span>
+                  <input type="file" disabled={submitting} accept=".st,.xml" onChange={(event) => {
+                    setFile(event.target.files?.[0]);
+                    setFeedback(null);
+                  }} />
+                  <span className="field__hint">One declaration per file. Existing names are protected.</span>
+                </label> : <label className="field">
                   <span className="field__label">Name</span>
                   <input
                     value={name}
-                    onChange={(event) => setName(event.target.value)}
+                    onChange={(event) => { setName(event.target.value); setFeedback(null); }}
                     placeholder={`New ${selectedType.label.toLowerCase()}`}
                     aria-required="true"
                   />
                   <span className="field__hint">Use a clear name that identifies this object in the project tree.</span>
-                </label>
+                </label>}
                 <div className="add-drawer__location">
                   <span className="add-drawer__location-icon"><FilePlus2 size={15} aria-hidden /></span>
-                  <span><strong>Project root</strong><small>The selected object will appear in its module section.</small></span>
+                  {category.id === 'logic' ? (
+                    <span><strong>{selectedType.id === 'program' ? 'Programs' : 'Library'}</strong>
+                      <small>{name.trim() ? `${name.trim()}.${language === 'st' ? 'st' : 'xml'}` : 'One POU per file. Its name determines the file name.'}</small>
+                    </span>
+                  ) : importing ? <span><strong>Automatic file name</strong><small>Programs for PRG, Library for FC and FB.</small></span> : <span><strong>Project root</strong><small>The selected object will appear in its module section.</small></span>}
                 </div>
                 {feedback && <p className="add-drawer__feedback" role="status">{feedback}</p>}
               </div>
@@ -355,11 +384,11 @@ export function AddProjectDrawer({
           </div>
 
           <footer className="add-drawer__footer">
-            <span className="add-drawer__summary">{selectedType.label}{category.id === 'logic' ? ` · ${language.toUpperCase()}` : ''} <span aria-hidden>·</span> {name.trim() || 'Name required'}</span>
+            <span className="add-drawer__summary">{selectedType.label}{category.id === 'logic' ? ` · ${language.toUpperCase()}` : ''} <span aria-hidden>·</span> {importing ? file?.name ?? 'Choose a file' : name.trim() || 'Name required'}</span>
             <div className="add-drawer__actions">
               <button type="button" className="btn" onClick={onClose}>Cancel</button>
-              <button type="submit" className="btn btn--primary" disabled={!name.trim() || submitting} aria-busy={submitting}>
-                {submitting ? 'Creating…' : 'Continue setup'} {!submitting && <ChevronRight size={14} aria-hidden />}
+              <button type="submit" className="btn btn--primary" disabled={missing || submitting} aria-busy={submitting}>
+                {submitting ? 'Creating…' : importing ? 'Import' : 'Continue setup'} {!submitting && <ChevronRight size={14} aria-hidden />}
               </button>
             </div>
           </footer>

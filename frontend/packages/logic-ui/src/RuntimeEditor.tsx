@@ -290,7 +290,7 @@ function TaskRow({
   };
 
   return (
-    <section className="logic-panel" data-testid="runtime-task" aria-label={label}>
+    <section className="logic-panel" data-testid="runtime-task" tabIndex={-1} aria-label={label}>
       <div className="logic-fields">
         <label className="field">
           <span className="field__label">Task name</span>
@@ -490,13 +490,27 @@ function RuntimeForm({ doc, readOnly }: { doc: RuntimeDoc; readOnly: boolean }) 
   const modules = useRuntimes((state) => state.modules);
   const modulesError = useRuntimes((state) => state.modulesError);
   const { draft } = doc;
+  const form = useRef<HTMLDivElement>(null);
+  const request = useRuntimes((state) => state.focusTask);
+  useEffect(() => {
+    if (!request || request.id !== doc.id) return;
+    // Resolve by name. An unsaved edit may have reordered or removed this stored task.
+    const index = draft.tasks.findIndex((task) => task.name === request.task);
+    const row = form.current?.querySelectorAll<HTMLElement>('[data-testid="runtime-task"]')[index];
+    const target = request.task === null
+      ? form.current?.querySelector<HTMLElement>('[data-testid="runtime-add-task"]')
+      : row?.querySelector<HTMLElement>('[data-testid="task-add-program"]') ?? row;
+    target?.scrollIntoView?.({ block: 'center' });
+    target?.focus();
+    useRuntimes.setState({ focusTask: null });
+  }, [request, doc.id, draft.tasks]);
   const set = (change: Partial<RuntimeEntry>) => edit(doc.id, { ...draft, ...change });
   const setTasks = (tasks: TaskConfig[]) => set({ tasks });
   const provides = modules?.map((m) => m.provides) ?? null;
   const supported = kindsOf(modules, draft.module);
 
   return (
-    <div className="logic-runtime__form">
+    <div className="logic-runtime__form" ref={form}>
       <section className="logic-panel" aria-label="Runtime">
         <div className="logic-fields">
           <label className="field">

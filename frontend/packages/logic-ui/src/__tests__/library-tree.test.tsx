@@ -1,6 +1,6 @@
 // The "Library" section of the project tree (D4c, R1–R3, R11): the sources as the logic module
-// listed them, a list that could not be read said as such, and a row to add one that refuses no
-// name and writes nothing. Every assertion reads a rendered element by its test id.
+// listed them, explicit errors, and a name field that creates a draft without writing it.
+// Every assertion reads a rendered element by its test id.
 
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -158,16 +158,14 @@ describe('the Library section of the project tree', () => {
 
   it('a new name opens an editor marked not saved and writes nothing', async () => {
     const { tree, calls } = await opened({ programs: [], library: { Motors: MOTORS } });
-    // No name is refused here, not even one the module will refuse: it says so itself.
-    add(tree, 'a-b');
+    add(tree, 'NewFC');
     await settle();
-    expect(editors()).toEqual(['logic-library:a-b']);
-    expect(byTestId(tree, 'tree-library-new')?.querySelector('.tree__label')?.textContent).toBe('a-b (not saved yet)');
+    expect(editors()).toEqual(['logic-library:NewFC']);
+    expect(byTestId(tree, 'tree-library-new')?.querySelector('.tree__label')?.textContent).toBe('NewFC (not saved yet)');
     expect(byTestId(tree, 'tree-library-new')?.querySelector('.tree__mark--warn')).not.toBeNull();
-    const doc = useLibrary.getState().docs['a-b'];
+    const doc = useLibrary.getState().docs['NewFC'];
     expect(doc?.isNew).toBe(true);
-    // An empty text: nothing the user did not type.
-    expect(doc?.draft).toBe('');
+    expect(doc?.draft).toContain('FUNCTION NewFC : BOOL');
     expect(notReads(calls)).toEqual([]);
     // Still unsaved: the Library node is marked, and the workbench is told.
     expect(byTestId(tree, 'tree-library')?.querySelector('.tree__mark--warn')).not.toBeNull();
@@ -213,7 +211,7 @@ describe('the Library section of the project tree', () => {
   it('an engineer gets the Add row', async () => {
     useSession.setState({ phase: 'signed-in', user: { username: 'enzo', display_name: 'Enzo', role: 'engineer', via: 'session' } });
     const { tree } = await opened({ programs: [], library: {} });
-    expect(byTestId(tree, 'tree-add-library')?.textContent).toBe('Add new source');
+    expect(byTestId(tree, 'tree-add-library')?.getAttribute('title')).toBe('Add library source');
   });
 
   it('the section sits between Programs and Data', () => {
@@ -290,6 +288,27 @@ describe('the state of the whole library (R19)', () => {
       }),
     });
     expect(texts(tree, 'tree-library-declaration')).toEqual(['ScaleFC', 'ValveFB']);
+  });
+
+  it('uses the declaring file for legacy groups and never opens an unrelated package source', async () => {
+    const { tree } = await opened({
+      programs: [],
+      library: { Controls: MOTORS },
+      compileLibrary: () => ({
+        ok: true,
+        diagnostics: [],
+        blocks: [
+          { name: 'Scale', kind: 'function', source: 'logic/library/Controls.st', inputs: [], outputs: [], result: 'BOOL' },
+          { name: 'Controls', kind: 'function_block', package: 'vendor.drives', inputs: [], outputs: [], result: null },
+        ],
+      }),
+    });
+    const nodes = tree.querySelectorAll('[data-testid="tree-library-declaration"]');
+    press(nodes[1]!, 'Enter');
+    expect(editors()).toEqual([]);
+    press(nodes[0]!, 'Enter');
+    expect(editors()).toEqual(['logic-library:Controls']);
+    expect(byTestId(tree, 'tree-library-source')).toBeNull();
   });
 
   it('a check that could not be made is NOT CHECKED with the module\'s words, never shown as checking', async () => {

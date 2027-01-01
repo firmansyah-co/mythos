@@ -1560,7 +1560,7 @@ async fn adding_a_package_no_program_uses_changes_no_programs_version() {
     library_source(
         &logic,
         &p,
-        "Valves",
+        "Valve",
         "FUNCTION_BLOCK Valve\nVAR_INPUT open : BOOL; END_VAR\nEND_FUNCTION_BLOCK\n",
     )
     .await;
@@ -1584,13 +1584,13 @@ async fn a_library_source_that_clashes_with_a_package_is_told_at_the_library_sou
     library_source(
         &logic,
         &p,
-        "Mine",
+        "Twice",
         "FUNCTION Twice : INT\nVAR_INPUT x : INT; END_VAR\nTwice := x;\nEND_FUNCTION\n",
     )
     .await;
-    let told = "Twice is declared twice: in the library source 'logic/packages/org.example.base/1.0.0/src/base.st' and in the library source 'logic/library/Mine.st'";
+    let told = "Twice is declared twice: in the library source 'logic/packages/org.example.base/1.0.0/src/base.st' and in the library source 'logic/library/Twice.st'";
     let at_the_library_source = |diagnostics: &Value| {
-        let found = about(diagnostics, "logic/library/Mine.st");
+        let found = about(diagnostics, "logic/library/Twice.st");
         assert_eq!(found.len(), 1, "{diagnostics}");
         assert_eq!(found[0]["message"], told, "{diagnostics}");
         assert!(
@@ -1650,7 +1650,7 @@ async fn the_library_check_answers_a_packages_blocks_with_its_id_and_the_project
     library_source(
         &logic,
         &p,
-        "Valves",
+        "Valve",
         "FUNCTION_BLOCK Valve\nVAR_INPUT open : BOOL; END_VAR\nVAR_OUTPUT pos : INT; END_VAR\npos := Twice(x := 1);\nEND_FUNCTION_BLOCK\n",
     )
     .await;
@@ -1662,7 +1662,7 @@ async fn the_library_check_answers_a_packages_blocks_with_its_id_and_the_project
               "outputs": [], "result": "INT", "package": "org.example.base" },
             { "name": "Motor", "kind": "function_block", "inputs": [{ "name": "start", "type": "BOOL" }],
               "outputs": [{ "name": "speed", "type": "INT" }], "result": null, "package": "org.example.motors" },
-            { "name": "Valve", "kind": "function_block", "inputs": [{ "name": "open", "type": "BOOL" }],
+            { "name": "Valve", "source": "logic/library/Valve.st", "kind": "function_block", "inputs": [{ "name": "open", "type": "BOOL" }],
               "outputs": [{ "name": "pos", "type": "INT" }], "result": null },
         ]})
     );
@@ -1711,7 +1711,9 @@ fn sorted_keys(v: &Value) -> Vec<String> {
 async fn a_package_that_would_stop_a_program_from_compiling_is_refused_naming_the_program() {
     let logic = Logic::default();
     let p = project();
-    program(&logic, &p, "Mine", OWN_TWICE).await;
+    // Old projects can contain private functions alongside PROGRAM. A new save cannot.
+    program(&logic, &p, "Mine", "PROGRAM Mine END_PROGRAM").await;
+    std::fs::write(p.logic.join("programs/Mine.st"), OWN_TWICE).unwrap();
     // A program that does not compile today is not one the package would stop.
     program(&logic, &p, "Broken", BROKEN).await;
     program(&logic, &p, "Counter", COUNTER).await;
@@ -1761,7 +1763,16 @@ async fn a_package_that_would_stop_a_program_from_compiling_is_refused_naming_th
         Some(json!({ "source": OWN_TWICE.replace("Twice", "Double") })),
     )
     .await;
-    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(saved.status, 400, "{}", saved.body);
+    assert_eq!(
+        std::fs::read_to_string(p.logic.join("programs/Mine.st")).unwrap(),
+        OWN_TWICE
+    );
+    std::fs::write(
+        p.logic.join("programs/Mine.st"),
+        OWN_TWICE.replace("Twice", "Double"),
+    )
+    .unwrap();
     let c = check_file(&logic, &p, &file).await;
     assert_eq!(c.body["ok"], true, "{}", c.body);
     assert!(c.body.get("programs").is_none(), "{}", c.body);
@@ -2029,7 +2040,7 @@ async fn removing_a_package_only_a_library_source_uses_is_refused_naming_the_sou
     let logic = Logic::default();
     let p = project();
     added(&add(&logic, &p, &base(), None).await);
-    library_source(&logic, &p, "Wraps", WRAP).await;
+    library_source(&logic, &p, "Wrap", WRAP).await;
     // Counter uses neither the library source nor the package.
     program(&logic, &p, "Counter", COUNTER).await;
     assert_eq!(checked(&logic, &p, "Counter").await["ok"], true);
@@ -2040,8 +2051,8 @@ async fn removing_a_package_only_a_library_source_uses_is_refused_naming_the_sou
     assert_eq!(
         refused.body,
         json!({
-            "error": "package 'org.example.base' is used by library source(s) logic/library/Wraps.st: Twice; every program is compiled with the whole library, so none would compile without it; take them out of the library first",
-            "library_users": [{ "source": "logic/library/Wraps.st", "blocks": ["Twice"] }],
+            "error": "package 'org.example.base' is used by library source(s) logic/library/Wrap.st: Twice; every program is compiled with the whole library, so none would compile without it; take them out of the library first",
+            "library_users": [{ "source": "logic/library/Wrap.st", "blocks": ["Twice"] }],
         })
     );
     assert!(refused.event.is_none());
@@ -2055,9 +2066,9 @@ async fn removing_a_package_only_a_library_source_uses_is_refused_naming_the_sou
     assert_eq!(
         refused.body,
         json!({
-            "error": "package 'org.example.base' is used by program(s) Doubler: Twice and by library source(s) logic/library/Wraps.st: Twice; take them out of the programs and of the library first",
+            "error": "package 'org.example.base' is used by program(s) Doubler: Twice and by library source(s) logic/library/Wrap.st: Twice; take them out of the programs and of the library first",
             "users": [{ "program": "Doubler", "blocks": ["Twice"] }],
-            "library_users": [{ "source": "logic/library/Wraps.st", "blocks": ["Twice"] }],
+            "library_users": [{ "source": "logic/library/Wrap.st", "blocks": ["Twice"] }],
         })
     );
     assert_eq!(p.files(), before);
@@ -2067,7 +2078,7 @@ async fn removing_a_package_only_a_library_source_uses_is_refused_naming_the_sou
         &p,
         "DELETE",
         "/library/:name",
-        &[("name", "Wraps")],
+        &[("name", "Wrap")],
         None,
     )
     .await;
@@ -2090,11 +2101,11 @@ async fn a_library_that_does_not_check_today_does_not_refuse_the_remove_and_is_a
     let logic = Logic::default();
     let p = project();
     added(&add(&logic, &p, &base(), None).await);
-    library_source(&logic, &p, "Wraps", WRAP).await;
+    library_source(&logic, &p, "Wrap", WRAP).await;
     library_source(
         &logic,
         &p,
-        "Broken",
+        "Bad",
         "FUNCTION Bad : INT\nBad := ;\nEND_FUNCTION\n",
     )
     .await;
@@ -2110,7 +2121,7 @@ async fn a_library_that_does_not_check_today_does_not_refuse_the_remove_and_is_a
     assert_eq!(unknown[0]["library"], "logic/library");
     let why = unknown[0]["why"].as_str().unwrap();
     assert!(
-        why.starts_with("the project's library does not check, so whether a library source uses package 'org.example.base' is not known: logic/library/Broken.st: "),
+        why.starts_with("the project's library does not check, so whether a library source uses package 'org.example.base' is not known: logic/library/Bad.st: "),
         "{why}"
     );
 }
@@ -2232,11 +2243,11 @@ async fn the_library_check_answers_blocks_in_the_order_and_sources_its_tool_desc
     let logic = Logic::default();
     let p = project();
     added(&add(&logic, &p, &base(), None).await);
-    // logic/library/Valves.st sorts before logic/packages/... by file name; it comes after.
+    // logic/library/Valve.st sorts before logic/packages/... by file name; it comes after.
     library_source(
         &logic,
         &p,
-        "Valves",
+        "Valve",
         "FUNCTION_BLOCK Valve\nVAR_INPUT open : BOOL; END_VAR\nVAR_OUTPUT pos : INT; END_VAR\npos := 0;\nEND_FUNCTION_BLOCK\n",
     )
     .await;

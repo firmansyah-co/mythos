@@ -317,6 +317,7 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
   return (
     <div className="editor__column" data-testid="library-editor" data-library-language={doc.language}>
       <div className="editor__tools">
+        <span className="mono" title="One function or function block per file">{name}.{doc.language === 'st' ? 'st' : 'xml'}</span>
         <span className="badge badge--neutral" data-testid="library-language">{doc.language.toUpperCase()}</span>
         {may && (
           <button

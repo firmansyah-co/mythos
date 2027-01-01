@@ -56,7 +56,7 @@ export interface Pin {
  * its VAR_INPUT and VAR_OUTPUT variables in declaration order, and a function's result type
  * (`null` for a function block).
  */
-export type LibraryBlock = { name: string; kind: 'function' | 'function_block'; inputs: Pin[]; outputs: Pin[]; result: string | null };
+export type LibraryBlock = { source?: string; package?: string; name: string; kind: 'function' | 'function_block'; inputs: Pin[]; outputs: Pin[]; result: string | null };
 
 export type LibraryDeclarationKind = 'function' | 'function-block';
 
@@ -179,7 +179,7 @@ export const libraryApi = {
   /** The stored text, with the stored spelling of its name. */
   readSource: (projectId: string, name: string) =>
     host().api<{ name: string; language?: LibraryLanguage; source: string }>(`${libraryOf(projectId)}/${encodeURIComponent(name)}`),
-  /** Make or replace a source. The module checks nothing of the text. */
+  /** The module accepts one named FC or FB, with semantic diagnostics allowed. */
   save: (projectId: string, name: string, source: string, language: LibraryLanguage = 'st') =>
     host().api<{ name: string; created: boolean }>(
       `${libraryOf(projectId)}/${encodeURIComponent(name)}`,
