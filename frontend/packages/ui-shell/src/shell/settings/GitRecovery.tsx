@@ -114,7 +114,7 @@ export function GitRecovery({ project, refresh }: { project: string; refresh: ()
         <p>Assignments will be cleared. Confirm the source and commit before restoring.</p>
       </div>}
       {result.restored ? <p role="status">Restored {result.destination} as an inactive copy. The active project is unchanged.</p>
-        : result.xml?.safe && <div className="deploy-line">
+        : result.xml?.safe && <div className="deploy-line git-destination">
           <input aria-label="Git restore destination" value={destination} placeholder="New project ID" onChange={(e) => {
             setDestination(e.target.value);
             if (reviewed) setResult({ ...result, revision: undefined, projects: undefined });

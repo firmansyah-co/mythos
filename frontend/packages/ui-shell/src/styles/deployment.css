@@ -95,8 +95,8 @@
 }
 
 .deploy-select svg { flex: none; }
-.deploy-select select {
-  flex: 1;
+.deploy-select select { flex: 1; }
+.deploy-select select, .git-source input, .git-destination input {
   min-width: 0;
   min-height: 32px;
   border-radius: 5px;
@@ -238,16 +238,22 @@
   tab-size: 4;
 }
 
-.git-diff__add { color: var(--c-good); background: color-mix(in srgb, var(--c-good) 12%, transparent); }
-.git-diff__remove { color: var(--c-bad); background: color-mix(in srgb, var(--c-bad) 12%, transparent); }
-.git-diff__meta, .git-diff__hunk { color: var(--c-accent); }
+.git-diff__add, .git-diff__remove {
+  color: color-mix(in srgb, var(--diff-tone) 78%, var(--c-text));
+  background: color-mix(in srgb, var(--diff-tone) 12%, transparent);
+}
+.git-diff__add { --diff-tone: var(--c-good); }
+.git-diff__remove { --diff-tone: var(--c-bad); }
+.git-diff__meta { color: var(--c-accent); }
 
 .git-source {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
 }
 .git-source label { display: grid; gap: var(--gap-1); min-width: 0; }
-.git-source input, .git-review + .deploy-line input { min-width: 0; max-width: 100%; }
+.git-source input, .git-destination input { max-width: 100%; color: var(--c-text); }
+.git-source input::placeholder, .git-destination input::placeholder { color: var(--c-text-muted); }
+.git-destination { margin-top: var(--gap-3); }
 .git-diff i {
   display: inline-block;
   width: 5ch;
