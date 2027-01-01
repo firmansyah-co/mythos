@@ -50,10 +50,16 @@ async function setup(fail = false) {
     library: {},
     intercept: ({ path, body }) => {
       if (!path.endsWith('/logic/pous/rename')) return;
-      const preview = (body as { preview: boolean }).preview;
+      const request = body as { preview: boolean; new_name: string };
+      const preview = request.preview;
       if (!preview && fail) return Response.json({ error: 'The project changed.' }, { status: 409 });
-      if (!preview) db.programs = [program('Feed')];
-      return Response.json({ ...renamed, applied: !preview });
+      if (!preview) db.programs = [program(request.new_name)];
+      return Response.json({
+        ...renamed,
+        new_name: request.new_name,
+        destination: `logic/programs/${request.new_name}.st`,
+        applied: !preview,
+      });
     },
   };
   const calls = server(db);
@@ -151,5 +157,16 @@ describe('rename from Project Tree', () => {
     emit('LOGIC_POU_RENAMED', { ...renamed, applied: true, project: 'plant' });
     await settle();
     expect(usePrograms.getState().programs[0]?.entry.name).toBe('Feed');
+  });
+
+  it('allows a case-only spelling change and keeps it valid in the dialog', async () => {
+    const { start, requests, view } = await setup();
+    await start();
+    typeInto(input(), 'main');
+    expect((document.querySelector('dialog [type="submit"]') as HTMLButtonElement).disabled).toBe(false);
+    await submit();
+    await submit();
+    expect(requests().at(-1)).toEqual({ name: 'Main', new_name: 'main', preview: false, revision: 'first' });
+    expect(view.querySelector('[data-testid="tree-program"]')?.textContent).toContain('main');
   });
 });

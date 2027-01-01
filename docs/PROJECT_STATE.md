@@ -250,8 +250,9 @@ retention management.
   The service resolves references in ST, LD, FBD and SFC. The host checks the reviewed revision,
   stages files and rolls them back on an install failure. Task assignments and FB instance types
   follow the rename. Published wire addresses, released HMIs and running builds stay in place.
-  A new build and load is a separate operation. Case-only changes and ambiguous legacy declarations
-  are refused. No power-loss recovery guarantee is made for the multi-file move.
+  A new build and load is a separate operation. Case-only spelling changes use the same staged
+  move, including on case-insensitive filesystems. Ambiguous legacy declarations are refused.
+  No power-loss recovery guarantee is made for the multi-file move.
 - Project View has a centralized **Add to project** drawer available from the toolbar, Project
   menu, and Project Tree header. It groups the implemented project object families by category,
   exposes the object type before the name is entered, shows the project-root placement, and keeps

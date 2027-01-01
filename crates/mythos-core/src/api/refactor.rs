@@ -122,8 +122,16 @@ fn prepare(dir: &Path, request: Rename, mut plan: Plan) -> Result<Value, Failure
         return Err(invalid());
     }
     let parent = dir.join(folder);
+    let source_path = dir.join(&plan.source);
     for entry in fs::read_dir(parent).map_err(failed)? {
-        let name = entry.map_err(failed)?.file_name();
+        let entry = entry.map_err(failed)?;
+        // The source itself is expected to compare equal to the destination on a
+        // case-insensitive filesystem. It is moved to staging before the new name
+        // is installed, so it is safe to ignore this one existing entry here.
+        if entry.path() == source_path {
+            continue;
+        }
+        let name = entry.file_name();
         if name
             .to_string_lossy()
             .rsplit_once('.')
@@ -290,6 +298,16 @@ fn commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn has_exact_entry(path: &Path) -> bool {
+        let parent = path.parent().unwrap();
+        let name = path.file_name().unwrap();
+        fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .any(|entry| entry == name)
+    }
+
     fn sample() -> Plan {
         Plan {
             name: "Valve".into(),
@@ -348,5 +366,49 @@ mod tests {
             };
             assert_eq!(prepare(tmp.path(), request, plan).unwrap_err().0, 502);
         }
+    }
+
+    #[test]
+    fn case_only_source_move_is_safe_after_the_source_is_staged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("project");
+        let source = "FUNCTION Valve : BOOL\n  Valve := TRUE;\nEND_FUNCTION\n";
+        fs::create_dir_all(dir.join("logic/library")).unwrap();
+        fs::write(dir.join("logic/library/Valve.st"), source).unwrap();
+        let make_plan = || Plan {
+            name: "Valve".into(),
+            new_name: "valve".into(),
+            kind: "function".into(),
+            source: "logic/library/Valve.st".into(),
+            destination: "logic/library/valve.st".into(),
+            edits: BTreeMap::from([(
+                "logic/library/Valve.st".into(),
+                source.replace("Valve", "valve"),
+            )]),
+            aliases: BTreeMap::new(),
+        };
+        let request = Rename {
+            name: "Valve".into(),
+            new_name: "valve".into(),
+            preview: true,
+            revision: None,
+        };
+        let preview = prepare(&dir, request, make_plan()).unwrap();
+        assert_eq!(preview["applied"], false);
+        assert!(has_exact_entry(&dir.join("logic/library/Valve.st")));
+        let request = Rename {
+            name: "Valve".into(),
+            new_name: "valve".into(),
+            preview: false,
+            revision: Some(preview["revision"].as_str().unwrap().into()),
+        };
+        let applied = prepare(&dir, request, make_plan()).unwrap();
+        assert_eq!(applied["applied"], true);
+        assert!(!has_exact_entry(&dir.join("logic/library/Valve.st")));
+        assert!(has_exact_entry(&dir.join("logic/library/valve.st")));
+        assert_eq!(
+            fs::read_to_string(dir.join("logic/library/valve.st")).unwrap(),
+            source.replace("Valve", "valve")
+        );
     }
 }
