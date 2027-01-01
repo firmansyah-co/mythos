@@ -17,7 +17,7 @@ on an empty engineering controller, without opening or activating a project.
    must first obtain a complete backup. A failed required copy blocks that download.
    Each remote destination needs a pairing granting at least Engineer there.
 4. Select **Back up now**. Check the receipt, select a peer under **Source** to
-   check its inventory and **Export** an independent copy. Test **Verify and
+   check its inventory and **Export archive** to save an independent copy. Test **Verify and
    preview** on a separate trusted controller before relying on the backup.
 
 | Placement | CLI mode | Required copies |
@@ -92,17 +92,22 @@ backup policy on the replacement.
   schema migration or hardware compatibility check is performed.
 - Up to 30 MiB saved data, 16,384 entries and 60 MiB encrypted JSON per archive.
   Up to 128 archives or 512 MiB per node. No automatic deletion. Export first,
-  then **Remove** locally or run `mythosctl recovery remove "$ARCHIVE_ID" --yes`
-  on the node storing the copy. **Disable** or `mythosctl recovery disable Line --yes`
+  then **Remove archive** locally or run `mythosctl recovery remove "$ARCHIVE_ID" --yes`
+  on the node storing the copy. **Configure → Disable backups** or `mythosctl recovery disable Line --yes`
   removes the policy and preserves existing archives.
 - Staged directories are published children first. A failed move attempts rollback.
   A power loss across multiple directory moves can leave inactive projects to
   inspect. Replication protects saved engineering files. It does not provide live
   state failover or an external repository service.
 
+In **Deployment Center → Recovery**, use **Configure** to set or disable the
+backup policy. Search archives by project, archive ID, source or key ID.
+**Restore** opens the selected archive. **Restore from file** opens a local
+archive with a recovery kit. To compare source changes, use **Git / GitHub**.
+
 ## Git and GitHub recovery source
 
-An administrator can use **Deployment Center → Recovery → Git / GitHub recovery**
+An administrator can use **Deployment Center → Recovery → Git / GitHub**
 or `mythosctl recovery git`. Supply an absolute path on the connected host. The
 host needs Git on its trusted PATH and a trusted, standalone SHA-1 checkout with
 a normal `.git` directory and files-based refs. Keep the checkout and object
@@ -114,9 +119,12 @@ Linked worktrees, object alternates, Git LFS expansion and submodules are unsupp
    remote-tracking ref or commit ID. Use a full commit ID for reproducible review.
 2. **Inspect** checks the selected commit. The checkout branch is shown separately.
    **Show diff** compares that commit to its tracked working files. Untracked files
-   are excluded. To compare commits, set **Diff base** to the older ref. Changes
-   in owned device projects appear alongside the root. Binary content is summarized.
-3. **Preview Git restore** checks the destination and shows the projects and
+   are excluded. To compare commits, choose **Another commit**
+   and enter the older ref. Changes
+   in owned device projects appear alongside the root. Select a file to read its
+   changes. Binary content is summarized.
+3. Select **Restore a copy**, enter a new project ID and choose **Preview Git restore**.
+   The drawer checks the destination and shows the projects and
    disabled RUN flags. Verify the producer and commit independently. The review
    digest binds the canonical repository path, node ID when available, plant path,
    ref, resolved commit, file contents and destination. **Restore inactive copy**

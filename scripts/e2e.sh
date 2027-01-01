@@ -210,13 +210,31 @@ GIT_RECOVERY="$WORK/git-recovery"
 mkdir -p "$GIT_RECOVERY"
 cp -a "$WORK/data/plant_a" "$GIT_RECOVERY/plant_a"
 mkdir -p "$GIT_RECOVERY/plant_a/logic"
-printf '<project><rung/></project>\n' > "$GIT_RECOVERY/plant_a/logic/ladder.xml"
+cat > "$GIT_RECOVERY/plant_a/logic/ladder.xml" <<'XML'
+<project>
+  <network name="Pump control">
+    <rung/>
+    <coil name="PumpRun"/>
+  </network>
+</project>
+XML
+printf 'PumpReady := Enabled;\n' > "$GIT_RECOVERY/plant_a/logic/pump.st"
 git -C "$GIT_RECOVERY" init -q
 git -C "$GIT_RECOVERY" config user.email e2e@mythos.invalid
 git -C "$GIT_RECOVERY" config user.name MythOS-E2E
 git -C "$GIT_RECOVERY" add plant_a
 git -C "$GIT_RECOVERY" commit -qm "recovery baseline"
-printf '<project><rung changed="1"/></project>\n' > "$GIT_RECOVERY/plant_a/logic/ladder.xml"
+cat > "$GIT_RECOVERY/plant_a/logic/ladder.xml" <<'XML'
+<project>
+  <network name="Pump control">
+    <rung changed="1">
+      <contact name="PumpReady"/>
+    </rung>
+    <coil name="PumpRun"/>
+  </network>
+</project>
+XML
+printf 'PumpReady := Enabled AND PressureOK;\n' > "$GIT_RECOVERY/plant_a/logic/pump.st"
 curl -fsS -o /dev/null "${AUTH[@]}" -X POST "$API/api/v1/projects/plant_a/activate" \
     || cannot_run "the test project could not be activated"
 curl -fsS -o /dev/null "${AUTH[@]}" -X PUT "$API/api/v1/projects/plant_a/notes/notes/shift-log" \

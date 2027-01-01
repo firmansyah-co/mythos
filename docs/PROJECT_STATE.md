@@ -128,7 +128,9 @@ Physical display hardware and firmware delivery were not tested.
 
 - Administrators can inspect and restore a commit from a trusted standalone SHA-1 Git
   checkout on the connected host. Deployment Center and `mythosctl recovery git` compare
-  tracked working files or two commits, including device projects. Explicit GitHub fetch
+  tracked working files or two commits, including device projects. Recovery separates
+  searchable archives from Git source selection, file-by-file review and a restore
+  drawer that requires preview before confirmation. Explicit GitHub fetch
   uses a separate cache. It requires existing access for private sources. OAuth login,
   linked worktrees, recursive submodules and graphical diagram diffs are unsupported.
   See [Git recovery](guides/plant-recovery.md#git-and-github-recovery-source).

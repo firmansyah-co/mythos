@@ -3452,6 +3452,9 @@ END_FUNCTION_BLOCK
     !!(await until(`__t.has('[aria-label="Recovery archives"] .deploy-row')`)));
   await shot('e2e_recovery');
   if (process.env.MYTHOS_E2E_GIT_REPO) {
+    await evaluate(`__t.click('Git / GitHub')`);
+    await until(`__t.has('[aria-label="Git repository path"]')`);
+    await shot('e2e_recovery_git_source');
     await evaluate(`__t.type('Git repository path', ${JSON.stringify(process.env.MYTHOS_E2E_GIT_REPO)}); __t.click('Inspect');`);
     await until(`__t.has('[data-testid="git-xml-safety"]')`);
     await evaluate(`__t.click('Show diff')`);
@@ -3459,19 +3462,28 @@ END_FUNCTION_BLOCK
       !!(await until(`__t.text('[data-testid="git-xml-safety"]')[0]?.includes('XML syntax checked') &&
         __t.text('.git-diff__add')[0]?.includes('changed="1"') &&
         __t.text('.git-diff__remove')[0]?.includes('<rung/>') && !__t.has('.git-diff rung')`)));
-    await evaluate(`document.querySelector('.git-diff').scrollIntoView({block:'center'})`);
+    await evaluate(`__t.click('pump.st')`);
+    check('Git diff selects the second file without mixing XML and ST',
+      !!(await until(`__t.text('.git-diff')[0]?.includes('PressureOK') && !__t.text('.git-diff')[0]?.includes('<rung')`)));
+    await evaluate(`__t.click('ladder.xml')`);
     await sleep(250);
     await shot('e2e_recovery_git_diff');
     const priorGit = await (await api(base + '/api/v1/projects/active')).text();
+    await evaluate(`__t.click('Restore a copy')`);
+    await until(`__t.has('[aria-label="Git restore destination"]')`);
     await evaluate(`__t.type('Git restore destination','git_copy'); __t.click('Preview Git restore')`);
     check('Git restore preview names the reviewed destination and leaves storage untouched',
       !!(await until(`__t.text('.git-review')[0]?.includes('git_copy')`)) &&
       !(await (await api(base + '/api/v1/projects')).json()).includes('git_copy'));
+    await sleep(300);
+    await shot('e2e_recovery_git_plan');
     await evaluate(`__t.click('Restore inactive copy')`);
     check('Confirmed Git restore leaves the active project unchanged',
       !!(await until(`__t.text('[data-testid="git-recovery"] [role="status"]')[0]?.includes('Restored git_copy')`)) &&
       (await (await api(base + '/api/v1/projects')).json()).includes('git_copy') &&
       (await (await api(base + '/api/v1/projects/active')).text()) === priorGit);
+    await evaluate(`__t.click('Done')`);
+    await until(`__t.has('[aria-label="Recovery archives"] .deploy-row')`);
   }
   await evaluate(`[...document.querySelectorAll('[aria-label="Recovery archives"] button')].find(b => b.textContent.trim() === 'Restore').click()`);
   await until(`__t.has('[aria-label="New project ID"]')`);
