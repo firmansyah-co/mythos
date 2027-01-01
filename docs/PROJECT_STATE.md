@@ -280,7 +280,11 @@ retention management.
   `.st`, graphical declarations as PLCopen TC6 `.xml`, then opened in the Library editor. They are
   not standalone `ProgramEntry` objects. Every ST, FC and FB source now has a dedicated Variables
   panel above its executable body or graphical canvas. Engineers can switch that panel between a
-  structured Table mode and an IEC declaration Script mode. FC return, input, output and internal
+  structured Table mode and an IEC declaration Script mode. The [compact panel](guides/project-tree.md#variable-declarations-and-monitoring)
+  folds into a single toolbar on desktop, filters by name, type or section and supports
+  keyboard row navigation and resizing. ST programs put values and bindings in Monitor.
+  Graphical programs keep the same compiled monitor above their canvas.
+  FC return, input, output and internal
   rows are kept in the interface, while an FB's `VAR` rows are labelled as static instance state.
   Graphical sources expose the sections currently supported by the graphic compiler and preserve
   `VAR_IN_OUT` or `VAR_TEMP` sections read-only with an explicit unsupported status. The ST program

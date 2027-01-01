@@ -35,6 +35,24 @@ Each source holds one top-level POU. Keep local variables and the interface with
 Define shared types with **Add → Data**. Package declarations are read-only.
 If the library check fails, open the affected project source under **Project objects**.
 
+## Variable declarations and monitoring
+
+Use **Variables** above the editor to fold the panel. Its count stays visible. An empty
+table needs only the toolbar. Use **+** to add a row and type over the selected name.
+The magnifier filters by variable name, type or IEC section. Escape closes the filter.
+
+- **Table** edits the declaration fields. Tab moves across a row. ↑, ↓ and Enter move
+  between text fields in the same column. Insert adds a row.
+- **Script** edits the IEC declarations. Switching views does not save or deploy a POU.
+- **Monitor** on an ST program shows compiled values, forces and tag bindings. Graphical
+  programs open on this view. A stale indicator means the last compiled list may differ
+  from the current source or project. Use **Check** to refresh it.
+
+Drag the lower edge to adjust the height limit. With the divider focused, use ↑ or ↓ to
+change it, Home or End to reach a limit, and Enter to reset. A double-click also resets
+the height. The workbench remembers the limit and collapsed state in local browser storage.
+Use **?** for keyboard hints and guidance specific to the interface.
+
 ## Importing one file
 
 Save pending logic edits. Choose **Add → Import POU**, select a UTF-8 ST or PLCopen XML file

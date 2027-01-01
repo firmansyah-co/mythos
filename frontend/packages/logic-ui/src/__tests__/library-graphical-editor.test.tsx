@@ -20,7 +20,10 @@ const NAME = 'CanvasMotor';
 const LANGUAGES = ['ld', 'fbd', 'sfc'] as const;
 type GraphicalLanguage = (typeof LANGUAGES)[number];
 
-beforeEach(() => resetStores());
+beforeEach(() => {
+  localStorage.removeItem('mythos.logic.library-variables-mode');
+  resetStores();
+});
 afterEach(() => endTest());
 
 async function opened(language: GraphicalLanguage, kind: 'function' | 'function-block' = 'function') {
@@ -81,6 +84,8 @@ describe('graphical library declarations use the editable canvas', () => {
 
   it('labels FB VAR rows as static instance state in the shared Variables panel', async () => {
     const { container } = await opened('fbd', 'function-block');
+    expect(container.textContent).not.toContain('VAR is static instance state.');
+    click(container.querySelector('[aria-label="Variable help"]'));
     expect(container.textContent).toContain('VAR is static instance state.');
     expect(container.textContent).toContain('VAR (Static / instance)');
     expect(container.querySelectorAll('[data-testid="library-variable-row"]').length).toBe(2);

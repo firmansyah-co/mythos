@@ -1248,6 +1248,7 @@ try {
   await newProgram('Counter', 'st', 'Line A');
   const counterInFolder = `document.querySelector('[data-testid="tree-program"][aria-level="4"] .tree__label')?.textContent === 'Counter'`;
   check('the drawer places the saved program in the selected folder', !!(await until(counterInFolder)));
+  check('empty declarations take a single toolbar row', await evaluate(`__t.rect('.logic-interface').height <= 36`));
   await shot('e2e_11_project_folders');
   const treeAction = async (selector, action) => {
     await evaluate(`document.querySelector('${selector}').dispatchEvent(new KeyboardEvent('keydown', {key:'F10', shiftKey:true, bubbles:true})); true`);
@@ -1537,6 +1538,8 @@ try {
   check('C8d-2a: Counter’s editor says RUN, the task fast of runtime line1 that runs it, and offers to open line1',
     counterFacts.mode === 'RUN' && counterFacts.task === 'Runs in task fast of runtime line1.' && counterFacts.open === 'Open runtime line1' && counterFacts.other === null,
     JSON.stringify(counterFacts));
+  await evaluate(`__t.clickTestId('variables-monitor')`);
+  check('Monitor replaces declarations and exposes the compiled values', await until(`!!document.querySelector('.variable-monitor:not([hidden]) [data-testid=variable-row]') && !__t.has('.logic-variables__table')`));
   const tick1 = await until(`(() => { const c = ${ticksCell}; return c && c.state === 'live' ? c : null; })()`);
   await sleep(1300);
   const tick2 = await evaluate(ticksCell);
@@ -2235,6 +2238,16 @@ END_FUNCTION_BLOCK
   await typeSource('PROGRAM Doubler\nVAR_INPUT seconds : INT; END_VAR\nVAR twice : DINT; ticks : DINT; END_VAR\n  ticks := ticks + 1;\n  twice := seconds * 2;\nEND_PROGRAM\n');
   await evaluate(`__t.click('Check')`); await sleep(1200);
   check('the corrected program compiles', (await evaluate(`__t.text('[data-testid="check-ok"]')[0]`)) === 'COMPILES');
+  const dimensions = await evaluate(`({ height: __t.rect('.logic-interface').height, row: __t.rect('[data-testid="variable-declaration-row"]').height, body: __t.rect('.logic-editor__source').height })`);
+  check('three editable variables use a compact grid and leave most space for the program', dimensions.height <= 138 && dimensions.row <= 27 && dimensions.body > dimensions.height, JSON.stringify(dimensions));
+  await shot('e2e_variables_table');
+  await evaluate(`__e2e.click('.variable-toggle')`);
+  check('folding variables returns space to the program', await until(`__t.rect('.logic-interface').height <= 36 && __t.rect('.logic-editor__source').height > ${dimensions.body}`));
+  await evaluate(`__e2e.click('.variable-views button:nth-child(2)')`);
+  check('Script reopens the panel with the saved declarations', await until(`document.querySelector('[data-testid=variable-script]')?.value.includes('seconds : INT')`));
+  await shot('e2e_variables_script');
+  await evaluate(`__e2e.click('.variable-views button:first-child')`);
+  await evaluate(`__t.clickTestId('variables-monitor')`);
   const variableRows = await evaluate(`__t.text('[data-testid="variable-row"]')`);
   check('and its variables are listed for binding', variableRows.length === 3 && variableRows[0].startsWith('secondsINT') && variableRows[1].startsWith('twiceDINT') && variableRows[2].startsWith('ticksDINT'), variableRows.join(' | '));
   await evaluate(`__t.type('Bind seconds', 'input'); true`); await sleep(200);

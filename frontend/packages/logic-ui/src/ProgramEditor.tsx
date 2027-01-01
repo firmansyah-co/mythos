@@ -56,6 +56,7 @@ import {
   type ValueProbe,
   type WatchedValue,
 } from './bridge';
+import { VariablePanel, type Declarations } from './VariablePanel';
 import { draw } from './draw';
 import { readFbd, type Fbd } from './fbd';
 import { FbdEditor } from './FbdEditor';
@@ -113,7 +114,6 @@ import {
   serializeStDeclarations,
   ST_SECTIONS,
   type StInterfaceModel,
-  type StSectionKind,
   type StVariableRow,
 } from './stinterface';
 
@@ -1027,140 +1027,6 @@ function ForceControl({
   );
 }
 
-/** Whether the interface is open, as this viewer last left it. */
-const INTERFACE_KEY = 'mythos.logic.interface-open';
-
-function readOpen(): boolean {
-  try {
-    return window.localStorage.getItem(INTERFACE_KEY) !== 'false';
-  } catch {
-    return true;
-  }
-}
-
-function saveOpen(open: boolean): void {
-  try {
-    window.localStorage.setItem(INTERFACE_KEY, open ? 'true' : 'false');
-  } catch {
-    // A viewer convenience: without storage it lasts as long as the page.
-  }
-}
-
-const VARIABLE_MODE_KEY = 'mythos.logic.variables-mode';
-
-function readVariableMode(): 'table' | 'script' {
-  try {
-    return window.localStorage.getItem(VARIABLE_MODE_KEY) === 'script' ? 'script' : 'table';
-  } catch {
-    return 'table';
-  }
-}
-
-function saveVariableMode(mode: 'table' | 'script'): void {
-  try {
-    window.localStorage.setItem(VARIABLE_MODE_KEY, mode);
-  } catch {
-    // The mode is a viewer convenience and remains in memory when storage is unavailable.
-  }
-}
-
-function StVariablesEditor({
-  model,
-  readOnly,
-  onChange,
-}: {
-  model: StInterfaceModel;
-  readOnly: boolean;
-  onChange: (rows: StVariableRow[], script: string) => void;
-}) {
-  const [mode, setMode] = useState<'table' | 'script'>(readVariableMode);
-  const setModeAndRemember = (next: 'table' | 'script') => {
-    setMode(next);
-    saveVariableMode(next);
-  };
-  const update = (index: number, change: Partial<StVariableRow>) => {
-    const rows = model.rows.map((row, at) => (at === index ? { ...row, ...change } : row));
-    onChange(rows, serializeStDeclarations(rows));
-  };
-  const add = () => {
-    const rows = [...model.rows, { name: `variable${model.rows.length + 1}`, type: 'BOOL', initial: '', section: 'VAR' as StSectionKind, retain: false }];
-    onChange(rows, serializeStDeclarations(rows));
-  };
-  const remove = (index: number) => {
-    const rows = model.rows.filter((_row, at) => at !== index);
-    onChange(rows, serializeStDeclarations(rows));
-  };
-
-  return (
-    <section className="logic-variables" data-testid="st-variable-editor" aria-label="Variable declarations">
-      <div className="logic-variables__header">
-        <div>
-          <h4>Variable declarations</h4>
-          <p className="muted">Variables belong here. The program editor contains executable logic only.</p>
-        </div>
-        <div className="logic-variables__switch" role="group" aria-label="Variable declaration view">
-          <button type="button" className={`btn ${mode === 'table' ? 'btn--primary' : 'btn--flat'}`} aria-pressed={mode === 'table'} onClick={() => setModeAndRemember('table')}>
-            Table
-          </button>
-          <button type="button" className={`btn ${mode === 'script' ? 'btn--primary' : 'btn--flat'}`} aria-pressed={mode === 'script'} onClick={() => setModeAndRemember('script')}>
-            Script
-          </button>
-        </div>
-      </div>
-      {mode === 'script' ? (
-        <div className="logic-variables__script">
-          <textarea
-            className="logic-variables__textarea mono"
-            aria-label="Variable declarations script"
-            data-testid="variable-script"
-            spellCheck={false}
-            readOnly={readOnly}
-            value={model.script}
-            onChange={(event) => {
-              const script = event.target.value;
-              onChange(parseStDeclarations(script), script);
-            }}
-          />
-          <p className="muted">Use IEC 61131-3 declaration sections such as VAR_INPUT, VAR_OUTPUT and VAR.</p>
-        </div>
-      ) : (
-        <div className="logic-variables__table-wrap">
-          <table className="grid logic-variables__table" aria-label="Variable declaration table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Section</th>
-                <th>Initial value</th>
-                <th>Retain</th>
-                <th aria-label="Actions" />
-              </tr>
-            </thead>
-            <tbody>
-              {model.rows.map((row, index) => (
-                <tr key={`${row.name}-${index}`} data-testid="variable-declaration-row">
-                  <td><input aria-label={`Variable name ${index + 1}`} value={row.name} disabled={readOnly} onChange={(event) => update(index, { name: event.target.value })} /></td>
-                  <td><input className="mono" aria-label={`Variable type ${index + 1}`} value={row.type} disabled={readOnly} onChange={(event) => update(index, { type: event.target.value })} /></td>
-                  <td>
-                    <select aria-label={`Variable section ${index + 1}`} value={row.section} disabled={readOnly} onChange={(event) => update(index, { section: event.target.value as StSectionKind })}>
-                      {ST_SECTIONS.map((section) => <option key={section} value={section}>{section}</option>)}
-                    </select>
-                  </td>
-                  <td><input className="mono" aria-label={`Variable initial value ${index + 1}`} value={row.initial} disabled={readOnly} placeholder="optional" onChange={(event) => update(index, { initial: event.target.value })} /></td>
-                  <td><input type="checkbox" aria-label={`Retain variable ${index + 1}`} checked={row.retain} disabled={readOnly} onChange={(event) => update(index, { retain: event.target.checked })} /></td>
-                  <td><button type="button" className="icon-btn" aria-label={`Remove variable ${row.name}`} disabled={readOnly} onClick={() => remove(index)}><Trash2 size={13} aria-hidden /></button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <button type="button" className="btn btn--flat" disabled={readOnly} onClick={add} data-testid="variable-add">+ Add variable</button>
-          {model.rows.length === 0 && <p className="muted">No variables declared. Add one here before using it in the program.</p>}
-        </div>
-      )}
-    </section>
-  );
-}
-
 /**
  * The program's interface above its body, as TIA's block interface: its variables, each with its
  * value and its bindings to tags. Folded away, it says how many there are.
@@ -1183,7 +1049,6 @@ function VariablesPanel({
   stModel: StInterfaceModel | null;
   onStChange: ((rows: StVariableRow[], script: string) => void) | null;
 }) {
-  const [open, setOpen] = useState(readOpen);
   const watch = usePrograms((s) => s.watches[watching]);
   const currency = useCurrency(state, watch);
   const busy = usePrograms((s) => s.busy !== null);
@@ -1209,32 +1074,20 @@ function VariablesPanel({
   const tags = [...new Set([...configured, ...(io?.connections.flatMap((c) => c.tags) ?? [])])].sort();
   const lost = variables === null ? rows : orphans(rows, variables);
 
-  const summary =
-    variables === null
-      ? 'variables not known'
-      : `${variables.length} variable${variables.length === 1 ? '' : 's'} · ${rows.length} binding${rows.length === 1 ? '' : 's'}`;
+  const declarations: Declarations | undefined = stModel && onStChange ? {
+    rows: stModel.rows,
+    script: stModel.script,
+    sections: ST_SECTIONS,
+    readOnly,
+    changeRows: (next) => {
+      const values = next as StVariableRow[];
+      onStChange(values, serializeStDeclarations(values));
+    },
+    changeScript: (script) => onStChange(parseStDeclarations(script), script),
+  } : undefined;
 
-  return (
-    <details
-      className="logic-interface"
-      aria-label="Variables"
-      data-testid="program-interface"
-      open={open}
-      onToggle={(event) => {
-        const now = (event.currentTarget as HTMLDetailsElement).open;
-        if (now !== open) {
-          setOpen(now);
-          saveOpen(now);
-        }
-      }}
-    >
-      <summary className="logic-interface__summary">
-        Interface <span className="muted">{summary}</span>
-      </summary>
-      <div className="logic-interface__body">
-      {stModel !== null && onStChange !== null && (
-        <StVariablesEditor model={stModel} readOnly={readOnly} onChange={onStChange} />
-      )}
+  const monitor = (
+    <>
       <datalist id="logic-tags">
         {tags.map((tag) => (
           <option key={tag} value={tag} />
@@ -1383,8 +1236,17 @@ function VariablesPanel({
           ))}
         </div>
       )}
-      </div>
-    </details>
+    </>
+  );
+  return (
+    <VariablePanel
+      declarations={declarations}
+      count={variables?.length}
+      bindings={rows.length}
+      forced={forced?.size}
+      stale={variables !== null && !current}
+      monitor={monitor}
+    />
   );
 }
 

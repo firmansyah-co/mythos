@@ -24,6 +24,16 @@ describe('Structured Text variable interface', () => {
     expect(serializeStDeclarations(rows)).toContain('Count : DINT := 2;');
   });
 
+  it('reads a declaration that shares a line with the POU header and body', () => {
+    const model = parseStInterface('PROGRAM Main VAR drive : Drive; END_VAR drive(Enable:=TRUE); END_PROGRAM');
+    expect(model.header).toBe('PROGRAM Main');
+    expect(model.rows.map((r) => r.name)).toEqual(['drive']);
+    expect(model.body.trim()).toBe('drive(Enable:=TRUE);');
+    expect(model.bodyLine).toBe(1);
+    expect(model.footer).toBe('END_PROGRAM');
+    expect(composeStInterface(model, model.rows, model.script, model.body).match(/END_PROGRAM/g)).toHaveLength(1);
+  });
+
   it('supports compact declarations used by older sources', () => {
     const model = parseStInterface('FUNCTION_BLOCK Valve\nVAR_INPUT Run : BOOL; Stop : BOOL; END_VAR\nEND_FUNCTION_BLOCK\n');
     expect(model.rows.map((row) => row.name)).toEqual(['Run', 'Stop']);
