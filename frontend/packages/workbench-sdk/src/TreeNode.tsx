@@ -31,6 +31,7 @@ interface Props {
   onSelect?: () => void;
   onOpen?: () => void;
   onRename?: () => void;
+  onFindReferences?: () => void;
   create?: Create;
   action?: Action;
   collapsed?: boolean;
@@ -51,6 +52,7 @@ export function TreeNode({
   onSelect,
   onOpen,
   onRename,
+  onFindReferences,
   create,
   action,
   collapsed,
@@ -83,13 +85,17 @@ export function TreeNode({
           aria-selected={selected ?? false}
           aria-current={current || undefined}
           aria-expanded={branch ? open : undefined}
-          aria-keyshortcuts={[add && 'Insert', onRename && 'F2', (add || onRename) && 'Shift+F10'].filter(Boolean).join(' ') || undefined}
+          aria-keyshortcuts={
+            [add && 'Insert', onRename && 'F2', onFindReferences && 'Shift+F12',
+              (add || onRename || onFindReferences) && 'Shift+F10'].filter(Boolean).join(' ') || undefined
+          }
           aria-description={add ? `${add.label} with Insert. Shift+F10 for actions.` : undefined}
           tabIndex={0}
           data-testid={testId}
           data-tree-editor={editor}
           data-tree-reference={reference || undefined}
           data-tree-open={onOpen ? true : undefined}
+          data-tree-find-references={onFindReferences ? true : undefined}
           data-tree-rename={onRename ? true : undefined}
           className="tree__node"
           style={{ paddingLeft: 6 + depth * 16 }}
@@ -99,6 +105,10 @@ export function TreeNode({
             if (event.key === 'Enter') activate?.();
             if (event.key === 'ArrowRight' && branch) setOpen(true);
             if (event.key === 'ArrowLeft' && branch) setOpen(false);
+            if (event.shiftKey && event.key === 'F12' && onFindReferences) {
+              event.preventDefault();
+              onFindReferences();
+            }
             if (event.key === 'F2' && onRename) {
               event.preventDefault();
               onRename();

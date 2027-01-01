@@ -335,7 +335,12 @@ when a module contributes to it. Keep expansion state across tabs.
 Use the same editor for a call and its definition. Show both paths in search, even when a parent
 is collapsed. Provide a way to reveal the active editor without taking focus away while typing.
 Keep each contextual Add action accessible by pointer, Insert and the Shift+F10 menu.
-A missing reference must remain visibly unresolved. Offer Rename on a stored, editable POU
+A missing reference must remain visibly unresolved. Offer **Find references** on stored POU
+definitions and resolved program calls through Shift+F12 and the context menu, including for
+viewers. Keep results in a document tab so opening a caller preserves the route back. Label
+the saved scope and distinguish a read failure from an empty list and a filter with no matches.
+
+Offer Rename on a stored, editable POU
 and on its resolved task calls through F2 and the context menu. Before applying the change,
 show the source and destination, affected files and any symbol or instance changes. Invalidate
 the preview when the proposed name changes. Keep errors and the proposed name in the dialog.

@@ -1,3 +1,4 @@
+import { findReferences } from './PouReferences';
 import { requestRename } from './RenamePou';
 import { FileCode2, Folder } from 'lucide-react';
 import { TreeNode } from '@mythos/workbench-sdk/tree';
@@ -72,6 +73,7 @@ export function ProgramsTree({ openEditor }: { openEditor: (name: string) => voi
           testId="tree-program"
           editor={`${PROGRAM_EDITOR}:${doc.entry.name}`}
           onOpen={() => openEditor(doc.entry.name)}
+          onFindReferences={() => findReferences(doc.entry.name)}
           onRename={mayEngineer() ? () => requestRename(doc.entry.name) : undefined}
           mark={
             <>

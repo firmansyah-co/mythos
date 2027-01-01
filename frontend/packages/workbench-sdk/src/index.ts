@@ -337,6 +337,8 @@ export interface WorkbenchHost {
   /** The session log at the bottom of the workbench. */
   log: { info(message: string): void; error(message: string): void };
 
+  /** Check for an optional module's editor before offering cross-module navigation. */
+  hasModuleEditor?(kind: string): boolean;
   openEditor(kind: string, target?: string): void;
   /** Close the editor of `kind` on `target`, if it is open (the thing it edits was deleted). */
   closeEditor(kind: string, target?: string): void;

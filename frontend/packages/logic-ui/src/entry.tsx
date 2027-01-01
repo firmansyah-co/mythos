@@ -10,6 +10,7 @@ import { DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, LIBRARY_EDITOR, graphicalLib
 import { LibraryEditor } from './LibraryEditor';
 import { anyDirty as anyLibraryDirty, useLibrary } from './librarystore';
 import { LibraryTree } from './LibraryTree';
+import { PouReferences, REFERENCES_EDITOR } from './PouReferences';
 import { ProgramEditor } from './ProgramEditor';
 import { ProgramsTree } from './ProgramsTree';
 import { anyDirty, followsSavedSource, usePrograms } from './programs';
@@ -290,6 +291,15 @@ export function activate(host: WorkbenchHost): Dispose {
       // After Programs (20), before the data module's Data (30).
       order: 25,
       mount: (container, { addItem }) => draw(container, <LibraryTree addItem={addItem} openEditor={(name) => host.openEditor(LIBRARY_EDITOR, name)} />),
+    })
+  );
+
+  stops.push(
+    host.register.editor({
+      kind: REFERENCES_EDITOR,
+      title: (name) => ['References', name ?? ''],
+      mount: (container, { project, target }) =>
+        draw(container, <PouReferences project={project.id} name={target ?? ''} />),
     })
   );
 
