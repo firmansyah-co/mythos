@@ -27,7 +27,7 @@ pub(super) fn valid_ref(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn oid(s: &str) -> bool {
+pub(super) fn oid(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 

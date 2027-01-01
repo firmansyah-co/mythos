@@ -278,7 +278,9 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
   // library POU is a FUNCTION or FUNCTION_BLOCK, so passing no program keeps runtime monitoring
   // disabled while preserving the editor's normal model, undo and palette behavior.
   const sourceEditor = () => (
-    <SourceEditor ref={editor} source={doc.draft} readOnly={!may} diagnostics={drawn} onChange={(text) => edit(name, text)} />
+    <SourceEditor ref={editor} source={doc.draft}
+      file={{ path: 'logic/library/' + name + (doc.language === 'st' ? '.st' : '.xml'),
+        fullSource: doc.draft, firstLine: 1, saved: doc.draft === doc.saved }} readOnly={!may} diagnostics={drawn} onChange={(text) => edit(name, text)} />
   );
   const graphicalFallback = (
     <div className="logic-editor logic-editor--fallback" data-testid="library-graphical-fallback">

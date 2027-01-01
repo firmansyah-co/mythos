@@ -126,12 +126,24 @@ Physical display hardware and firmware delivery were not tested.
 
 ### Product profiles and deployment
 
+- [Version Control](guides/version-control.md) in the project workspace and
+  `mythosctl vcs` manage local Git history per saved plant, including owned devices,
+  reviewed commits, file and diagram diffs, and inactive restore. Tree marks, editor
+  file history, per-line blame for saved files and inline ST annotations use the
+  same saved revisions as `vcs log --path`, `vcs diff --path` and `vcs blame`.
+  File history is path-based. Shared JSON and graphical XML have file-level
+  history without object-level attribution. Administrators
+  can sign in through GitHub App device flow, link or publish a private or public
+  repository, fetch, compare, push, open a PR or pull as a copy. The public client ID
+  can be supplied in the IDE, CLI or `MYTHOS_GITHUB_CLIENT_ID`. Tokens are session
+  scoped and memory only. Remote behavior has offline provider coverage. Live
+  GitHub authorization and publication remain unverified.
 - Administrators can inspect and restore a commit from a trusted standalone SHA-1 Git
   checkout on the connected host. Deployment Center and `mythosctl recovery git` compare
   tracked working files or two commits, including device projects. Recovery separates
   searchable archives from Git source selection, file-by-file review and a restore
   drawer that requires preview before confirmation. Explicit GitHub fetch
-  uses a separate cache. It requires existing access for private sources. OAuth login,
+  uses a separate cache. It requires existing access for private sources. OAuth login on this recovery route,
   linked worktrees and recursive submodules are unsupported. When the logic UI is
   available, the file review can draw both sides of a single-POU LD, FBD or SFC
   change with symbol-level highlights and an XML fallback.

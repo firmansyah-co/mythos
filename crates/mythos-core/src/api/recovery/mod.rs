@@ -1,6 +1,7 @@
 //! Recovery operations always run on the directly connected controller. Peers only
 //! receive signed ciphertext. No identity, policy mutation or restore is relayed.
 mod git;
+pub(crate) use git::vcs::{handle as vcs_handle, read as vcs_read};
 mod snapshot;
 mod vault;
 

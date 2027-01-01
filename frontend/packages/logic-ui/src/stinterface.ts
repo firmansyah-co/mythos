@@ -85,6 +85,8 @@ export function parseStInterface(input: string): StInterfaceModel {
     return { header: global[0].trim(), prologue: '', footer: '', trailer: '', rows: parseStDeclarations(script),
       body: '', bodyLine: 1, bodyEndLine: 1, script, parsed: true };
   }
+  const firstBodyLine = (offset: number) => source.slice(0, offset).split('\n').length
+    + (/^\n+/.exec(source.slice(offset, footerStart))?.[0].length ?? 0);
   const inline = INLINE_HEADER.exec(source);
   const headerMatch = inline ?? HEADER_RE.exec(source);
   const headerEnd = headerMatch ? headerMatch[0].length : 0;
@@ -103,7 +105,7 @@ export function parseStInterface(input: string): StInterfaceModel {
       footer,
       trailer,
       body,
-      bodyLine: headerMatch ? source.slice(0, headerEnd).split('\n').length + 1 : 1,
+      bodyLine: firstBodyLine(headerEnd),
       bodyEndLine: source.slice(0, footerStart).split('\n').length,
       rows: [],
       script: '',
@@ -124,7 +126,7 @@ export function parseStInterface(input: string): StInterfaceModel {
   const declarationStart = first?.index ?? headerEnd;
   const bodyStart = (last.index ?? headerEnd) + last[0].length;
   const body = source.slice(bodyStart, footerStart).replace(/^\n+|\n+$/g, '');
-  const bodyLine = source.slice(0, bodyStart).split('\n').length + (source[bodyStart] === '\n' ? 1 : 0);
+  const bodyLine = firstBodyLine(bodyStart);
   const script = source.slice(declarationStart, bodyStart).trim();
   return { prologue, header, footer, trailer, body, bodyLine, bodyEndLine: source.slice(0, footerStart).split('\n').length, rows, script, parsed: true };
 }

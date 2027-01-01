@@ -255,7 +255,9 @@ pub fn request_pinned(
     bearer: Option<&str>,
     body: Option<&serde_json::Value>,
 ) -> Result<Answer, String> {
-    let mut stream = connect_pinned(address, fingerprint, Duration::from_secs(15))?;
+    // A reviewed push can include GitHub API calls and a bounded Git transport.
+    let timeout = if path == "/api/v1/vcs" { 120 } else { 15 };
+    let mut stream = connect_pinned(address, fingerprint, Duration::from_secs(timeout))?;
     let body_text = body.map(|b| b.to_string()).unwrap_or_default();
     let mut request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/json\r\nContent-Length: {}\r\n",

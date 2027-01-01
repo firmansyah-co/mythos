@@ -9,6 +9,7 @@ export type CoreEditorKind =
   | 'overview'
   | 'plant'
   | 'global-tags'
+  | 'version-control'
   | 'devices'
   | 'connection'
   | 'tags'
@@ -20,7 +21,7 @@ export type CoreEditorKind =
 export type EditorKind = CoreEditorKind | (string & {});
 
 export const CORE_EDITOR_KINDS: readonly CoreEditorKind[] = [
-  'overview', 'plant', 'global-tags', 'devices', 'connection', 'tags', 'diagnostics', 'history', 'audit',
+  'overview', 'plant', 'global-tags', 'version-control', 'devices', 'connection', 'tags', 'diagnostics', 'history', 'audit',
 ];
 
 export interface EditorRef {

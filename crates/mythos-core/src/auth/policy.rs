@@ -64,6 +64,8 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     // granted the role it was given).
     ("POST", "/api/v1/recovery", A),
     ("POST", "/api/v1/recovery/git", A),
+    ("GET", "/api/v1/vcs", A),
+    ("POST", "/api/v1/vcs", A),
     ("POST", "/api/v1/recovery/archives", E),
     ("GET", "/api/v1/projects/:id/plant", V),
     ("PUT", "/api/v1/projects/:id/plant/devices/:device", E),

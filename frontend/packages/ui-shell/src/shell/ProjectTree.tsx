@@ -5,6 +5,7 @@ import {
   ChartNoAxesCombined,
   Factory,
   Folder,
+  GitBranch,
   Network,
   ScrollText,
   Settings2,
@@ -149,6 +150,15 @@ function Connections({ addItem }: Pick<TreeContext, 'addItem'>) {
             onOpen={() => open('tags')}
           />
         )}
+        {user?.role === 'admin' && <TreeNode
+          depth={2}
+          icon={<GitBranch size={14} />}
+          label="Version Control"
+          testId="tree-version-control"
+          editor="version-control"
+          onSelect={() => select(null)}
+          onOpen={() => open('version-control')}
+        />}
         <TreeNode
           depth={2}
           icon={<ChartNoAxesCombined size={14} />}

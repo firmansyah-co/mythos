@@ -4,6 +4,7 @@
 import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Diagnostic } from './bridge';
+import { useLineHistory, type SourceFile } from './useLineHistory';
 import { lineEnds } from './library';
 import { offsetOf, rangeOf, tokenize } from './st';
 
@@ -14,6 +15,7 @@ export interface SourceEditorHandle {
 
 interface Props {
   source: string;
+  file?: SourceFile;
   readOnly: boolean;
   /** The diagnostics of this very text; none when the last check was of another. */
   diagnostics: Diagnostic[];
@@ -24,7 +26,7 @@ interface Props {
 const INDENT = '  ';
 
 export const SourceEditor = forwardRef<SourceEditorHandle, Props>(function SourceEditor(
-  { source: given, readOnly, diagnostics, onChange, suggestions },
+  { source: given, file, readOnly, diagnostics, onChange, suggestions },
   ref
 ) {
   // A browser's text area holds its text with `\n` line ends whatever it is given, and places a
@@ -50,6 +52,10 @@ export const SourceEditor = forwardRef<SourceEditorHandle, Props>(function Sourc
     queueMicrotask(() => { area.current?.focus(); area.current?.setSelectionRange(start + name.length, start + name.length); });
   }
   const lines = useMemo(() => source.split('\n'), [source]);
+  const history = useLineHistory(file);
+  const [selectedLine, setSelectedLine] = useState(0);
+  const author = history?.line(selectedLine);
+  const selected = lines[selectedLine] ?? '';
   const tokens = useMemo(() => tokenize(source), [source]);
   const columns = useMemo(() => lines.reduce((widest, line) => Math.max(widest, line.length), 0), [lines]);
 
@@ -166,7 +172,8 @@ export const SourceEditor = forwardRef<SourceEditorHandle, Props>(function Sourc
             <span
               key={index}
               className={messages ? 'logic-source__line has-error' : 'logic-source__line'}
-              title={messages?.join('\n')}
+              data-uncommitted={history?.line(index)?.pending || undefined}
+              title={messages?.join('\n') ?? history?.line(index)?.label}
               data-testid={messages ? 'source-error-line' : undefined}
             >
               {index + 1}
@@ -191,10 +198,20 @@ export const SourceEditor = forwardRef<SourceEditorHandle, Props>(function Sourc
           value={source}
           readOnly={readOnly}
           onChange={(event) => { onChange(event.target.value); complete(event.currentTarget, false); }}
+          onSelect={(event) => {
+            const input = event.currentTarget;
+            setSelectedLine(input.value.slice(0, input.selectionStart).split('\n').length - 1);
+          }}
           onClick={() => setCompletion(null)}
           onBlur={() => setCompletion(null)}
           onKeyDown={onKeyDown}
         />
+        {author && !completion && <div className="logic-line-history"
+          style={{ top: 'calc(6px + ' + selectedLine * 1.5 + 'em)' }}>
+          <span aria-hidden>{selected}</span>
+          <button type="button" title={[author.label, author.date, 'Open file history'].filter(Boolean).join(' · ')}
+            onClick={history?.inspect}>{author.label}</button>
+        </div>}
         {completion && <div className="logic-completion" role="listbox" aria-label="Project symbols">
           {completion.names.map((name, i) => <button type="button" role="option" key={name} tabIndex={-1}
             aria-selected={completion.selected === i} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(name)}>{name}</button>)}

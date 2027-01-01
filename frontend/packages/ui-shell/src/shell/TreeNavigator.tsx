@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Braces, ChevronsDownUp, ChevronsUpDown, Cpu, Crosshair, FolderOpen, Monitor, Search, X } from 'lucide-react';
 import type { TreeView } from '@mythos/workbench-sdk';
 import { TreeNode } from '@mythos/workbench-sdk/tree';
+import { useModuleUi } from '../modules/registry';
+import { filesForEditor, useVersions } from '../data/versions';
 import { useWorkbench } from '../data/workbench';
 import { moveInTabRow, useListKeyboard } from './keyboard';
 import type { MenuItem } from './MenuBar';
@@ -126,6 +128,8 @@ export function TreeNavigator({
   pous: ReactNode[];
   hmi: ReactNode[];
 }) {
+  const versions = useVersions((s) => s.status);
+  const editors = useModuleUi((s) => s.editors);
   const active = useWorkbench((state) => state.activeEditorId);
   const select = useWorkbench((state) => state.select);
   const openEditor = useWorkbench((state) => state.openEditor);
@@ -197,6 +201,24 @@ export function TreeNavigator({
     }
   }, [picked, primary, root, index, shown, search]);
 
+  useLayoutEffect(() => {
+    const changes = new Map(versions?.changes.map((v) => [v.path, v.kind]));
+    for (const { row } of index) {
+      const file = filesForEditor(versions, row.dataset.treeEditor, editors)[0];
+      const change = file && changes.get(file);
+      if (change) {
+        row.dataset.vcs = change;
+        if (row.dataset.vcsDescription === undefined) row.dataset.vcsDescription = row.getAttribute('aria-description') ?? '';
+        row.setAttribute('aria-description', (row.dataset.vcsDescription + ' ' + change + ' · ' + file).trim());
+      } else if (row.dataset.vcs) {
+        delete row.dataset.vcs;
+        if (row.dataset.vcsDescription) row.setAttribute('aria-description', row.dataset.vcsDescription);
+        else row.removeAttribute('aria-description');
+        delete row.dataset.vcsDescription;
+      }
+    }
+  }, [versions, index, editors]);
+
   const change = (id: TreeView) => {
     setQuery('');
     setTab(id);
@@ -207,6 +229,9 @@ export function TreeNavigator({
   const showMenu = (row: HTMLElement) => {
     const items: MenuItem[] = [];
     if (row.dataset.treeOpen) items.push({ label: 'Open', run: () => open(row) });
+    for (const path of filesForEditor(versions, row.dataset.treeEditor, editors)) {
+      items.push({ label: 'File history · ' + path.split('/').pop(), run: () => openEditor('version-control', path) });
+    }
     if (row.dataset.treeFindReferences) {
       items.push({
         label: 'Find references  Shift+F12',

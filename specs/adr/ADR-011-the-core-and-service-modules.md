@@ -107,6 +107,12 @@ complete validated XML documents (null for an absent side) and declines
 unsupported input. The shell retains a text comparison independently of module
 availability. Renderers must treat the input as data and keep live state off.
 
+Editors can declare their project-relative engineering files with the optional
+`versionFiles` callback. The host resolves them against the plant's saved files
+for tree decorations and history. An optional read-only `versions` service lets
+modules show inline attribution when the saved source matches the editor.
+Modules must work with version control disabled or absent.
+
 A module cannot take a name the shell or another module has: the shell's own editor kinds, the
 address words `project`, `settings` and `portal`, or an editor kind, view or tree section another
 module registered. A module whose entry fails to load or to activate is reported in the session

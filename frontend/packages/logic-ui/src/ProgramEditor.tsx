@@ -2354,6 +2354,8 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
             <SourceEditor
               ref={editor}
               source={stModel?.body ?? doc.source}
+              file={{ path: 'logic/programs/' + name + '.st', fullSource: doc.source,
+                firstLine: stModel?.bodyLine ?? 1, saved: doc.source === doc.savedSource }}
               suggestions={suggestions ?? []}
               readOnly={!may}
               diagnostics={stDiagnostics}

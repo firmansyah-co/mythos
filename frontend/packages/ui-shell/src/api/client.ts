@@ -819,6 +819,9 @@ async function call(path: string, init?: RequestInit): Promise<Response> {
     );
   }
   if (response.status === 401 && !path.startsWith('/api/v1/auth/')) onUnauthorized?.(requestEpoch);
+  if (response.ok && init?.method && init.method !== 'GET' && path.startsWith('/api/v1/projects/')) {
+    window.dispatchEvent(new Event('mythos-project-write'));
+  }
   return response;
 }
 
@@ -917,6 +920,12 @@ function json(method: string, body: unknown): RequestInit {
 
 export const api = {
   recovery: <T>(body: Record<string, unknown>) => request<T>('/api/v1/recovery', json('POST', body)),
+  versionInfo: <T>(project: string, path?: string) => {
+    const query = new URLSearchParams({ project });
+    if (path) query.set('path', path);
+    return request<T>('/api/v1/vcs?' + query);
+  },
+  vcs: <T>(body: Record<string, unknown>) => request<T>('/api/v1/vcs', json('POST', body)),
   recoveryGit: <T>(body: Record<string, unknown>) => request<T>('/api/v1/recovery/git', json('POST', body)),
   listProjectIds: () => request<string[]>('/api/v1/projects'),
   getProject: (id: string) => request<ProjectConfig>(`/api/v1/projects/${encodeURIComponent(id)}`),

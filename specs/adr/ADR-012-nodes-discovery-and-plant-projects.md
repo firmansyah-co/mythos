@@ -180,6 +180,23 @@ A GitHub fetch creates a separate cache. Confirmation binds a commit and saved b
 to the reviewed source and destination. Working files only participate in comparisons.
 A Git commit identifier does not authenticate the producer.
 
+### 2.8 Project version control
+
+One managed repository tracks the engineering files of a saved plant and its
+owned projects. A commit is bound to the reviewed saved bytes and parent.
+GitHub is optional. Each repository has at most one binding, with the GitHub
+repository ID, name, branch and visibility checked before transfer. Publishing
+to a public destination requires an additional exact repository confirmation.
+
+The direct Admin endpoint `/api/v1/vcs` serves read-only editor annotations
+over GET and explicit operations over POST. It is excluded from MCP under ADR-010
+§2.5 because it authorizes an external account and can publish source.
+GitHub App device flow is scoped to the MythOS session. The engineering host
+keeps tokens in memory and accepts a public client ID from the environment or
+the interactive client. Pull may advance local Git history. Both pull and
+restore materialize inactive copies without changing the running plant.
+See [Version Control](../../docs/guides/version-control.md) for operating limits.
+
 ## 3. Order of work
 
 1. **Node identity and role**: `node.json`, `GET /api/v1/node`, Settings → Node, MCP tools; the
