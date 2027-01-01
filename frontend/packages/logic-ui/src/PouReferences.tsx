@@ -97,8 +97,8 @@ function Results({ report, query }: { report: Report; query: string }) {
           <h3 className="editor__section">Source files · {files.length}</h3>
           {files.map((file) => (
             <article key={file.source}>
-              <button className="pou-refs__row" onClick={() => openSource(file)} aria-label={'Open ' + file.source}>
-                <FileCode2 size={16} /><strong>{file.name}</strong>
+              <button className="pou-refs__row" onClick={() => openSource(file)} title={'Open ' + file.source}>
+                <FileCode2 size={16} /><span className="sr-only">Open </span><strong>{file.name}</strong>
                 <span className="muted">{kinds[file.kind]} · {file.language.toUpperCase()}</span>
                 <ArrowUpRight size={14} />
               </button>

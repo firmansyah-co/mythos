@@ -829,7 +829,11 @@ button.logic-diagnostic:hover {
 .pou-refs .editor__tools label {
   flex: 1 1 190px; min-width: 0; display: flex; align-items: center; gap: 8px;
 }
-.pou-refs input { flex: 1; min-width: 0; }
+.pou-refs input {
+  flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 4px;
+  border: 1px solid var(--c-chrome-border); background: var(--c-surface); color: var(--c-text);
+}
+.pou-refs input::placeholder { color: var(--c-text-muted); }
 .pou-refs__body { max-width: 860px; padding: 16px; display: grid; gap: 14px; }
 .pou-refs__heading {
   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;

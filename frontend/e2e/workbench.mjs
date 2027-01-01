@@ -1843,7 +1843,7 @@ END_FUNCTION_BLOCK
     await until(`window.innerWidth === 390`, 2000);
     check('reference navigation fits a 390 px workspace', await evaluate(`[...document.querySelectorAll('.pou-refs, .pou-refs .editor__scroll, .pou-refs button')].every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)`));
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 });
-    await evaluate(`__e2e.click('.pou-refs [aria-label="Open logic/programs/Rung10.xml"]')`);
+    await evaluate(`__e2e.click('.pou-refs [title="Open logic/programs/Rung10.xml"]')`);
     check('a reference opens the corresponding ladder document', !!(await until(`__t.has('[data-testid="ld-editor"]')`, 5000)));
     await evaluate(`document.getElementById('editor-tab-logic-references:Big10')?.click()`);
     await until(`__t.has('.pou-refs')`, 3000);

@@ -73,7 +73,7 @@ describe('direct references in the saved project', () => {
     expect(view.textContent).toContain('No references match');
     typeInto(filter, 'main');
     expect(view.querySelectorAll('.pou-refs article')).toHaveLength(1);
-    click(view.querySelector('[aria-label="Open logic/programs/Main.st"]'));
+    click(view.querySelector('[title="Open logic/programs/Main.st"]'));
     await settle();
     expect(useShell.getState().activeEditorId).toBe('logic-program:Main');
     expect(useShell.getState().editors.map((e) => e.id)).toContain('logic-references:Drive');
