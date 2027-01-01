@@ -991,7 +991,9 @@ button.logic-diagnostic:hover {
 .logic-packages pre { overflow: auto; max-height: 40vh; background: var(--c-surface-alt); padding: 12px; }
 .logic-package-fields :is(input,select), .logic-package-list > div { min-width: 0; }
 .logic-packages [role=alert], .logic-folder-dialog [role=alert] { color: var(--c-bad); }
-.logic-folder-tools select {
+.logic-folder-tools select,
+.logic-explorer :is(select, input),
+.logic-library-editor select[aria-label="Implemented interface"] {
   flex: 1;
   min-width: 0;
   font-size: var(--fs-sm);
@@ -1003,3 +1005,34 @@ button.logic-diagnostic:hover {
   background: var(--c-surface);
   color: var(--c-text);
 }
+
+.logic-explorer {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.logic-explorer :is(header, nav, footer) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--c-chrome-border);
+}
+.logic-explorer :is(header span, footer small) { margin-left: auto; }
+.logic-explorer header select { max-width: 210px; }
+.logic-explorer nav input { min-width: 100px; max-width: 360px; flex: 1; }
+.logic-explorer [aria-pressed=true] { color: var(--c-accent); border-color: currentColor; }
+.logic-explorer__scroll { flex: 1; min-height: 112px; overflow: auto; }
+.logic-explorer__scroll:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -2px; }
+.logic-explorer table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.logic-explorer :is(th,td) { text-align: left; overflow-wrap: anywhere; padding: 5px 12px; border-bottom: 1px solid var(--c-chrome-border); }
+.logic-explorer th { position: sticky; top: 0; background: var(--c-surface-alt); }
+.logic-explorer th:first-child { width: 46%; }
+.logic-explorer small { color: var(--c-text-muted); }
+.logic-explorer tr:hover { background: var(--c-surface-alt); }
+.logic-explorer [data-state=STALE], .logic-explorer [data-state=FORCED] { color: var(--c-warn); }
+.logic-explorer p { margin: 16px; }

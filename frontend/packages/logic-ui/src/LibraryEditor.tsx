@@ -8,6 +8,7 @@ import { Check, Save, Trash2, Undo2 } from 'lucide-react';
 import type { DiagnosticsPanel } from '@mythos/workbench-sdk';
 import { host, mayEngineer, type Diagnostic } from './bridge';
 import { draw } from './draw';
+import { useFolders } from './folders';
 import { FbdEditor } from './FbdEditor';
 import { LadderEditor } from './LadderEditor';
 import {
@@ -188,6 +189,7 @@ function CheckBadge({ doc }: { doc: LibraryDoc }) {
 
 export function LibraryEditor({ name, onClose }: { name: string; onClose: (name: string) => void }) {
   const doc = useLibrary((state) => state.docs[name]);
+  const layout = useFolders(state => state.layout);
   const projectId = useLibrary((state) => state.projectId);
   const pending = useLibrary((state) => state.pending);
   const { open, edit, discard, check, save, remove, wentTo } = useLibrary.getState();
@@ -261,6 +263,9 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
   const held = doc.held !== null && sameText(doc.held, doc.draft);
   const drawn = current === null || current.ok ? NONE : current.diagnostics.filter((d) => d.line > 0 && isOfThisSource(d, name));
   const stModel = doc.language === 'st' ? parseStInterface(doc.draft) : null;
+  const contractHeader = stModel && /^(\s*FUNCTION_BLOCK\s+\w+)(?:\s+IMPLEMENTS\s+([\w.]+))?(?=\s|$)/i.exec(doc.draft);
+  const interfaces = layout?.objects.filter(o => o.kind === 'interface').map(o => o.name) ?? [];
+  const currentInterface = contractHeader?.[2] ?? '';
   const graphicalInterface = doc.language === 'st' ? null : parsePlcopenInterface(doc.draft);
   const graphicalRows = graphicalInterface?.rows ?? [];
   const variableRows = stModel?.rows ?? graphicalRows;
@@ -317,8 +322,21 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
   return (
     <div className="editor__column logic-library-editor" data-testid="library-editor" data-library-language={doc.language}>
       <div className="editor__tools">
-        <span className="mono" title="One function or function block per file">{name}.{doc.language === 'st' ? 'st' : 'xml'}</span>
+        <span className="mono" title="One named declaration per file">{name}.{doc.language === 'st' ? 'st' : 'xml'}</span>
         <span className="badge badge--neutral" data-testid="library-language">{doc.language.toUpperCase()}</span>
+        {contractHeader && (interfaces.length > 0 || currentInterface) && (
+          <label>Implements{' '}
+            <select aria-label="Implemented interface" disabled={!may || working} value={currentInterface}
+              onChange={event => {
+                const next = event.target.value;
+                edit(name, contractHeader[1] + (next ? ' IMPLEMENTS ' + next : '') + doc.draft.slice(contractHeader[0].length));
+              }}>
+              <option value="">None</option>
+              {currentInterface && !interfaces.includes(currentInterface) && <option>{currentInterface}</option>}
+              {interfaces.map(id => <option key={id}>{id}</option>)}
+            </select>
+          </label>
+        )}
         {may && (
           <button
             type="button"
@@ -468,7 +486,7 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
         script={stModel?.script}
         readOnly={!may}
         graphical={doc.language !== 'st'}
-        pouType={graphicalInterface?.pouType}
+        pouType={graphicalInterface?.pouType ?? stModel?.header.split(/\s+/)[0]?.toUpperCase()}
         unsupported={graphicalInterface?.unsupported}
         parseError={graphicalInterface?.error}
         onChange={onVariablesChange}

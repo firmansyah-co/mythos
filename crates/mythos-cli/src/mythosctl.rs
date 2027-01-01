@@ -276,6 +276,15 @@ enum RuntimeAction {
         #[arg(required = true, num_args = 1..)]
         variables: Vec<String>,
     },
+    /// Inspect one page of loaded variables, runtime status and task metrics.
+    Monitor {
+        #[arg(long, default_value = "")]
+        filter: String,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long,default_value_t=32,value_parser=clap::value_parser!(u8).range(1..=64))]
+        limit: u8,
+    },
     /// Hold a variable at a JSON number or boolean. This can change field outputs.
     Force {
         variable: String,
@@ -309,6 +318,14 @@ impl RuntimeAction {
                 return Err("confirm resetting all variables including RETAIN with --yes".into())
             }
             Self::ColdStart { yes: true } => ("cold-start", None),
+            Self::Monitor {
+                filter,
+                offset,
+                limit,
+            } => (
+                "watch",
+                Some(json!({"monitor":{"filter":filter,"offset":offset,"limit":limit}})),
+            ),
             Self::Watch { variables } => {
                 let limit = mythos_core::runtimes::WATCH_LIMIT;
                 if variables.len() > limit {

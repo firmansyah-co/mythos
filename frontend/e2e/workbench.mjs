@@ -1220,7 +1220,7 @@ try {
     await evaluate(`__t.clickTestId('tree-add-object')`);
     await until(`document.querySelector('.add-drawer-layer.is-open') !== null`);
     await evaluate(`__e2e.click('input[name="project-object-type"][value="${type}"]')`);
-    await evaluate(`__e2e.click('input[name="project-program-language"][value="${language}"]')`);
+    if (language) await evaluate(`__e2e.click('input[name="project-program-language"][value="${language}"]')`);
     await evaluate(`__e2e.set('.add-drawer__identity input', '${name}')`);
     if (folder) await evaluate(`__e2e.set('.add-drawer__identity select', '${folder}')`);
     await evaluate(`__e2e.click('.add-drawer__actions button[type=submit]')`);
@@ -1554,6 +1554,18 @@ try {
       && (await evaluate(`window.__sent.unnamed.length`)) === 0,
     JSON.stringify(watched).slice(0, 400));
   await shot('e2e_11d_configured_program_live');
+  await treeView('pous');
+  await evaluate(`__t.dblclick('tree-variable-explorer')`);
+  check('Variable Explorer reads loaded program paths from the task runtime', !!await until(`__t.text('.logic-explorer tbody code').includes('Counter.ticks')`));
+  await shot('variable_explorer_pous');
+  await evaluate(`__e2e.click('.logic-explorer nav button:nth-child(2)')`);
+  check('Variable Explorer reads the runtime scan counter and task metrics', !!await until(`__t.text('.logic-explorer tbody code').includes('System.scans') && __t.text('.logic-explorer tbody code').includes('System.Tasks.fast.runs')`));
+  await shot('variable_explorer_system');
+  await evaluate(`document.querySelector('.workarea__close').click(); true`);
+  await treeView('devices');
+  await tabTo('Counter'); await sleep(500);
+  await evaluate(`__t.clickTestId('variables-monitor')`);
+  await until(`__t.has('.variable-monitor:not([hidden]) [data-testid=variable-row]')`);
 
   // C8d-2b, case 2: Counter's Runtime panel shows its task fast with its figures, not the whole
   // runtime's, as the controller lists that task; they grow; the block fits the card.
@@ -1974,6 +1986,13 @@ END_FUNCTION_BLOCK
     && (await evaluate(`window.__asked.length`)) === 1);
   const longDelete = await api(`${base}/api/v1/projects/plant_a/logic/library/${LONG}`, { method: 'DELETE' });
   check('the separately imported block can be deleted independently', longDelete.ok);
+  for (const [name, kind, keyword] of [['IValve', 'interface', 'INTERFACE'], ['ProcessData', 'gvl', 'VAR_GLOBAL']]) {
+    await newObject(name, null, kind);
+    check('Add opens a saved ' + kind + ' declaration and its table', !!await until(`document.querySelector('${libEd} textarea[aria-label="Structured Text source"]')?.value.includes('${keyword} ${name}') && __t.has('[data-testid="tree-${kind}"]') && __t.has('.logic-variables__table')`));
+    await shot('declaration_' + kind);
+    await evaluate(`__e2e.click('[data-testid="library-delete"]')`);
+    check('Delete removes the saved ' + kind, !!await until(`!__t.has('[data-testid="tree-${kind}"]')`));
+  }
   for (const name of ['Rung10', 'Flow10']) { await tabTo(name); await sleep(300); await evaluate(`document.querySelector('.workarea__close').click(); true`); await sleep(400); }
   await tabTo('Boiler overview'); await sleep(400);
   const removed = [];

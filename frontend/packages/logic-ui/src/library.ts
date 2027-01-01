@@ -61,7 +61,9 @@ export type LibraryBlock = { source?: string; package?: string; name: string; ki
 export type LibraryDeclarationKind = 'function' | 'function-block';
 
 /** A valid editable ST declaration used by the central Project Add command. */
-export function libraryDeclarationTemplate(name: string, kind: LibraryDeclarationKind): string {
+export function libraryDeclarationTemplate(name: string, kind: LibraryDeclarationKind | 'interface' | 'gvl'): string {
+  if (kind === 'interface') return `INTERFACE ${name}\nVAR_INPUT\n  Enable : BOOL;\nEND_VAR\nVAR_OUTPUT\n  Active : BOOL;\nEND_VAR\nEND_INTERFACE\n`;
+  if (kind === 'gvl') return `VAR_GLOBAL ${name}\n  Enabled : BOOL;\nEND_VAR\n`;
   if (kind === 'function') {
     return `FUNCTION ${name} : BOOL\nVAR_INPUT\n  Enable : BOOL;\nEND_VAR\n\n  ${name} := Enable;\nEND_FUNCTION\n`;
   }

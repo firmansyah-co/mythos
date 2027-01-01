@@ -15,7 +15,7 @@ interface Report {
   new_name: string;
   source: string;
   destination: string;
-  kind: 'program' | 'function' | 'function-block';
+  kind: 'program' | 'function' | 'function-block' | 'interface' | 'gvl';
   revision: string;
   applied: boolean;
   files: string[];

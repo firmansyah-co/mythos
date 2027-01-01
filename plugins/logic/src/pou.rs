@@ -1,7 +1,28 @@
 //! File identity is checked before every source write, even when saving a draft
 //! with compiler diagnostics. A read of an older project never rewrites its files.
 
-use super::{error, library_name_problem, PouKind, Refusal};
+use super::{error, library_name_problem, Refusal};
+use Kind as PouKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Program,
+    Function,
+    FunctionBlock,
+    Interface,
+    Globals,
+}
+impl Kind {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Program => "program",
+            Self::Function => "function",
+            Self::FunctionBlock => "function-block",
+            Self::Interface => "interface",
+            Self::Globals => "gvl",
+        }
+    }
+}
 use mythos_logic_st::lexer::{tokens, Tok};
 
 pub(super) struct Identity {
@@ -11,7 +32,7 @@ pub(super) struct Identity {
 }
 
 fn one() -> Refusal {
-    error(400, "Use exactly one PROGRAM, FUNCTION or FUNCTION_BLOCK per file. Put types in Data and other POUs in separate files.")
+    error(400, "Use exactly one PROGRAM, FUNCTION, FUNCTION_BLOCK, INTERFACE or named VAR_GLOBAL per file. Put types in Data and other POUs in separate files.")
 }
 
 pub(super) fn read(source: &str) -> Result<Identity, Refusal> {
@@ -31,6 +52,9 @@ fn st(source: &str) -> Result<Identity, Refusal> {
     // Use actual IEC tokens. A declaration in a comment or a string is not a POU.
     // Count introduction keywords even when an unfinished body prevents parser recovery.
     let input = tokens(source);
+    if let Some(id) = super::scopes::identity(&input).map_err(|m| error(400, m))? {
+        return Ok(id);
+    }
     let mut words = input.toks.iter().filter_map(|t| match &t.tok {
         Tok::Word(word, _) => Some(word.as_str()),
         _ => None,
@@ -52,6 +76,7 @@ fn st(source: &str) -> Result<Identity, Refusal> {
                 | "CLASS"
                 | "NAMESPACE"
                 | "INTERFACE"
+                | "VAR_GLOBAL"
         )
     }) {
         return Err(one());
@@ -60,7 +85,17 @@ fn st(source: &str) -> Result<Identity, Refusal> {
     let [pou] = unit.pous.as_slice() else {
         return Err(one());
     };
-    if pou.kind != kind || !unit.types.is_empty() || !unit.lost.is_empty() {
+    if !matches!(
+        (pou.kind, kind),
+        (mythos_logic_st::ast::PouKind::Program, Kind::Program)
+            | (mythos_logic_st::ast::PouKind::Function, Kind::Function)
+            | (
+                mythos_logic_st::ast::PouKind::FunctionBlock,
+                Kind::FunctionBlock
+            )
+    ) || !unit.types.is_empty()
+        || !unit.lost.is_empty()
+    {
         return Err(one());
     }
     Ok(Identity {

@@ -9,6 +9,7 @@ import { draw } from './draw';
 import { DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, LIBRARY_EDITOR, graphicalLibraryDeclarationTemplate, libraryDeclarationTemplate, libraryEventOf, sameName, projectOf, type LibraryLanguage } from './library';
 import { FolderTree, MANAGER } from './FolderTree';
 import { openFolders, placeNew, refreshFolders, useFolders } from './folders';
+import { EXPLORER, VariableExplorer } from './VariableExplorer';
 import { LibraryManager } from './LibraryManager';
 import { LibraryEditor } from './LibraryEditor';
 import { anyDirty as anyLibraryDirty, useLibrary } from './librarystore';
@@ -231,7 +232,7 @@ export function activate(host: WorkbenchHost): Dispose {
     host.register.projectItemCommand({
       id: 'logic-pou',
       canHandle: (request) =>
-        (request.category === 'logic' && ['program', 'function', 'function-block'].includes(request.type)) ||
+        (request.category === 'logic' && ['program', 'function', 'function-block', 'interface', 'gvl'].includes(request.type)) ||
         (request.category === 'library' && request.type === 'import-pou'),
       create: async (request): Promise<ProjectItemCreationResult> => {
         if (!mayEngineer()) return { created: false, message: 'An engineer must create a POU.' };
@@ -277,7 +278,8 @@ export function activate(host: WorkbenchHost): Dispose {
         if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)) {
           return { created: false, message: 'Start with a letter and use up to 64 letters, digits or underscores.' };
         }
-        const language: LibraryLanguage = request.language === 'ld' || request.language === 'fbd' || request.language === 'sfc' ? request.language : 'st';
+        const declaration = request.type === 'gvl' || request.type === 'interface' ? request.type : null;
+        const language: LibraryLanguage = declaration ? 'st' : request.language === 'ld' || request.language === 'fbd' || request.language === 'sfc' ? request.language : 'st';
         const library = useLibrary.getState();
         const listed = library.names?.find((candidate) => sameName(candidate, name));
         if (listed !== undefined || library.docs[name]) {
@@ -285,7 +287,7 @@ export function activate(host: WorkbenchHost): Dispose {
         }
         library.openNew(name, language);
         library.edit(name, language === 'st'
-          ? libraryDeclarationTemplate(name, request.type === 'function' ? 'function' : 'function-block')
+          ? libraryDeclarationTemplate(name, declaration ?? (request.type === 'function' ? 'function' : 'function-block'))
           : graphicalLibraryDeclarationTemplate(name, request.type === 'function' ? 'function' : 'function-block', language));
         const saved = await useLibrary.getState().save(name);
         if (!saved) {
@@ -318,6 +320,14 @@ export function activate(host: WorkbenchHost): Dispose {
       order: 25,
       organized: true,
       mount: (container) => draw(container, <LibraryTree openEditor={(name) => host.openEditor(LIBRARY_EDITOR, name)} />),
+    })
+  );
+
+  stops.push(
+    host.register.editor({
+      kind: EXPLORER,
+      title: () => 'Variable Explorer',
+      mount: (container, { project }) => draw(container, <VariableExplorer key={project.id} project={project.id} />),
     })
   );
 

@@ -15,8 +15,8 @@
 use super::{
     body, build as build_program, built_with, check as check_program, check_bindings, check_entry,
     compile_entry, data_uses, device_name, error, find, instance_data, load as load_programs,
-    packages_used, read_project, read_source, reply, unregistered, version_in_runtime,
-    with_problems, write_synced, ProgramEntry, Programs, Project, Refusal,
+    package_symbols, packages_used, read_project, read_source, reply, unregistered,
+    version_in_runtime, with_problems, write_synced, ProgramEntry, Programs, Project, Refusal,
 };
 use mythos_logic_compiler::{Compiled, Diagnostic, Symbol, TargetProfile};
 use mythos_module::protocol::{
@@ -583,7 +583,7 @@ fn emitted_tasks(runtime: &RuntimeEntry, built: &[Built]) -> Vec<TaskConfig> {
 fn union_of_data(built: &[Built], project: &Project) -> Result<Vec<RuntimeDataBlock>, Refusal> {
     let mut data: Vec<RuntimeDataBlock> = Vec::new();
     for b in built {
-        for block in instance_data(&b.compiled, &project.blocks).map_err(|e| error(500, e))? {
+        for block in instance_data(&b.compiled, project).map_err(|e| error(500, e))? {
             if !data
                 .iter()
                 .any(|d| d.name.eq_ignore_ascii_case(&block.name))
@@ -716,7 +716,7 @@ fn runtime_program(
         // Stored, and not used by a runtime given tasks; never a value made up here.
         interval_ms: entry.interval_ms,
         code: hex::encode(&compiled.bytecode),
-        symbols: serde_json::to_value(&compiled.symbols).map_err(|e| error(500, e))?,
+        symbols: super::runtime_symbols(compiled)?,
         inputs: entry.inputs.clone(),
         outputs: entry.outputs.clone(),
         published: entry.published.clone(),
@@ -834,7 +834,7 @@ fn build_runtime(
     // union of its programs'.
     let pous: Vec<String> = built
         .iter()
-        .flat_map(|b| b.compiled.pous.iter().cloned())
+        .flat_map(|b| package_symbols(&b.compiled))
         .collect();
     let mut instance = json!({
         "id": id,
@@ -861,7 +861,7 @@ fn build_runtime(
                 "version": b.program.version,
                 "code_size": b.compiled.code_size,
                 "memory_size": b.compiled.memory_size,
-                "packages": packages_used(&b.compiled.pous, &project),
+                "packages": packages_used(&package_symbols(&b.compiled), &project),
             })).collect::<Vec<_>>(),
             // The ids its programs run under alone: the caller takes them out of the core's
             // runtimes in the save that puts this one in.

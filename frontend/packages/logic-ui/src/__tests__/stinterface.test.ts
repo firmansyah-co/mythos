@@ -40,3 +40,24 @@ describe('Structured Text variable interface', () => {
     expect(model.body).toBe('');
   });
 });
+
+describe('standalone named declarations', () => {
+  it('keeps GVL identity and list-wide retention across Table and Script', () => {
+    const input = 'VAR_GLOBAL Production RETAIN\n  Count : DINT := 4;\nEND_VAR\n';
+    const model = parseStInterface(input);
+    expect(model.rows).toEqual([{ name: 'Count', section: 'VAR_GLOBAL', type: 'DINT', initial: '4', retain: true }]);
+    expect(composeStInterface(model, model.rows, serializeStDeclarations(model.rows), '')).toBe(input);
+    expect(composeStInterface(model, [], '', '')).toBe('VAR_GLOBAL Production\nEND_VAR\n');
+  });
+
+  it('keeps interface headers and dotted FB names intact', () => {
+    const model = parseStInterface('INTERFACE IDrive\nVAR_INPUT\n Enable : BOOL;\nEND_VAR\nEND_INTERFACE');
+    expect(model.rows[0]?.section).toBe('VAR_INPUT');
+    const updated = composeStInterface(model, model.rows, model.script, '');
+    expect(updated).toMatch(/^INTERFACE IDrive/);
+    expect(updated.trimEnd()).toMatch(/END_INTERFACE$/);
+    const fb = parseStInterface('FUNCTION_BLOCK Valve IMPLEMENTS IDrive\nVAR\n m : Cell.Line.Motor;\nEND_VAR\nEND_FUNCTION_BLOCK');
+    expect(fb.header).toBe('FUNCTION_BLOCK Valve IMPLEMENTS IDrive');
+    expect(fb.rows[0]?.type).toBe('Cell.Line.Motor');
+  });
+});

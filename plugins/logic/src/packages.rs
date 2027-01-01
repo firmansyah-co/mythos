@@ -255,11 +255,15 @@ fn validate_sources(package: &Package) -> Result<(), String> {
     for (path, text) in package.sources() {
         let obj = super::pou::read(text).map_err(|(_, why)| format!("{path}: {}", why["error"]))?;
         let ext = if obj.language == "st" { "st" } else { "xml" };
-        if obj.kind == PouKind::Program || *path != format!("src/{}.{ext}", obj.name) {
+        if obj.kind == super::PouKind::Program || *path != format!("src/{}.{ext}", obj.name) {
             return Err(format!("{path} requires one matching FC or FB."));
         }
         if let Some(prefix) = &manifest.namespace {
-            if !obj.name.starts_with(&format!("{prefix}_")) {
+            if !super::scopes::valid_namespace(prefix)
+                || !obj
+                    .name
+                    .starts_with(&format!("{}_", prefix.replace('.', "_")))
+            {
                 return Err(format!(
                     "{path} does not have the declared namespace prefix."
                 ));
@@ -294,6 +298,7 @@ pub(super) fn check_export(data: &Path, package: &Package) -> Result<(), Refusal
 /// against the SHA-256 `packages.json` records ([`read_stored`]).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ProjectPackage {
+    pub(super) namespace: Option<String>,
     /// The manifest's id, as `packages.json` lists it.
     pub(crate) id: String,
     pub(crate) version: String,
@@ -365,6 +370,7 @@ pub(crate) fn of_project(data: &Path) -> (Vec<ProjectPackage>, Vec<Diagnostic>) 
                     ));
                 }
                 packages.push(ProjectPackage {
+                    namespace: package.manifest().namespace.clone(),
                     id: entry.id.clone(),
                     version: entry.version.clone(),
                     sha256: package.sha256().to_string(),
@@ -464,9 +470,11 @@ fn declarations(text: &str) -> Vec<(String, Kind)> {
 /// not read yet, or one whose name is broken (the parser's `lost`). A program whose name is lost
 /// is not counted: no name a package declares is compared with a program's.
 fn read_declarations(text: &str) -> (Vec<(String, Kind)>, bool) {
-    if text.trim_start().starts_with('<') {
+    if text.trim_start().starts_with('<') || super::scopes::is_declaration(text) {
         return match super::pou::read(text) {
-            Ok(obj) if obj.kind != PouKind::Program => (vec![(obj.name, Kind::Block)], false),
+            Ok(obj) if obj.kind != super::PouKind::Program => {
+                (vec![(obj.name, Kind::Block)], false)
+            }
             _ => (vec![], true),
         };
     }
@@ -546,22 +554,29 @@ fn check_with(
             }
         }
     }
-    let mut named: Vec<(String, &str)> = Vec::new();
-    for (entry, package) in dependencies {
-        for (path, text) in package.sources() {
-            named.push((source_name(&entry.id, &entry.version, path), text));
-        }
+    let mut project = Project::default();
+    let mut include = |m: &Manifest, list: &[(String, String)]| {
+        project.packages.push(ProjectPackage {
+            id: m.id.clone(),
+            version: m.version.clone(),
+            namespace: m.namespace.clone(),
+            sources: list
+                .iter()
+                .map(|(path, text)| (source_name(&m.id, &m.version, path), text.clone()))
+                .collect(),
+            ..Default::default()
+        });
+    };
+    for (_, package) in dependencies {
+        include(package.manifest(), package.sources());
     }
-    for (path, text) in sources {
-        named.push((source_name(&manifest.id, &manifest.version, path), text));
-    }
-    let (library, tc6_library): (Vec<_>, Vec<_>) = named
-        .iter()
-        .map(|(n, t)| (n.as_str(), *t))
-        .partition(|(n, _)| n.ends_with(".st"));
+    include(manifest, sources);
+    super::scopes::prepare(&mut project)?;
+    let given = super::given(&project);
     let blocks = mythos_logic_compiler::library_blocks(&Sources {
-        library: &library,
-        tc6_library: &tc6_library,
+        library: &given.library,
+        tc6_library: &given.tc6_library,
+        data: &given.data,
         ..Default::default()
     })?;
     let own: BTreeSet<String> = sources
@@ -885,6 +900,7 @@ fn assess(data: &Path, package: &Incoming) -> Result<Assessment, Refusal> {
     if !refused_before {
         let mut with = project.clone();
         with.packages.push(ProjectPackage {
+            namespace: package.manifest.namespace.clone(),
             id: id.clone(),
             version: version.clone(),
             sha256: package.sha256.to_string(),
@@ -1201,6 +1217,9 @@ fn remove_stored(path: &Path) -> Result<(), String> {
 /// ([`library_refusals`](super::library_refusals)), then the compiler's check of the types, the
 /// packages' sources and the library sources with the data blocks.
 fn library_checks(project: &Project) -> Result<(), Vec<Diagnostic>> {
+    let mut prepared = project.clone();
+    super::scopes::prepare(&mut prepared)?;
+    let project = &prepared;
     let refused = super::library_refusals(project);
     if !refused.is_empty() {
         return Err(refused);

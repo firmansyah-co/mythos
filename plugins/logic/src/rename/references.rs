@@ -78,7 +78,10 @@ impl Scan<'_> {
         if graphic {
             return self.graphic(source, target);
         }
-        let (tree, _) = Parser::new(mythos_logic_st::lexer::tokens(source)).source();
+        let Some(plain) = super::super::scopes::for_navigation(source) else {
+            return self.st(source, target, None, &BTreeMap::new());
+        };
+        let (tree, _) = Parser::new(mythos_logic_st::lexer::tokens(&plain)).source();
         let [pou] = tree.pous.as_slice() else {
             return Err(error(
                 409,
@@ -182,8 +185,14 @@ impl Scan<'_> {
             }
             let change = match self.resolver.kind {
                 PouKind::Program => false,
+                PouKind::Interface => {
+                    next != Some(&Tok::Sym(".")) && prev.is_some_and(|p| matches(p, "IMPLEMENTS"))
+                }
+                PouKind::Globals => !locals.contains_key(w) && next == Some(&Tok::Sym(".")),
                 PouKind::FunctionBlock => {
-                    declarations && prev.is_some_and(|p| p.tok == Tok::Sym(":") || matches(p, "OF"))
+                    declarations
+                        && next != Some(&Tok::Sym("."))
+                        && prev.is_some_and(|p| p.tok == Tok::Sym(":") || matches(p, "OF"))
                 }
                 PouKind::Function => {
                     let call = next == Some(&Tok::Sym("(")) && !locals.contains_key(w);
@@ -206,10 +215,11 @@ impl Scan<'_> {
                 if let Some(new) = self.new {
                     replacements.insert(i, new);
                 } else {
-                    let usage = if self.resolver.kind == PouKind::Function {
-                        "call"
-                    } else {
-                        "instance"
+                    let usage = match self.resolver.kind {
+                        PouKind::Function => "call",
+                        PouKind::Globals => "global",
+                        PouKind::Interface => "implements",
+                        _ => "instance",
                     };
                     self.record(t, xml_line, usage, None);
                 }

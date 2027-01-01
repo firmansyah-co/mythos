@@ -260,15 +260,32 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
-- Logic 0.18.0 and Data 0.3.5 contribute a [mixed project tree](guides/project-tree.md#mixed-project-folders).
-  Nested folders organize PRG, FC, FB, DUT and DB objects. Add, drag and drop, keyboard move,
+- Logic 0.19.0 and Data 0.3.5 contribute a [mixed project tree](guides/project-tree.md#mixed-project-folders).
+  Nested folders organize PRG, FC, FB, interface, GVL, DUT and DB objects. Add, drag and drop, keyboard move,
   rename and empty-folder removal share the revisioned metadata used by `mythosctl folders`
   and MCP. Folder moves preserve source identity and deployment state.
 - [Library Manager](guides/project-tree.md#library-manager) and `mythosctl library` list, inspect,
   check, install and remove pinned source ZIPs. Folder export checks saved FC/FB copies in
-  ST, LD, FBD and SFC with optional identifier prefix and explicit versioned dependencies.
-  PRGs, user types and DBs are shown as exclusions. Standalone INTERFACE and GVL objects,
-  dotted namespaces, a remote package store and compiled libraries remain unsupported.
+  ST, LD, FBD and SFC with optional dotted namespace and explicit versioned dependencies.
+  PRGs, user types and DBs are shown as exclusions. Export also supports named GVLs,
+  interface pin contracts and dotted package namespaces. General NAMESPACE/USING syntax,
+  remote feeds and compiled libraries remain unsupported.
+- Logic 0.19.0 supports [ST interface contracts and named global lists](guides/project-tree.md#interfaces-and-global-variable-lists)
+  through Add, Table/Script, the Library editor, import-pou, library source/update/validate
+  and the existing Logic API and MCP tools. One ST FB may implement one pin contract.
+  GVLs share data within one runtime through the existing data-block handover. Methods,
+  dynamic dispatch and automatic cross-runtime sharing remain unsupported.
+- [Variable Explorer](guides/project-tree.md#variable-explorer), `mythosctl runtime PROJECT ID monitor`
+  and `watch_runtime` expose loaded system/task metrics and paged variable snapshots.
+  VM 0.6.2 reports the last call per user FC in each completed scan after a rebuild.
+  Composite arrays expose member paths such as `bank[2].Opened`. Detailed call history remains unsupported.
+- Verification for library scopes and monitoring at `2b513488` passed Windows GNU Clippy,
+  formatting, Clippy, 1,715 Rust tests with 0 failures and 6 ignored across 173 binaries,
+  1,443 frontend tests in 102 files, typechecking and production builds. The pinned CLI
+  test at `24b57003` covered two projects, a GVL-only dependency, shared runtime data,
+  conflicting writers, private array members and project isolation. With the 12 updated
+  editor images at `b17f7ba8`, Chromium 159 passed 837 checks including 46 visual
+  comparisons. Physical devices and native Windows execution were not measured locally.
 - Project View has a centralized **Add to project** drawer available from the toolbar, Project
   menu, and Project Tree header. It groups the implemented project object families by category,
   exposes the object type before the name is entered, offers folder placement for Logic and Data, and keeps
@@ -416,7 +433,7 @@ retention management.
 | Area | Current state | Next required slice |
 | --- | --- | --- |
 | Signed runtime artifacts | MLAR checksum and target/resource validation exist. Runtime instances enforce monotonic revisions with persisted active/known-good PC metadata. The host verifies Ed25519 `artifact_auth` records against a versioned trusted keyring before module start. Artifact Security Settings, REST, MCP and `mythosctl` can generate or administer public keys, require signed-only activation and sign a project's runtimes with an explicit monotonic revision. The signed program trial uses local signing, two slots, repeat verification and recovery on the controller. | Verify the portable selector on physical flash and extend external signature lifecycle coverage |
-| PC runtime adapter | VM module 0.6.1 uses the portable lifecycle and honors the MLAR instruction budget. The host validates revisions and signatures and keeps active and known-good metadata. | Compare full PC and firmware traces and verify embedded recovery on a physical target |
+| PC runtime adapter | VM module 0.6.2 uses the portable lifecycle and honors the MLAR instruction budget. The host validates revisions and signatures and keeps active and known-good metadata. | Compare full PC and firmware traces and verify embedded recovery on a physical target |
 | HMI portable core | Single-screen MHMI v1 artifacts load in the portable core. The desktop renderer and authorized write path continue to use the released project. | Add a display adapter, navigation, signed transfer and physical board conformance |
 | Alarm host integration | Persistence, atomic rollback on storage failure, quality mapping, UI, scanner-owned physical-tag evaluation and monotonic event sequence numbers exist. Runtime TEXT tags still use a telemetry fallback, and delay timing uses a host monotonic clock while signed audit context remains incomplete. | Complete TEXT source handoff and full signed audit trail |
 | Tag visibility | Logic checks expose public, local and protected metadata. | Add visibility to all binding wire structs without breaking legacy artifacts |

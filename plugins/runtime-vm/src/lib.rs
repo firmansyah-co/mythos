@@ -139,7 +139,10 @@ struct Loaded {
 /// One entry of the compiler's symbol table; only what binding and watching need.
 #[derive(Deserialize, Clone)]
 struct SymbolEntry {
+    #[serde(alias = "name")]
     path: String,
+    #[serde(default)]
+    watch_members: Vec<SymbolEntry>,
     #[serde(rename = "type")]
     ty: String,
     offset: u32,
@@ -323,14 +326,63 @@ fn element(entry: &SymbolEntry, name: &str, indices: &[i64]) -> Result<(String, 
                 if index < lo || index > hi {
                     return Err(format!("subscript {index} of {name} is outside {lo}..{hi}"));
                 }
-                at = at * (hi - lo + 1) as u64 + (index - lo) as u64;
+                let width = u64::try_from(i128::from(*hi) - i128::from(*lo) + 1)
+                    .map_err(|_| "array bound overflow")?;
+                at = at
+                    .checked_mul(width)
+                    .and_then(|i| i.checked_add(index.abs_diff(*lo)))
+                    .ok_or("array index overflow")?;
             }
             (
                 array.element_type.clone(),
-                u64::from(entry.offset) + at * u64::from(array.element_size),
+                at.checked_mul(u64::from(array.element_size))
+                    .and_then(|i| i.checked_add(u64::from(entry.offset)))
+                    .ok_or("array offset overflow")?,
             )
         }
     })
+}
+
+// Resolve member projections exclusively for watch. Force, bindings and
+// restoration cannot target subfields using this metadata.
+fn locate_watch(plan: &Plan, path: &str) -> Result<(u32, Shape, String), String> {
+    let Some((base, _)) = path.split_once('[').filter(|_| path.contains("].")) else {
+        return locate(plan, path);
+    };
+    let mut entry = plan
+        .symbols
+        .get(&base.trim().to_ascii_lowercase())
+        .ok_or_else(|| format!("unknown array {base}"))?;
+    let mut rest = &path[base.len()..];
+    let mut offset = 0_u64;
+    let mut limit = plan.memory_size as u64;
+    loop {
+        let (selector, next) = rest
+            .split_once('.')
+            .map_or((rest, None), |(left, right)| (left, Some(right)));
+        let (_, indices) = subscripts(selector)?;
+        let (ty, at) = element(entry, &entry.path, &indices)?;
+        let size = entry.array.as_ref().map_or(entry.size, |a| a.element_size);
+        offset = offset.checked_add(at).ok_or("invalid member offset")?;
+        let end = offset
+            .checked_add(u64::from(size))
+            .filter(|end| *end <= limit)
+            .ok_or("member lies outside its parent")?;
+        let Some(next) = next else {
+            let shape = watchable(&ty)
+                .filter(|v| v.size() <= size)
+                .ok_or_else(|| format!("{path} has no scalar value"))?;
+            return Ok((offset as u32, shape, ty));
+        };
+        let member = next.split(['[', '.']).next().unwrap_or_default();
+        entry = entry
+            .watch_members
+            .iter()
+            .find(|e| e.path.eq_ignore_ascii_case(member))
+            .ok_or_else(|| format!("unknown array member {member}"))?;
+        rest = next;
+        limit = end;
+    }
 }
 
 /// Where a watched variable is and what it is, or why it cannot be read.
@@ -347,7 +399,7 @@ fn locate(plan: &Plan, variable: &str) -> Result<(u32, Shape, String), String> {
             "{variable} is a {type_name}; only a BOOL, a number, a TIME or a STRING has a value to show"
         )
     })?;
-    if offset + u64::from(shape.size()) > plan.memory_size as u64 {
+    if offset.saturating_add(u64::from(shape.size())) > plan.memory_size as u64 {
         return Err(format!("{variable} lies outside the program's memory"));
     }
     Ok((offset as u32, shape, type_name))
@@ -544,6 +596,9 @@ fn plan_program(program: RuntimeProgram) -> Result<Plan, PluginError> {
     let symbol_of = |variable: &str| -> Result<(&SymbolEntry, String, Vec<i64>), PluginError> {
         let (name, indices) = subscripts(variable).map_err(invalid)?;
         let name = name.trim();
+        if name.to_ascii_lowercase().starts_with("__fc.") {
+            return Err(invalid("Function snapshots cannot be bound."));
+        }
         let entry = symbols
             .get(&name.to_ascii_lowercase())
             .ok_or_else(|| invalid(format!("the program has no variable {name}")))?;
@@ -719,7 +774,11 @@ fn variables_in_memory(plan: &Plan) -> Vec<&SymbolEntry> {
     let mut all: Vec<&SymbolEntry> = plan
         .symbols
         .values()
-        .filter(|s| s.size > 0 && s.offset as usize + s.size as usize <= plan.memory_size)
+        .filter(|s| {
+            !s.path.starts_with("__FC.")
+                && s.size > 0
+                && s.offset as usize + s.size as usize <= plan.memory_size
+        })
         .collect();
     all.sort_by(|a, b| (a.offset, &a.path).cmp(&(b.offset, &b.path)));
     all
@@ -1533,7 +1592,21 @@ impl RuntimeEngine for VmEngine {
             .into_iter()
             .map(|variable| {
                 let found = layout.split(&variable).and_then(|(p, path)| {
-                    locate(&layout.plans[p], path).map(|(offset, shape, ty)| (p, offset, shape, ty))
+                    let key = path.trim().to_ascii_lowercase();
+                    if let Some(rest) = key.strip_prefix("__fc.") {
+                        let function = rest.split('.').next().unwrap_or_default();
+                        let marker = format!("__fc.{function}.__called");
+                        if key != marker
+                            && !layout.plans[p].symbols.get(&marker).is_some_and(|m| {
+                                g.programs[p].ran
+                                    && g.programs[p].image.get(m.offset as usize) == Some(&1)
+                            })
+                        {
+                            return Err("NOT CALLED in the last completed scan".into());
+                        }
+                    }
+                    locate_watch(&layout.plans[p], path)
+                        .map(|(offset, shape, ty)| (p, offset, shape, ty))
                 });
                 match found {
                     Err(why) => WatchedValue {
@@ -1633,6 +1706,11 @@ impl RuntimeEngine for VmEngine {
             ));
         }
         let (p, path) = layout.split(&variable).map_err(PluginError::InvalidTag)?;
+        if path.trim().to_ascii_lowercase().starts_with("__fc.") {
+            return Err(PluginError::InvalidTag(
+                "Function snapshots cannot be forced.".into(),
+            ));
+        }
         let (offset, shape, ty) =
             locate(&layout.plans[p], path).map_err(PluginError::InvalidTag)?;
         let elem = match shape {

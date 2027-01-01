@@ -32,10 +32,10 @@
 
 use async_trait::async_trait;
 use mythos_logic_compiler::{
-    check_project, compile_sources, lower_sources, At, BodyOf, DataBlock, Diagnostic, Holds,
+    check_project, compile_monitored, lower_sources, At, BodyOf, DataBlock, Diagnostic, Holds,
     Sources, Symbol, TargetProfile,
 };
-use mythos_logic_st::ast::PouKind;
+mod scopes;
 use mythos_module::protocol::{
     check_data, DataBlock as RuntimeDataBlock, DataBlockMember, DataMember, DataUse, HttpCall,
     HttpReply, InputBinding, InputOf, ModuleKind, ModuleManifest, OutputBinding, PublishedBinding,
@@ -43,6 +43,7 @@ use mythos_module::protocol::{
 };
 use mythos_module::raw_value::refuse_in_file;
 use mythos_module::{Events, Service};
+use pou::Kind as PouKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -653,7 +654,7 @@ fn function_blocks_in(text: &str) -> Vec<String> {
         mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(text)).source();
     read.pous
         .into_iter()
-        .filter(|p| p.kind == PouKind::FunctionBlock)
+        .filter(|p| p.kind == mythos_logic_st::ast::PouKind::FunctionBlock)
         .map(|p| p.name)
         .collect()
 }
@@ -829,7 +830,11 @@ fn library_refusals(project: &Project) -> Vec<Diagnostic> {
                     ),
                 );
             }
-            for p in read.pous.iter().filter(|p| p.kind == PouKind::Program) {
+            for p in read
+                .pous
+                .iter()
+                .filter(|p| p.kind == mythos_logic_st::ast::PouKind::Program)
+            {
                 at(
                     p.span,
                     format!(
@@ -854,7 +859,11 @@ fn library_refusals(project: &Project) -> Vec<Diagnostic> {
             d.source = Some(name.clone());
             found.push(d);
         }
-        for p in read.pous.iter().filter(|p| p.kind == PouKind::Program) {
+        for p in read
+            .pous
+            .iter()
+            .filter(|p| p.kind == mythos_logic_st::ast::PouKind::Program)
+        {
             let mut d = Diagnostic::at(
                 p.span,
                 format!(
@@ -1318,6 +1327,9 @@ fn subscripts(variable: &str) -> Result<(&str, Vec<i64>), String> {
 /// module's words.
 fn bound(symbols: &[Symbol], variable: &str) -> Result<Symbol, String> {
     let (name, indices) = subscripts(variable)?;
+    if name.trim().to_ascii_lowercase().starts_with("__fc.") {
+        return Err("Function snapshots are read-only diagnostics.".into());
+    }
     let symbol = symbols
         .iter()
         .find(|s| s.path.eq_ignore_ascii_case(name))
@@ -1525,7 +1537,20 @@ fn compile_entry(
     project: &Project,
 ) -> Compiling {
     let mut resolved = entry.clone();
-    let source = match owner_symbols::resolve(source, &project.symbols, &mut resolved) {
+    let mut prepared = project.clone();
+    let scope = match scopes::prepare(&mut prepared) {
+        Ok(scope) => scope,
+        Err(problems) => {
+            return Compiling {
+                entry: resolved,
+                compiled: Err(problems),
+                project_problems: None,
+            }
+        }
+    };
+    let project = &prepared;
+    let source = scope.program(source, &entry.language);
+    let source = match owner_symbols::resolve(&source, &project.symbols, &mut resolved) {
         Ok(source) => source,
         Err(problem) => {
             return Compiling {
@@ -1536,7 +1561,7 @@ fn compile_entry(
         }
     };
     let (compiled, project_problems) = with_sources(&resolved, &source, project, |sources| {
-        compile_sources(sources, target)
+        compile_monitored(sources, target)
     });
     Compiling {
         entry: resolved,
@@ -1555,8 +1580,23 @@ fn lower_entry(
     source: &str,
     project: &Project,
 ) -> Result<Vec<String>, Vec<Diagnostic>> {
-    with_sources(entry, source, project, |sources| {
-        lower_sources(sources).map(|unit| unit.pous.iter().map(|p| p.name.clone()).collect())
+    let mut prepared = project.clone();
+    let scope = scopes::prepare(&mut prepared)?;
+    let source = scope.program(source, &entry.language);
+    with_sources(entry, &source, &prepared, |sources| {
+        lower_sources(sources).map(|unit| {
+            unit.pous
+                .iter()
+                .map(|p| p.name.clone())
+                .chain(
+                    unit.program()
+                        .vars
+                        .iter()
+                        .filter(|v| v.section == mythos_logic_ir::Section::External)
+                        .map(|v| v.name.clone()),
+                )
+                .collect()
+        })
     })
     .0
 }
@@ -1620,6 +1660,54 @@ fn with_sources<T>(
         }
     };
     (then(&sources), project_problems)
+}
+
+/// Carry one layout per composite array, independent of its element count.
+/// The VM uses this extra metadata only for watch. Binding and carry still
+/// see one symbol at the original offset and size.
+fn runtime_symbols(compiled: &mythos_logic_compiler::Compiled) -> Result<Value, Refusal> {
+    fn members(
+        ty: &str,
+        types: &[mythos_logic_compiler::TypeLayout],
+    ) -> Result<Vec<Value>, Refusal> {
+        let Some(layout) = types.iter().find(|t| t.name.eq_ignore_ascii_case(ty)) else {
+            return Ok(vec![]);
+        };
+        let mut fields = Vec::new();
+        for m in &layout.members {
+            if hidden(&m.name) {
+                continue;
+            }
+            let mut field = serde_json::to_value(m).map_err(|e| error(500, e))?;
+            let nested = members(m.array.as_ref().map_or(&m.ty, |a| &a.element_type), types)?;
+            if !nested.is_empty() {
+                field["watch_members"] = Value::Array(nested)
+            }
+            fields.push(field);
+        }
+        Ok(fields)
+    }
+    let mut values = Vec::with_capacity(compiled.symbols.len());
+    for symbol in &compiled.symbols {
+        let mut value = serde_json::to_value(symbol).map_err(|e| error(500, e))?;
+        if let Some(array) = &symbol.array {
+            let fields = members(&array.element_type, &compiled.types)?;
+            if !fields.is_empty() {
+                value["watch_members"] = Value::Array(fields)
+            }
+        }
+        values.push(value);
+    }
+    Ok(Value::Array(values))
+}
+
+/// A package can supply only a GVL, with no compiled code.
+fn package_symbols(c: &mythos_logic_compiler::Compiled) -> Vec<String> {
+    c.pous
+        .iter()
+        .cloned()
+        .chain(c.data.iter().map(|b| b.name.clone()))
+        .collect()
 }
 
 /// What a build was built with (ADR-015 §2.5): the logic module and its version as built, and
@@ -1779,8 +1867,21 @@ fn data_uses(compiled: &mythos_logic_compiler::Compiled) -> Vec<DataUse> {
 /// gives the project's spelling).
 fn instance_data(
     compiled: &mythos_logic_compiler::Compiled,
-    blocks: &[BlockEntry],
+    project: &Project,
 ) -> Result<Vec<RuntimeDataBlock>, String> {
+    let mut prepared;
+    let blocks = if compiled.data.iter().any(|d| {
+        !project
+            .blocks
+            .iter()
+            .any(|b| b.name.eq_ignore_ascii_case(&d.name))
+    }) {
+        prepared = project.clone();
+        scopes::prepare(&mut prepared).map_err(|_| "Cannot resolve global declarations.")?;
+        &prepared.blocks
+    } else {
+        &project.blocks
+    };
     compiled
         .data
         .iter()
@@ -1873,7 +1974,7 @@ fn check_in(
                     published: entry.published.clone(),
                     data: data_uses(&compiled),
                 };
-                let refused = instance_data(&compiled, &project.blocks)
+                let refused = instance_data(&compiled, project)
                     .and_then(|data| check_data(&[&program], &data));
                 if let Err(m) = refused {
                     problems.push(m);
@@ -2008,13 +2109,13 @@ fn build(
         artifact_auth: None,
         interval_ms: entry.interval_ms,
         code: hex::encode(&compiled.bytecode),
-        symbols: serde_json::to_value(&compiled.symbols).map_err(|e| error(500, e))?,
+        symbols: runtime_symbols(&compiled)?,
         inputs: entry.inputs.clone(),
         outputs: entry.outputs.clone(),
         published: entry.published.clone(),
         data: data_uses(&compiled),
     };
-    let data = instance_data(&compiled, &project.blocks).map_err(|e| error(500, e))?;
+    let data = instance_data(&compiled, project).map_err(|e| error(500, e))?;
     // What the core would refuse of the instance's data is not built: a block named like the
     // program, a tag read into a member, and whatever else the core's own check says.
     check_data(&[&program], &data).map_err(|m| {
@@ -2044,7 +2145,7 @@ fn build(
             "memory_size": compiled.memory_size,
             "instance": instance,
             // Beside the instance, never in it (see `built_with`).
-            "built_with": built_with(&compiled.pous, project),
+            "built_with": built_with(&package_symbols(&compiled), project),
         }),
         &problems_of_project,
     ))
@@ -2237,7 +2338,7 @@ pub fn manifest() -> ModuleManifest {
                     "object":{"type":"string"},"destination":{"type":"string"},"revision":{"type":"string"}
                 }})), &[]),
             route("POST", "/folders/export", "engineer", "export_logic_folder",
-                "Export a saved folder and its subfolders as a checked source package for the Library Manager. Includes functions and function blocks in ST, LD, FBD and SFC. Returns a base64 zip, its manifest, SHA-256 and excluded objects. Optional namespace prefixes the exported identifiers.",
+                "Export a saved folder and its subfolders as a checked source package for the Library Manager. Includes functions and function blocks in ST, LD, FBD and SFC, plus ST interface contracts and named global lists. Returns a base64 zip, its manifest, SHA-256 and excluded objects. Use a dotted namespace such as Plant.Motion to access members in ST.",
                 Some(json!({"type":"object","additionalProperties":false,"required":["path","id","name","version","license"],"properties":{
                     "path":{"type":"string"},"id":{"type":"string"},"name":{"type":"string"},"version":{"type":"string"},
                     "namespace":{"type":"string"},"license":{"type":"string"},"depends":{"type":"array","items":{"type":"string"}}
@@ -2251,7 +2352,7 @@ pub fn manifest() -> ModuleManifest {
                     "name":{"type":"string"},"new_name":{"type":"string"},"preview":{"type":"boolean"},"revision":{"type":"string"}
                 }})), &[]),
             route("POST", "/pous", "engineer", "import_logic_pou",
-                "Create one PROGRAM, FUNCTION or FUNCTION_BLOCK from Structured Text or PLCopen XML (Ladder Diagram, Function Block Diagram or Sequential Function Chart). The declaration supplies the name and language. Never replaces an existing object or loads a runtime.",
+                "Create one named VAR_GLOBAL list or INTERFACE in ST, or one PROGRAM, FUNCTION or FUNCTION_BLOCK from Structured Text or PLCopen XML (Ladder Diagram, Function Block Diagram or Sequential Function Chart). The declaration supplies the name and language. Never replaces an existing object or loads a runtime.",
                 Some(json!({"type": "object", "required": ["source"], "properties": {"source": {"type": "string"}}})), &[]),
             route("POST", "/programs", "engineer", "create_logic_program",
                 "Add a program to a project, in Structured Text (st, the default), Ladder Diagram (ld), Function Block Diagram (fbd) or Sequential Function Chart (sfc): an empty PROGRAM, not run when loaded until its settings say so. A Ladder Diagram starts as a PLCopen TC6 XML v2.01 document holding the PROGRAM, with the two power rails and no rung; a Function Block Diagram as one holding the PROGRAM with an empty FBD body; a Sequential Function Chart as one holding the PROGRAM with one initial step, Start, and nothing else.",
@@ -2446,11 +2547,7 @@ fn import_pou(data: &Path, project: &str, source: String) -> Result<(Value, Even
             LIBRARY_CHANGED_EVENT,
             json!({"project": project, "name": name, "what": "saved"}),
         );
-        let kind = if pou.kind == PouKind::Function {
-            "function"
-        } else {
-            "function-block"
-        };
+        let kind = pou.kind.label();
         (kind, "library", event)
     };
     let extension = if language == "st" { "st" } else { "xml" };
@@ -3004,6 +3101,9 @@ fn check_library(mut project: Project, draft: Option<(String, String, String)>) 
                 .sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
         }
     }
+    if let Err(diagnostics) = scopes::prepare(&mut project) {
+        return json!({"ok":false,"diagnostics":diagnostics});
+    }
     let given = given(&project);
     let diagnostics = library_refusals(&project);
     let checked = if diagnostics.is_empty() {
@@ -3148,6 +3248,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn declarations_check_and_build_with_dotted_calls_and_per_runtime_globals() {
+        let mut project = Project {library:vec![
+            ("logic/library/IGate.st".into(),"INTERFACE IGate VAR_INPUT Enable : BOOL; END_VAR VAR_OUTPUT Active : BOOL; END_VAR END_INTERFACE".into()),
+            ("logic/library/Gate.st".into(),"FUNCTION_BLOCK Gate IMPLEMENTS IGate VAR_INPUT Enable : BOOL; END_VAR VAR_OUTPUT Active : BOOL; END_VAR Active := Enable; END_FUNCTION_BLOCK".into()),
+            ("logic/library/ProcessData.st".into(),"VAR_GLOBAL ProcessData RETAIN Count : INT := 1; Ready : BOOL; END_VAR".into()),
+        ],..Project::default()};
+        project.packages.push(packages::ProjectPackage{namespace:Some("Plant.Motion".into()),sources:vec![
+            ("src/Plant_Motion_Next.st".into(),"FUNCTION Plant_Motion_Next : INT VAR_INPUT x : INT; END_VAR Plant_Motion_Next := x + 1; END_FUNCTION".into()),
+            ("src/Plant_Motion_Valve.st".into(),"FUNCTION_BLOCK Plant_Motion_Valve VAR_OUTPUT Opened : BOOL; END_VAR END_FUNCTION_BLOCK".into()),
+        ],..Default::default()});
+        let mut e = entry();
+        e.inputs.clear();
+        e.outputs.clear();
+        e.published.clear();
+        let source="PROGRAM Tank VAR v : Plant.Motion.Valve; ctrl : Gate; END_VAR (* π *) ctrl(Enable := v.Opened); ProcessData.Ready := ctrl.Active; ProcessData.Count := plant.motion.Next(ProcessData.Count); END_PROGRAM";
+        let checked = super::check(&e, source, &project);
+        assert_eq!(checked["ok"], true, "{checked}");
+        let built = super::build(&e, source, None, &project).unwrap();
+        assert_eq!(
+            built["instance"]["data"][0]["name"], "ProcessData",
+            "{built}"
+        );
+        assert_eq!(built["instance"]["data"][0]["retain"], true);
+        let mut bad = project.clone();
+        bad.library[0].1 = bad.library[0].1.replace("Enable : BOOL", "Enable : INT");
+        let rejected = super::check(&e, source, &bad);
+        assert!(
+            rejected.to_string().contains("must implement IGate"),
+            "{rejected}"
+        );
+        bad.library[1].1 = bad.library[1]
+            .1
+            .replace("IMPLEMENTS IGate", "IMPLEMENTS UnknownGate");
+        assert!(check_library(bad, None)
+            .to_string()
+            .contains("Unknown INTERFACE"));
+        let shadow = "PROGRAM Tank VAR ProcessData : INT; END_VAR ProcessData := 7; END_PROGRAM";
+        assert_eq!(super::check(&e, shadow, &project)["ok"], true);
+    }
+    #[test]
+    fn declaration_files_are_single_named_and_never_executable() {
+        for source in [
+            "INTERFACE IFace END_INTERFACE INTERFACE Other END_INTERFACE",
+            "VAR_GLOBAL Globals x : BOOL; END_VAR PROGRAM Foo END_PROGRAM",
+            "VAR_GLOBAL Bad x : INT; END_VAR VAR_GLOBAL Bad y : BOOL; END_VAR",
+            "INTERFACE IRun VAR_INPUT x:INT; END_VAR END_INTERFACE FUNCTION F END_FUNCTION",
+        ] {
+            assert!(pou::read(source).is_err(), "{source}");
+        }
+        for text in [
+            "INTERFACE IRun VAR x : INT; END_VAR END_INTERFACE",
+            "INTERFACE IRun VAR_INPUT x : INT; END_VAR x := 5; END_INTERFACE",
+            "VAR_GLOBAL IRun x: Missing; END_VAR",
+        ] {
+            let result = check_library(
+                Project::default(),
+                Some(("IRun".into(), text.into(), "st".into())),
+            );
+            assert_eq!(result["ok"], false, "{text} {result}");
+        }
+    }
     fn entry() -> ProgramEntry {
         serde_json::from_value(json!({
             "name": "Tank", "language": "st", "interval_ms": 20, "runtime": "vm", "target": "pc", "run": true,

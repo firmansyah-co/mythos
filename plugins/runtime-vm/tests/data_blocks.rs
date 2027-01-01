@@ -1549,5 +1549,33 @@ fn the_manifest_says_it_hands_data_blocks_over() {
         DataSupport::of(&m.profile).expect("profile.data").tiers,
         [1]
     );
-    assert_eq!(m.version, "0.6.1");
+    assert_eq!(m.version, "0.6.2");
+}
+
+#[test]
+fn function_frames_show_only_the_last_call_in_a_completed_scan() {
+    let _one = one_at_a_time();
+    let c=mythos_logic_compiler::compile_monitored(&Sources{
+        st:Some(("Caller.st","PROGRAM Caller VAR skip : BOOL; value : INT; END_VAR IF NOT skip THEN value := Twice(3); value := Twice(5); ELSE value := 88; END_IF; END_PROGRAM")),
+        library:&[("Twice.st","FUNCTION Twice : INT VAR_INPUT n : INT; END_VAR VAR local : INT; END_VAR local := n * 2; Twice := local; END_FUNCTION")],..Default::default()
+    },&TargetProfile::pc()).unwrap();
+    let mut engine = start(
+        json!({"run":true,"program":{"name":c.name,"version":"one","interval_ms":10,"code":hex::encode(&c.bytecode),"symbols":c.symbols}}),
+    );
+    until(&mut engine, &["value"], 5, |v| v[0] == 10);
+    let local = "__FC.Twice.local";
+    assert_eq!(
+        ints(&mut engine, &["__FC.Twice.n", local, "__FC.Twice.Twice"]),
+        [5, 10, 10]
+    );
+    assert!(finish(engine.force(&ctx(), local.into(), json!(1))).is_err());
+    finish(engine.force(&ctx(), "skip".into(), json!(true))).unwrap();
+    until(&mut engine, &["value"], 5, |v| v[0] == 88);
+    let sample = finish(engine.watch(&ctx(), vec![local.into()])).unwrap();
+    assert!(sample.values[0].value.is_none());
+    assert!(sample.values[0]
+        .error
+        .as_ref()
+        .unwrap()
+        .contains("NOT CALLED"));
 }

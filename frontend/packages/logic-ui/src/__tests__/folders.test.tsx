@@ -80,6 +80,7 @@ describe('mixed project folders', () => {
       ['Start', '4'],
       ['Stock', '4'],
       ['Library Manager', '2'],
+      ['Variable Explorer', '2'],
     ]);
     expect(byLabel(view, 'Filter objects by type')?.closest('[role=tree]')).toBeNull();
     const row = view.querySelectorAll('[data-testid=tree-project-folder]')[1]!;

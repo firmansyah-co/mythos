@@ -29,9 +29,9 @@ export interface StInterfaceModel {
 
 const SECTION_RE = /\b(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_GLOBAL|VAR_TEMP|VAR_STAT|VAR)\b([^]*?)\bEND_VAR\b/gi;
 // For compact imports a declaration may begin on the POU header line.
-const INLINE_HEADER = /^(\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+[A-Za-z_]\w*(?:[ \t]*:[ \t]*[A-Za-z_]\w*)?)[ \t]+(?=VAR(?:_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT)?\b)/i;
-const HEADER_RE = /^(\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\b[^\r\n]*)(?:\r?\n|$)/i;
-const FOOTER_RE = /^\s*END_(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s*$/im;
+const INLINE_HEADER = /^(\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE)\s+[A-Za-z_]\w*(?:[ \t]+IMPLEMENTS[ \t]+[\w.]+)?(?:[ \t]*:[ \t]*[A-Za-z_]\w*)?)[ \t]+(?=VAR(?:_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT)?\b)/i;
+const HEADER_RE = /^(\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE)\b[^\r\n]*)(?:\r?\n|$)/i;
+const FOOTER_RE = /^\s*END_(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE)\s*$/im;
 const NAME_RE = /^[A-Za-z_]\w*$/;
 
 function sectionOf(value: string): StSectionKind {
@@ -77,10 +77,18 @@ export function serializeStDeclarations(rows: StVariableRow[]): string {
 /** Parse an IEC source into the declaration model and executable body. */
 export function parseStInterface(input: string): StInterfaceModel {
   const source = lineEnds(input);
+  // A named GVL has one section and no executable body. Keep the name
+  // outside the editable declaration script to preserve the file identity.
+  const global = /^\s*VAR_GLOBAL\s+([A-Za-z_]\w*)\b/i.exec(source);
+  if (global) {
+    const script = 'VAR_GLOBAL' + source.slice(global[0].length);
+    return { header: global[0].trim(), prologue: '', footer: '', trailer: '', rows: parseStDeclarations(script),
+      body: '', bodyLine: 1, bodyEndLine: 1, script, parsed: true };
+  }
   const inline = INLINE_HEADER.exec(source);
   const headerMatch = inline ?? HEADER_RE.exec(source);
   const headerEnd = headerMatch ? headerMatch[0].length : 0;
-  const footerMatch = FOOTER_RE.exec(source) ?? (inline && /\bEND_(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s*$/i.exec(source));
+  const footerMatch = FOOTER_RE.exec(source) ?? (inline && /\bEND_(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE)\s*$/i.exec(source));
   const footerStart = footerMatch?.index ?? source.length;
   const footer = footerMatch ? source.slice(footerStart, footerStart + footerMatch[0].length).trim() : '';
   const trailer = footerMatch ? source.slice(footerStart + footerMatch[0].length).replace(/^\n/, '') : '';
@@ -124,6 +132,10 @@ export function parseStInterface(input: string): StInterfaceModel {
 /** Compose a controller source from a variable script/table and the executable body. */
 export function composeStInterface(model: StInterfaceModel, rows: StVariableRow[], script: string, body: string): string {
   const declarations = script.trim() || serializeStDeclarations(rows);
+  if (/^VAR_GLOBAL\b/i.test(model.header)) {
+    const section = declarations || 'VAR_GLOBAL\nEND_VAR';
+    return section.replace(/^VAR_GLOBAL\b/i, model.header).trimEnd() + '\n';
+  }
   const pieces = [model.prologue.trimEnd(), model.header.trim(), declarations.trim(), body.trim(), model.footer.trim(), model.trailer.trim()].filter(Boolean);
   return `${pieces.join('\n\n')}\n`;
 }

@@ -198,11 +198,7 @@ fn snapshot(data: &Path, name: &str) -> Result<Snapshot, Refusal> {
 }
 
 fn kind_name(kind: PouKind) -> &'static str {
-    match kind {
-        PouKind::Function => "function",
-        PouKind::FunctionBlock => "function-block",
-        PouKind::Program => "program",
-    }
+    kind.label()
 }
 
 pub(super) fn plan(data: &Path, req: Rename) -> Result<Value, Refusal> {
