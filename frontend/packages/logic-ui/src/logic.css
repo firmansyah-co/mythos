@@ -1036,3 +1036,37 @@ button.logic-diagnostic:hover {
 .logic-explorer tr:hover { background: var(--c-surface-alt); }
 .logic-explorer [data-state=STALE], .logic-explorer [data-state=FORCED] { color: var(--c-warn); }
 .logic-explorer p { margin: 16px; }
+
+/* A read-only pair of editor drawings. Status colours describe source changes. */
+.logic-diff { container-type: inline-size; }
+.logic-diff__sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.logic-diff__sides section + section { border-left: 1px solid var(--c-rule); }
+.logic-diff__legend, .logic-diff header, .logic-diff p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  border-top: 1px solid var(--c-rule);
+}
+.logic-diff__legend { border: 0; font-weight: 600; }
+.logic-diff header { background: var(--c-surface-alt); justify-content: space-between; }
+.logic-diff strong { color: var(--c-text); }
+.logic-diff__pane {
+  padding: 14px;
+  max-height: 440px;
+  min-height: 126px;
+  overflow: auto;
+  background-image: radial-gradient(var(--c-rule) .8px, transparent 1px);
+  background-size: 16px 16px;
+}
+.logic-diff__pane svg { display: block; margin-inline: auto; }
+.logic-diff [data-change="added"] { color: var(--c-good); }
+.logic-diff [data-change="removed"] { color: var(--c-bad); }
+.logic-diff [data-change="modified"] { color: var(--c-accent); }
+@container (max-width: 645px) {
+  .logic-diff__sides { grid-template-columns: minmax(0, 1fr); }
+  .logic-diff__sides section + section { border-left: none; }
+}

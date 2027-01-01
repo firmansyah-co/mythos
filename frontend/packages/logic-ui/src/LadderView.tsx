@@ -19,6 +19,7 @@
 // - under a contact or a coil, its variable's value; a forced variable is marked FORCED.
 
 import type { ReactNode } from 'react';
+import { DiffMark, type DiffMarks } from './DiffMark';
 import type { Diagnostic, PowerProbe, WatchedValue } from './bridge';
 import { networks, type LdElement, type LdPou } from './ladder';
 import { formatVariable } from './values';
@@ -342,10 +343,12 @@ function valueText(e: LdElement, live: LadderLive | null, state: LiveState): str
 
 /** One POU's body. */
 export function PouView({
+  marks,
   pou,
   live,
   diagnostics,
 }: {
+  marks?: DiffMarks;
   pou: LdPou;
   live: LadderLive | null;
   diagnostics: Diagnostic[];
@@ -470,6 +473,14 @@ export function PouView({
       width={right - left}
       height={bottom - top + 40}
     >
+      {marks && elements.map((e) => {
+        const { w, h } = at(e);
+        const caption = e.kind === 'contact' || e.kind === 'coil';
+        const width = caption ? Math.max(w, (e.variable?.length ?? 0) * 7) : w;
+        const extra = caption ? 16 : 0;
+        return <DiffMark key={e.localId} id={e.localId} marks={marks}
+          box={{ x: e.x - (width - w) / 2, y: e.y - extra, w: width, h: h + extra }} />;
+      })}
       {links}
       {junctions}
       {elements.map((e) => (

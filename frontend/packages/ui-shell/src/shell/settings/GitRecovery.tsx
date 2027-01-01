@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowDownToLine, Check, CheckCircle2, ChevronRight, ExternalLink, FileCode2, GitBranch, GitCommitHorizontal, GitCompare, Server } from 'lucide-react';
 import { SettingsEditDrawer } from './SettingsEditDrawer';
+import { ModuleMount } from '../../modules/ModuleMount';
+import { useModuleUi } from '../../modules/registry';
 import { api } from '../../api/client';
 import { describeError } from './format';
 
 type GitResult = {
   commit: string; branch?: string; reference: string; remote?: string; github_url?: string;
   diff?: string; truncated?: boolean; worktree?: boolean; base?: string; fetched?: boolean;
+  xml_sources?: Record<string, { before: string | null; after: string | null }>;
   xml?: { safe: boolean; files: string[] };
   restored?: boolean; revision?: string; destination?: string;
   projects?: { source: string; destination: string; files: number; stopped: string[] }[];
@@ -40,29 +43,49 @@ function Changes({ result }: { result: GitResult }) {
   const files = useMemo(() => parsePatch(result.diff ?? ''), [result.diff]);
   const [index, setIndex] = useState(0);
   const file = files[index] ?? files[0];
+  const [raw, setRaw] = useState(false);
+  const editors = useModuleUi((state) => state.editors);
+  const sources = file && result.xml_sources?.[file.path];
+  const diagram = useMemo(() => {
+    if (!sources) return;
+    for (const { item } of editors) {
+      try {
+        const mount = item.compareXml?.(sources.before, sources.after);
+        if (mount) return mount;
+      } catch { /* A module may decline an unfamiliar document. Keep the patch. */ }
+    }
+  }, [editors, sources]);
+  const select = (i: number) => { setRaw(false); setIndex(i); };
   return <>
     {result.truncated && <p className="form__error" role="alert">Partial diff. Inspect the remaining changes in Git.</p>}
     {!file ? !result.truncated && <div className="recovery-empty"><CheckCircle2 size={22} aria-hidden />No recorded differences.</div> :
       <div className="git-changes">
         <nav aria-label="Changed files">
           <h4>Changed files <span>{files.length}</span></h4>
-          {files.map((item, i) => <button key={item.path} aria-pressed={file === item} title={item.path} onClick={() => setIndex(i)}>
+          {files.map((item, i) => <button key={item.path} aria-pressed={file === item} title={item.path} onClick={() => select(i)}>
             <FileCode2 size={15} aria-hidden /><span>{item.path.split('/').pop()}</span>
             <small>{item.path.split('/').slice(0, -1).join('/')}</small>
           </button>)}
         </nav>
         <div className="git-file">
-          <div><FileCode2 size={15} aria-hidden /><strong>{file.path}</strong>
-            <select aria-label="Changed file" value={file.path} onChange={(e) => setIndex(e.target.selectedIndex)}>
+          <div className="git-file-header"><FileCode2 size={15} aria-hidden /><strong>{file.path}</strong>
+            <select aria-label="Changed file" value={file.path} onChange={(e) => select(e.target.selectedIndex)}>
               {files.map((item) => <option key={item.path}>{item.path}</option>)}
             </select>
+            {diagram && <div role="group" aria-label="Diff view" className="git-view">
+              <button aria-pressed={!raw} onClick={() => setRaw(false)}>Diagram</button>
+              <button aria-pressed={raw} onClick={() => setRaw(true)}>XML</button>
+            </div>}
             <span className="git-added">+{file.added}</span><span className="git-removed">−{file.removed}</span>
           </div>
+          {!diagram && file.path.toLowerCase().endsWith('.xml') &&
+            <p className="git-fallback">Diagram unavailable for this file. Showing XML changes.</p>}
+          {diagram && !raw ? <ModuleMount mount={diagram} context={undefined} deps={[]} /> :
           <pre key={file.path} className="git-diff" aria-label="Git diff" tabIndex={0}><code>
             {file.rows.map((row, i) => <span key={i} className={`git-diff__${row.tone}`}>
               <i aria-hidden>{row.old}</i><i aria-hidden>{row.next}</i>{row.text}{'\n'}
             </span>)}
-          </code></pre>
+          </code></pre>}
         </div>
       </div>}
   </>;
@@ -104,7 +127,7 @@ export function GitRecovery({ project, back }: { project: string; back: () => vo
       const value = await api.recoveryGit<GitResult>(action === 'fetch'
         ? { action, ...source, remote: 'origin' }
         : { action, ...source, project: path,
-          ...(action === 'diff' && { base: compareRef ? base : undefined }),
+          ...(action === 'diff' && { base: compareRef ? base : undefined, include_xml: true }),
           ...(action === 'restore' && { destination: destination.trim(), confirm: !!preview, revision: preview?.revision }),
         });
       if (action === 'fetch') setReference(value.reference);

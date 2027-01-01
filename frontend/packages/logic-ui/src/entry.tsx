@@ -6,6 +6,7 @@
 import type { Dispose, ProjectItemCreationResult, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
 import { bind, mayEngineer, type Language } from './bridge';
 import { draw } from './draw';
+import { compareXml } from './DiagramDiff';
 import { DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, LIBRARY_EDITOR, graphicalLibraryDeclarationTemplate, libraryDeclarationTemplate, libraryEventOf, sameName, projectOf, type LibraryLanguage } from './library';
 import { FolderTree, MANAGER } from './FolderTree';
 import { openFolders, placeNew, refreshFolders, useFolders } from './folders';
@@ -352,6 +353,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: EDITOR,
+      compareXml,
       live: true,
       title: (name) => ['Programs', name ?? ''],
       mount: (container, { target }) =>

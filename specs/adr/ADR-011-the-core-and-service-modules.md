@@ -102,6 +102,11 @@ use the shell's React version. The shell's CSS is shared: a module that uses its
 looks like the rest of the workbench. The shell knows no HMI or logic code of its own (once
 step 4 is done).
 
+An editor may supply a read-only `compareXml` mount factory. It receives two
+complete validated XML documents (null for an absent side) and declines
+unsupported input. The shell retains a text comparison independently of module
+availability. Renderers must treat the input as data and keep live state off.
+
 A module cannot take a name the shell or another module has: the shell's own editor kinds, the
 address words `project`, `settings` and `portal`, or an editor kind, view or tree section another
 module registered. A module whose entry fails to load or to activate is reported in the session

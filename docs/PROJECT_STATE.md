@@ -132,7 +132,9 @@ Physical display hardware and firmware delivery were not tested.
   searchable archives from Git source selection, file-by-file review and a restore
   drawer that requires preview before confirmation. Explicit GitHub fetch
   uses a separate cache. It requires existing access for private sources. OAuth login,
-  linked worktrees, recursive submodules and graphical diagram diffs are unsupported.
+  linked worktrees and recursive submodules are unsupported. When the logic UI is
+  available, the file review can draw both sides of a single-POU LD, FBD or SFC
+  change with symbol-level highlights and an XML fallback.
   See [Git recovery](guides/plant-recovery.md#git-and-github-recovery-source).
 - [Plant recovery](guides/plant-recovery.md) is available in Deployment Center and
   `mythosctl recovery`. Administrator-configured full saved plant archives use age

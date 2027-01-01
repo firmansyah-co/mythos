@@ -28,6 +28,7 @@
 //   condition; a forced value is marked FORCED where it is drawn.
 
 import type { ReactNode } from 'react';
+import { DiffMark, type DiffMarks } from './DiffMark';
 import type { ChartProbe, Diagnostic, WatchedValue } from './bridge';
 import { actionText, conditionText, type SfcAction, type SfcElement, type SfcPou } from './sfc';
 import { formatVariable } from './values';
@@ -534,7 +535,7 @@ function marksOf(pou: SfcPou, placed: Map<number, Placed>, d: Diagnostic): Array
 }
 
 /** One POU's chart. */
-export function SfcPouView({ pou, live, diagnostics }: { pou: SfcPou; live: SfcLive | null; diagnostics: Diagnostic[] }) {
+export function SfcPouView({ pou, live, diagnostics, changes }: { changes?: DiffMarks; pou: SfcPou; live: SfcLive | null; diagnostics: Diagnostic[] }) {
   const placed = place(pou, live !== null);
   const links: ReactNode[] = [];
   for (const p of placed.values()) {
@@ -575,6 +576,7 @@ export function SfcPouView({ pou, live, diagnostics }: { pou: SfcPou; live: SfcL
       width={right - left}
       height={bottom - top}
     >
+      {changes && [...placed.values()].map((p) => <DiffMark key={p.e.localId} id={p.e.localId} marks={changes} box={p.box} />)}
       {links}
       {[...placed.values()].map((p) => (
         <ElementView key={p.e.localId} p={p} live={live} />

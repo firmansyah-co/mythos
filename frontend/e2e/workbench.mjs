@@ -3458,16 +3458,29 @@ END_FUNCTION_BLOCK
     await evaluate(`__t.type('Git repository path', ${JSON.stringify(process.env.MYTHOS_E2E_GIT_REPO)}); __t.click('Inspect');`);
     await until(`__t.has('[data-testid="git-xml-safety"]')`);
     await evaluate(`__t.click('Show diff')`);
-    check('Git diff shows the edited XML as escaped text with additions and removals',
+    check('Git draws both Ladder revisions, highlighting the new contact and rewired coil',
       !!(await until(`__t.text('[data-testid="git-xml-safety"]')[0]?.includes('XML syntax checked') &&
-        __t.text('.git-diff__add')[0]?.includes('changed="1"') &&
-        __t.text('.git-diff__remove')[0]?.includes('<rung/>') && !__t.has('.git-diff rung')`)));
+        __t.text('.logic-diff [data-testid="ld-diagram"]').length === 2 &&
+        __t.has('.logic-diff [data-change="added"][data-local-id="5"]') &&
+        __t.has('.logic-diff [data-change="modified"][data-local-id="4"]')`)));
+    await shot('e2e_recovery_git_ladder');
+    await evaluate(`__t.click('XML')`);
+    check('Git shows escaped XML on request',
+      !!(await until(`__t.text('.git-diff__add')[0]?.includes('PressureOK') &&
+        __t.text('.git-diff__remove')[0]?.includes('<coil') && !__t.has('.git-diff coil')`)));
+    await shot('e2e_recovery_git_diff');
     await evaluate(`__t.click('pump.st')`);
-    check('Git diff selects the second file without mixing XML and ST',
-      !!(await until(`__t.text('.git-diff')[0]?.includes('PressureOK') && !__t.text('.git-diff')[0]?.includes('<rung')`)));
+    check('Git diff selects the ST file without mixing XML and ST',
+      !!(await until(`__t.text('.git-diff')[0]?.includes('PressureOK') && !__t.text('.git-diff')[0]?.includes('<coil')`)));
+    await evaluate(`__t.click('sequence.xml')`);
+    check('Git draws both SFC revisions and highlights the changed step and transition',
+      !!(await until(`__t.text('.logic-diff [data-testid="sfc-diagram"]').length === 2 &&
+        __t.text('.logic-diff [data-testid="sfc-diagram"]')[1].includes('Prime') &&
+        __t.has('.logic-diff [data-change="modified"][data-local-id="2"]') &&
+        __t.has('.logic-diff [data-change="modified"][data-local-id="3"]')`)));
+    await shot('e2e_recovery_git_sfc');
     await evaluate(`__t.click('ladder.xml')`);
     await sleep(250);
-    await shot('e2e_recovery_git_diff');
     const priorGit = await (await api(base + '/api/v1/projects/active')).text();
     await evaluate(`__t.click('Restore a copy')`);
     await until(`__t.has('[aria-label="Git restore destination"]')`);

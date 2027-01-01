@@ -134,6 +134,7 @@ Linked worktrees, object alternates, Git LFS expansion and submodules are unsupp
 ```sh
 mythosctl recovery git inspect --repo /engineering/line plants/plant_a --reference HEAD
 mythosctl recovery git diff --repo /engineering/line plants/plant_a --base origin/main
+mythosctl --json recovery git diff --repo /engineering/line plants/plant_a --include-xml
 mythosctl recovery git fetch --repo /engineering/line main --remote origin
 # REF is the fetched/<commit> reference returned by fetch, or a local ref.
 mythosctl recovery git restore --repo /engineering/line plants/plant_a --reference "$REF" --as recovered
@@ -160,13 +161,28 @@ quota and restore size limit do not bound the remote pack or expire this cache.
 
 ### Diff and validation limits
 
-The diff is escaped, line-numbered text with added and removed lines. It is capped
+The logic module can display PLCopen TC6 v2.01 Ladder, FBD and SFC changes
+side by side. **Before** is the base commit and **After** the selected commit.
+For a working comparison, **Before** is the selected commit and **After** the
+tracked working files. Only the selected commit can be restored. **Diagram**
+matches symbols by local ID within a single POU. It highlights additions,
+removals, moves and modifications, including rewiring at the receiving symbol.
+Changing IDs can look like removal and addition. The drawings have no live data.
+Use **XML** for the exact text, including declarations and named action bodies.
+
+The GUI requests complete validated revisions using `include_xml`. The CLI
+option `--include-xml` returns them under `xml_sources` by path, with a null
+side for a missing file. The two documents together are limited to 512 KiB per
+pair and all pairs share a 1,500,000 byte budget. Missing modules, unsupported
+diagrams, duplicate local IDs, more than 512 symbols per side, or unavailable
+pairs fall back to text. These limits do not affect restoration.
+
+The text diff shows escaped lines with additions and removals. It is capped
 at 1,500,000 bytes and 10,000 lines. Large changes may be omitted with a warning.
-LD, FBD and SFC XML remain text. The Git path checks UTF-8 XML syntax on both
+The Git path checks UTF-8 XML syntax on both
 sides of a comparison, rejects DTDs and unknown entities and limits nesting to
 256 levels and input to 100,000 parser events per file. Predefined and numeric
-references remain usable. There is no PLCopen schema check, diagram rendering
-or verification of program behavior here. Rebuild and review before commissioning.
+references remain usable. There is no PLCopen schema check or verification of program behavior here. Rebuild and review before commissioning.
 
 The selected plant shares one 30 MiB and 16,384 entry budget. Git commands have a
 45-second deadline per operation and bounded output. At most two Git requests run
