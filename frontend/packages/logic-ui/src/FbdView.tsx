@@ -22,6 +22,7 @@
 // - under a variable, its value; a forced variable, or a forced output, is marked FORCED.
 
 import type { ReactNode } from 'react';
+import { DiffMark, type DiffMarks } from './DiffMark';
 import type { Diagnostic, ValueProbe, WatchedValue } from './bridge';
 import { fbdNetworks, type FbdElement, type FbdPou } from './fbd';
 import { formatVariable } from './values';
@@ -328,7 +329,7 @@ function OutputValue({ read, x, y, from, output }: { read: Read; x: number; y: n
 }
 
 /** One POU's body. */
-export function FbdPouView({ pou, live, diagnostics }: { pou: FbdPou; live: FbdLive | null; diagnostics: Diagnostic[] }) {
+export function FbdPouView({ pou, live, diagnostics, marks }: { marks?: DiffMarks; pou: FbdPou; live: FbdLive | null; diagnostics: Diagnostic[] }) {
   const elements = pou.elements;
   const size = new Map(elements.map((e) => [e.localId, sizeOf(e)]));
   const byId = new Map(elements.map((e) => [e.localId, e]));
@@ -424,6 +425,8 @@ export function FbdPouView({ pou, live, diagnostics }: { pou: FbdPou; live: FbdL
       width={right - left}
       height={bottom - top + 40}
     >
+      {marks && elements.map((e) => <DiffMark key={e.localId} id={e.localId} marks={marks}
+        box={{ x: e.x, y: e.y, ...at(e) }} />)}
       {lines}
       {elements.map((e) => {
         const values = new Map<string, Read>();

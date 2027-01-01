@@ -95,8 +95,8 @@
 }
 
 .deploy-select svg { flex: none; }
-.deploy-select select {
-  flex: 1;
+.deploy-select select { flex: 1; }
+.deploy-select select, .recovery select, .git-source input, .git-compare input {
   min-width: 0;
   min-height: 32px;
   border-radius: 5px;

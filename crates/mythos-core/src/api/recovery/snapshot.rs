@@ -15,8 +15,8 @@ use std::{
     path::Path,
 };
 
-const MAX_BYTES: usize = 30 * 1024 * 1024;
-const MAX_ENTRIES: usize = 16384;
+pub(super) const MAX_BYTES: usize = 30 * 1024 * 1024;
+pub(super) const MAX_ENTRIES: usize = 16384;
 const ACTIVE: &str = "project.active.json";
 const DRAFT: &str = "project.draft.json";
 const RUNTIMES: &str = "runtimes.json";
@@ -26,7 +26,7 @@ pub(super) struct Snapshot {
     pub root: String,
     pub plant: Plant,
     // A missing payload represents an empty or nonempty directory.
-    projects: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    pub(super) projects: BTreeMap<String, BTreeMap<String, Option<String>>>,
 }
 
 #[derive(Default)]
@@ -35,7 +35,7 @@ struct Budget {
     entries: usize,
 }
 
-fn valid_path(path: &str) -> bool {
+pub(super) fn valid_path(path: &str) -> bool {
     path.len() <= 1024
         && path.split('/').count() <= 32
         && path.split('/').all(|part| {
@@ -92,7 +92,7 @@ fn collect(
     Ok(())
 }
 
-fn members(root: &str, plant: &Plant) -> Result<Vec<String>> {
+pub(super) fn members(root: &str, plant: &Plant) -> Result<Vec<String>> {
     ensure!(is_valid_new_project_id(root), "Invalid project id");
     let mut ids = HashSet::new();
     let mut projects = vec![root.to_owned()];
@@ -243,6 +243,12 @@ impl Snapshot {
                 if path.to_lowercase().ends_with(".json") {
                     mythos_module::raw_value::refuse_in_file(path, &bytes)
                         .map_err(anyhow::Error::msg)?;
+                }
+                for reserved in [ACTIVE, DRAFT, RUNTIMES] {
+                    ensure!(
+                        path == reserved || !path.eq_ignore_ascii_case(reserved),
+                        "Non-portable configuration filename {path}"
+                    );
                 }
                 match path.as_str() {
                     ACTIVE | DRAFT => {

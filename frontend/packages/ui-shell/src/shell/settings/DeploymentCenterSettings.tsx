@@ -312,9 +312,10 @@ export function DeploymentCenterSettings() {
         <div className="deploy-copy"><h2>{title}</h2>
           <p>{devices ? 'Find MythOS nodes and verify their identities before pairing.'
             : services ? 'Check service health and manage runtime versions on one target.'
+            : mode === 'recovery' ? 'Back up saved projects or restore an inactive copy on this controller.'
             : 'Deploy saved project configurations or install packages on a target.'}</p>
         </div>
-        {!devices && <button type="button" className="btn" onClick={() => navigate('device-discovery')}>
+        {!devices && mode !== 'recovery' && <button type="button" className="btn" onClick={() => navigate('device-discovery')}>
           <Radar size={15} aria-hidden />Find devices</button>}
       </header>
       {devices ? <DeviceDiscovery mayChange={mayChange} manage={(node) => { setPeer(node); switchPage('services'); }} /> : <>

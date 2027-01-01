@@ -17,7 +17,7 @@ on an empty engineering controller, without opening or activating a project.
    must first obtain a complete backup. A failed required copy blocks that download.
    Each remote destination needs a pairing granting at least Engineer there.
 4. Select **Back up now**. Check the receipt, select a peer under **Source** to
-   check its inventory and **Export** an independent copy. Test **Verify and
+   check its inventory and **Export archive** to save an independent copy. Test **Verify and
    preview** on a separate trusted controller before relying on the backup.
 
 | Placement | CLI mode | Required copies |
@@ -92,10 +92,98 @@ backup policy on the replacement.
   schema migration or hardware compatibility check is performed.
 - Up to 30 MiB saved data, 16,384 entries and 60 MiB encrypted JSON per archive.
   Up to 128 archives or 512 MiB per node. No automatic deletion. Export first,
-  then **Remove** locally or run `mythosctl recovery remove "$ARCHIVE_ID" --yes`
-  on the node storing the copy. **Disable** or `mythosctl recovery disable Line --yes`
+  then **Remove archive** locally or run `mythosctl recovery remove "$ARCHIVE_ID" --yes`
+  on the node storing the copy. **Configure → Disable backups** or `mythosctl recovery disable Line --yes`
   removes the policy and preserves existing archives.
 - Staged directories are published children first. A failed move attempts rollback.
   A power loss across multiple directory moves can leave inactive projects to
   inspect. Replication protects saved engineering files. It does not provide live
   state failover or an external repository service.
+
+In **Deployment Center → Recovery**, use **Configure** to set or disable the
+backup policy. Search archives by project, archive ID, source or key ID.
+**Restore** opens the selected archive. **Restore from file** opens a local
+archive with a recovery kit. To compare source changes, use **Git / GitHub**.
+
+## Git and GitHub recovery source
+
+An administrator can use **Deployment Center → Recovery → Git / GitHub**
+or `mythosctl recovery git`. Supply an absolute path on the connected host. The
+host needs Git on its trusted PATH and a trusted, standalone SHA-1 checkout with
+a normal `.git` directory and files-based refs. Keep the checkout and object
+store under the operator's control and avoid concurrent local changes during review.
+Linked worktrees, object alternates, Git LFS expansion and submodules are unsupported.
+
+1. Choose the plant directory relative to the checkout, for example `plants/plant_a`.
+   Each device project must be a sibling. Select HEAD, a literal branch, tag,
+   remote-tracking ref or commit ID. Use a full commit ID for reproducible review.
+2. **Inspect** checks the selected commit. The checkout branch is shown separately.
+   **Show diff** compares that commit to its tracked working files. Untracked files
+   are excluded. To compare commits, choose **Another commit**
+   and enter the older ref. Changes
+   in owned device projects appear alongside the root. Select a file to read its
+   changes. Binary content is summarized.
+3. Select **Restore a copy**, enter a new project ID and choose **Preview Git restore**.
+   The drawer checks the destination and shows the projects and
+   disabled RUN flags. Verify the producer and commit independently. The review
+   digest binds the canonical repository path, node ID when available, plant path,
+   ref, resolved commit, file contents and destination. **Restore inactive copy**
+   rechecks them. Only committed data is restored. Assignments are cleared.
+   Follow the commissioning steps above. A Git source has no recovery-kit signature.
+
+```sh
+mythosctl recovery git inspect --repo /engineering/line plants/plant_a --reference HEAD
+mythosctl recovery git diff --repo /engineering/line plants/plant_a --base origin/main
+mythosctl --json recovery git diff --repo /engineering/line plants/plant_a --include-xml
+mythosctl recovery git fetch --repo /engineering/line main --remote origin
+# REF is the fetched/<commit> reference returned by fetch, or a local ref.
+mythosctl recovery git restore --repo /engineering/line plants/plant_a --reference "$REF" --as recovered
+mythosctl recovery git restore --repo /engineering/line plants/plant_a --reference "$REF" --as recovered --confirm "$REVISION"
+```
+
+### GitHub access
+
+Fetch reads one named remote from the checkout's local config with includes disabled.
+Supported forms are `https://github.com/OWNER/REPO.git`, `git@github.com:OWNER/REPO.git`
+and `ssh://git@github.com/OWNER/REPO.git`. Other hosts, embedded credentials, query
+strings and URL rewrites are unsupported. The GUI uses origin. The CLI can select
+a remote. Git runs in a private bare repository without checkout hooks, diff drivers
+or credential helpers configured by the checkout. HTTPS can use a preconfigured
+Git Credential Manager executable. SSH needs an agent and a known host key.
+Credentials belong to the host account running MythOS. Interactive login, OAuth
+and SSO management are unavailable. Never paste a token into a field.
+
+Fetch caches a shallow copy under `.mythos-system/recovery/git` and returns
+`fetched/<commit>` for that checkout. This leaves the original refs, index and
+working files unchanged. The cache contains unencrypted Git objects. Protect this
+directory like the original source and monitor available disk space. The archive
+quota and restore size limit do not bound the remote pack or expire this cache.
+
+### Diff and validation limits
+
+The logic module can display PLCopen TC6 v2.01 Ladder, FBD and SFC changes
+side by side. **Before** is the base commit and **After** the selected commit.
+For a working comparison, **Before** is the selected commit and **After** the
+tracked working files. Only the selected commit can be restored. **Diagram**
+matches symbols by local ID within a single POU. It highlights additions,
+removals, moves and modifications, including rewiring at the receiving symbol.
+Changing IDs can look like removal and addition. The drawings have no live data.
+Use **XML** for the exact text, including declarations and named action bodies.
+
+The GUI requests complete validated revisions using `include_xml`. The CLI
+option `--include-xml` returns them under `xml_sources` by path, with a null
+side for a missing file. The two documents together are limited to 512 KiB per
+pair and all pairs share a 1,500,000 byte budget. Missing modules, unsupported
+diagrams, duplicate local IDs, more than 512 symbols per side, or unavailable
+pairs fall back to text. These limits do not affect restoration.
+
+The text diff shows escaped lines with additions and removals. It is capped
+at 1,500,000 bytes and 10,000 lines. Large changes may be omitted with a warning.
+The Git path checks UTF-8 XML syntax on both
+sides of a comparison, rejects DTDs and unknown entities and limits nesting to
+256 levels and input to 100,000 parser events per file. Predefined and numeric
+references remain usable. There is no PLCopen schema check or verification of program behavior here. Rebuild and review before commissioning.
+
+The selected plant shares one 30 MiB and 16,384 entry budget. Git commands have a
+45-second deadline per operation and bounded output. At most two Git requests run
+at once. Only the Git recovery route applies these Git-specific checks.

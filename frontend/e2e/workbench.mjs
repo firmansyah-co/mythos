@@ -3451,6 +3451,53 @@ END_FUNCTION_BLOCK
   check('a saved plant is archived locally',
     !!(await until(`__t.has('[aria-label="Recovery archives"] .deploy-row')`)));
   await shot('e2e_recovery');
+  if (process.env.MYTHOS_E2E_GIT_REPO) {
+    await evaluate(`__t.click('Git / GitHub')`);
+    await until(`__t.has('[aria-label="Git repository path"]')`);
+    await shot('e2e_recovery_git_source');
+    await evaluate(`__t.type('Git repository path', ${JSON.stringify(process.env.MYTHOS_E2E_GIT_REPO)}); __t.click('Inspect');`);
+    await until(`__t.has('[data-testid="git-xml-safety"]')`);
+    await evaluate(`__t.click('Show diff')`);
+    check('Git draws both Ladder revisions, highlighting the new contact and rewired coil',
+      !!(await until(`__t.text('[data-testid="git-xml-safety"]')[0]?.includes('XML syntax checked') &&
+        __t.text('.logic-diff [data-testid="ld-diagram"]').length === 2 &&
+        __t.has('.logic-diff [data-change="added"][data-local-id="5"]') &&
+        __t.has('.logic-diff [data-change="modified"][data-local-id="4"]')`)));
+    await shot('e2e_recovery_git_ladder');
+    await evaluate(`__t.click('XML')`);
+    check('Git shows escaped XML on request',
+      !!(await until(`__t.text('.git-diff__add')[0]?.includes('PressureOK') &&
+        __t.text('.git-diff__remove')[0]?.includes('<coil') && !__t.has('.git-diff coil')`)));
+    await shot('e2e_recovery_git_diff');
+    await evaluate(`__t.click('pump.st')`);
+    check('Git diff selects the ST file without mixing XML and ST',
+      !!(await until(`__t.text('.git-diff')[0]?.includes('PressureOK') && !__t.text('.git-diff')[0]?.includes('<coil')`)));
+    await evaluate(`__t.click('sequence.xml')`);
+    check('Git draws both SFC revisions and highlights the changed step and transition',
+      !!(await until(`__t.text('.logic-diff [data-testid="sfc-diagram"]').length === 2 &&
+        __t.text('.logic-diff [data-testid="sfc-diagram"]')[1].includes('Prime') &&
+        __t.has('.logic-diff [data-change="modified"][data-local-id="2"]') &&
+        __t.has('.logic-diff [data-change="modified"][data-local-id="3"]')`)));
+    await shot('e2e_recovery_git_sfc');
+    await evaluate(`__t.click('ladder.xml')`);
+    await sleep(250);
+    const priorGit = await (await api(base + '/api/v1/projects/active')).text();
+    await evaluate(`__t.click('Restore a copy')`);
+    await until(`__t.has('[aria-label="Git restore destination"]')`);
+    await evaluate(`__t.type('Git restore destination','git_copy'); __t.click('Preview Git restore')`);
+    check('Git restore preview names the reviewed destination and leaves storage untouched',
+      !!(await until(`__t.text('.git-review')[0]?.includes('git_copy')`)) &&
+      !(await (await api(base + '/api/v1/projects')).json()).includes('git_copy'));
+    await sleep(300);
+    await shot('e2e_recovery_git_plan');
+    await evaluate(`__t.click('Restore inactive copy')`);
+    check('Confirmed Git restore leaves the active project unchanged',
+      !!(await until(`__t.text('[data-testid="git-recovery"] [role="status"]')[0]?.includes('Restored git_copy')`)) &&
+      (await (await api(base + '/api/v1/projects')).json()).includes('git_copy') &&
+      (await (await api(base + '/api/v1/projects/active')).text()) === priorGit);
+    await evaluate(`__t.click('Done')`);
+    await until(`__t.has('[aria-label="Recovery archives"] .deploy-row')`);
+  }
   await evaluate(`[...document.querySelectorAll('[aria-label="Recovery archives"] button')].find(b => b.textContent.trim() === 'Restore').click()`);
   await until(`__t.has('[aria-label="New project ID"]')`);
   await evaluate(`__t.type('New project ID','recovered_line'); attachTestKit(); delete window.attachTestKit`);

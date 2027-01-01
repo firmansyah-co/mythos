@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Archive, Download, FileUp, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Archive, CheckCircle2, Download, FileUp, GitBranch, RefreshCw, Search, Settings2, Shield, ShieldCheck, Trash2 } from 'lucide-react';
 import { api, type PairedNode } from '../../api/client';
 import { isDirty, useIoConfig } from '../../data/ioConfig';
 import { useModuleUi } from '../../modules/registry';
 import { describeError, formatTime } from './format';
+import { GitRecovery } from './GitRecovery';
 import { SettingsEditDrawer } from './SettingsEditDrawer';
 
 const modes = {
@@ -38,9 +39,10 @@ async function read(file: File | undefined, max: number) {
   catch { throw new Error('Cannot read this recovery file.'); }
 }
 
-function RecoveryForm({ task, project, policy, peers, from, finish }: {
+
+function RecoveryForm({ task, project, policy, peers, from, finish, disable }: {
   task: Task; project: string; policy: Policy | null; peers: PairedNode[]; from?: string;
-  finish: (message?: string) => void;
+  finish: (message?: string) => void; disable: () => void;
 }) {
   const [mode, setMode] = useState<Mode>(policy?.mode ?? 'replicated');
   const [targets, setTargets] = useState(policy?.peers ?? []);
@@ -144,6 +146,9 @@ function RecoveryForm({ task, project, policy, peers, from, finish }: {
         <input type="file" aria-label="Recovery kit" disabled={busy} onChange={(e) => { setKit(e.target.files?.[0]); setPreview(undefined); }} />
         {restore && <small className="muted">Only use a trusted destination. It receives the key to decrypt the archive locally.</small>}
       </label>}
+      {configure && policy && <div className="recovery-disable">
+        <button className="btn btn--flat deploy-danger" disabled={busy} onClick={disable}>Disable backups</button>
+      </div>}
       {preview && <section className="deploy-panel" aria-label="Restore preview">
         <header><h3>Verified · {preview.archive.project}</h3><span>MythOS {preview.archive.host_version}</span></header>
         {preview.projects.map((p) => <div className="deploy-row" key={p.source}><div className="deploy-copy">
@@ -166,6 +171,8 @@ export function Recovery({ current }: { current?: string }) {
   const [project, setProject] = useState(current ?? '');
   const [projects, setProjects] = useState<string[]>([]);
   const [peers, setPeers] = useState<PairedNode[]>([]);
+  const [git, setGit] = useState(false);
+  const [query, setQuery] = useState('');
   const [source, setSource] = useState('');
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -174,6 +181,8 @@ export function Recovery({ current }: { current?: string }) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [policyKnown, setPolicyKnown] = useState(false);
+  const [archivesKnown, setArchivesKnown] = useState(false);
   const [loading, setLoading] = useState(true);
   const ioDirty = useIoConfig(isDirty);
   const modulesDirty = useModuleUi((s) => Object.keys(s.unsaved).length > 0);
@@ -186,14 +195,16 @@ export function Recovery({ current }: { current?: string }) {
     setLoading(true);
     setEntries([]);
     setPolicy(null);
+    setPolicyKnown(false);
+    setArchivesKnown(false);
     void Promise.allSettled([
       api.listProjectIds().then((ids) => {
         if (live) { setProjects(ids); if (!project && ids[0]) setProject(ids[0]); }
       }).catch(fail),
       api.listPairings().then((data) => { if (live) setPeers(data.peers); }).catch(fail),
-      project && api.recovery<Policy | null>({ action: 'policy', project }).then((p) => { if (live) setPolicy(p); }).catch(fail),
+      project && api.recovery<Policy | null>({ action: 'policy', project }).then((p) => { if (live) { setPolicy(p); setPolicyKnown(true); } }).catch(fail),
       api.recovery<{ archives: Entry[] }>({ action: 'list', from: source || undefined }).then((data) => {
-        if (live) setEntries(data.archives);
+        if (live) { setEntries(data.archives); setArchivesKnown(true); }
       }).catch(fail),
     ]).then(() => { if (live) setLoading(false); });
     return () => { live = false; };
@@ -211,65 +222,107 @@ export function Recovery({ current }: { current?: string }) {
   async function backup() {
     const result = await api.recovery<Backup>({ action: 'backup', project });
     const copies = result.copies.map((v) => `${v.node} · ${v.stored ? 'stored' : v.error}`).join(' · ');
-    setMessage(`${result.complete ? 'Backup complete' : 'Replication incomplete. Check paired nodes'} · local archive ${result.archive.id.slice(0, 12)} · ${copies}`);
+    setMessage(`${result.complete ? 'Backup complete' : 'Replication incomplete. Check paired nodes'} · local archive ${result.archive.id.slice(0, 12)}${copies ? ` · ${copies}` : ''}`);
     setSource('');
+    setQuery('');
     refresh();
   }
 
-  return <>
-    <section className="deploy-panel" aria-label="Backup policy">
-      <header><h3>Project backup</h3>
-        <label className="deploy-select">Project
-          <select disabled={busy || !projects.length} value={project} onChange={(e) => { setProject(e.target.value); setMessage(''); }}>
+
+  if (git) return <GitRecovery project={project} back={() => { setGit(false); setMessage(''); refresh(); }} />;
+
+  const filter = query.trim().toLowerCase();
+  const visible = entries.filter((entry) => [entry.project, entry.id, entry.key_id, entry.source]
+    .some((value) => value?.toLowerCase().includes(filter)));
+  const dirty = ioDirty || modulesDirty;
+  const ShieldIcon = policy ? ShieldCheck : Shield;
+  return <div className="recovery">
+    <section className="deploy-panel recovery-policy" aria-label="Backup policy">
+      <div className="recovery-bar">
+        <span className="recovery-symbol"><ShieldIcon size={21} aria-hidden /></span>
+        <div className="recovery-title">
+          <h3>Project backup</h3>
+          <p>Includes the saved project and its devices.</p>
+        </div>
+        <div className="deploy-actions">
+          <button className="btn" disabled={!project || !policyKnown || loading || busy}
+            onClick={() => setTask({ kind: 'configure' })}><Settings2 size={15} aria-hidden />Configure</button>
+          {policy && <button className="btn btn--primary" disabled={loading || busy || dirty}
+            onClick={() => void execute(backup)}><Archive size={15} aria-hidden />Back up now</button>}
+        </div>
+      </div>
+      <div className="recovery-facts">
+        <label>Project
+          <select aria-label="Backup project" disabled={busy || !projects.length} value={project}
+            onChange={(e) => { setProject(e.target.value); setMessage(''); }}>
             {!projects.length && <option value="">No saved projects</option>}
             {projects.map((id) => <option key={id}>{id}</option>)}
           </select>
         </label>
-      </header>
-      <div className="deploy-row"><span className="deploy-icon"><ShieldCheck size={18} aria-hidden /></span>
-        <div className="deploy-copy">
-          <strong>{loading ? 'Checking policy…' : policy ? modes[policy.mode] : 'No backup policy'}</strong>
-          <p>{policy ? `Key ${policy.key_id.slice(0, 12)} · ${policy.before_deploy ? 'Required before deployment' : 'Manual backups'}` : 'Select a saved plant to include its device projects.'}</p>
+        <div><span>Backup locations</span>
+          <strong>{loading ? 'Checking…' : !project ? 'Select a project' : !policyKnown ? 'UNKNOWN' : policy ? modes[policy.mode] : 'No backup policy'}</strong>
+        </div>
+        {policy ? <>
+          <div><span>Trigger</span><strong>{policy.before_deploy ? 'Before deployment' : 'Manual only'}</strong></div>
+          <div><span>Key ID</span><code title={policy.key_id}>{policy.key_id.slice(0, 12)}</code></div>
+        </> : project && policyKnown && <p>Configure a recovery kit to start saving encrypted archives.</p>}
+      </div>
+      {dirty && <footer>Save pending changes before backing up.</footer>}
+    </section>
+    {message && <div className="deploy-feedback recovery-notice" role="status">
+      {!message.startsWith('Replication incomplete') && <CheckCircle2 size={15} aria-hidden />}{message}
+    </div>}
+    {error && <p className="form__error" role="alert">{error}</p>}
+    <section className="deploy-panel recovery-archives" aria-label="Recovery archives">
+      <div className="recovery-bar">
+        <span className="recovery-symbol"><Archive size={20} aria-hidden /></span>
+        <div className="recovery-title">
+          <h3>Restore a copy</h3>
+          <p>Choose an archive, a file or a Git commit. The active project stays unchanged.</p>
         </div>
         <div className="deploy-actions">
-          {policy && <button className="btn btn--flat" disabled={busy} onClick={() => setTask({ kind: 'disable' })}>Disable</button>}
-          <button className="btn" disabled={!project || loading || busy} onClick={() => setTask({ kind: 'configure' })}>Configure</button>
-          <button className="btn btn--primary" disabled={!policy || loading || busy || ioDirty || modulesDirty} onClick={() => void execute(backup)}>Back up now</button>
+          <button className="btn" disabled={busy} onClick={() => setTask({ kind: 'restore' })}><FileUp size={15} aria-hidden />Restore from file</button>
+          <button className="btn" disabled={busy} onClick={() => setGit(true)}><GitBranch size={15} aria-hidden />Git / GitHub</button>
         </div>
       </div>
-      {(ioDirty || modulesDirty) && <footer>Save pending changes before backing up.</footer>}
+      <div className="recovery-tools">
+        <h4>Archives {archivesKnown && <span>{entries.length}</span>}</h4>
+        <label className="deploy-search"><Search size={15} aria-hidden />
+          <input type="search" aria-label="Search archives" placeholder="Search archives" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
+        <select disabled={busy} aria-label="Archive location" value={source} onChange={(e) => { setSource(e.target.value); setQuery(''); }}>
+          <option value="">This controller</option>
+          {peers.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.id}</option>)}
+        </select>
+        <button className="btn" disabled={busy || loading} aria-label="Refresh archives" title="Refresh archives" onClick={refresh}><RefreshCw size={14} aria-hidden /></button>
+      </div>
+      {!visible.length ? <div className="recovery-empty">
+        <Archive size={24} aria-hidden />
+        <strong>{loading ? 'Reading archives…' : !archivesKnown ? 'Archives unavailable' : filter ? 'No matching archives' : 'No archives at this location'}</strong>
+        {filter && <button className="btn btn--flat" onClick={() => setQuery('')}>Clear search</button>}
+      </div> : <>
+        <div className="recovery-columns" aria-hidden><span>Project / archive</span><span>Created</span><span>Key ID</span><span>Actions</span></div>
+        {visible.map((entry) => <div className="deploy-row recovery-entry" key={entry.id}>
+          <div><strong>{entry.error ? 'Unreadable archive' : entry.project}</strong>
+            <code title={entry.id}>{entry.id.slice(0, 12)}</code></div>
+          {entry.error ? <span className="recovery-issue">{entry.error}</span> : <>
+            <div>{formatTime(entry.created_unix_ms / 1000)}<small title={entry.source ?? undefined}>Source {entry.source?.slice(0, 12) || 'UNKNOWN'}</small></div>
+            <code title={entry.key_id}>{entry.key_id.slice(0, 12)}</code>
+          </>}
+          <div className="deploy-actions">
+            <button className="btn" disabled={busy || !!entry.error} onClick={() => setTask({ kind: 'restore', archive: entry })}>Restore</button>
+            <button className="btn btn--flat" disabled={busy || !!entry.error} title="Export archive" aria-label="Export archive" onClick={() => void execute(async () => {
+              const data = await api.recovery({ action: 'export', id: entry.id, from: source || undefined });
+              download(data, `mythos-${entry.id}.json`);
+            })}><Download size={15} aria-hidden /></button>
+            {!source && <button className="btn btn--flat" title="Remove archive" aria-label="Remove archive" disabled={busy}
+              onClick={() => setTask({ kind: 'remove', archive: entry })}><Trash2 size={15} aria-hidden /></button>}
+          </div>
+        </div>)}
+      </>}
     </section>
-    {message && <p className="deploy-feedback" role="status">{message}</p>}
-    {error && <p className="form__error" role="alert">{error}</p>}
-    <section className="deploy-panel" aria-label="Recovery archives">
-      <header><h3>Archives <span>{entries.length}</span></h3>
-        <div className="deploy-actions">
-          <label className="deploy-select">Source<select disabled={busy} value={source} onChange={(e) => setSource(e.target.value)}>
-            <option value="">This controller</option>
-            {peers.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.id}</option>)}
-          </select></label>
-          <button className="btn" disabled={busy || loading} aria-label="Refresh archives" onClick={refresh}><RefreshCw size={14} aria-hidden /></button>
-          <button className="btn" disabled={busy} onClick={() => setTask({ kind: 'restore' })}><FileUp size={14} aria-hidden />Restore from file</button>
-        </div>
-      </header>
-      {!entries.length && <p className="deploy-empty">{loading ? 'Reading archives…' : 'No archives available at this location.'}</p>}
-      {entries.map((entry) => <div className="deploy-row" key={entry.id}>
-        <span className="deploy-icon"><Archive size={17} aria-hidden /></span>
-        <div className="deploy-copy"><strong>{entry.error ? 'Unreadable archive' : entry.project}</strong>
-          <p>{entry.error || `${formatTime(entry.created_unix_ms / 1000)} · Key ${entry.key_id.slice(0, 12)} · ${entry.source ?? 'Unknown source'}`}</p>
-          <code title={entry.id}>{entry.id.slice(0, 16)}</code>
-        </div>
-        <div className="deploy-actions">
-          <button className="btn" disabled={busy || !!entry.error} onClick={() => void execute(async () => {
-            const data = await api.recovery({ action: 'export', id: entry.id, from: source || undefined });
-            download(data, `mythos-${entry.id}.json`);
-          })}>Export</button>
-          <button className="btn" disabled={busy || !!entry.error} onClick={() => setTask({ kind: 'restore', archive: entry })}>Restore</button>
-          {!source && <button className="btn btn--flat deploy-danger" disabled={busy} onClick={() => setTask({ kind: 'remove', archive: entry })}>Remove</button>}
-        </div>
-      </div>)}
-    </section>
-    {task && <RecoveryForm task={task} project={project} policy={policy} peers={peers} from={source || undefined}
+    {task && <RecoveryForm key={task.kind} task={task} project={project} policy={policy} peers={peers} from={source || undefined}
+      disable={() => setTask({ kind: 'disable' })}
       finish={(notice) => { setTask(undefined); if (notice) { setMessage(notice); refresh(); } }} />}
-  </>;
+  </div>;
 }

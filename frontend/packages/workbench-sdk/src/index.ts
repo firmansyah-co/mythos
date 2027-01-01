@@ -229,6 +229,9 @@ export interface Editor {
   live?: boolean;
   /** Opt in to the canvas workspace with its own Inspector height and compact tool panes. */
   layout?: 'canvas';
+  /** Optional read-only comparison of complete source revisions. Null means the
+   * file is absent on that side. Decline unsupported inputs for a text fallback. */
+  compareXml?: (before: string | null, after: string | null) => Mount<void> | undefined;
   mount: Mount<EditorContext>;
 }
 

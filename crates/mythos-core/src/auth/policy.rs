@@ -63,6 +63,7 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     // reaches a node as a slice, which that node accepts from an engineer (a paired node is
     // granted the role it was given).
     ("POST", "/api/v1/recovery", A),
+    ("POST", "/api/v1/recovery/git", A),
     ("POST", "/api/v1/recovery/archives", E),
     ("GET", "/api/v1/projects/:id/plant", V),
     ("PUT", "/api/v1/projects/:id/plant/devices/:device", E),

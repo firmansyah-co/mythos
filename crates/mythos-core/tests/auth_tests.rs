@@ -773,3 +773,35 @@ async fn audit_rotation_is_an_authenticated_engineering_action_tied_to_a_reviewe
     assert_eq!(current[0]["actor"], "erin (token:shift)");
     assert_eq!(current[0]["value"]["previous_hash"], head[0]["hash"]);
 }
+
+#[tokio::test]
+async fn git_recovery_is_admin_only_and_outside_mcp() {
+    let path = "/api/v1/recovery/git";
+    let rig = rig();
+    let admin = rig.admin().await;
+    let viewer = rig.user(&admin, "vera", "viewer").await;
+    let operator = rig.user(&admin, "otto", "operator").await;
+    let engineer = rig.user(&admin, "erin", "engineer").await;
+    for action in ["inspect", "diff", "fetch", "restore"] {
+        let body = Some(json!({"action":action}));
+        for role in [&viewer, &operator, &engineer] {
+            assert_eq!(
+                rig.send(role, "POST", path, body.clone()).await.0,
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert_eq!(
+            rig.send(&As::Nobody, "POST", path, body.clone()).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        // A malformed command reaches handler validation only after admin authentication.
+        assert_eq!(
+            rig.send(&admin, "POST", path, body).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert!(!TOOLS.iter().any(|tool| tool.path == path));
+    assert!(NOT_TOOLS
+        .iter()
+        .any(|route| route.path == path && route.method == "POST" && !route.reason.is_empty()));
+}

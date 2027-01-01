@@ -75,7 +75,7 @@ function controller({ deployment = true, local = DISCOVERY, remote }: {
     if (path === '/api/v1/modules') return json(MODULES);
     if (path === '/api/v1/runtimes') return json(RUNTIMES);
     if (path === '/api/v1/node') return json({ id: 'node-01', name: 'Engineering PC', role: 'workstation', site: '', version: '0.9.0', module_protocol: 1, listening: null, listen_address: null, restart_required: false, field_io: { on: false, from_role: false }, announce: { on: false, from_role: false }, field_io_off: null, http_on_network: false, https: { listening: null, listen_address: null, fingerprint: null, fingerprint_spoken: null } });
-    return json({ error: 'not in test' }, 404);
+    return new Response(JSON.stringify({ error: 'not in test' }), { status: 404 });
   }));
   return calls;
 }
@@ -355,6 +355,19 @@ describe('Recovery', () => {
     };
   }
 
+  it('filters archives without changing the source or submitting a restore', async () => {
+    const { calls } = recoveryController();
+    const view = render(<DeploymentCenterSettings />);
+    clickButton(view, 'Recovery');
+    await settle();
+    expect(view.querySelector('[aria-label="Git repository path"]')).toBeNull();
+    typeInto(view.querySelector('[aria-label="Search archives"]'), 'unknown');
+    expect(view.textContent).toContain('No matching archives');
+    clickButton(view, 'Clear search');
+    expect(view.querySelector('.recovery-entry')?.textContent).toContain('Line');
+    expect(calls.filter((call) => call.action === 'restore')).toHaveLength(0);
+  });
+
   it('can set a policy without sending private key material', async () => {
     const { calls, selectKit } = recoveryController();
     const view = render(<DeploymentCenterSettings />);
@@ -391,5 +404,111 @@ describe('Recovery', () => {
     expect(calls.filter((c) => c.action === 'restore').map((c) => [c.destination, c.confirm, c.revision]))
       .toEqual([['First', false, undefined], ['New', false, undefined], ['New', true, 'reviewed']]);
     expect(view.textContent).toContain('Restored New as an inactive copy');
+  });
+});
+
+describe('Git recovery', () => {
+  it('requires a fresh inspection when the reviewed branch moves before preview', async () => {
+    const commit = '1'.repeat(40);
+    const calls: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const json = (value: unknown) => new Response(JSON.stringify(value));
+      if (String(input) === '/api/v1/projects') return json(['Line']);
+      if (String(input) === '/api/v1/pairings') return json({ peers: [] });
+      if (String(input) === '/api/v1/recovery') return json(JSON.parse(String(init?.body)).action === 'list' ? { archives: [] } : null);
+      if (String(input) !== '/api/v1/recovery/git') return json({});
+      const body = JSON.parse(String(init?.body));
+      calls.push(body);
+      if (body.action === 'fetch') return json({ commit, reference: 'fetched/' + commit, fetched: true });
+      if (body.action === 'inspect') return json({ commit, xml: { safe: true, files: [] } });
+      return json({ commit: '2'.repeat(40), revision: 'changed', restored: false, projects: [
+        { source: 'Line', destination: 'New', stopped: [], files: 1 },
+      ] });
+    }));
+    const view = render(<DeploymentCenterSettings />);
+    clickButton(view, 'Recovery');
+    await settle();
+    clickButton(view, 'Git / GitHub');
+    typeInto(view.querySelector('[aria-label="Git repository path"]'), '/tmp/line');
+    clickButton(view, 'Fetch origin');
+    await settle();
+    expect((view.querySelector('[aria-label="Git reference"]') as HTMLInputElement).value).toBe('fetched/' + commit);
+    typeInto(view.querySelector('[aria-label="Git reference"]'), 'main');
+    clickButton(view, 'Inspect');
+    await settle();
+    clickButton(view, 'Restore a copy');
+    typeInto(view.querySelector('[aria-label="Git restore destination"]'), 'New');
+    clickButton(view, 'Preview Git restore');
+    await settle();
+    expect(view.textContent).toContain('The source commit changed');
+    expect(view.textContent).not.toContain('Restore inactive copy');
+    expect(calls.map((body) => body.action)).toEqual(['fetch', 'inspect', 'restore']);
+    expect(calls.at(-1)).toMatchObject({ reference: 'main', confirm: false });
+  });
+
+
+  it('escapes XML, clears stale previews and distinguishes preview from publication', async () => {
+    const commit = 'a'.repeat(40);
+    const calls: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const json = (value: unknown) => new Response(JSON.stringify(value));
+      if (path === '/api/v1/projects') return json(['Line']);
+      if (path === '/api/v1/pairings') return json({ peers: [] });
+      if (path === '/api/v1/recovery') return json(JSON.parse(String(init?.body)).action === 'list' ? { archives: [] } : null);
+      if (path === '/api/v1/recovery/git') {
+        const body = JSON.parse(String(init?.body));
+        calls.push(body);
+        const result = { commit, xml: { safe: true, files: ['logic/ladder.xml'] } };
+        if (body.action === 'inspect') return json({ ...result, github_url: 'https://github.com/acme/line/commit/' + commit });
+        if (body.action === 'diff') return json({ ...result, github_url: 'https://example.invalid/commit/' + commit,
+          diff: 'diff --git a/Line/a.xml b/Line/a.xml\n@@ -1 +1 @@\n-<project/>\n+<project><rung/></project>\ndiff --git a/Line/b.st b/Line/b.st\n@@ -1 +1 @@\n-x := 1;\n+x := 2;', worktree: true });
+        return json({ ...result, restored: body.confirm, destination: body.destination, revision: 'reviewed',
+          projects: [{ source: 'Line', destination: body.destination, stopped: ['Vm'], files: 4 }] });
+      }
+      return json({});
+    }));
+    const view = render(<DeploymentCenterSettings />);
+    clickButton(view, 'Recovery');
+    await settle();
+    clickButton(view, 'Git / GitHub');
+    expect(view.querySelector('[aria-label="Backup policy"]')).toBeNull();
+    typeInto(view.querySelector('[aria-label="Git repository path"]'), '/tmp/line');
+    clickButton(view, 'Inspect');
+    await settle();
+    expect(view.textContent).toContain('XML syntax checked');
+    expect(view.textContent).toContain('Checkout branch UNKNOWN');
+    expect(view.textContent).toContain('Open GitHub');
+    clickButton(view, 'Show diff');
+    await settle();
+    expect(view.textContent).not.toContain('Open GitHub');
+    expect(view.querySelector('.git-diff__add')?.textContent).toContain('<rung/>');
+    expect(view.querySelector('.git-diff__remove')?.textContent).toContain('<project/>');
+    expect(view.querySelector('.git-diff rung')).toBeNull();
+    expect(view.querySelectorAll('.git-changes nav button')).toHaveLength(2);
+    act(() => view.querySelectorAll<HTMLButtonElement>('.git-changes nav button')[1]!.click());
+    expect(view.querySelector('.git-diff__add')?.textContent).toContain('x := 2;');
+    clickButton(view, 'Restore a copy');
+    typeInto(view.querySelector('[aria-label="Git restore destination"]'), 'New');
+    clickButton(view, 'Preview Git restore');
+    await settle();
+    expect(view.textContent).toContain('RUN disabled for Vm');
+    typeInto(view.querySelector('[aria-label="Git restore destination"]'), 'Edited');
+    expect(view.textContent).not.toContain('Restore inactive copy');
+    clickButton(view, 'Cancel');
+    clickButton(view, 'Change source');
+    typeInto(view.querySelector('[aria-label="Git reference"]'), 'main');
+    expect(view.textContent).not.toContain('Restore inactive copy');
+    clickButton(view, 'Inspect');
+    await settle();
+    clickButton(view, 'Restore a copy');
+    typeInto(view.querySelector('[aria-label="Git restore destination"]'), 'New');
+    clickButton(view, 'Preview Git restore');
+    await settle();
+    clickButton(view, 'Restore inactive copy');
+    await settle();
+    expect(calls.at(-1)).toMatchObject({ reference: 'main', confirm: true, revision: 'reviewed' });
+    expect(view.textContent).toContain('Restored New as an inactive copy');
+    expect(view.textContent).not.toContain('Restore inactive copy');
   });
 });

@@ -126,6 +126,16 @@ Physical display hardware and firmware delivery were not tested.
 
 ### Product profiles and deployment
 
+- Administrators can inspect and restore a commit from a trusted standalone SHA-1 Git
+  checkout on the connected host. Deployment Center and `mythosctl recovery git` compare
+  tracked working files or two commits, including device projects. Recovery separates
+  searchable archives from Git source selection, file-by-file review and a restore
+  drawer that requires preview before confirmation. Explicit GitHub fetch
+  uses a separate cache. It requires existing access for private sources. OAuth login,
+  linked worktrees and recursive submodules are unsupported. When the logic UI is
+  available, the file review can draw both sides of a single-POU LD, FBD or SFC
+  change with symbol-level highlights and an XML fallback.
+  See [Git recovery](guides/plant-recovery.md#git-and-github-recovery-source).
 - [Plant recovery](guides/plant-recovery.md) is available in Deployment Center and
   `mythosctl recovery`. Administrator-configured full saved plant archives use age
   encryption, pinned Ed25519 signatures, offline exports and optional paired replicas.

@@ -28,6 +28,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+quick-xml.workspace = true
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
+similar = "2.7"
+command-group = "5"
+dunce = "1"
 crc32fast.workspace = true
 sha2.workspace = true
 zip.workspace = true

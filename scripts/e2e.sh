@@ -205,6 +205,47 @@ curl -fsS -o /dev/null "${AUTH[@]}" -X POST "$API/api/v1/projects" -H 'content-t
     || cannot_run "the test project could not be created"
 [ -d "$WORK/data/plant_a" ] \
     || cannot_run "the test project was not created in this run's storage ($WORK/data)"
+# A disposable Git source for the Recovery UI. It contains no repository credentials.
+GIT_RECOVERY="$WORK/git-recovery"
+mkdir -p "$GIT_RECOVERY"
+cp -a "$WORK/data/plant_a" "$GIT_RECOVERY/plant_a"
+mkdir -p "$GIT_RECOVERY/plant_a/logic"
+cat > "$GIT_RECOVERY/plant_a/logic/ladder.xml" <<'XML'
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <types><pous><pou name="Pump" pouType="program"><interface/><body><LD>
+    <leftPowerRail localId="1"><position x="0" y="0"/><connectionPointOut/></leftPowerRail>
+    <contact localId="3"><position x="50" y="32"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>Start</variable></contact>
+    <coil localId="4"><position x="230" y="32"/><connectionPointIn><connection refLocalId="3"/></connectionPointIn><connectionPointOut/><variable>PumpRun</variable></coil>
+    <rightPowerRail localId="2"><position x="295" y="0"/><connectionPointIn><connection refLocalId="4"/></connectionPointIn></rightPowerRail>
+  </LD></body></pou></pous></types>
+</project>
+XML
+cat > "$GIT_RECOVERY/plant_a/logic/sequence.xml" <<'XML'
+<project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <types><pous><pou name="Sequence" pouType="program"><interface/><body><SFC>
+    <step localId="1" name="Idle" initialStep="true"><position x="14" y="0"/><connectionPointOut/></step>
+    <transition localId="2"><position x="14" y="30"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/>
+      <condition><inline name=""><ST><xhtml:p>Start</xhtml:p></ST></inline></condition>
+    </transition>
+    <step localId="3" name="Fill"><position x="14" y="55"/><connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/></step>
+  </SFC></body></pou></pous></types>
+</project>
+XML
+printf 'PumpReady := Enabled;\n' > "$GIT_RECOVERY/plant_a/logic/pump.st"
+git -C "$GIT_RECOVERY" init -q
+git -C "$GIT_RECOVERY" config user.email e2e@mythos.invalid
+git -C "$GIT_RECOVERY" config user.name MythOS-E2E
+git -C "$GIT_RECOVERY" add plant_a
+git -C "$GIT_RECOVERY" commit -qm "recovery baseline"
+sed -e '/<coil localId="4"/s/refLocalId="3"/refLocalId="5"/' \
+    -e '/<coil localId="4"/i\
+    <contact localId="5"><position x="140" y="32"/><connectionPointIn><connection refLocalId="3"/></connectionPointIn><connectionPointOut/><variable>PressureOK</variable></contact>' \
+    "$GIT_RECOVERY/plant_a/logic/ladder.xml" > "$WORK/ladder.xml"
+mv "$WORK/ladder.xml" "$GIT_RECOVERY/plant_a/logic/ladder.xml"
+sed -e 's/>Start</>Start AND Ready</' -e 's/name="Fill"/name="Prime"/' \
+    "$GIT_RECOVERY/plant_a/logic/sequence.xml" > "$WORK/sequence.xml"
+mv "$WORK/sequence.xml" "$GIT_RECOVERY/plant_a/logic/sequence.xml"
+printf 'PumpReady := Enabled AND PressureOK;\n' > "$GIT_RECOVERY/plant_a/logic/pump.st"
 curl -fsS -o /dev/null "${AUTH[@]}" -X POST "$API/api/v1/projects/plant_a/activate" \
     || cannot_run "the test project could not be activated"
 curl -fsS -o /dev/null "${AUTH[@]}" -X PUT "$API/api/v1/projects/plant_a/notes/notes/shift-log" \
@@ -220,7 +261,7 @@ echo "=== workbench, in $BROWSER ==="
 # In the background and waited for, so that an interrupt is acted on at once rather than when
 # the browser run ends.
 MYTHOS_E2E_USER="$E2E_USER" MYTHOS_E2E_PASSWORD="$E2E_PASSWORD" MYTHOS_E2E_TOKEN="$TOKEN" \
-MYTHOS_E2E_PROGRAM="$WORK/fan.json" MYTHOS_E2E_PROFILE="$PROFILE" \
+MYTHOS_E2E_PROGRAM="$WORK/fan.json" MYTHOS_E2E_PROFILE="$PROFILE" MYTHOS_E2E_GIT_REPO="$GIT_RECOVERY" \
     node "$ROOT/frontend/e2e/workbench.mjs" "$WORK/shots" "$API" "$SIM_PORT" "$BROWSER" & DRIVER=$!
 wait "$DRIVER"
 status=$?

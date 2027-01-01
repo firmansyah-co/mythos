@@ -25,6 +25,9 @@ Each entry has one of these states.
 
 | Decision | State | Authority |
 | --- | --- | --- |
+| Read-only graphical comparisons use the editor module’s optional `compareXml` mount. Recovery passes bounded, complete revision pairs and retains an independent text view. Diagram marks never represent live power or step state. | Implemented | [ADR-011 §2.3](../specs/adr/ADR-011-the-core-and-service-modules.md#23-module-ui), [Plant recovery guide](guides/plant-recovery.md) |
+| Git recovery reads a trusted checkout on the connected host. Git commands run in a private bare repository. Fetch accepts configured GitHub HTTPS or SSH origins using noninteractive host credentials. OAuth and an IDE credential vault remain future work. | Implemented | [Plant recovery guide](guides/plant-recovery.md) |
+| The Git route requires Admin and stays outside MCP because it can expose local source and use the host's credentials. Restore binds the destination, source and content to a preview. A working-file diff never changes the commit restored. | Implemented | [ADR-010 §2.5](../specs/adr/ADR-010-modules-are-processes.md#25-every-feature-is-reachable-over-mcp), [ADR-012 §2.7](../specs/adr/ADR-012-nodes-discovery-and-plant-projects.md#27-plant-recovery) |
 | Device deployment and engineering recovery are separate. A saved plant may retain encrypted copies on selected peers. Restore requires a matching offline kit, explicit review, unused IDs and separate commissioning. | Implemented | [ADR-012 §2.7](../specs/adr/ADR-012-nodes-discovery-and-plant-projects.md#27-plant-recovery) |
 | `origin/dev` is the source branch for new work. One slice uses one branch and one worktree. | Adopted | [`CLAUDE.md`](../CLAUDE.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md) |
 | Pull requests target `dev` and enter GitHub merge queue through auto-merge. Direct pushes and direct merge API calls are not the release path. | Adopted | [`CONTRIBUTING.md`](../CONTRIBUTING.md) §5 |

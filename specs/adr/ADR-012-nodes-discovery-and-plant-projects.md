@@ -173,6 +173,13 @@ clears node assignments, removes generated routing tables and turns off automati
 Activation and hardware commissioning require separate decisions. See the
 [recovery guide](../../docs/guides/plant-recovery.md) for storage limits and exclusions.
 
+The administrator-only Git source at `POST /api/v1/recovery/git` reads a trusted local
+checkout. It is excluded from MCP under ADR-010 §2.5 because it accesses the host's
+source files and may use its credentials. Commands run in an isolated bare repository.
+A GitHub fetch creates a separate cache. Confirmation binds a commit and saved bytes
+to the reviewed source and destination. Working files only participate in comparisons.
+A Git commit identifier does not authenticate the producer.
+
 ## 3. Order of work
 
 1. **Node identity and role**: `node.json`, `GET /api/v1/node`, Settings → Node, MCP tools; the
