@@ -7,7 +7,7 @@ import type { ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Dispose, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
 import { bind, useWorkbench, whenSelected } from './bridge';
-import { ElementProperties } from './ElementProperties';
+import { ElementProperties, ScreenContents } from './ElementProperties';
 import { FaceplateInstanceEditor } from './FaceplateInstanceEditor';
 import { FaceplatesTree } from './FaceplatesTree';
 import { FaceplateTypeEditor } from './FaceplateTypeEditor';
@@ -16,7 +16,7 @@ import { PreviewView } from './PreviewView';
 import { RuntimeView } from './RuntimeView';
 import { ScreenEditor } from './ScreenEditor';
 import { ScreensTree } from './ScreensTree';
-import { useScreens } from './screens';
+import { anyScreenDirty, useScreens } from './screens';
 import { Toolbox } from './Toolbox';
 // Extracted by the build into `hmi.css` beside `entry.js`, which `stylesheet()` links.
 import './hmi.css';
@@ -47,7 +47,9 @@ function stylesheet(): Dispose {
   if (typeof document === 'undefined' || import.meta.env.MODE === 'test') return () => undefined;
   const link = document.createElement('link');
   link.rel = 'stylesheet';
-  link.href = new URL('./hmi.css', import.meta.url).href;
+  // Resolve the emitted stylesheet at runtime. Inlining the raw file would leave
+  // its relative @imports pointing into a data URL with no base directory.
+  link.href = new URL(/* @vite-ignore */ './hmi.css', import.meta.url).href;
   link.dataset.module = MODULE_ID;
   document.head.append(link);
   return () => link.remove();
@@ -69,10 +71,14 @@ export function activate(host: WorkbenchHost): Dispose {
   load(host.project()?.id ?? null);
   stops.push(host.onProject((project) => load(project?.id ?? null)));
 
-  // A screen renamed or removed changes the titles of the editors open on it.
+  // Keep the project-close guard active even when the screen tab is not in front.
+  stops.push(() => host.setUnsaved('hmi-screens', false));
   stops.push(
     useScreens.subscribe((state, previous) => {
-      if (state.screens !== previous.screens) host.titlesChanged();
+      if (state.screens === previous.screens) return;
+      host.titlesChanged();
+      const dirty = anyScreenDirty(state);
+      if (dirty !== anyScreenDirty(previous)) host.setUnsaved('hmi-screens', dirty);
     })
   );
   stops.push(
@@ -87,7 +93,8 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(host.events.subscribe('FACEPLATE_INSTANCE_SAVED', () => void useFaceplates.getState().refresh()));
 
   // An element selected on a screen shows its properties in the inspector.
-  whenSelected((selection) =>
+  whenSelected((selection) => {
+    const screenId = useWorkbench.getState().activeScreenId;
     host.setInspector(
       'hmi-element',
       selection
@@ -103,9 +110,12 @@ export function activate(host: WorkbenchHost): Dispose {
                 />
               ),
           }
-        : null
-    )
-  );
+        : screenId ? {
+            title: 'Screen contents',
+            mount: (container) => draw(container, <ScreenContents screenId={screenId} />),
+          } : null
+    );
+  });
   stops.push(() => {
     whenSelected(() => undefined);
     host.setInspector('hmi-element', null);
@@ -122,6 +132,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: 'screen',
+      layout: 'canvas',
       live: true,
       title: (screenId) => [
         'HMI screens',
@@ -129,6 +140,8 @@ export function activate(host: WorkbenchHost): Dispose {
       ],
       mount: (container, { target }) => {
         const screenId = target ?? '';
+        useWorkbench.setState({ activeScreenId: screenId });
+        useWorkbench.getState().select(null);
         host.setTaskCard('hmi-toolbox', {
           title: 'Toolbox',
           mount: (card) => draw(card, <Toolbox screenId={screenId} />),
@@ -137,8 +150,8 @@ export function activate(host: WorkbenchHost): Dispose {
         return () => {
           undraw();
           host.setTaskCard('hmi-toolbox', null);
-          const { selection, select } = useWorkbench.getState();
-          if (selection?.screenId === screenId) select(null);
+          useWorkbench.setState({ activeScreenId: null });
+          useWorkbench.getState().select(null);
         };
       },
     })

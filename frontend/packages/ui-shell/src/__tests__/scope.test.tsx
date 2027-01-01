@@ -7,6 +7,7 @@ import { useWorkbench } from '../data/workbench';
 import { ConnectionDiagnostics } from '../editors/ConnectionDiagnostics';
 import { DevicesAndNetworks } from '../editors/DevicesAndNetworks';
 import { TagTable } from '../editors/TagTable';
+import { createHost } from '../modules/host';
 import { Inspector } from '../shell/Inspector';
 import { ProjectTree } from '../shell/ProjectTree';
 import { ProjectView } from '../shell/ProjectView';
@@ -206,6 +207,29 @@ describe('responsive project panes', () => {
       layouts.forEach((list) => list.dispatchEvent(new Event('change')));
     });
   }
+
+  it('gives canvas editors their own Inspector height and preserves other editors and pane choices', () => {
+    const host = createHost('test.canvas');
+    const unregister = host.register.editor({
+      kind: 'drawing', layout: 'canvas', title: () => 'Drawing', mount: () => () => {},
+    });
+    const container = render(<ProjectView onAbout={() => {}} />);
+    const height = () => container.querySelector<HTMLElement>('.pv__inspector')!.style.height;
+    const standard = height();
+    act(() => host.openEditor('drawing'));
+    expect(container.querySelector('.pv')?.getAttribute('data-layout')).toBe('canvas');
+    expect(height()).toBe('152px');
+    resize(390);
+    expect(height()).toBe('');
+    act(() => useWorkbench.getState().togglePane('inspector'));
+    expect(height()).toBe('264px');
+    resize(1440);
+    expect(height()).toBe('152px');
+    act(() => useWorkbench.getState().focusEditor('overview'));
+    expect(container.querySelector('.pv')?.hasAttribute('data-layout')).toBe(false);
+    expect(height()).toBe(standard);
+    act(unregister);
+  });
 
   it('uses the real toolbar state for breakpoints, manual reopening and desktop restoration', () => {
     act(() => useWorkbench.getState().togglePane('inspector'));

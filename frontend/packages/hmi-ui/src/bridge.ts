@@ -56,6 +56,7 @@ export type Selection = { kind: 'element'; screenId: string; elementId: string; 
 
 export interface WorkbenchState {
   project: Project | null;
+  activeScreenId: string | null;
   selection: Selection;
   select: (selection: Selection) => void;
   closeEditor: (id: string) => void;
@@ -76,6 +77,7 @@ export function whenSelected(handler: (selection: Selection) => void): void {
 
 export const useWorkbench = create<WorkbenchState>((set) => ({
   project: null,
+  activeScreenId: null,
   selection: null,
   select: (selection) => {
     set({ selection });
@@ -235,7 +237,7 @@ export function bind(next: WorkbenchHost): Dispose {
   useTelemetry.setState(next.telemetry.snapshot(), true);
   useController.setState(next.controller.get(), true);
   useAlarmReport.setState(next.alarms.get(), true);
-  useWorkbench.setState({ project: next.project(), selection: null });
+  useWorkbench.setState({ project: next.project(), selection: null, activeScreenId: null });
   const stops = [
     next.telemetry.subscribe(() => useTelemetry.setState(next.telemetry.snapshot(), true)),
     next.controller.subscribe(() => useController.setState(next.controller.get(), true)),
@@ -248,6 +250,6 @@ export function bind(next: WorkbenchHost): Dispose {
     useTelemetry.setState(EMPTY_TELEMETRY, true);
     useController.setState(EMPTY_CONTROLLER, true);
     useAlarmReport.setState(EMPTY_ALARMS, true);
-    useWorkbench.setState({ project: null, selection: null, runtimeScreenId: null });
+    useWorkbench.setState({ project: null, selection: null, runtimeScreenId: null, activeScreenId: null });
   };
 }

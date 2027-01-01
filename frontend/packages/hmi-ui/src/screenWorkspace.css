@@ -1,0 +1,295 @@
+/* Engineering tools stay outside the scaled paper, including at phone widths. */
+.screen-workspace {
+  container: screen / inline-size;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.screen-actions, .screen-actions__state, .screen-actions__buttons,
+.editor__tools--arrange, .canvas-group:not([hidden]), .canvas-modes,
+.canvas-footer, .canvas-size, .canvas-zoom {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-1);
+}
+
+.screen-actions, .editor__tools--arrange, .canvas-footer {
+  flex: none;
+  padding: var(--gap-1) var(--gap-3);
+  border-bottom: 1px solid var(--c-rule);
+  background: var(--c-surface);
+}
+
+.screen-actions {
+  padding-block: var(--gap-2);
+  gap: var(--gap-2);
+}
+
+.screen-actions__buttons { margin-left: auto; }
+.screen-actions__buttons > .btn {
+  height: 30px;
+  font-weight: 600;
+}
+
+.screen-more { position: relative; }
+.screen-more > summary { list-style: none; cursor: pointer; }
+.screen-more > summary::-webkit-details-marker { display: none; }
+.screen-more[open] summary { background: var(--c-select); }
+.screen-more > div {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 4px);
+  right: 0;
+  display: grid;
+  width: max-content;
+  padding: var(--gap-1);
+  background: var(--c-surface);
+  border: 1px solid var(--c-chrome-border);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--c-titlebar) 18%, transparent);
+}
+
+.screen-more .btn { height: 32px; }
+.screen-more .btn:last-child:not(:disabled) { color: var(--c-bad); }
+
+.editor__tools--arrange {
+  gap: 2px;
+  background: var(--c-surface-alt);
+  border-color: var(--c-chrome-border);
+}
+
+.editor__tools--arrange .toolbar__sep { margin-inline: 6px; }
+.canvas-group:not([hidden]), .canvas-modes { gap: 2px; }
+.canvas-group .muted { margin-right: var(--gap-1); font-size: var(--fs-xs); }
+.screen-workspace .icon-btn { width: 30px; height: 30px; flex: none; }
+.screen-workspace .icon-btn:disabled { color: var(--c-text-faint); background: transparent; }
+.screen-workspace [aria-pressed="true"] {
+  color: var(--c-text);
+  background: var(--c-select);
+}
+
+.screen-workspace .canvas-modes [aria-pressed="true"] { color: var(--c-accent); }
+.editor__selection { margin-left: auto; padding-inline: var(--gap-1); font-size: var(--fs-xs); }
+
+.canvas-insert {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 30px;
+  padding: 0 6px;
+  margin-left: var(--gap-1);
+  border: 1px solid var(--c-chrome-border);
+  border-radius: var(--radius);
+  color: var(--c-accent);
+  font-weight: 600;
+  background: var(--c-surface);
+}
+
+.canvas-insert select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.canvas-insert:hover { background: var(--c-hover); }
+.canvas-insert:focus-within { outline: 2px solid var(--c-focus); }
+
+.screen__viewport {
+  display: flex;
+  flex: 1 0 128px;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--c-surface-sunken);
+}
+
+/* The transformed box can shrink below its layout size. Only the scaled size
+   should produce scrollbars. Keep the handles just outside its edge clickable. */
+.screen__sizer {
+  margin: auto;
+  flex: none;
+  position: relative;
+  overflow: clip;
+  overflow-clip-margin: 16px;
+  outline: 1px solid var(--c-chrome-border);
+}
+
+.screen__canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+  background-color: var(--c-surface);
+  outline: 0;
+}
+
+.screen__canvas[data-grid] { background-image: radial-gradient(var(--c-rule) 0.8px, transparent 1px); }
+.screen__sizer:has(.screen__canvas:focus-visible) { outline: 2px solid var(--c-focus); }
+.screen__element {
+  position: absolute;
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+  outline: 1px dashed transparent;
+}
+
+.screen__element:hover { outline-color: var(--c-chrome-border); }
+.screen__element.is-selected { outline: 2px solid var(--c-accent); outline-offset: 1px; }
+.screen__element.is-primary { outline-style: double; outline-width: 4px; }
+
+.screen__resize {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--c-surface);
+  border-radius: var(--radius);
+  background: var(--c-accent);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.screen__viewport[data-hand] { touch-action: none; user-select: none; cursor: grab; }
+.screen__viewport[data-panning] { cursor: grabbing; }
+.screen__viewport:is([data-hand], [data-panning]) * { cursor: inherit; }
+
+.canvas-footer {
+  color: var(--c-text-muted);
+  border-top: 1px solid var(--c-chrome-border); border-bottom: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-size { padding-right: 8px; }
+.canvas-footer .btn { padding: 0 7px; height: 28px; }
+.canvas-zoom {
+  margin-left: auto;
+  flex-wrap: nowrap;
+  gap: 0;
+  border-radius: var(--radius);
+  border: 1px solid var(--c-rule);
+}
+
+.canvas-zoom .btn { min-width: 52px; justify-content: center; }
+.canvas-footer .icon-btn { height: 28px; }
+.dialog.canvas-keys {
+  width: min(410px, calc(100vw - 24px));
+  min-width: 0;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: var(--gap-4);
+}
+
+.canvas-keys header, .canvas-keys dl > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.canvas-keys h2 { margin: 0; font-size: var(--fs-lg); }
+.canvas-keys dl, .canvas-keys dd { margin: 0; }
+.canvas-keys dl > div { padding-block: 5px; border-top: 1px solid var(--c-rule); }
+.canvas-keys kbd { font-family: var(--font-mono); color: var(--c-accent); }
+
+/* Fit the editor pane, which can be narrow even on a wide desktop. */
+@container screen (max-width: 740px) {
+  .screen-actions, .editor__tools--arrange, .canvas-footer { padding-inline: var(--gap-2); }
+  .screen-actions__buttons > .btn { padding-inline: 7px; }
+  .editor__tools--arrange .toolbar__sep { margin-inline: 3px; }
+  .canvas-group .muted { display: none; }
+}
+
+@container screen (max-width: 630px) {
+  .screen-actions { gap: 6px; }
+  .screen-actions__buttons { width: 100%; margin: 0; }
+  .screen-actions__buttons > .btn { flex: 1; justify-content: center; }
+  .screen-actions__buttons > .btn svg, .canvas-size { display: none; }
+  .canvas-footer .btn > span { display: none; }
+  .editor__tools--arrange .icon-btn { width: 28px; }
+  .screen-actions__suffix { display: none; }
+}
+
+@container screen (max-width: 415px) {
+  .screen-actions__buttons > .btn { font-size: var(--fs-xs); padding-inline: 4px; height: 32px; }
+  .editor__tools--arrange { gap: 0; justify-content: space-between; }
+  .editor__tools--arrange .editor__selection { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .screen-actions__state { min-height: 18px; }
+  .canvas-footer, .editor__tools--arrange { padding-inline: 4px; }
+  .canvas-group:not([hidden]) { gap: 0; }
+  .canvas-insert { padding-inline: 4px; margin-left: 0; }
+  .editor__tools--arrange .toolbar__sep { display: none; }
+  .canvas-group .icon-btn { width: 27px; }
+  .canvas-alignment { justify-content: center; flex: 1; }
+}
+
+@container screen (max-width: 330px) {
+  .screen-actions { padding-inline: 4px; }
+  .screen-actions__buttons > .btn { padding-inline: 2px; }
+  .canvas-insert { font-size: var(--fs-xs); padding-inline: 2px; }
+  .editor__tools--arrange .icon-btn { width: 24px; }
+  .canvas-zoom .btn { min-width: 42px; padding-inline: 3px; }
+}
+
+/* Compact, stable height for the binding form and the screen outline. */
+.screen-contents, .screen-properties {
+  display: grid;
+  align-items: start;
+  gap: var(--gap-4);
+  padding: 14px 16px;
+  min-width: 0;
+}
+
+.screen-contents {
+  grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr);
+  padding-block: 20px;
+}
+
+.screen-contents > div { display: grid; gap: 10px; min-width: 0; }
+.screen-contents > div:first-child { border-right: 1px solid var(--c-rule); padding-right: 12px; }
+.screen-contents strong, .screen-properties__identity dd {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+
+.screen-contents svg, .screen-properties__identity dd svg { color: var(--c-accent); flex: none; }
+.screen-contents .muted { line-height: 28px; }
+
+.screen-properties {
+  grid-template-columns: 144px minmax(190px, 1fr) minmax(235px, 32%);
+}
+
+.screen-properties dl, .screen-properties dd { margin: 0; min-width: 0; }
+.screen-properties dt { color: var(--c-text-muted); }
+.screen-properties__identity dd { margin: var(--gap-1) 0 var(--gap-3); font-weight: 600; }
+.screen-properties__identity .btn { padding-inline: 4px; color: var(--c-bad); }
+.screen-properties__fields, .screen-properties__geometry {
+  display: grid;
+  align-items: center;
+  gap: 6px 10px;
+  border-left: 1px solid var(--c-rule);
+  padding-left: var(--gap-4);
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.screen-properties__geometry {
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
+.screen-properties .prop-input, .screen-contents .prop-input {
+  height: 28px;
+  padding-inline: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.screen-properties__geometry input { text-align: right; }
+.screen-properties .field__error { display: block; overflow-wrap: anywhere; }
+
+.module-mount:has(.screen-properties, .screen-contents) { container: properties / inline-size; }
+@container properties (max-width: 710px) {
+  .screen-properties { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px 12px; }
+  .screen-properties__identity { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+  .screen-properties__identity dt { display: none; }
+  .screen-properties .prop-input { height: 30px; }
+  .screen-properties__identity dd { margin: 0; }
+  .screen-properties__fields, .screen-properties__geometry { padding: 0; border: none; gap: 6px; }
+  .screen-properties__fields { grid-template-columns: 56px minmax(0, 1fr); }
+  .screen-properties__geometry { grid-template-columns: 56px minmax(0, 1fr) 50px minmax(0, 1fr); }
+  .screen-contents { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+  .screen-contents > div:first-child { border: 0; }
+}

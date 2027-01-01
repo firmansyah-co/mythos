@@ -277,10 +277,10 @@ function slot(existing: ScreenElement[]): { x: number; y: number } {
 }
 
 /** A new element of the kind named `type`, or `null` when there is no such kind. */
-export function newElement(canvas: ScreenCanvas, type: string): KnownElement | null {
+export function newElement(canvas: ScreenCanvas, type: string, position?: { x: number; y: number }): KnownElement | null {
   const kind = elementKind(type);
   if (!kind) return null;
-  const box = { id: newId(canvas.elements), ...slot(canvas.elements), width: kind.width, height: kind.height };
+  const box = { id: newId(canvas.elements), ...(position ?? slot(canvas.elements)), width: kind.width, height: kind.height };
   return place(kind.create(box), canvas);
 }
 

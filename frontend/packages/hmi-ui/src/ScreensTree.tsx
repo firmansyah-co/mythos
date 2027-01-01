@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Monitor, MonitorSmartphone, Plus } from 'lucide-react';
 import { useWorkbench } from './bridge';
-import { anyScreenDirty, useScreens } from './screens';
+import { anyScreenDirty, isScreenDirty, useScreens } from './screens';
 
 export interface NodeProps {
   depth: number;
@@ -13,6 +13,7 @@ export interface NodeProps {
   /** A short state shown at the right edge, e.g. a fault count. */
   mark?: ReactNode;
   selected?: boolean;
+  current?: boolean;
   expanded?: boolean;
   onToggle?: () => void;
   onSelect?: () => void;
@@ -26,6 +27,7 @@ export function TreeNode({
   label,
   mark,
   selected,
+  current,
   expanded,
   onToggle,
   onSelect,
@@ -37,6 +39,7 @@ export function TreeNode({
       role="treeitem"
       aria-level={depth + 1}
       aria-selected={selected ?? false}
+      aria-current={current || undefined}
       aria-expanded={expanded}
       tabIndex={0}
       data-testid={testId}
@@ -133,6 +136,7 @@ function AddScreen({ openEditor }: { openEditor: (kind: string, id: string) => v
 
 export function ScreensTree({ openEditor }: { openEditor: (kind: string, id: string) => void }) {
   const project = useWorkbench((state) => state.project);
+  const current = useWorkbench((state) => state.activeScreenId);
   const screens = useScreens((state) => state.screens);
   const screensPhase = useScreens((state) => state.phase);
   const screensDirty = useScreens(anyScreenDirty);
@@ -166,6 +170,8 @@ export function ScreensTree({ openEditor }: { openEditor: (kind: string, id: str
             icon={<Monitor size={14} />}
             label={screen.name}
             testId="tree-screen"
+            current={current === screen.id}
+            mark={isScreenDirty(screen) && <span className="tree__mark tree__mark--warn" title="Unsaved changes">*</span>}
             onOpen={() => openEditor('screen', screen.id)}
           />
         ))}

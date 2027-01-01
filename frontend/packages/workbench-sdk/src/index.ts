@@ -200,6 +200,8 @@ export interface Editor {
   title: (target?: string) => string | string[];
   /** Whether it shows live values, which makes its header say ONLINE while the stream is open. */
   live?: boolean;
+  /** Opt in to the canvas workspace with its own Inspector height and compact tool panes. */
+  layout?: 'canvas';
   mount: Mount<EditorContext>;
 }
 

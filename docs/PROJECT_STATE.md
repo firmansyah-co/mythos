@@ -293,6 +293,13 @@ retention management.
   for the link and the controller, and live values. A blue banner says it is a non-actuating
   preview of the draft and gives the screen's save and release state. No field offers a write.
   Escape or **Exit preview** returns to the editor.
+- The HMI screen workspace fits both axes and offers manual zoom, pan and a dot grid.
+  The selection controls which arrangement tools are visible. The toolbox supports dragging
+  onto the canvas, and Insert works with the task cards collapsed. With no element selected,
+  the Inspector offers a list of drawable elements. With a selection, the binding and
+  geometry appear together. The canvas has separate desktop and narrow Inspector sizes.
+  Navigating the view leaves the draft, history and release unchanged. An unsaved screen
+  participates in the project-close warning even after its editor tab closes.
 - HMI module and UI 0.1.5 add **Compile** next to **Preview**. Engineers can compile a
   saved draft or released screen without changing either one. `mythosctl hmi` lists screen
   IDs and compiles the selected view. `POST /api/v1/projects/{id}/hmi/screens/{screen}/compile`
