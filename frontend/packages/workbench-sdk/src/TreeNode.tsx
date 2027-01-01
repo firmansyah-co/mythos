@@ -30,6 +30,7 @@ interface Props {
   selected?: boolean;
   onSelect?: () => void;
   onOpen?: () => void;
+  onRename?: () => void;
   create?: Create;
   action?: Action;
   collapsed?: boolean;
@@ -49,6 +50,7 @@ export function TreeNode({
   selected,
   onSelect,
   onOpen,
+  onRename,
   create,
   action,
   collapsed,
@@ -81,13 +83,14 @@ export function TreeNode({
           aria-selected={selected ?? false}
           aria-current={current || undefined}
           aria-expanded={branch ? open : undefined}
-          aria-keyshortcuts={add ? 'Insert Shift+F10' : undefined}
+          aria-keyshortcuts={[add && 'Insert', onRename && 'F2', (add || onRename) && 'Shift+F10'].filter(Boolean).join(' ') || undefined}
           aria-description={add ? `${add.label} with Insert. Shift+F10 for actions.` : undefined}
           tabIndex={0}
           data-testid={testId}
           data-tree-editor={editor}
           data-tree-reference={reference || undefined}
           data-tree-open={onOpen ? true : undefined}
+          data-tree-rename={onRename ? true : undefined}
           className="tree__node"
           style={{ paddingLeft: 6 + depth * 16 }}
           onClick={onSelect}
@@ -96,6 +99,10 @@ export function TreeNode({
             if (event.key === 'Enter') activate?.();
             if (event.key === 'ArrowRight' && branch) setOpen(true);
             if (event.key === 'ArrowLeft' && branch) setOpen(false);
+            if (event.key === 'F2' && onRename) {
+              event.preventDefault();
+              onRename();
+            }
             if (event.key === 'Insert' && add) {
               event.preventDefault();
               add.run();

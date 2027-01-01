@@ -239,6 +239,7 @@ export function createHost(module: string): WorkbenchHost {
       else if (selected) workbench.select(null);
     },
 
+    hasUnsavedChanges: () => Object.keys(useModuleUi.getState().unsaved).length > 0,
     setUnsaved: (owner, unsaved) =>
       useModuleUi.setState((state) => {
         const next = { ...state.unsaved };

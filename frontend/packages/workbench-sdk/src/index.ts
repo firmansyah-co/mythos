@@ -361,6 +361,8 @@ export interface WorkbenchHost {
    * owner does.
    */
   setUnsaved(owner: string, unsaved: boolean): void;
+  /** Cross-module operations must leave other modules' unsaved documents alone. */
+  hasUnsavedChanges?(): boolean;
 
   /** Show `panel` above the workbench's own task cards (or take it away, with `null`). */
   setTaskCard(owner: string, panel: Panel | null): void;

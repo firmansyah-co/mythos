@@ -1,3 +1,4 @@
+import { requestRename } from './RenamePou';
 // Only stored assignments are navigation references. They make no claim about what is running.
 import { ArrowUpRight, CalendarClock, Cpu, Folder, Timer } from 'lucide-react';
 import { TreeNode } from '@mythos/workbench-sdk/tree';
@@ -130,6 +131,7 @@ export function RuntimesTree({ openEditor }: { openEditor: (id: string) => void 
                           label={name}
                           testId="tree-program-call"
                           reference
+                          onRename={entry && mayEngineer() ? () => requestRename(entry.name) : undefined}
                           editor={entry && `${PROGRAM_EDITOR}:${entry.name}`}
                           onOpen={entry ? () => host().openEditor(PROGRAM_EDITOR, entry.name) : undefined}
                           mark={

@@ -53,6 +53,7 @@ use tokio::sync::Mutex;
 mod owner_symbols;
 mod packages;
 mod pou;
+mod rename;
 mod runtimes;
 
 pub const MODULE_ID: &str = "org.mythos.logic";
@@ -1017,7 +1018,9 @@ fn lock_writes(data: &Path) -> Result<std::fs::File, Refusal> {
 fn only_reads(call: &HttpCall) -> bool {
     call.method == "GET"
         || (call.method == "POST"
-            && (call.route.ends_with("/check") || call.route.ends_with("/build")))
+            && (call.route == "/pous/rename"
+                || call.route.ends_with("/check")
+                || call.route.ends_with("/build")))
 }
 
 /// The temporary a write of `path` goes through: beside it, `.<file>.<pid>.tmp`. The pid keeps
@@ -2213,6 +2216,11 @@ pub fn manifest() -> ModuleManifest {
                     },
                     "required": ["programs"]
                 })),
+            route("POST", "/pous/rename", "engineer", "rename_logic_pou",
+                "Preview or apply a project POU rename (PROGRAM, FUNCTION or FUNCTION_BLOCK). Use preview=true first and pass its revision when applying. Updates editable references and keeps published wire keys stable. No runtime is loaded.",
+                Some(json!({"type":"object","additionalProperties":false,"required":["name","new_name"],"properties":{
+                    "name":{"type":"string"},"new_name":{"type":"string"},"preview":{"type":"boolean"},"revision":{"type":"string"}
+                }})), &[]),
             route("POST", "/pous", "engineer", "import_logic_pou",
                 "Create one PROGRAM, FUNCTION or FUNCTION_BLOCK from Structured Text or PLCopen XML (Ladder Diagram, Function Block Diagram or Sequential Function Chart). The declaration supplies the name and language. Never replaces an existing object or loads a runtime.",
                 Some(json!({"type": "object", "required": ["source"], "properties": {"source": {"type": "string"}}})), &[]),
@@ -2585,6 +2593,8 @@ impl Logic {
         };
         let reply = match (call.method.as_str(), call.route.as_str()) {
             ("GET", "/programs") => reply(load(data).map(|p| json!({ "programs": p.programs })), 200),
+            // The host commits the plan under the project lock, including cross-module edits.
+            ("POST", "/pous/rename") => reply(body(call).and_then(|request| rename::plan(data, request)), 200),
             ("POST", "/pous") => reply(body::<SourceBody>(call).and_then(|b| {
                 let (answer, sent) = import_pou(data, &project, b.source)?;
                 *event.borrow_mut() = Some(sent);

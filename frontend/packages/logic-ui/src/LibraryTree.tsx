@@ -1,3 +1,4 @@
+import { requestRename } from './RenamePou';
 import { Boxes, FileCode2, Folder, Library, SquareFunction } from 'lucide-react';
 import { TreeNode } from '@mythos/workbench-sdk/tree';
 import { mayEngineer, useProject } from './bridge';
@@ -148,6 +149,7 @@ export function LibraryTree({
                   testId="tree-library-declaration"
                   editor={source && `${LIBRARY_EDITOR}:${source}`}
                   onOpen={source ? () => openEditor(source) : undefined}
+                  onRename={editable && source === block.name ? () => requestRename(source) : undefined}
                   mark={
                     source ? (
                       <>
@@ -176,6 +178,7 @@ export function LibraryTree({
               icon={<FileCode2 size={14} />}
               label={name}
               testId="tree-library-source"
+              onRename={editable ? () => requestRename(name) : undefined}
               editor={`${LIBRARY_EDITOR}:${name}`}
               onOpen={() => openEditor(name)}
               mark={

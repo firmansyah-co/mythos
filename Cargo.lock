@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "mythos-logic"
-version = "0.15.6"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2635,9 +2635,11 @@ dependencies = [
  "mythos-data",
  "mythos-logic-compiler",
  "mythos-logic-graphic",
+ "mythos-logic-ir",
  "mythos-logic-package",
  "mythos-logic-st",
  "mythos-module",
+ "quick-xml",
  "serde",
  "serde_json",
  "sha2",

@@ -85,7 +85,28 @@ pub async fn project_route<S: PlatformShm + 'static>(
     // (`super::CONFIG_SAVES`): the module writes them from its own process, and a slice being
     // installed over the project may yet be taken away again. Taken before the project is
     // resolved: the directory is then the one the request is answered from.
-    let _changing = if method == Method::GET || method == Method::HEAD {
+    let rename =
+        method == Method::POST && module == "logic" && rest.trim_matches('/') == "pous/rename";
+    // One snapshot from resolving references to publishing the committed files. Reads
+    // of Logic and Data must not observe the middle of a multi-file install either.
+    let _rename = if rename {
+        if identity
+            .as_ref()
+            .is_some_and(|who| who.role < crate::auth::Role::Engineer)
+        {
+            return error(
+                StatusCode::FORBIDDEN,
+                "Renaming requires an engineer".into(),
+            );
+        }
+        Some(super::CONFIG_SAVES.write().await)
+    } else {
+        None
+    };
+    let _changing = if rename
+        || ((method == Method::GET || method == Method::HEAD)
+            && !matches!(module.as_str(), "logic" | "data"))
+    {
         None
     } else {
         Some(super::CONFIG_SAVES.read().await)
@@ -112,22 +133,40 @@ pub async fn project_route<S: PlatformShm + 'static>(
         Ok(b) => b,
         Err(r) => return r,
     };
-    reply(
-        forward(
-            &service,
-            Forward {
-                scope: RouteScope::Project,
-                method: method.to_string(),
-                rest: format!("/{rest}"),
-                query,
-                body,
-                identity: identity.map(|Extension(i)| i),
-                project: Some((id, dir)),
-                catalog: Some(state.tag_catalog.clone()),
-            },
-        )
-        .await,
+    let request = if rename {
+        match serde_json::from_value(body.clone().unwrap_or_default()) {
+            Ok(request) => Some(request),
+            Err(e) => return error(StatusCode::BAD_REQUEST, e.to_string()),
+        }
+    } else {
+        None
+    };
+    let result = forward(
+        &service,
+        Forward {
+            scope: RouteScope::Project,
+            method: method.to_string(),
+            rest: format!("/{rest}"),
+            query,
+            body,
+            identity: identity.map(|Extension(i)| i),
+            project: Some((id.clone(), dir.clone())),
+            catalog: Some(state.tag_catalog.clone()),
+        },
     )
+    .await;
+    if let Some(request) = request {
+        if result.status == 200 {
+            return reply(super::refactor::finish(
+                &state,
+                &id,
+                &dir,
+                request,
+                result.body,
+            ));
+        }
+    }
+    reply(result)
 }
 
 /// `/api/v1/m/:module/*rest`
