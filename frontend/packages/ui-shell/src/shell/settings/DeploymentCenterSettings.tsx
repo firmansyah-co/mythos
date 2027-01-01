@@ -8,8 +8,9 @@ import { SettingsEditDrawer } from './SettingsEditDrawer';
 import { RuntimeManagement } from './RuntimeManagement';
 import { DeviceDiscovery } from './DeviceDiscovery';
 import { ProjectDeployment } from './ProjectDeployment';
+import { Recovery } from './Recovery';
 
-type Page = 'project' | 'packages' | 'inventory';
+type Page = 'project' | 'packages' | 'inventory' | 'recovery';
 type Selection = { profile: DeploymentProfile; update: boolean };
 
 function PackageDrawer({ selection, target, name, remote, canInstall, onClose, onInstalled }: {
@@ -321,8 +322,9 @@ export function DeploymentCenterSettings() {
           {project && <button type="button" aria-pressed={page === 'project'} onClick={() => setPage('project')}>Project devices</button>}
           <button type="button" aria-pressed={mode === 'packages'} onClick={() => setPage('packages')}>Packages</button>
           <button type="button" aria-pressed={mode === 'inventory'} onClick={() => setPage('inventory')}>Inventory</button>
+          {mayChange && <button type="button" aria-pressed={page === 'recovery'} onClick={() => setPage('recovery')}>Recovery</button>}
         </div>}
-        {mode === 'project' ? project && <ProjectDeployment key={project.id} project={project} /> :
+        {mode === 'recovery' ? mayChange && <Recovery current={project?.id} /> : mode === 'project' ? project && <ProjectDeployment key={project.id} project={project} /> :
           <TargetWorkspace key={`${mode}:${peer}`} mode={mode} peer={peer} select={setPeer}
             mayChange={mayChange} switchPage={switchPage} />}
       </>}

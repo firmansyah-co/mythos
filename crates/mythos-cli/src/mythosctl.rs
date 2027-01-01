@@ -3,6 +3,7 @@
 mod embedded;
 mod hmi;
 mod library;
+mod recovery;
 
 use clap::{Parser, Subcommand};
 use mythos_update::config::CliConfig;
@@ -40,6 +41,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Back up saved plant projects or restore a verified, inactive copy.
+    Recovery {
+        #[command(subcommand)]
+        action: recovery::Action,
+    },
     /// Organize saved POUs and Data objects without changing source files.
     Folders {
         project: String,
@@ -419,6 +425,7 @@ fn online(cli: &Cli) -> Result<Value, String> {
     };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::Recovery { action } => return action.execute(cli),
         Command::Folders {
             project,
             revision,

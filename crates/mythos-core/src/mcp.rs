@@ -66,6 +66,8 @@ const MODULE_ROUTES: &str =
 
 /// Routes that are not tools.
 pub const NOT_TOOLS: &[NotATool] = &[
+    NotATool {method:"POST",path:"/api/v1/recovery",reason:"Recovery kits contain offline private keys and must not enter tool conversations"},
+    NotATool {method:"POST",path:"/api/v1/recovery/archives",reason:"Paired nodes exchange encrypted binary archives here"},
     NotATool {
         method: "PUT",
         path: "/api/v1/slices/:project",

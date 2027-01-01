@@ -154,6 +154,25 @@ project "Boiler House"
   The connection is a long poll over the same pinned HTTPS, not a socket of its own: it passes
   every proxy that passes HTTPS, and needs nothing beyond what pairing already trusts.
 
+### 2.7 Plant recovery
+
+An engineering node can keep an encrypted archive of the saved plant and its device
+projects independently of the executable slice sent to each device. Backup is opt-in.
+An administrator selects local storage, one assigned remote, all assigned remotes or
+a set of paired nodes. A required backup gates the plant download routes.
+
+The recovery kit contains the age identity and the source's Ed25519 public key.
+Only the public recipient and signer pin belong to the policy. The source signs the
+digest covering archive metadata and encrypted payload. A paired Engineer can store,
+list and fetch encrypted archives at `POST /api/v1/recovery/archives`. Administrative
+commands at `POST /api/v1/recovery` keep the private kit out of peer requests and MCP.
+The destination verifies the signature against the kit before decryption.
+
+Restore creates unused project IDs after explicit review. It remaps owned projects,
+clears node assignments, removes generated routing tables and turns off automatic RUN.
+Activation and hardware commissioning require separate decisions. See the
+[recovery guide](../../docs/guides/plant-recovery.md) for storage limits and exclusions.
+
 ## 3. Order of work
 
 1. **Node identity and role**: `node.json`, `GET /api/v1/node`, Settings → Node, MCP tools; the

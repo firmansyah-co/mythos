@@ -62,6 +62,8 @@ pub const POLICY: &[(&str, &str, Access)] = &[
     // Plant projects (ADR-012 §2.4): an engineer changes the devices and downloads; a download
     // reaches a node as a slice, which that node accepts from an engineer (a paired node is
     // granted the role it was given).
+    ("POST", "/api/v1/recovery", A),
+    ("POST", "/api/v1/recovery/archives", E),
     ("GET", "/api/v1/projects/:id/plant", V),
     ("PUT", "/api/v1/projects/:id/plant/devices/:device", E),
     ("DELETE", "/api/v1/projects/:id/plant/devices/:device", E),

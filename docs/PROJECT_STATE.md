@@ -126,6 +126,14 @@ Physical display hardware and firmware delivery were not tested.
 
 ### Product profiles and deployment
 
+- [Plant recovery](guides/plant-recovery.md) is available in Deployment Center and
+  `mythosctl recovery`. Administrator-configured full saved plant archives use age
+  encryption, pinned Ed25519 signatures, offline exports and optional paired replicas.
+  A required pre-download backup blocks on missing copies. Verified restore creates
+  new inactive projects for a plant or one device with assignments cleared and RUN
+  disabled. Format 1 covers one plant level. Live state, failover, schema migration
+  and automated repository retention remain outside this slice. The three-server
+  exercise is `python3 scripts/test-plant-recovery.py` after building the server and CLI.
 - The target product split is documented as IDE, Logic Runtime, HMI Runtime, connector packs,
   optional local simulation, controller convenience profile and device tools.
 - A first product-profile slice is implemented. `package-release.py`, `install.sh` and

@@ -325,3 +325,71 @@ describe('Deployment Center management', () => {
     expect(view.textContent).not.toContain('Uninstall');
   });
 });
+
+describe('Recovery', () => {
+  const entry = { id: 'f'.repeat(64), project: 'Line', created_unix_ms: 12000, source: 'plant-node', host_version: '1.0', key_id: 'k'.repeat(64) };
+
+  function recoveryController() {
+    const calls: Record<string, unknown>[] = [];
+    const kit = { public: { recipient: 'recipient', signer: 'pin' }, identity: 'offline-test-identity' };
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const json = (value: unknown) => new Response(JSON.stringify(value));
+      if (path === '/api/v1/projects') return json(['Line']);
+      if (path === '/api/v1/pairings') return json({ peers: [{ id: 'peer', name: 'Spare' }] });
+      if (path !== '/api/v1/recovery') return json({});
+      const body = JSON.parse(String(init?.body));
+      calls.push(body);
+      if (body.action === 'list') return json({ archives: [entry] });
+      if (body.action === 'restore') return json({ archive: entry, revision: 'reviewed', restored: body.confirm,
+        projects: [{ source: 'Line', destination: body.destination, version: '1', files: 3, stopped: ['VM'] }], devices: [] });
+      return json(null);
+    }));
+    return {
+      calls,
+      selectKit(view: HTMLElement) {
+        const input = view.querySelector('input[aria-label="Recovery kit"]')!;
+        Object.defineProperty(input, 'files', { value: [new File([JSON.stringify(kit)], 'kit.json')] });
+        act(() => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+      },
+    };
+  }
+
+  it('can set a policy without sending private key material', async () => {
+    const { calls, selectKit } = recoveryController();
+    const view = render(<DeploymentCenterSettings />);
+    clickButton(view, 'Recovery');
+    await settle();
+    clickButton(view, 'Configure');
+    selectKit(view);
+    clickButton(view, 'Save policy');
+    await settle();
+    expect(calls.find((c) => c.action === 'configure')).toEqual({
+      action: 'configure', project: 'Line', policy: { mode: 'replicated', peers: [], before_deploy: true,
+        public: { recipient: 'recipient', signer: 'pin' } },
+    });
+    expect(JSON.stringify(calls)).not.toContain('offline-test-identity');
+  });
+
+  it('previews without an open project, invalidates edits and confirms only the reviewed copy', async () => {
+    const { calls, selectKit } = recoveryController();
+    const view = render(<DeploymentCenterSettings />);
+    clickButton(view, 'Recovery');
+    await settle();
+    clickButton(view, 'Restore');
+    selectKit(view);
+    typeInto(view.querySelector('[aria-label="New project ID"]'), 'First');
+    clickButton(view, 'Verify and preview');
+    await settle();
+    expect(view.textContent).toContain('Automatic RUN disabled for VM');
+    typeInto(view.querySelector('[aria-label="New project ID"]'), 'New');
+    expect(view.textContent).not.toContain('Restore inactive copy');
+    clickButton(view, 'Verify and preview');
+    await settle();
+    clickButton(view, 'Restore inactive copy');
+    await settle();
+    expect(calls.filter((c) => c.action === 'restore').map((c) => [c.destination, c.confirm, c.revision]))
+      .toEqual([['First', false, undefined], ['New', false, undefined], ['New', true, 'reviewed']]);
+    expect(view.textContent).toContain('Restored New as an inactive copy');
+  });
+});
