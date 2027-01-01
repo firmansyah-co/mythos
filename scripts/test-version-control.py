@@ -11,7 +11,8 @@ def main(work):
         api("projects", {"id": "line", "name": "Line", "author": "", "description": ""})
         api("projects/line/plant/devices/plc", {"name": "Mixer"}, "PUT")
         original = api("projects/active")
-        path = work / "workstation/line--plc/logic/draft/Motor.st"
+        path = work / "workstation/line--plc/logic/programs/Motor.st"
+        path.parent.mkdir(exist_ok=True)
         path.write_text("PROGRAM Motor\nEND_PROGRAM\n")
         assert not cli("vcs", "status", "line")["enabled"]
         status = cli("vcs", "init", "line")
@@ -25,22 +26,27 @@ def main(work):
         print("PASS local plant commit with devices, sign-out and offline GitHub refusal")
         path.write_text("PROGRAM Motor\n// reviewed change\nEND_PROGRAM\n")
         cli("vcs", "commit", "line", "-m", "Stale", "--revision", status["revision"], fails="changed")
-        diff = cli("vcs", "diff", "line")
+        relative = "line--plc/logic/programs/Motor.st"
+        info = cli("vcs", "blame", "line", relative)
+        assert info["lines"] == [first["commit"], None, first["commit"]]
+        diff = cli("vcs", "diff", "line", "--path", relative)
         assert "+// reviewed change" in diff["diff"]
         status = cli("vcs", "status", "line")
         last = cli("vcs", "commit", "line", "-m", "Comment", "--revision", status["revision"])
         assert cli("vcs", "diff", "line", "--reference", last["commit"],
                    "--base", first["commit"])["diff"] == diff["diff"]
-        assert [v["id"] for v in cli("vcs", "log", "line")["commits"]] == [
+        assert [v["id"] for v in cli("vcs", "log", "line", "--path", relative)["commits"]] == [
             last["commit"], first["commit"]
         ]
+        assert cli("vcs", "blame", "line", relative, "--reference", last["commit"])["lines"][1] == last["commit"]
+        print("PASS per-file log, diff, committed and uncommitted line blame")
         print("PASS revision-bound commit, history and diff against saved files and commits")
         restore = ["vcs", "restore", "line", "--reference", first["commit"], "--as", "copy"]
         review = cli(*restore)
         assert not review["restored"] and "copy" not in api("projects")
         cli(*restore, "--confirm", "wrong", fails="Review")
         assert cli(*restore, "--confirm", review["revision"])["restored"]
-        restored = work / "workstation/copy--plc/logic/draft/Motor.st"
+        restored = work / "workstation/copy--plc/logic/programs/Motor.st"
         assert "reviewed change" not in restored.read_text()
         assert not cli("vcs", "status", "copy")["enabled"]
         assert api("projects/active") == original

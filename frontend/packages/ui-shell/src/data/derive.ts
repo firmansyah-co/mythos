@@ -89,7 +89,7 @@ export function editorTitle(
     case 'overview':
       return 'Project overview';
     case 'version-control':
-      return 'Version Control';
+      return editor.target ? 'History · ' + editor.target.split('/').pop() : 'Version Control';
     case 'global-tags':
       return 'Global Tag Browser';
     case 'plant':
@@ -124,7 +124,7 @@ export function editorPath(
     case 'overview':
       return [projectName, 'Project overview'];
     case 'version-control':
-      return [projectName, 'Version Control'];
+      return editor.target ? [projectName, 'Version Control', editor.target] : [projectName, 'Version Control'];
     case 'global-tags':
       return [projectName, 'Global Tag Browser'];
     case 'plant':

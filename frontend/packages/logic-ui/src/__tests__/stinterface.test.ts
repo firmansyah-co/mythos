@@ -14,6 +14,11 @@ describe('Structured Text variable interface', () => {
     expect(composeStInterface(model, model.rows, model.script, model.body)).toContain('Speed := Enable;');
   });
 
+  it('maps the first visible instruction back to its physical line for diagnostics and blame', () => {
+    expect(parseStInterface('PROGRAM Main\nstep();\nEND_PROGRAM').bodyLine).toBe(2);
+    expect(parseStInterface('PROGRAM Main\r\nVAR n : INT; END_VAR\r\n\r\nstep();\r\nEND_PROGRAM').bodyLine).toBe(4);
+  });
+
   it('keeps declaration section and retain metadata in table serialization', () => {
     const rows = parseStDeclarations('VAR_INPUT RETAIN\n  A : BOOL;\nEND_VAR\nVAR\n  Count : DINT := 2;\nEND_VAR');
     expect(rows).toEqual([

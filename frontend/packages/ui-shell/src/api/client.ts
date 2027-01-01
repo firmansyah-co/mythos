@@ -819,6 +819,9 @@ async function call(path: string, init?: RequestInit): Promise<Response> {
     );
   }
   if (response.status === 401 && !path.startsWith('/api/v1/auth/')) onUnauthorized?.(requestEpoch);
+  if (response.ok && init?.method && init.method !== 'GET' && path.startsWith('/api/v1/projects/')) {
+    window.dispatchEvent(new Event('mythos-project-write'));
+  }
   return response;
 }
 

@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
-import { ChevronRight, X } from 'lucide-react';
+import { ChevronRight, GitBranch, History, X } from 'lucide-react';
 import { editorPath } from '../data/derive';
+import { filesForEditor, useVersions } from '../data/versions';
 import { useTelemetry } from '../data/telemetry';
 import { useWorkbench, type EditorRef } from '../data/workbench';
 import { ConnectionDiagnostics } from '../editors/ConnectionDiagnostics';
@@ -48,7 +49,7 @@ function EditorBody({ editor }: { editor: EditorRef }) {
     case 'overview':
       return <ProjectOverview />;
     case 'version-control':
-      return <Suspense fallback={<p className="muted">Opening version control…</p>}><VersionControl /></Suspense>;
+      return <Suspense fallback={<p className="muted">Opening version control…</p>}><VersionControl path={editor.target} /></Suspense>;
     case 'global-tags':
       return <Suspense fallback={<p className="muted">Loading tag browser…</p>}><GlobalTagBrowser /></Suspense>;
     case 'plant':
@@ -84,6 +85,8 @@ export function WorkArea() {
   const editors = useWorkbench((state) => state.editors);
   const activeEditorId = useWorkbench((state) => state.activeEditorId);
   const closeEditor = useWorkbench((state) => state.closeEditor);
+  const versions = useVersions((s) => s.status);
+  const openEditor = useWorkbench((s) => s.openEditor);
   const stream = useTelemetry((state) => state.stream);
   const names = useEditorNames();
   const modules = useModuleUi();
@@ -98,6 +101,7 @@ export function WorkArea() {
     );
   }
 
+  const files = filesForEditor(versions, editor.id, modules.editors);
   const path = editorPath(editor, project.name, names, modules);
   // The tag table and a module's live editors (an HMI screen) show values from the stream.
   const live = editor.kind === 'tags' || editor.kind === 'global-tags' || moduleEditor(modules, editor.kind)?.item.live === true;
@@ -114,6 +118,14 @@ export function WorkArea() {
             </span>
           ))}
         </div>
+        {versions && editor.kind !== 'version-control' && <>
+          {files[0] && <button type="button" className="icon-btn" title={'File history · ' + files[0]} aria-label="File history"
+            onClick={() => openEditor('version-control', files[0])}><History size={15} aria-hidden /></button>}
+          <button type="button" className="workarea__versions" title={'Version Control · ' + versions.changes.length + ' saved changes'}
+            aria-label={versions.branch + ' · ' + versions.changes.length + ' saved changes · Open version control'} onClick={() => openEditor('version-control')}>
+            <GitBranch size={14} aria-hidden />{versions.branch} · {versions.changes.length}
+          </button>
+        </>}
         {online && <span className="workarea__online">ONLINE</span>}
         <button
           type="button"

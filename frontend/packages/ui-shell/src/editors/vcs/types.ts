@@ -18,6 +18,7 @@ export interface Status {
   binding: Binding | null;
   changes: { path: string; kind: 'added' | 'modified' | 'deleted'; bytes: number }[];
   excluded: string[];
+  paths: string[];
   files: number;
 }
 export interface Commit { id: string; author: string; message: string; timestamp: number }

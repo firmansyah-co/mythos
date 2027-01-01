@@ -32,10 +32,24 @@ pub(super) enum Action {
     /// List saved changes, exclusions, repository binding and review revision.
     Status { project: String },
     /// List the latest 100 commits.
-    Log { project: String },
+    Log {
+        project: String,
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Attribute each saved line to a commit. Null marks an uncommitted line.
+    Blame {
+        project: String,
+        /// Repository-relative path from vcs status, including the project ID.
+        path: String,
+        #[arg(long)]
+        reference: Option<String>,
+    },
     /// Compare saved files to HEAD, a commit to its parent, or two revisions.
     Diff {
         project: String,
+        #[arg(long)]
+        path: Option<String>,
         #[arg(long)]
         reference: Option<String>,
         #[arg(long)]
@@ -145,12 +159,20 @@ impl Action {
             }
             Init { project } => json!({"action":"init","project":project}),
             Status { project } => json!({"action":"status","project":project}),
-            Log { project } => json!({"action":"log","project":project}),
+            Log { project, path } => json!({"action":"log","project":project,"path":path}),
+            Blame {
+                project,
+                path,
+                reference,
+            } => json!({"action":"blame","project":project,"path":path,"reference":reference}),
             Diff {
                 project,
                 reference,
                 base,
-            } => json!({"action":"diff","project":project,"reference":reference,"base":base}),
+                path,
+            } => {
+                json!({"action":"diff","project":project,"reference":reference,"base":base,"path":path})
+            }
             Commit {
                 project,
                 revision,
@@ -251,6 +273,48 @@ impl Action {
         }
         Ok(answer)
     }
+}
+
+/// Render trusted formatting only. Source and Git identities can contain
+/// terminal control characters even when the original file is valid UTF-8.
+pub(super) fn print_blame(answer: &Value) -> Result<(), String> {
+    fn printable(text: &str) -> String {
+        text.chars()
+            .map(|ch| {
+                if ch.is_control() && ch != '\t' {
+                    '�'
+                } else {
+                    ch
+                }
+            })
+            .collect()
+    }
+    let source = answer["source"].as_str().ok_or("Missing blame source")?;
+    let ids = answer["lines"].as_array().ok_or("Missing line history")?;
+    if source.lines().count() != ids.len() {
+        return Err("Incomplete line history".into());
+    }
+    for (index, (text, id)) in source.lines().zip(ids).enumerate() {
+        let (short, author) = if id.is_null() {
+            ("-", "Uncommitted")
+        } else {
+            let hash = id.as_str().ok_or("Invalid commit ID")?;
+            (
+                hash.get(..10).ok_or("Invalid commit ID")?,
+                answer["commits"][hash]["author"]
+                    .as_str()
+                    .ok_or("Missing author")?,
+            )
+        };
+        println!(
+            "{:<10}  {:<22} {:>5}  {}",
+            printable(short),
+            printable(author),
+            index + 1,
+            printable(text)
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -167,6 +167,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: TYPE_EDITOR,
+      versionFiles: (name) => ['data/types/' + name + '.st'],
       title: (name) => ['User types', name ?? ''],
       mount: (container, { target }) =>
         draw(container, <TypeEditor name={target ?? ''} onRemoved={(name) => host.closeEditor(TYPE_EDITOR, name)} />),
@@ -176,6 +177,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: BLOCK_EDITOR,
+      versionFiles: () => ['data/blocks.json'],
       title: (name) => ['Data blocks', name ?? ''],
       mount: (container, { target }) =>
         draw(container, <BlockEditor name={target ?? ''} onRemoved={(name) => host.closeEditor(BLOCK_EDITOR, name)} />),

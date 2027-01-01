@@ -26,6 +26,7 @@ fn engineering(path: &str) -> bool {
         | "hmi/screens/draft/screens.json" => true,
         _ => {
             (path.starts_with("logic/") && (path.ends_with(".st") || path.ends_with(".xml")))
+                || (path.starts_with("data/types/") && path.ends_with(".st"))
                 || (path.starts_with("notes/") && path.ends_with(".txt"))
         }
     }
@@ -237,7 +238,7 @@ impl Repo {
         Ok(
             json!({"project":self.project,"enabled":true,"branch":"main","head":self.head,
             "binding":self.binding,"changes":changed,"excluded":excluded,"files":files.len(),
-            "revision":self.revision(&files)?}),
+            "paths":files.keys().collect::<Vec<_>>(),"revision":self.revision(&files)?}),
         )
     }
 
@@ -317,10 +318,26 @@ impl Repo {
         Ok(json!({"commit":id,"project":self.project,"message":message,"files":files.len()}))
     }
 
-    pub(super) fn history(&self) -> Result<Value> {
+    pub(super) fn check_path(&self, path: &str) -> Result<()> {
+        let (project, name) = path.split_once('/').context("Select a project file")?;
+        ensure!(
+            snapshot::valid_path(path)
+                && (project == self.project || project.starts_with(&format!("{}--", self.project)))
+                && engineering(name),
+            "Select an engineering file in this plant"
+        );
+        Ok(())
+    }
+
+    pub(super) fn history(&self, path: Option<&str>) -> Result<Value> {
+        if let Some(file) = path {
+            self.check_path(file)?;
+        }
         let mut commits = Vec::new();
         if let Some(head) = &self.head {
-            let raw = self.text(&["log", "-100", "--format=%H%x00%ct%x00%an%x00%s", head, "--"])?;
+            let mut args = vec!["log", "-100", "--format=%H%x00%ct%x00%an%x00%s", head, "--"];
+            args.extend(path);
+            let raw = self.text(&args)?;
             for line in raw.lines() {
                 let mut parts = line.splitn(4, '\0');
                 let id = parts.next().context("Missing commit")?;
@@ -333,7 +350,7 @@ impl Repo {
         Ok(json!({"commits":commits}))
     }
 
-    fn resolve(&self, reference: &str) -> Result<String> {
+    pub(super) fn resolve(&self, reference: &str) -> Result<String> {
         if reference == "upstream" {
             return self
                 .binding
@@ -359,8 +376,9 @@ impl Repo {
         storage: &ControllerStorage,
         reference: Option<String>,
         base: Option<String>,
+        path: Option<&str>,
     ) -> Result<Value> {
-        let (a, b, from, to) = if let Some(reference) = reference {
+        let (mut a, mut b, from, to) = if let Some(reference) = reference {
             let id = self.resolve(&reference)?;
             let parent = if let Some(base) = base {
                 Some(self.resolve(&base)?)
@@ -388,6 +406,12 @@ impl Repo {
                 None,
             )
         };
+        if let Some(path) = path {
+            self.check_path(path)?;
+            a.retain(|name, _| name == path);
+            b.retain(|name, _| name == path);
+            ensure!(!a.is_empty() || !b.is_empty(), "File absent on both sides");
+        }
         let (patch, truncated) = super::super::difference(&a, &b, self.git.deadline)?;
         Ok(
             json!({"diff":patch,"truncated":truncated,"base":from,"commit":to,"changes":changes(&a,&b),

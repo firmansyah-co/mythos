@@ -20,6 +20,10 @@ export function host(): WorkbenchHost {
   return current;
 }
 
+export function versions() {
+  return current?.versions;
+}
+
 const EMPTY_TELEMETRY: TelemetrySnapshot = { tags: new Map(), stream: 'IDLE', lastBatchAtMs: null };
 const EMPTY_CONTROLLER: ControllerView = {
   activeProjectId: undefined,

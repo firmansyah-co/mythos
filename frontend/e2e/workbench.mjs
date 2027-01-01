@@ -3406,6 +3406,25 @@ END_FUNCTION_BLOCK
   await shot('e2e_vcs_github');
   await evaluate(`document.querySelector('.workarea__close').click()`);
   await sleep(200);
+  await treeView('pous');
+  const vcsProgram = '[data-tree-editor="logic-program:Doubler"]:not([data-tree-reference])';
+  await until(`__t.has('${vcsProgram}')`);
+  await evaluate(`document.querySelector('${vcsProgram}').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  check('the saved ST body shows its commit in the editor',
+    !!(await until(`__t.text('.logic-line-history button')[0]?.includes('Initial engineering version')`)));
+  await shot('e2e_vcs_inline');
+  await evaluate(`document.querySelector('.logic-line-history button').click()`);
+  check('the editor opens history for the exact program file',
+    !!(await until(`document.querySelector('[aria-label="Project file"]')?.value === 'plant_a/logic/programs/Doubler.st'`)));
+  await evaluate(`__t.click('Blame')`);
+  check('file blame includes the header, declarations and program body',
+    !!(await until(`__t.text('.vcs-line')[0]?.includes('PROGRAM Doubler') && __t.text('.vcs-line')[3]?.includes('ticks :=')`)));
+  await shot('e2e_vcs_blame');
+  await evaluate(`document.querySelector('.vcs-line button').click()`);
+  check('a blame line opens its commit diff', !!(await until(`__t.has('.vcs-timeline .git-file')`)));
+  await evaluate(`document.querySelector('.workarea__close').click()`); await sleep(300);
+  await evaluate(`document.querySelector('.workarea__close').click()`); await sleep(300);
+  await treeView('devices');
 
   // 10. Settings: the administrator's account and the controller's accounts.
   await evaluate(`__t.click('Project')`); await sleep(150);

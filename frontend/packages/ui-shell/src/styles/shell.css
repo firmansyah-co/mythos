@@ -1863,3 +1863,20 @@ td .tagvalue {
   }
   .pv[data-layout="canvas"] .toolbar__responsive [aria-pressed="true"] { background: var(--c-select); }
 }
+
+/* Git marks describe saved files. The editor's unsaved asterisk remains independent. */
+.tree__node[data-vcs]::after {
+  margin-left: auto;
+  padding: 0 5px;
+  font: 600 var(--fs-sm) var(--font-mono);
+}
+.tree__node[data-vcs="added"]::after { content: 'A'; color: var(--c-good); }
+.tree__node[data-vcs="modified"]::after { content: 'M'; color: var(--c-accent); }
+.tree__node[data-vcs="deleted"]::after { content: 'D'; color: var(--c-bad); }
+.tree__node[data-vcs][aria-selected="true"]::after { color: inherit; }
+.workarea__versions {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  color: inherit; font: inherit; background: transparent;
+  border: 1px solid currentColor; border-radius: 4px; padding: 2px 6px; cursor: pointer;
+}
+.workarea__versions:hover { color: var(--c-text); background: var(--c-surface); }

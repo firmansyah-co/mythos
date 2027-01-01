@@ -770,6 +770,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         let answer = online(&cli)?;
         if cli.json {
             println!("{answer}");
+        } else if matches!(
+            cli.command,
+            Command::Vcs {
+                action: vcs::Action::Blame { .. }
+            }
+        ) {
+            vcs::print_blame(&answer)?;
         } else {
             println!("{}", serde_json::to_string_pretty(&answer)?);
         }

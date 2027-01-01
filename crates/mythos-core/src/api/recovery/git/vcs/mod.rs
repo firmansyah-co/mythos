@@ -1,5 +1,6 @@
 //! Version control is scoped to saved plant projects. Only this route can
 //! mutate the managed bare repository. Neither Git nor GitHub applies a plant.
+mod blame;
 mod github;
 mod local;
 mod remote;
@@ -34,9 +35,16 @@ enum Action {
     },
     Log {
         project: String,
+        path: Option<String>,
+    },
+    Blame {
+        project: String,
+        path: String,
+        reference: Option<String>,
     },
     Diff {
         project: String,
+        path: Option<String>,
         reference: Option<String>,
         base: Option<String>,
     },
@@ -170,7 +178,8 @@ fn run(storage: &ControllerStorage, key: &str, user: &str, action: Action) -> Re
         Request { project, .. }
         | Init { project }
         | Status { project }
-        | Log { project }
+        | Log { project, .. }
+        | Blame { project, .. }
         | Diff { project, .. }
         | Commit { project, .. }
         | Restore { project, .. }
@@ -199,10 +208,16 @@ fn run(storage: &ControllerStorage, key: &str, user: &str, action: Action) -> Re
     let mut repo = Repo::open(dir, id)?;
     match action {
         Init { .. } | Status { .. } => repo.status(storage),
-        Log { .. } => repo.history(),
+        Log { path, .. } => repo.history(path.as_deref()),
+        Blame {
+            path, reference, ..
+        } => repo.blame(storage, &path, reference.as_deref()),
         Diff {
-            reference, base, ..
-        } => repo.diff(storage, reference, base),
+            reference,
+            base,
+            path,
+            ..
+        } => repo.diff(storage, reference, base, path.as_deref()),
         Commit {
             message, revision, ..
         } => repo.commit(storage, user, &message, &revision),

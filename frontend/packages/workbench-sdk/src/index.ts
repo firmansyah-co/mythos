@@ -232,6 +232,8 @@ export interface Editor {
   /** Optional read-only comparison of complete source revisions. Null means the
    * file is absent on that side. Decline unsupported inputs for a text fallback. */
   compareXml?: (before: string | null, after: string | null) => Mount<void> | undefined;
+  /** Candidate saved files, relative to the current project. Shared files may cover several objects. */
+  versionFiles?: (target?: string) => string[];
   mount: Mount<EditorContext>;
 }
 
@@ -300,7 +302,21 @@ export function refusalText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+/** One entry per physical source line. Null means saved but uncommitted. */
+export interface FileBlame {
+  source: string;
+  lines: (string | null)[];
+  commits: Record<string, { id: string; author: string; timestamp: number; message: string }>;
+}
+
 export interface WorkbenchHost {
+  /** Optional host service for read-only inline history in module editors. */
+  versions?: {
+    subscribe(listener: () => void): Dispose;
+    revision(): string | undefined;
+    blame(relative: string): Promise<FileBlame>;
+    inspect(relative: string): void;
+  };
   /** The version of this contract the workbench speaks. */
   readonly sdk: 1;
 

@@ -6,16 +6,18 @@ import { useSession } from '../../data/session';
 import { isDirty, useIoConfig } from '../../data/ioConfig';
 import { useModuleUi } from '../../modules/registry';
 import { Changes, type Patch } from './Changes';
+import { FileHistory } from './FileHistory';
 import { GitHubPanel } from './GitHubPanel';
 import { OperationDrawer } from './OperationDrawer';
 import type { Auth, Commit, Receipt, Status, Task } from './types';
 import './vcs.css';
 
-type Tab = 'Changes' | 'History' | 'GitHub';
+type Tab = 'Changes' | 'Files' | 'History' | 'GitHub';
 const short = (id: string) => id.slice(0, 10);
 
-export function Workspace({ project }: { project: string }) {
-  const [tab, setTab] = useState<Tab>('Changes');
+export function Workspace({ project, path }: { project: string; path?: string }) {
+  const [tab, setTab] = useState<Tab>(path ? 'Files' : 'Changes');
+  const [file, setFile] = useState(path);
   const [status, setStatus] = useState<Status>();
   const [auth, setAuth] = useState<Auth>();
   const [history, setHistory] = useState<Commit[]>([]);
@@ -44,6 +46,7 @@ export function Workspace({ project }: { project: string }) {
     void api.vcs<Status>({ action: 'status', project }).then(async (next) => {
       if (!live) return;
       setStatus(next);
+      window.dispatchEvent(new Event('mythos-project-write'));
       if (!next.enabled) return;
       const entries = await api.vcs<{ commits: Commit[] }>({ action: 'log', project });
       if (live) setHistory(entries.commits);
@@ -109,9 +112,10 @@ export function Workspace({ project }: { project: string }) {
       </section>}
       {status?.enabled && <>
         <div className="deploy-tabs" role="group" aria-label="Version control view">
-          {(['Changes', 'History', 'GitHub'] as const).map((label) =>
+          {(['Changes', 'Files', 'History', 'GitHub'] as const).map((label) =>
             <button key={label} disabled={disabled} aria-pressed={tab === label} onClick={() => changeTab(label)}>{label}</button>)}
         </div>
+        {tab === 'Files' && <FileHistory key={status.revision} status={status} initial={file} />}
         {tab === 'Changes' && <>
           <section className="deploy-panel">
             <div className="recovery-bar">
@@ -120,8 +124,8 @@ export function Workspace({ project }: { project: string }) {
               {status.changes.length > 0 && <button className="btn" disabled={disabled} onClick={() => void local('diff')}>Review diff</button>}
               {!status.changes.length && status.head && <button className="btn" onClick={() => changeTab('GitHub')}>{status.binding ? 'Open GitHub' : 'Publish to GitHub'}<ChevronRight size={14} aria-hidden /></button>}
             </div>
-            {status.changes.length > 0 && <div className="vcs-files">{status.changes.map((item) => <div key={item.path}>
-              <span className={'vcs-' + item.kind}>{item.kind}</span><code>{item.path}</code><small>{item.bytes} B</small>
+            {status.changes.length > 0 && <div className="vcs-files" tabIndex={0} role="region" aria-label="Saved files">{status.changes.map((item) => <div key={item.path}>
+              <span className={'vcs-' + item.kind}>{item.kind}</span><button className="vcs-path" title="Open file history" onClick={() => { setFile(item.path); changeTab('Files'); }}>{item.path}</button><small>{item.bytes} B</small>
             </div>)}</div>}
             {!!status.excluded.length && <details className="vcs-excluded"><summary>{status.excluded.length} files excluded</summary>{status.excluded.map((file) => <code key={file}>{file}</code>)}</details>}
             {dirty && <footer>Save your open edits and refresh before committing.</footer>}
@@ -170,9 +174,9 @@ export function Workspace({ project }: { project: string }) {
   </div>;
 }
 
-export default function VersionControl() {
+export default function VersionControl({ path }: { path?: string }) {
   const project = useWorkbench((s) => s.project);
   const admin = useSession((s) => s.user?.role === 'admin');
   if (!admin || !project) return <p>Open a project with an administrator account.</p>;
-  return <Workspace key={addressOf(project).id} project={addressOf(project).id} />;
+  return <Workspace key={addressOf(project).id + ':' + (path ?? '')} path={path} project={addressOf(project).id} />;
 }

@@ -156,6 +156,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: 'screen',
+      versionFiles: () => ['hmi/screens/draft/screens.json', 'hmi/screens/active/screens.json'],
       layout: 'canvas',
       live: true,
       title: (screenId) => [
@@ -193,6 +194,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: 'faceplate-type',
+      versionFiles: () => ['hmi/faceplates/draft/types.json', 'hmi/faceplates/active/types.json'],
       title: (typeId) => [
         'Faceplates',
         useFaceplates.getState().types.find((type) => type.id === typeId)?.name ?? 'removed',
@@ -208,6 +210,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: 'faceplate-instance',
+      versionFiles: () => ['hmi/faceplates/instances.json'],
       title: (instanceId) => [
         'Faceplates',
         useFaceplates.getState().instances.find((instance) => instance.id === instanceId)?.name ?? 'removed',

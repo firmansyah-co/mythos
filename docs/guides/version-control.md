@@ -50,6 +50,45 @@ secret patterns can block a commit. Inspect all changes yourself, including
 notes, URLs, network addresses and commit messages. Automated checks can
 miss sensitive information.
 
+## Inspect a single file in the IDE
+
+Once enabled, the editor header shows the current branch and the number of
+saved changes. Select it to review the project. The tree marks added, modified
+and deleted backing files with **A**, **M** or **D** when the object is still
+present. The unsaved asterisk is independent. The full deletion list is in
+**Changes**. Status refreshes after a local save or when the window regains
+focus. Use **Refresh version control** to check changes from another client.
+
+Open **File history** from an editor header or a tree context menu. Modules
+declare their relevant files. **Files** in Version Control also lists every
+tracked path, including owned device files. Data types live in
+`data/types/*.st`. Many objects share one JSON document, such as HMI screens
+or data blocks. Their history covers that entire document.
+
+- **Diff** compares the saved file against the last commit. Select an earlier
+  revision to see that commit against its first parent.
+- **Blame** shows the Git author and revision for each line. Select a hash to
+  open the change. An ST program or library editor shows the selected line's
+  author, hash and summary inline. Click the annotation to open its file.
+  Unsaved edits suppress attribution. Saved lines outside Git read
+  **Uncommitted**. The editor accounts for declarations hidden above the body.
+- Diagrams use the visual comparison. Blame on XML describes physical XML
+  lines. It cannot establish authorship of a graphical symbol. The file log
+  covers up to 100 commits at the chosen path. Look up earlier names separately
+  after a rename. Blame supports UTF-8 source up to 512 KiB and 10,000 lines.
+
+Use repository-relative paths from `vcs status`, including the owning project ID.
+Plain CLI blame prints the abbreviated commit ID, author, line number and code.
+With `--json`, `lines` maps physical line numbers to commit IDs or null, alongside
+the full source and commit metadata.
+
+```sh
+mythosctl vcs log line --path line/logic/programs/Mixer.st
+mythosctl vcs diff line --path line/logic/programs/Mixer.st
+mythosctl vcs blame line line/logic/programs/Mixer.st
+mythosctl --json vcs blame line line/logic/programs/Mixer.st --reference HEAD
+```
+
 ## Connect a GitHub account
 
 Create or use a GitHub App with [device flow enabled](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token).

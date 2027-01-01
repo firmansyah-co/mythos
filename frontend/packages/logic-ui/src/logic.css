@@ -1070,3 +1070,16 @@ button.logic-diagnostic:hover {
   .logic-diff__sides { grid-template-columns: minmax(0, 1fr); }
   .logic-diff__sides section + section { border-left: none; }
 }
+
+.logic-source__line[data-uncommitted] { box-shadow: inset 3px 0 var(--c-accent); }
+.logic-line-history {
+  position: absolute; inset-inline: 8px; display: flex; align-items: center; gap: 3ch;
+  height: 1.5em; pointer-events: none; overflow: hidden;
+}
+.logic-line-history > span { flex: none; visibility: hidden; white-space: pre; tab-size: 2; }
+.logic-line-history button {
+  padding: 0; margin: 0; border: none; background: none; cursor: pointer;
+  font: inherit; color: var(--c-text-muted); pointer-events: auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.logic-line-history button:hover { color: var(--c-accent); text-decoration: underline; }

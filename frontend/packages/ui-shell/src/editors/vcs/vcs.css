@@ -49,3 +49,22 @@
   .vcs-files > div { grid-template-columns: 62px minmax(0,1fr); }
   .vcs-files small { display: none; }
 }
+.vcs-timeline .deploy-row { align-items: end; }
+.vcs-timeline label { display: grid; gap: 5px; flex: 1 1 190px; min-width: 0; font-weight: 600; }
+.vcs-timeline select { width: 100%; min-width: 0; max-width: 100%; }
+.vcs-caption { margin: 0; padding: 8px 16px; color: var(--c-text-muted); overflow-wrap: anywhere; }
+.vcs-path, .vcs-line button {
+  border: 0; background: none; color: var(--c-text); text-align: left; cursor: pointer;
+  overflow-wrap: anywhere; font: inherit; padding: 0;
+}
+.vcs-path { font-family: var(--font-mono); }
+.vcs-path:hover, .vcs-line button:hover { color: var(--c-accent); text-decoration: underline; }
+.vcs-blame { overflow: auto; max-height: 60vh; border-top: 1px solid var(--c-rule); }
+.vcs-line { display: grid; grid-template-columns: 210px 48px 1fr; align-items: center; width: max-content; min-width: 100%; line-height: 1.8; }
+.vcs-line:hover { background: var(--c-hover); }
+.vcs-line > :first-child { position: sticky; left: 0; background: var(--c-surface-sunken); padding-inline: 12px; line-height: 1.8; }
+.vcs-line button { display: flex; gap: 10px; }
+.vcs-line span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vcs-line button code, .vcs-line > span { color: var(--c-accent); }
+.vcs-line small { text-align: right; padding-inline: 8px; user-select: none; }
+.vcs-line > code { white-space: pre; padding: 0 12px; }

@@ -335,6 +335,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: MANAGER,
+      versionFiles: () => ['logic/packages.json', 'logic/folders.json'],
       title: () => 'Library Manager',
       mount: (container, { project, target }) => draw(container,
         <LibraryManager project={project.id} folder={target?.startsWith('export/') ? target.slice(7) : undefined} />),
@@ -353,6 +354,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: EDITOR,
+      versionFiles: (name) => ['logic/programs/' + name + '.st', 'logic/programs/' + name + '.xml', 'logic/programs.json'],
       compareXml,
       live: true,
       title: (name) => ['Programs', name ?? ''],
@@ -364,6 +366,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: LIBRARY_EDITOR,
+      versionFiles: (name) => ['logic/library/' + name + '.st', 'logic/library/' + name + '.xml'],
       title: (name) => ['Library', name ?? ''],
       mount: (container, { target }) =>
         draw(container, <LibraryEditor name={target ?? ''} onClose={(name) => host.closeEditor(LIBRARY_EDITOR, name)} />),
@@ -373,6 +376,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.editor({
       kind: RUNTIME_EDITOR,
+      versionFiles: () => ['runtimes.json', 'logic/tasks.json'],
       title: (id) => ['Runtimes', id ?? ''],
       mount: (container, { target }) =>
         draw(container, <RuntimeEditor id={target ?? ''} onClose={(id) => host.closeEditor(RUNTIME_EDITOR, id)} />),

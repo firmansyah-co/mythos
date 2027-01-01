@@ -7,6 +7,7 @@ import { log, useLog } from '../data/log';
 import { useRuntimeScope } from '../data/scope';
 import { goOffline, goOnline, useTelemetry } from '../data/telemetry';
 import { useSession } from '../data/session';
+import { useProjectVersions } from '../data/versions';
 import { useWorkbench } from '../data/workbench';
 import { Inspector } from './Inspector';
 import { moveInTabRow } from './keyboard';
@@ -85,6 +86,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   }, [setPaneLayout]);
 
   const project = useWorkbench((state) => state.project);
+  useProjectVersions(admin ? project : null);
   const panes = useWorkbench((state) => state.panes);
   const editors = useWorkbench((state) => state.editors);
   const activeEditorId = useWorkbench((state) => state.activeEditorId);

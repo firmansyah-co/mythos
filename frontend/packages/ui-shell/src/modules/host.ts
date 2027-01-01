@@ -16,6 +16,7 @@ import type {
 } from '@mythos/workbench-sdk';
 import { ApiError, apiRequest, type ProjectConfig } from '../api/client';
 import { currentAlarmReport, useAlarms } from '../data/alarms';
+import { versionService } from '../data/versions';
 import { useController } from '../data/controller';
 import { useIoConfig } from '../data/ioConfig';
 import { leaveView } from '../data/kiosk';
@@ -140,6 +141,7 @@ export function alarmReport(): AlarmReport {
 export function createHost(module: string): WorkbenchHost {
   return {
     sdk: 1,
+    versions: versionService,
 
     project: () => asProject(useWorkbench.getState().project),
     onProject: (listener) =>

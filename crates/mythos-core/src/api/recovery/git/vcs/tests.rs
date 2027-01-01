@@ -349,3 +349,56 @@ fn pull_request_leaves_main_intact_and_unlink_preserves_versions() {
     assert!(status["binding"].is_null());
     assert_eq!(status["head"], next);
 }
+
+#[test]
+fn file_history_blame_and_diff_cover_saved_lines_and_device_data_types() {
+    let f = Fixture::new();
+    let path = "plant--mix/data/types/Batch.st";
+    fs::create_dir_all(f.storage.root_dir().join("plant--mix/data/types")).unwrap();
+    f.write(
+        path,
+        "TYPE Batch : STRUCT\r\n  level : INT;\r\nEND_STRUCT END_TYPE\r\n",
+    );
+    let query = || f.call(json!({"action":"blame","path":path})).unwrap();
+    assert_eq!(f.call(json!({"action":"init"})).unwrap()["enabled"], true);
+    assert_eq!(query()["lines"], json!([null, null, null]));
+    let first = f.commit("Data declarations");
+    let initial = query();
+    assert_eq!(initial["lines"], json!([first, first, first]));
+    assert_eq!(
+        initial["commits"][first.as_str().unwrap()]["author"],
+        "MythOS tester"
+    );
+    f.write("plant--mix/logic/main.xml", "<other/>");
+    f.commit("Unrelated logic change");
+    f.write(
+        path,
+        "TYPE Batch : STRUCT\r\n  level : REAL;\r\nEND_STRUCT END_TYPE\r\n",
+    );
+    assert_eq!(query()["lines"], json!([first, null, first]));
+    let second = f.commit("Change level type");
+    assert_eq!(query()["lines"], json!([first, second, first]));
+    let historical = f
+        .call(json!({"action":"blame","path":path,"reference":first}))
+        .unwrap();
+    assert_eq!(historical, initial);
+    let log = f.call(json!({"action":"log","path":path})).unwrap();
+    assert_eq!(log["commits"].as_array().unwrap().len(), 2);
+    assert_eq!(log["commits"][0]["id"], second);
+    let diff = f
+        .call(json!({"action":"diff","reference":second,"base":first,"path":path}))
+        .unwrap();
+    assert_eq!(diff["changes"].as_array().unwrap().len(), 1);
+    assert!(diff["diff"].as_str().unwrap().contains("level : REAL"));
+    assert_eq!(diff["xml_sources"], json!({}));
+    for wrong in [
+        "../plant/logic/demo.st",
+        "plant/.git/config",
+        "other/logic/main.xml",
+        "plant/logic/../secret.st",
+    ] {
+        for op in ["diff", "log", "blame"] {
+            assert!(f.call(json!({"action":op,"path":wrong})).is_err());
+        }
+    }
+}
