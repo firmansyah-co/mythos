@@ -2506,6 +2506,7 @@ dependencies = [
  "clap",
  "mythos-core",
  "mythos-hmi-runtime-core",
+ "mythos-logic-package",
  "mythos-logic-runtime-core",
  "mythos-pal",
  "mythos-update",
@@ -2563,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "mythos-data"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "async-trait",
  "mythos-logic-compiler",
@@ -2627,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "mythos-logic"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

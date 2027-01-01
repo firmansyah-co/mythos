@@ -2,6 +2,7 @@
 
 mod embedded;
 mod hmi;
+mod library;
 
 use clap::{Parser, Subcommand};
 use mythos_update::config::CliConfig;
@@ -39,8 +40,29 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Organize saved POUs and Data objects without changing source files.
+    Folders {
+        project: String,
+        /// Apply only to the layout returned by a previous list.
+        #[arg(long)]
+        revision: Option<String>,
+        #[command(subcommand)]
+        action: library::Folders,
+    },
+    /// Manage reusable project libraries.
+    Library {
+        project: String,
+        #[command(subcommand)]
+        action: library::Library,
+    },
     /// Create one PLC object from its declaration. The input file name is ignored.
-    ImportPou { project: String, file: PathBuf },
+    ImportPou {
+        project: String,
+        file: PathBuf,
+        /// Place the saved POU in an existing project folder.
+        #[arg(long)]
+        folder: Option<String>,
+    },
     /// Find direct references to a saved PRG, FC or FB in the project.
     FindReferences { project: String, name: String },
     /// Rename a PRG, FC or FB with its project references. Does not deploy.
@@ -380,6 +402,14 @@ fn online(cli: &Cli) -> Result<Value, String> {
     };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::Folders {
+            project,
+            revision,
+            action,
+        } => return action.execute(cli, &project_route(project, "logic/folders")?, revision),
+        Command::Library { project, action } => {
+            return action.execute(cli, &project_route(project, "logic")?)
+        }
         Command::FindReferences { project, name } => {
             if name.len() > 64
                 || !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
@@ -411,11 +441,17 @@ fn online(cli: &Cli) -> Result<Value, String> {
             }
             return Ok(result);
         }
-        Command::ImportPou { project, file } => {
-            let path = project_route(project, "logic/pous")?;
-            let source =
-                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-            return call(cli, "POST", &path, Some(json!({"source":source})));
+        Command::ImportPou {
+            project,
+            file,
+            folder,
+        } => {
+            return library::import(
+                cli,
+                &project_route(project, "logic")?,
+                file,
+                folder.as_deref(),
+            );
         }
         Command::Hmi { project, action } => {
             let path = project_route(project, "hmi/screens")?;
@@ -824,7 +860,7 @@ mod tests {
     fn pou_import_takes_only_a_direct_project_and_source_file() {
         let cli = Cli::try_parse_from(["mythosctl", "import-pou", "plant", "input.st"]).unwrap();
         assert!(
-            matches!(cli.command, Command::ImportPou { project, file } if project == "plant" && file == std::path::Path::new("input.st"))
+            matches!(cli.command, Command::ImportPou { project, file, folder: None } if project == "plant" && file == std::path::Path::new("input.st"))
         );
         let mut cli =
             Cli::try_parse_from(["mythosctl", "import-pou", "plant", "input.st"]).unwrap();

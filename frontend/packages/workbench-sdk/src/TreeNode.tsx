@@ -1,5 +1,5 @@
 // Optional React renderer. Each module bundles its own copy (ADR-011 §2.3).
-import { Children, useRef, useState, type ReactNode } from 'react';
+import { Children, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
 
 interface Action {
@@ -32,6 +32,8 @@ interface Props {
   onOpen?: () => void;
   onRename?: () => void;
   onFindReferences?: () => void;
+  actions?: Action[];
+  drag?: { start?: () => void; end: () => void; drop?: () => void; accepts?: () => boolean };
   create?: Create;
   action?: Action;
   collapsed?: boolean;
@@ -53,12 +55,23 @@ export function TreeNode({
   onOpen,
   onRename,
   onFindReferences,
+  actions,
+  drag,
   create,
   action,
   collapsed,
   children,
 }: Props) {
   const row = useRef<HTMLDivElement>(null);
+  // The host and dynamically loaded modules use independent React roots.
+  // Ask the focused row for its current actions when opening the context menu.
+  useLayoutEffect(() => {
+    const node = row.current;
+    if (!node || !actions?.length) return;
+    const collect = (event: Event) => (event as CustomEvent<Action[]>).detail.push(...actions);
+    node.addEventListener('mythos-tree-actions', collect);
+    return () => node.removeEventListener('mythos-tree-actions', collect);
+  }, [actions]);
   const [open, setOpen] = useState(!collapsed);
   const [adding, setAdding] = useState(false);
   const branch = Children.toArray(children).length > 0;
@@ -87,7 +100,7 @@ export function TreeNode({
           aria-expanded={branch ? open : undefined}
           aria-keyshortcuts={
             [add && 'Insert', onRename && 'F2', onFindReferences && 'Shift+F12',
-              (add || onRename || onFindReferences) && 'Shift+F10'].filter(Boolean).join(' ') || undefined
+              (add || onRename || onFindReferences || actions?.length) && 'Shift+F10'].filter(Boolean).join(' ') || undefined
           }
           aria-description={add ? `${add.label} with Insert. Shift+F10 for actions.` : undefined}
           tabIndex={0}
@@ -99,6 +112,27 @@ export function TreeNode({
           data-tree-rename={onRename ? true : undefined}
           className="tree__node"
           style={{ paddingLeft: 6 + depth * 16 }}
+          draggable={drag?.start ? true : undefined}
+          onDragStart={drag?.start && ((event) => {
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('application/x-mythos-project', label);
+            drag.start?.();
+          })}
+          onDragEnd={drag?.end}
+          onDragOver={drag?.drop && ((event) => {
+            if (!drag.accepts?.()) return;
+            event.preventDefault();
+            event.currentTarget.classList.add('tree__node--drop');
+          })}
+          onDragLeave={(event) => event.currentTarget.classList.remove('tree__node--drop')}
+          onDrop={drag?.drop && ((event) => {
+            event.currentTarget.classList.remove('tree__node--drop');
+            if (!drag.accepts?.()) return;
+            event.preventDefault();
+            setOpen(true);
+            drag.drop?.();
+            drag.end();
+          })}
           onClick={onSelect}
           onDoubleClick={activate}
           onKeyDown={(event) => {

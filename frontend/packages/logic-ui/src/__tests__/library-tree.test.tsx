@@ -304,9 +304,9 @@ describe('the state of the whole library (R19)', () => {
       }),
     });
     const nodes = tree.querySelectorAll('[data-testid="tree-library-declaration"]');
-    press(nodes[1]!, 'Enter');
+    press([...nodes].find((row) => row.textContent?.includes('vendor.drives'))!, 'Enter');
     expect(editors()).toEqual([]);
-    press(nodes[0]!, 'Enter');
+    press([...nodes].find((row) => row.textContent?.includes('Scale'))!, 'Enter');
     expect(editors()).toEqual(['logic-library:Controls']);
     expect(byTestId(tree, 'tree-library-source')).toBeNull();
   });

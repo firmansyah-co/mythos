@@ -332,6 +332,13 @@ and data in **POUs**, and screens and faceplates in **HMI**. Register a module s
 `TreeSection.view`. A section without a view appears in Devices. Only show a secondary tab
 when a module contributes to it. Keep expansion state across tabs.
 
+Within POUs, list editable objects together by user folder and display kind and language as
+badges. Keep the optional kind filter and New folder control outside the ARIA tree. Let the
+user add into the chosen folder, move by drag or keyboard menu, rename with F2 and remove
+empty folders. Include the destination in Add. Show failed placement separately from a
+failed save. Keep installed versions and read-only sources in Library Manager. Show the
+source selection and every exclusion before downloading a checked package.
+
 Use the same editor for a call and its definition. Show both paths in search, even when a parent
 is collapsed. Provide a way to reveal the active editor without taking focus away while typing.
 Keep each contextual Add action accessible by pointer, Insert and the Shift+F10 menu.

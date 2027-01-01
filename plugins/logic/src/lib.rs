@@ -50,6 +50,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+mod folders;
 mod owner_symbols;
 mod packages;
 mod pou;
@@ -512,6 +513,17 @@ fn data_dir_of(logic: &Path) -> Result<PathBuf, Refusal> {
 /// listed is a 500 naming it. A package that cannot be read as it was added refuses every
 /// program ([`Project::unreadable_packages`]).
 fn read_project(logic: &Path) -> Result<Project, Refusal> {
+    let mut project = read_project_sources(logic)?;
+    (project.packages, project.unreadable_packages) = packages::of_project(logic);
+    if let Some(dir) = logic.parent() {
+        project.symbols = mythos_module::symbols::index(dir).map_err(|m| error(422, m))?;
+    }
+    Ok(project)
+}
+
+/// The local object tree needs only editable files. Listing it must not decompress
+/// every installed package or depend on a successful runtime symbol lookup.
+fn read_project_sources(logic: &Path) -> Result<Project, Refusal> {
     let data = data_dir_of(logic)?;
     let blocks_path = data.join(BLOCKS_FILE);
     let types_dir = data.join(TYPES_DIR);
@@ -586,13 +598,7 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
         let message = format!("{name} cannot be read as a library source: {why}");
         of_source(name, message)
     }));
-    let (packages, unreadable_packages) = packages::of_project(logic);
-    let symbols = match logic.parent() {
-        Some(dir) => mythos_module::symbols::index(dir).map_err(|m| error(422, m))?,
-        None => vec![],
-    };
     Ok(Project {
-        symbols,
         types,
         library: library
             .texts
@@ -608,18 +614,18 @@ fn read_project(logic: &Path) -> Result<Project, Refusal> {
         problems,
         unreadable_types,
         unreadable_library,
-        packages,
-        unreadable_packages,
+        ..Project::default()
     })
 }
 
 /// The sources of the project's packages as a compile is given them: by package in the order
 /// of [`Project::packages`] (their lowercase ids), then by path.
-fn package_pairs(project: &Project) -> Vec<(&str, &str)> {
+fn package_pairs(project: &Project, graphical: bool) -> Vec<(&str, &str)> {
     project
         .packages
         .iter()
         .flat_map(|p| pairs(&p.sources))
+        .filter(|(path, _)| path.ends_with(".xml") == graphical)
         .collect()
 }
 
@@ -800,6 +806,9 @@ fn library_refusals(project: &Project) -> Vec<Diagnostic> {
     found.extend(project.unreadable_packages.iter().cloned());
     for package in &project.packages {
         for (name, text) in &package.sources {
+            if name.ends_with(".xml") {
+                continue;
+            }
             let (read, _) =
                 mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(text)).source();
             let place = format!(
@@ -875,14 +884,16 @@ struct Given<'a> {
 }
 
 fn given(project: &Project) -> Given<'_> {
+    let mut tc6_library = package_pairs(project, true);
+    tc6_library.extend(pairs(&project.library_tc6));
     match check_stored_data(project) {
         Ok(()) => {
             let mut library = pairs(&project.types);
-            library.extend(package_pairs(project));
+            library.extend(package_pairs(project, false));
             library.extend(pairs(&project.library));
             Given {
                 library,
-                tc6_library: pairs(&project.library_tc6),
+                tc6_library,
                 data: data_blocks(&project.blocks),
                 problems: None,
             }
@@ -896,11 +907,11 @@ fn given(project: &Project) -> Given<'_> {
                 })
                 .is_ok();
             let mut library = if typed { types } else { Vec::new() };
-            library.extend(package_pairs(project));
+            library.extend(package_pairs(project, false));
             library.extend(pairs(&project.library));
             Given {
                 library,
-                tc6_library: pairs(&project.library_tc6),
+                tc6_library,
                 data: Vec::new(),
                 problems: Some(problems),
             }
@@ -1019,6 +1030,7 @@ fn only_reads(call: &HttpCall) -> bool {
     call.method == "GET"
         || (call.method == "POST"
             && (call.route == "/pous/rename"
+                || call.route == "/folders/export"
                 || call.route.ends_with("/check")
                 || call.route.ends_with("/build")))
 }
@@ -2216,6 +2228,20 @@ pub fn manifest() -> ModuleManifest {
                     },
                     "required": ["programs"]
                 })),
+            route("GET", "/folders", "viewer", "list_logic_folders",
+                "List the project's display folders, saved objects, their placements and the revision used for changes. The root path is an empty string.", None, &[]),
+            route("POST", "/folders", "engineer", "edit_logic_folders",
+                "Create, move or remove an empty folder, or place a saved object. Use the revision and object key from list_logic_folders. For move, destination includes the new folder name. For place it names an existing folder or the empty root. No source or binding changes.",
+                Some(json!({"type":"object","additionalProperties":false,"required":["action","revision"],"properties":{
+                    "action":{"type":"string","enum":["create","move","remove","place"]},"path":{"type":"string"},
+                    "object":{"type":"string"},"destination":{"type":"string"},"revision":{"type":"string"}
+                }})), &[]),
+            route("POST", "/folders/export", "engineer", "export_logic_folder",
+                "Export a saved folder and its subfolders as a checked source package for the Library Manager. Includes functions and function blocks in ST, LD, FBD and SFC. Returns a base64 zip, its manifest, SHA-256 and excluded objects. Optional namespace prefixes the exported identifiers.",
+                Some(json!({"type":"object","additionalProperties":false,"required":["path","id","name","version","license"],"properties":{
+                    "path":{"type":"string"},"id":{"type":"string"},"name":{"type":"string"},"version":{"type":"string"},
+                    "namespace":{"type":"string"},"license":{"type":"string"},"depends":{"type":"array","items":{"type":"string"}}
+                }})), &[]),
             route("GET", "/pous/:name/references", "viewer", "find_logic_pou_references",
                 "Find direct references to a saved project PROGRAM, FUNCTION or FUNCTION_BLOCK by name. Lists source locations in Structured Text, Ladder Diagram, Function Block Diagram and Sequential Function Chart, configured task assignments and data block instances. Reads saved project files only.",
                 None, &[]),
@@ -2267,7 +2293,7 @@ pub fn manifest() -> ModuleManifest {
                 &format!("The project's library packages (logic/packages.json): each with its id, version, the SHA-256 of its file and its origin, and its name, licence and format read again from the stored file (logic/packages/<id>/<version>.zip); a package whose file is missing, changed since it was added (its SHA-256 is not the one recorded) or no longer reads carries 'problem' and no manifest field. {COMPILED_WITH} Reads only; nothing is written."),
                 None, &[]),
             route("GET", "/packages/:package", "viewer", "get_logic_package",
-                &format!("One library package of the project, by id (without regard to case): its entry, and read again from its stored file and checked against the SHA-256 recorded, its manifest, its sources (Structured Text), its blocks as check_logic_library answers blocks (the package checked with the sources of the packages it depends on and nothing else of the project; absent with 'diagnostics' when it does not check) and the packages that depend on it ('dependents'). A package whose file is missing, changed or no longer reads is answered with 'entry' and 'problem' only. Packages whose file does not read, so that whether they depend on this one cannot be told, are in 'dependents_unknown'. Dependency versions are not compared ('versions_checked': false). {COMPILED_WITH} Reads only; nothing is written."),
+                &format!("One library package of the project, by id (without regard to case): its entry, and read again from its stored file and checked against the SHA-256 recorded, its manifest, its sources (Structured Text or PLCopen XML), its blocks as check_logic_library answers blocks (the package checked with the sources of the packages it depends on and nothing else of the project; absent with 'diagnostics' when it does not check) and the packages that depend on it ('dependents'). A package whose file is missing, changed or no longer reads is answered with 'entry' and 'problem' only. Packages whose file does not read, so that whether they depend on this one cannot be told, are in 'dependents_unknown'. Format 2 enforces exact dependency versions. Format 1 reports 'versions_checked' as false. {COMPILED_WITH} Reads only; nothing is written."),
                 None, &[]),
             route("POST", "/packages/check", "viewer", "check_logic_package",
                 &format!("Read a package file and say what add_logic_package would do with it, writing nothing: 'ok' exactly when the add would add it, 'package' (the file's manifest), the file's SHA-256 and size, its blocks or diagnostics (checked with the packages it depends on and nothing else of the project), 'clashes' with the project's library sources, the data module's types and the other packages, 'missing' dependencies, 'present' (the version and SHA-256 of a package of the same id already in the project) and 'programs' (each program that compiles today and would not with it, with the compiler's diagnostics; absent when there is none). When 'ok' is false, 'refusal' holds the add's answer: {{'status', 'error'}}, with each of the add's refusals. A file that is not a package is refused (400) as the add refuses it. {file_bounds} {COMPILED_WITH}"),
@@ -2414,6 +2440,7 @@ fn import_pou(data: &Path, project: &str, source: String) -> Result<(Value, Even
             return Err(error(409, format!("A POU named '{name}' already exists.")));
         }
         let path = library_path_for(data, name, language)?;
+        folders::before_create(data, "library", name)?;
         write_synced(&path, source.as_bytes())?;
         let event = (
             LIBRARY_CHANGED_EVENT,
@@ -2509,6 +2536,7 @@ fn create_program(
         return Err(error(409, "A program file with this name already exists."));
     }
     let path = source_path(data, &entry);
+    folders::before_create(data, "program", &entry.name)?;
     write_synced(&path, source.as_bytes())?;
     programs.programs.push(entry.clone());
     if let Err(refusal) = save(data, &programs) {
@@ -2596,6 +2624,13 @@ impl Logic {
         };
         let reply = match (call.method.as_str(), call.route.as_str()) {
             ("GET", "/programs") => reply(load(data).map(|p| json!({ "programs": p.programs })), 200),
+            ("GET", "/folders") => reply(folders::list(data), 200),
+            ("POST", "/folders") => reply(body(call).and_then(|b| {
+                let report = folders::edit(data, b)?;
+                *event.borrow_mut() = Some(("LOGIC_FOLDERS_CHANGED", json!({"project": project,"revision":report["revision"]})));
+                Ok(report)
+            }), 200),
+            ("POST", "/folders/export") => reply(body(call).and_then(|b| folders::export(data, b)), 200),
             ("GET", "/pous/:name/references") => reply(rename::find(data, call.params.get("name").map(String::as_str).unwrap_or("")), 200),
             // The host commits the plan under the project lock, including cross-module edits.
             ("POST", "/pous/rename") => reply(body(call).and_then(|request| rename::plan(data, request)), 200),
@@ -2813,6 +2848,9 @@ fn library(call: &HttpCall, data: &Path) -> (HttpReply, Option<Value>) {
                 return Err(error(409, format!("A program named '{name}' already exists.")));
             }
             let path = library_path_for(data, name, language)?;
+            if old.is_none() {
+                folders::before_create(data, "library", name)?;
+            }
             write_synced(&path, b.source.as_bytes())?;
             if let Some((_, old_path)) = &old {
                 if old_path != &path {

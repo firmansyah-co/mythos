@@ -7,8 +7,8 @@ import { BlockEditor } from './BlockEditor';
 import { bind, mayEngineer, DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, type DataChanged } from './bridge';
 import { DataTree } from './DataTree';
 import { draw } from './draw';
-import { sameName } from './model';
-import { anyBlockDirty, anyDirty, useData } from './store';
+import { goneBlocks, sameName } from './model';
+import { anyBlockDirty, anyDirty, isBlockDirty, isDirty, savedBlock, useData } from './store';
 import { TypeEditor } from './TypeEditor';
 // Extracted by the build into `data.css` beside `entry.js`, which `stylesheet()` links.
 import './data.css';
@@ -92,7 +92,7 @@ export function activate(host: WorkbenchHost): Dispose {
     host.register.projectItemCommand({
       id: 'data-object',
       canHandle: ({ category, type }) => category === 'data' && (type === 'type' || type === 'block'),
-      create: ({ type, name }) => {
+      create: ({ type, name, placement }) => {
         const state = useData.getState();
         const isType = type === 'type';
         const listed = isType ? state.types : state.blocks?.map((block) => block.name);
@@ -101,8 +101,8 @@ export function activate(host: WorkbenchHost): Dispose {
         if ([...listed, ...drafts].some((n) => sameName(name, n))) {
           return { created: false, message: 'This name is already in use. Open the object in POUs.' };
         }
-        if (isType) state.openNew(name);
-        else state.openNewBlock(name);
+        if (isType) state.openNew(name, placement);
+        else state.openNewBlock(name, placement);
         host.openEditor(isType ? TYPE_EDITOR : BLOCK_EDITOR, name);
         return { created: true };
       },
@@ -114,6 +114,40 @@ export function activate(host: WorkbenchHost): Dispose {
       id: 'data',
       view: 'pous',
       order: 30,
+      organized: {
+        editors: { type: TYPE_EDITOR, block: BLOCK_EDITOR },
+        subscribe: (refresh) => useData.subscribe((state, prev) => {
+          if (state.docs !== prev.docs || state.blockDocs !== prev.blockDocs || state.blocks !== prev.blocks ||
+              state.runtimes !== prev.runtimes || state.runtimesError !== prev.runtimesError ||
+              state.blocksError !== prev.blocksError || state.typesError !== prev.typesError) refresh();
+        }),
+        notes: () => {
+          const { blocks, runtimes, runtimesError, blocksError, typesError } = useData.getState();
+          return [
+            ...(runtimesError ? ['Could not verify data blocks on the configured runtimes. ' + runtimesError] : []),
+            ...(blocksError ? ['Could not read data blocks. ' + blocksError] : []),
+            ...(typesError ? ['Could not read types. ' + typesError] : []),
+            ...(blocks && runtimes ? goneBlocks(blocks, runtimes).map(({ runtime, block }) =>
+              `Runtime ${runtime} carries data block ${block}, which the project no longer has.`) : []),
+          ];
+        },
+        read: () => {
+          const state = useData.getState();
+          return [
+            ...(state.blocks ?? []).map((block) => ({
+              key: 'block:' + block.name, name: block.name, dirty: false, draft: false, type: block.type,
+            })),
+            ...Object.values(state.docs).map((doc) => ({
+              key: 'type:' + doc.name, name: doc.name, dirty: isDirty(doc),
+              draft: doc.isNew, folder: doc.placement?.folder,
+            })),
+            ...Object.values(state.blockDocs).map((doc) => ({
+              key: 'block:' + doc.name, name: doc.name, dirty: isBlockDirty(doc, savedBlock(state, doc.name)),
+              draft: doc.isNew, folder: doc.placement?.folder,
+            })),
+          ];
+        },
+      },
       mount: (container) =>
         draw(
           container,

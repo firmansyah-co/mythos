@@ -1,7 +1,7 @@
 //! Resolve saved POU references for navigation and rename. No write happens in this process.
 //! The controller commits the final files with Data and symbol policies under its lock.
 mod find;
-mod references;
+pub(super) mod references;
 pub(super) use find::find;
 
 use super::*;
@@ -347,6 +347,9 @@ pub(super) fn plan(data: &Path, req: Rename) -> Result<Value, Refusal> {
     }
     if !edits.contains_key(&source) {
         return Err(conflict("The declaration could not be rewritten."));
+    }
+    if let Some(layout) = folders::renamed(data, obj.kind == PouKind::Program, old, new)? {
+        edits.insert("logic/folders.json".into(), layout);
     }
     serde_json::to_value(Plan {
         name: obj.name,

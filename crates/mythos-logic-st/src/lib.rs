@@ -122,7 +122,17 @@ pub fn lower_tree_in(
         }
         return Err(alone);
     }
-    // Everything, checked.
+    lower_in_checked_project(ast, diags, project)
+}
+
+/// As [`lower_tree_in`] after checking the library on its own. Mixed projects
+/// must do that check with the graphical declarations available to ST.
+pub fn lower_in_checked_project(
+    ast: ast::Source,
+    diags: Vec<Diagnostic>,
+    project: &Project,
+) -> Result<Unit, Vec<Diagnostic>> {
+    let finish = |diags: Vec<Diagnostic>| finish_in(diags, project);
     check_whole(ast.clone(), diags, project)?;
     // What the program uses, lowered.
     let mut used = project::used_only(ast);
@@ -190,7 +200,7 @@ pub fn check_project(project: &Project) -> Result<Unit, Vec<Diagnostic>> {
 
 /// Check every type and POU of `ast` (with what reading it said in `diags`) in `project`,
 /// with the POUs of the standard library it uses; the unit holds all of them, used or not.
-fn check_whole(
+pub fn check_whole(
     mut ast: ast::Source,
     mut diags: Vec<Diagnostic>,
     project: &Project,

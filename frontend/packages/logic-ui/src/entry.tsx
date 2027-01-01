@@ -7,6 +7,9 @@ import type { Dispose, ProjectItemCreationResult, WorkbenchHost, WorkbenchModule
 import { bind, mayEngineer, type Language } from './bridge';
 import { draw } from './draw';
 import { DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, LIBRARY_EDITOR, graphicalLibraryDeclarationTemplate, libraryDeclarationTemplate, libraryEventOf, sameName, projectOf, type LibraryLanguage } from './library';
+import { FolderTree, MANAGER } from './FolderTree';
+import { openFolders, placeNew, refreshFolders, useFolders } from './folders';
+import { LibraryManager } from './LibraryManager';
 import { LibraryEditor } from './LibraryEditor';
 import { anyDirty as anyLibraryDirty, useLibrary } from './librarystore';
 import { LibraryTree } from './LibraryTree';
@@ -51,6 +54,7 @@ export function activate(host: WorkbenchHost): Dispose {
   // closes.
   const load = (projectId: string | null) => {
     resetRename();
+    openFolders(projectId);
     if (projectId === null) {
       usePrograms.getState().reset();
       useRuntimes.getState().reset();
@@ -66,6 +70,17 @@ export function activate(host: WorkbenchHost): Dispose {
 
   stops.push(host.events.subscribe('LOGIC_POU_RENAMED', followRename));
   stops.push(resetRename);
+  stops.push(() => openFolders(null));
+  for (const event of ['LOGIC_FOLDERS_CHANGED', PROGRAMS_CHANGED_EVENT, DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT]) {
+    stops.push(host.events.subscribe(event, (data) => {
+      if (projectOf(data) === useFolders.getState().project) void refreshFolders();
+    }));
+  }
+  stops.push(host.events.subscribe('LOGIC_PACKAGES_CHANGED', (data) => {
+    if (!host.project() || projectOf(data) !== host.project()?.id) return;
+    usePrograms.getState().libraryChanged();
+    void useLibrary.getState().checkStored();
+  }));
 
   // Closing the project asks first while a program has changes that are not saved.
   stops.push(
@@ -185,6 +200,11 @@ export function activate(host: WorkbenchHost): Dispose {
       id: 'logic-programs',
       view: 'pous',
       order: 20,
+      organizer: {
+        paths: () => useFolders.getState().layout?.folders ?? [],
+        place: placeNew,
+        mount: (container, context) => draw(container, <FolderTree {...context} />),
+      },
       mount: (container) => draw(container, <ProgramsTree openEditor={(name) => host.openEditor(EDITOR, name)} />),
     })
   );
@@ -226,6 +246,8 @@ export function activate(host: WorkbenchHost): Dispose {
             `/api/v1/projects/${encodeURIComponent(project)}/logic/pous`,
             { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: request.source }) }
           );
+          if (!request.placement) void refreshFolders();
+          request.placement?.saved((imported.kind === 'program' ? 'program:' : 'library:') + imported.name);
           if (host.project()?.id === project) {
             const program = imported.kind === 'program';
             if (program && !anyDirty(usePrograms.getState())) await programs.load(project);
@@ -246,6 +268,8 @@ export function activate(host: WorkbenchHost): Dispose {
           if (made === null) {
             return { created: false, message: usePrograms.getState().error ?? `Program ${name} could not be created.` };
           }
+          if (!request.placement) void refreshFolders();
+          request.placement?.saved('program:' + made);
           host.openEditor(EDITOR, made);
           return { created: true };
         }
@@ -269,6 +293,8 @@ export function activate(host: WorkbenchHost): Dispose {
           const refusal = draft?.refusal?.refusal.error ?? draft?.checkRefusal?.error;
           return { created: false, message: refusal ?? `The Logic library source '${name}' could not be saved.` };
         }
+        if (!request.placement) void refreshFolders();
+        request.placement?.saved('library:' + name);
         host.openEditor(LIBRARY_EDITOR, name);
         return { created: true };
       },
@@ -290,7 +316,17 @@ export function activate(host: WorkbenchHost): Dispose {
       view: 'pous',
       // After Programs (20), before the data module's Data (30).
       order: 25,
-      mount: (container, { addItem }) => draw(container, <LibraryTree addItem={addItem} openEditor={(name) => host.openEditor(LIBRARY_EDITOR, name)} />),
+      organized: true,
+      mount: (container) => draw(container, <LibraryTree openEditor={(name) => host.openEditor(LIBRARY_EDITOR, name)} />),
+    })
+  );
+
+  stops.push(
+    host.register.editor({
+      kind: MANAGER,
+      title: () => 'Library Manager',
+      mount: (container, { project, target }) => draw(container,
+        <LibraryManager project={project.id} folder={target?.startsWith('export/') ? target.slice(7) : undefined} />),
     })
   );
 

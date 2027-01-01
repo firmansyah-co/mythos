@@ -203,11 +203,11 @@ fn the_reserved_interface_and_signature_are_taken_empty_and_answered_as_given() 
 #[test]
 fn a_package_of_a_newer_format_is_refused_naming_both_numbers() {
     let file = with_manifest(|m| {
-        m.insert("format".into(), json!(2));
+        m.insert("format".into(), json!(3));
     });
     assert_eq!(
         refused(&file),
-        "the package is of format 2; this logic module takes format 1"
+        "the package is of format 3; this logic module takes format 2"
     );
 }
 
@@ -217,13 +217,13 @@ fn a_package_of_a_newer_format_is_refused_by_its_format_before_its_entries() {
     let file = with_checksums(vec![
         entry(
             "manifest.json",
-            &serde_json::to_vec(&json!({"format": 2})).unwrap(),
+            &serde_json::to_vec(&json!({"format": 3})).unwrap(),
         ),
         entry("LICENSE", b"MIT"),
     ]);
     assert_eq!(
         refused(&file),
-        "the package is of format 2; this logic module takes format 1"
+        "the package is of format 3; this logic module takes format 2"
     );
 }
 
@@ -1605,12 +1605,12 @@ fn a_package_of_a_newer_format_is_refused_by_its_format_before_its_entries_are_r
     // A newer format may compress its sources by a method format 1 does not take (93 is
     // Zstandard): its format is the answer, not the method.
     let mut file = with_manifest(|m| {
-        m.insert("format".into(), json!(2));
+        m.insert("format".into(), json!(3));
     });
     patch(&mut file, "src/motor.st", 8, 10, &93u16.to_le_bytes());
     assert_eq!(
         refused(&file),
-        "the package is of format 2; this logic module takes format 1"
+        "the package is of format 3; this logic module takes format 2"
     );
 }
 
@@ -1630,14 +1630,14 @@ fn a_format_past_u64_is_refused_as_a_newer_format() {
         let text = format!(r#"{{"format": {format}, "id": "org.example.motors"}}"#);
         assert_eq!(
             refused(&with_manifest_text(&text)),
-            "the package is of a format past 18446744073709551615; this logic module takes format 1",
+            "the package is of a format past 18446744073709551615; this logic module takes format 2",
             "{format}"
         );
     }
     let text = r#"{"format": 18446744073709551615, "id": "org.example.motors"}"#;
     assert_eq!(
         refused(&with_manifest_text(text)),
-        "the package is of format 18446744073709551615; this logic module takes format 1"
+        "the package is of format 18446744073709551615; this logic module takes format 2"
     );
 }
 
@@ -1898,4 +1898,31 @@ fn a_manifest_naming_a_dependency_twice_in_another_case_is_refused_after_many() 
         refused(&file),
         "manifest.json's depends names ORG.example.D1999 twice"
     );
+}
+
+#[test]
+fn format_two_extends_only_the_source_and_language_allowlists() {
+    let mut m = manifest_for(&["src/Line_Gate.xml"]);
+    let archive = |m: &Value| {
+        with_checksums(vec![
+            entry("manifest.json", &serde_json::to_vec(m).unwrap()),
+            entry("src/Line_Gate.xml", b"<project/>"),
+        ])
+    };
+    assert!(read(&archive(&m)).is_err());
+    m["format"] = json!(2);
+    m["namespace"] = json!("Line");
+    m["languages"] = json!(["ld"]);
+    let parsed = read(&archive(&m)).unwrap();
+    assert_eq!(parsed.manifest().namespace.as_deref(), Some("Line"));
+    for languages in [json!([]), json!(["ld", "ld"]), json!(["unknown"])] {
+        m["languages"] = languages;
+        assert!(read(&archive(&m)).is_err());
+    }
+    m["languages"] = json!(["ld"]);
+    m["namespace"] = json!("../prefix");
+    assert!(read(&archive(&m)).is_err());
+    m["namespace"] = json!("Line");
+    m["unknown"] = json!(true);
+    assert!(read(&archive(&m)).is_err());
 }

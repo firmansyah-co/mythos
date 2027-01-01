@@ -260,9 +260,18 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
+- Logic 0.18.0 and Data 0.3.5 contribute a [mixed project tree](guides/project-tree.md#mixed-project-folders).
+  Nested folders organize PRG, FC, FB, DUT and DB objects. Add, drag and drop, keyboard move,
+  rename and empty-folder removal share the revisioned metadata used by `mythosctl folders`
+  and MCP. Folder moves preserve source identity and deployment state.
+- [Library Manager](guides/project-tree.md#library-manager) and `mythosctl library` list, inspect,
+  check, install and remove pinned source ZIPs. Folder export checks saved FC/FB copies in
+  ST, LD, FBD and SFC with optional identifier prefix and explicit versioned dependencies.
+  PRGs, user types and DBs are shown as exclusions. Standalone INTERFACE and GVL objects,
+  dotted namespaces, a remote package store and compiled libraries remain unsupported.
 - Project View has a centralized **Add to project** drawer available from the toolbar, Project
   menu, and Project Tree header. It groups the implemented project object families by category,
-  exposes the object type before the name is entered, shows the project-root placement, and keeps
+  exposes the object type before the name is entered, offers folder placement for Logic and Data, and keeps
   the flow responsive at phone widths with keyboard focus trapping, Escape, backdrop close and
   focus restoration. Field connections create a core-owned draft, retain the requested name, and
   open their editor from the drawer. Logic presents one executable **Program (PRG)** with ST, LD,

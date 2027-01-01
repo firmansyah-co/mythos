@@ -1,6 +1,6 @@
 # ADR-015: Library Packages
 
-- **Status**: PROPOSED (design; step 1 in the logic module, P1, is built with evidence 35; P2 and P3 are not: §7)
+- **Status**: PARTIAL (see §7 for the current project-folder export and Library Manager contract)
 - **Date**: 2026-11-24
 - **Requested by**: Adrian (2026-11-23 and 2026-11-24, in Indonesian; the words quoted below are
   translated into English)
@@ -380,15 +380,15 @@ UI piece. Each slice has its own evidence file.
 | Slice | Step | What | Needs first |
 |-------|------|------|-------------|
 | P1 | 1 | Built (P1a, P1b, P1c): evidence 35. Logic module: the package file (zip, manifest with `form` and `languages`, checksums), `packages.json`, the step-1 routes and event, packages compiled with the project, clashes and removals refused, origin and SHA-256 recorded, logic module version and package hashes in the build answer | §5 questions 2, 3 |
-| P2 | 1 | CLI: pack a directory into a package, as `mythos module pack` does for modules | P1; the command's word (§5 question 7) |
-| P3 | 1 | logic-ui: a Packages node in the Library section; add from a file, details, remove with the users named on refusal | P1 |
+| P2 | 1 | Project-folder packing implemented in `mythosctl library`. Arbitrary directory packing remains planned. | P1; the command's word (§5 question 7) |
+| P3 | 1 | Implemented in the POUs Library Manager with preflight, file install, sources and guarded removal | P1 |
 | P4 | 2 | Logic module and data module: types in a package; the data module reads them as a contract; a data block typed by one | P1 |
 | P5 | 2 | data-ui: package types shown read-only | P4 |
 | P6 | 3 | Packages module: endpoints (administrator), index, resolve, fetch, checks, cache, MCP tools | P1 |
 | P7 | 3 | Workbench: browse endpoints, the dependency page, install, update with the source difference | P6, P3 |
 | P8 | 3 | The store: the repository, its static index and the release files | P6; the owner's word to create it |
 | N1 | before other publishers | Compiler: IEC 61131-3 namespaces in ST and TC6 and the palette | none; before the store takes another publisher's package |
-| P9 | 4 | Logic module: LD, FBD and SFC documents in a package | P1; a library of TC6 documents, which today's project library does not have |
+| P9 | 4 | Implemented for LD, FBD and SFC FCs and FBs in format 2 | P1 and the TC6 library compiler |
 | P10 | 4 | Logic module and logic-ui: import of a PLCopen XML file from another tool into a program or a package | P9 |
 | P11 | 5 | OSCAT as a package, published to the store | license checked; P4; P8; whether it compiles |
 | P12 | 6 | The compiled form: its own design (unit format, link step), then its slices, with signatures | the IEC 62443 work; its own ADR |
@@ -445,8 +445,20 @@ recommendation.
 
 ## 7. Status
 
-Step 1 of §4's order is built in the logic module (P1): P1a (the package file, read by the crate `mythos-logic-package`), P1b (a project keeps a package whole at `logic/packages/<id>/<version>.zip`, lists it in `logic/packages.json` with its SHA-256 and origin, reads it again at every read, and removes it; five routes, each an MCP tool; the event `LOGIC_PACKAGES_CHANGED`) and P1c (every program is compiled with the project's packages; the add and the remove name the programs; both build answers carry `built_with`), with evidence 35 in ADR-013's evidence directory. P2 (the command line) and P3 (the user interface) are not built, and nothing else of this ADR is. The project's own library (ADR-014 D4c) is built and unchanged by
-it. The routes, tools, fields and module named here are a plan. The store does not exist.
+Logic 0.18.0 extends the original P1 reader and project package routes (evidence 35).
+[Library Manager and the CLI](../../docs/guides/project-tree.md#library-manager) export
+saved project folders, check package bytes, install, inspect and remove pinned source
+packages. The CLI accepts controller project folders. Packing arbitrary local directories,
+remote endpoints, compiled distribution and package-defined user types are still planned.
+
+Format 1 continues to accept ST with informational dependency versions. Format 2 keeps
+the same bounded ZIP, checksum and source rules, adds `src/<name>.xml`, requires the exact
+set of languages used and one matching FC or FB per source. Direct dependencies require
+exact versions. An optional `namespace` records an IEC identifier prefix applied to the
+exported declarations and references. The exporting project keeps its original symbols.
+No dotted-name resolution is implied. PRGs, user types and data blocks are listed as
+exclusions. The compiler checks the selected sources against their dependencies before
+returning the archive. No store, signature verification or runtime deployment is involved.
 
 ## 8. Public concepts referred to
 

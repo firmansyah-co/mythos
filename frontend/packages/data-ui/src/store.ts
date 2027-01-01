@@ -1,3 +1,5 @@
+import type { ProjectItemRequest } from '@mythos/workbench-sdk';
+type Placement = ProjectItemRequest['placement'];
 // The open project's user types and data blocks as the data module answered them, and the
 // types being edited. Nothing here is made up: a list that could not be read is `null` with
 // why, never empty; a type's saved text is what the module gave back, never what was typed.
@@ -21,6 +23,7 @@ import { findBlock, sameName, sameText } from './model';
 
 /** A user type opened in an editor. */
 export interface TypeDoc {
+  placement?: Placement;
   name: string;
   /** `reading`: its text is being read; `ready`: read, or new; `unreadable`: the read failed. */
   phase: 'reading' | 'ready' | 'unreadable';
@@ -56,6 +59,7 @@ export interface TypeDoc {
  * the module last answered (`DataState.blocks`), so an editor without changes always shows that.
  */
 export interface BlockDoc {
+  placement?: Placement;
   name: string;
   /** Opened with "Add new data block": the module has not stored it, until a save answers 200. */
   isNew: boolean;
@@ -155,7 +159,7 @@ export interface DataState {
   /** Read type `name` into an editor, unless it is open with changes. */
   open(name: string): Promise<void>;
   /** An editor on a type the module has not stored. */
-  openNew(name: string): void;
+  openNew(name: string, placement?: Placement): void;
   edit(name: string, text: string): void;
   check(name: string): Promise<void>;
   save(name: string): Promise<boolean>;
@@ -163,7 +167,7 @@ export interface DataState {
   /** An editor on data block `name`, as the block list answered it. */
   openBlock(name: string): void;
   /** An editor on a data block the module has not stored: no type and no retain chosen. */
-  openNewBlock(name: string): void;
+  openNewBlock(name: string, placement?: Placement): void;
   editBlock(name: string, change: { type?: string; retain?: boolean }): void;
   saveBlock(name: string): Promise<boolean>;
   removeBlock(name: string): Promise<boolean>;
@@ -656,10 +660,10 @@ export const useData = create<DataState>((set, get) => {
       await reread(name);
     },
 
-    openNew: (name) => {
+    openNew: (name, placement) => {
       if (get().docs[name]) return;
       set((state) => ({
-        docs: { ...state.docs, [name]: { ...fresh(name), phase: 'ready', isNew: true, draft: newTypeText(name) } },
+        docs: { ...state.docs, [name]: { ...fresh(name), phase: 'ready', isNew: true, placement, draft: newTypeText(name) } },
       }));
     },
 
@@ -708,6 +712,7 @@ export const useData = create<DataState>((set, get) => {
       unanswered.delete(name);
       blocksAnswered(answer.blocks);
       patch(name, { isNew: false, elsewhere: null, saveAnswer: { created: answer.created, changed: answer.changed } });
+      if (doc.isNew) doc.placement?.saved('type:' + name);
       settled(name, true);
       // The answer has no source: what is stored is read back, and that is what is shown as saved.
       try {
@@ -762,9 +767,9 @@ export const useData = create<DataState>((set, get) => {
       set((state) => ({ blockDocs: { ...state.blockDocs, [name]: freshBlock(name) } }));
     },
 
-    openNewBlock: (name) => {
+    openNewBlock: (name, placement) => {
       if (get().projectId === null || blockDocKey(name) !== null) return;
-      set((state) => ({ blockDocs: { ...state.blockDocs, [name]: { ...freshBlock(name), isNew: true, type: null, retain: null } } }));
+      set((state) => ({ blockDocs: { ...state.blockDocs, [name]: { ...freshBlock(name), isNew: true, placement, type: null, retain: null } } }));
     },
 
     editBlock: (name, change) => patchBlock(name, change),
@@ -798,6 +803,7 @@ export const useData = create<DataState>((set, get) => {
         elsewhere: null,
         saveAnswer: { created: answer.created, changed: answer.changed },
       });
+      if (doc.isNew) doc.placement?.saved('block:' + name);
       settledBlock(name, true);
       return true;
     },

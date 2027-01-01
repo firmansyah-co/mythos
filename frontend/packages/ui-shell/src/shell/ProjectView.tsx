@@ -61,7 +61,9 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const shell = useRef<HTMLDivElement>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [initialType, setInitialType] = useState<string>();
-  const addItem = useCallback((type?: string) => {
+  const [initialFolder, setInitialFolder] = useState('');
+  const addItem = useCallback((type?: string, folder = '') => {
+    setInitialFolder(folder);
     setInitialType(type);
     setAddOpen(true);
   }, []);
@@ -132,6 +134,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
   const dirty = ioDirty || modulesDirty;
   const names = useEditorNames();
   const modules = useModuleUi();
+  const organizer = modules.treeSections.find(({ item }) => item.view === 'pous' && item.organizer)?.item.organizer;
   const theme = useWorkbench((state) => state.theme);
   const setTheme = useWorkbench((state) => state.setTheme);
   const { ask, dialog } = useConfirmDialog();
@@ -150,9 +153,14 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
       return true;
     }
     const command = projectItemCommands(useModuleUi.getState()).find((candidate) => candidate.item.canHandle(selection));
-    if (command) {
+    if (command && project) {
       try {
-        const result = await command.item.create(selection);
+        const { folder, ...request } = selection;
+        const projectId = project.id;
+        const placement = folder && organizer
+          ? { folder, saved: (key: string) => organizer.place(projectId, key, folder) }
+          : undefined;
+        const result = await command.item.create(placement ? { ...request, placement } : request);
         if (result.created) setAddOpen(false);
         return result;
       } catch (cause) {
@@ -480,7 +488,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
           {lastLog?.text ?? ''}
         </span>
       </footer>
-      <AddProjectDrawer initialType={initialType} open={addOpen} onClose={() => setAddOpen(false)} onCreate={createProjectItem} />
+      <AddProjectDrawer folders={organizer?.paths()} initialFolder={initialFolder} initialType={initialType} open={addOpen} onClose={() => setAddOpen(false)} onCreate={createProjectItem} />
       {dialog}
     </div>
   );

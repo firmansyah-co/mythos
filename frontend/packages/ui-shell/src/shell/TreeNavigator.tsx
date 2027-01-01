@@ -117,9 +117,11 @@ function TreeMenu({ menu, close }: { menu: MenuState; close: () => void }) {
 
 export function TreeNavigator({
   projectName,
+  pousTools,
   ...panels
 }: {
   projectName: string;
+  pousTools?: (element: HTMLDivElement | null) => void;
   devices: ReactNode;
   pous: ReactNode[];
   hmi: ReactNode[];
@@ -219,6 +221,7 @@ export function TreeNavigator({
     }
     const add = row.parentElement?.querySelector<HTMLElement>(':scope > .tree__add');
     if (add) items.push({ label: add.title, run: () => add.click() });
+    row.dispatchEvent(new CustomEvent('mythos-tree-actions', { detail: items }));
     for (const other of index) {
       if (
         row.dataset.treeEditor &&
@@ -371,6 +374,7 @@ export function TreeNavigator({
         className="tree-panel"
         hidden={!!search}
       >
+        {pousTools && <div ref={pousTools} hidden={shown !== 'pous'} />}
         <div
           ref={setTree}
           className="tree"

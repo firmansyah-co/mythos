@@ -1929,6 +1929,9 @@ async fn an_agent_writes_checks_and_builds_a_program_over_mcp() {
         names,
         [
             "list_logic_programs",
+            "list_logic_folders",
+            "edit_logic_folders",
+            "export_logic_folder",
             "find_logic_pou_references",
             "rename_logic_pou",
             "import_logic_pou",
@@ -3471,5 +3474,93 @@ async fn rename_pou_tracks_two_graphical_calls_and_only_applies_a_review_once() 
         )
         .await;
     assert_eq!(check["ok"], true, "{check}");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mixed_folders_move_rename_and_export_checked_sources() {
+    const URL: &str = "/api/v1/projects/plant/logic/folders";
+    const IMPORT: &str = "/api/v1/projects/plant/logic/pous";
+    const LIB: &str = "/api/v1/projects/plant/logic/packages";
+    let rig = rig().await;
+    let (head, body) = include_str!("../../mythos-logic-graphic/tests/sfc/doors.xml")
+        .split_once("<pous>")
+        .unwrap();
+    let (body, tail) = body.split_once("</pous>").unwrap();
+    let (first, _) = body.split_once("</pou>").unwrap();
+    let xml = format!("{head}<pous>{first}</pou></pous>{tail}");
+    let fc = "FUNCTION DoubleIt : INT VAR_INPUT n : INT; END_VAR DoubleIt := n * 2; END_FUNCTION";
+    for source in [fc,"FUNCTION_BLOCK Pump VAR gate : Door; END_VAR VAR_OUTPUT speed : INT; END_VAR gate(cmd := TRUE); speed := DoubleIt(3); END_FUNCTION_BLOCK","PROGRAM Writer VAR motor : Pump; END_VAR motor(); END_PROGRAM",&xml] {
+        rig.eng("POST",IMPORT,Some(json!({"source":source})),201).await;
+    }
+    let (status, mut layout) = rig.send(&rig.viewer, "GET", URL, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let stale = json!({"revision":layout["revision"],"action":"create","path":"Other"});
+    assert_eq!(
+        rig.send(&rig.viewer, "POST", URL, Some(stale.clone()))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    for mut action in [
+        json!({"action":"create","path":"Line"}),
+        json!({"action":"create","path":"Line/Drives"}),
+        json!({"action":"place","object":"library:DoubleIt","destination":"Line/Drives"}),
+        json!({"action":"place","object":"library:Pump","destination":"Line"}),
+        json!({"action":"place","object":"library:Door","destination":"Line"}),
+        json!({"action":"place","object":"program:Writer","destination":"Line"}),
+        json!({"action":"move","path":"Line","destination":"Cell"}),
+    ] {
+        action["revision"] = layout["revision"].clone();
+        layout = rig.eng("POST", URL, Some(action), 200).await;
+    }
+    rig.eng("POST", URL, Some(stale), 409).await;
+    assert_eq!(layout["placements"]["library:DoubleIt"], "Cell/Drives");
+    rig.eng(
+        "POST",
+        URL,
+        Some(json!({"action":"remove","path":"Cell","revision":layout["revision"]})),
+        409,
+    )
+    .await;
+    let package = rig.eng("POST",&format!("{URL}/export"),Some(json!({"path":"Cell","namespace":"Machine","name":"Cell equipment","version":"1.0.0","id":"org.example.cell","license":"MIT"})),200).await;
+    assert_eq!(package["excluded"], json!(["program:Writer"]));
+    assert_eq!(
+        std::fs::read_to_string(rig.project.join("logic/library/DoubleIt.st")).unwrap(),
+        fc
+    );
+    let file = json!({"file":package["file"]});
+    let report = rig
+        .eng("POST", &format!("{LIB}/check"), Some(file.clone()), 200)
+        .await;
+    assert_eq!(report["ok"], true, "{report}");
+    rig.eng("POST", LIB, Some(file), 201).await;
+    let info = rig
+        .eng("GET", &format!("{LIB}/org.example.cell"), None, 200)
+        .await;
+    assert_eq!(info["blocks"].as_array().unwrap().len(), 3, "{info}");
+    assert!(info["sources"].to_string().contains("Machine_DoubleIt(3)"));
+    assert!(info["sources"].to_string().contains("Machine_Door"));
+    rig.eng("POST",IMPORT,Some(json!({"source":"PROGRAM Consumer VAR drive : Machine_Pump; END_VAR drive(); END_PROGRAM"})),201).await;
+    let check = rig
+        .eng(
+            "POST",
+            &format!("{PROGRAMS}/Consumer/check"),
+            Some(json!({})),
+            200,
+        )
+        .await;
+    assert_eq!(check["ok"], true, "{check}");
+    rig.eng("DELETE", &format!("{LIB}/org.example.cell"), None, 409)
+        .await;
+    let rename = format!("{IMPORT}/rename");
+    let mut action = json!({"name":"DoubleIt","new_name":"Twice","preview":true});
+    let preview = rig.eng("POST", &rename, Some(action.clone()), 200).await;
+    action["preview"] = json!(false);
+    action["revision"] = preview["revision"].clone();
+    rig.eng("POST", &rename, Some(action), 200).await;
+    let updated = rig.eng("GET", URL, None, 200).await;
+    assert_eq!(updated["placements"]["library:Twice"], "Cell/Drives");
+    assert!(updated["placements"].get("library:DoubleIt").is_none());
     rig.close().await;
 }

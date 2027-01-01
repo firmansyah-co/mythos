@@ -9,7 +9,7 @@ use mythos_logic_st::{
 use quick_xml::{events::Event, Reader};
 use std::collections::BTreeMap;
 
-pub(super) struct Resolver<'a> {
+pub(crate) struct Resolver<'a> {
     pub old: &'a str,
     pub kind: PouKind,
     /// Folded symbol to its engineering name (the new name during a rename).
@@ -62,7 +62,7 @@ impl Resolver<'_> {
         .process(source, target, graphic)
     }
 
-    pub fn sites(&self, source: &str, graphic: bool) -> Result<Vec<Site>, Refusal> {
+    pub(super) fn sites(&self, source: &str, graphic: bool) -> Result<Vec<Site>, Refusal> {
         let mut scan = Scan {
             resolver: self,
             new: None,

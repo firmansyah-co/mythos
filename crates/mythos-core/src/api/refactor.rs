@@ -116,7 +116,11 @@ fn prepare(dir: &Path, request: Rename, mut plan: Plan) -> Result<Value, Failure
         )
         || !plan.edits.contains_key(&plan.source)
         || plan.edits.keys().any(|p| {
-            source(p).is_none() && !matches!(p.as_str(), "logic/programs.json" | "logic/tasks.json")
+            source(p).is_none()
+                && !matches!(
+                    p.as_str(),
+                    "logic/programs.json" | "logic/tasks.json" | "logic/folders.json"
+                )
         })
     {
         return Err(invalid());

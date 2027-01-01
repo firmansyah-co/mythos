@@ -1214,10 +1214,20 @@ try {
   const tabTo = (text) => evaluate(`(() => { const t = [...document.querySelectorAll('.editorbar__tab-label')].find((el) => el.textContent.includes(${JSON.stringify(text)})); if (!t) throw new Error('no tab: ' + ${JSON.stringify(text)}); t.click(); return true; })()`);
   // A key at the element that has the focus, as the LD and FBD editors take their keys.
   const keyAt = (key, ctrl = false) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, ctrlKey: ${ctrl}, bubbles: true, cancelable: true })); true`);
-  const newProgram = async (name, language) => {
+  const newObject = async (name, language, type, folder = '') => {
     await treeView('pous');
-    await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
-    await evaluate(`__t.type('Program name', '${name}'); __t.type('Program language', '${language}'); __t.press('Program name', 'Enter'); true`);
+    await until(`__t.has('[data-testid="tree-add-object"]')`);
+    await evaluate(`__t.clickTestId('tree-add-object')`);
+    await until(`document.querySelector('.add-drawer-layer.is-open') !== null`);
+    await evaluate(`__e2e.click('input[name="project-object-type"][value="${type}"]')`);
+    await evaluate(`__e2e.click('input[name="project-program-language"][value="${language}"]')`);
+    await evaluate(`__e2e.set('.add-drawer__identity input', '${name}')`);
+    if (folder) await evaluate(`__e2e.set('.add-drawer__identity select', '${folder}')`);
+    await evaluate(`__e2e.click('.add-drawer__actions button[type=submit]')`);
+    await until(`!document.querySelector('.add-drawer-layer.is-open')`);
+  };
+  const newProgram = async (name, language, folder) => {
+    await newObject(name, language, 'program', folder);
     return until(`__t.has('[data-testid="program-editor"]') && __t.text('.workarea__path')[0] === 'Boiler HousePrograms${name}'`);
   };
 
@@ -1227,7 +1237,32 @@ try {
   // after asking); the runtime's card says RUN as the controller lists it; Stop and Run on the
   // card; Unload; Delete.
   {
-  await newProgram('Counter', 'st');
+  await treeView('pous');
+  await until(`__t.has('button[aria-label="New folder"]')`);
+  await evaluate(`__e2e.click('button[aria-label="New folder"]')`);
+  await until(`__t.has('.logic-folder-dialog input')`);
+  await evaluate(`__e2e.set('.logic-folder-dialog input', 'Line A')`);
+  await evaluate(`__e2e.click('.logic-folder-dialog button[type=submit]')`);
+  const folderRow = '[data-testid="tree-project-folder"]';
+  check('a project folder is created in POUs', !!(await until(`__t.has('${folderRow}')`)));
+  await newProgram('Counter', 'st', 'Line A');
+  const counterInFolder = `document.querySelector('[data-testid="tree-program"][aria-level="4"] .tree__label')?.textContent === 'Counter'`;
+  check('the drawer places the saved program in the selected folder', !!(await until(counterInFolder)));
+  await shot('e2e_11_project_folders');
+  const treeAction = async (selector, action) => {
+    await evaluate(`document.querySelector('${selector}').dispatchEvent(new KeyboardEvent('keydown', {key:'F10', shiftKey:true, bubbles:true})); true`);
+    await until(`__t.has('.tree-menu')`);
+    await evaluate(`[...document.querySelectorAll('.tree-menu button')].find(b => b.textContent.startsWith('${action}')).click(); true`);
+  };
+  await treeAction('[data-testid="tree-program"]', 'Move to folder');
+  await until(`__t.has('.logic-folder-dialog select')`);
+  await evaluate(`__e2e.set('.logic-folder-dialog select', '')`);
+  await evaluate(`__e2e.click('.logic-folder-dialog button[type=submit]')`);
+  check('the accessible move command returns Counter to the root', !!(await until(`!__t.has('.logic-folder-dialog') && document.querySelector('[data-testid="tree-program"][aria-level="3"] .tree__label')?.textContent === 'Counter' `)));
+  await treeAction(folderRow, 'Remove empty folder');
+  await until(`__t.has('.logic-folder-dialog button[type=submit]')`);
+  await evaluate(`__e2e.click('.logic-folder-dialog button[type=submit]')`);
+  check('only the empty folder is removed', !!(await until(`!__t.has('${folderRow}')`)));
   await evaluate(`__e2e.set('textarea[aria-label="Structured Text source"]', ${JSON.stringify('PROGRAM Counter\nVAR ticks : DINT; END_VAR\n  ticks := ticks + 1;\nEND_PROGRAM\n')})`); await sleep(300);
   await evaluate(`__t.click('Save')`);
   check('a program Counter is written and saved in the program editor', !!(await until(`!__t.has('[data-testid="program-unsaved"]')`))
@@ -1725,13 +1760,52 @@ END_FUNCTION_BLOCK
     multi.status === 400 && single.status === 201 && (await single.json()).file === `logic/library/${LONG}.st` && duplicate.status === 409);
   check('B1: the long block name has 40 characters or more', LONG.length >= 40, `${LONG.length} characters`);
   await treeView('pous');
-  await evaluate(`__t.clickTestId('tree-add-library')`); await sleep(300);
-  await evaluate(`__t.type('Declaration', 'function-block'); __t.type('Library source name', 'Big10'); __t.press('Library source name', 'Enter'); true`);
+  await newObject('Big10', 'st', 'function-block');
   check('a library source added from the tree opens in the library editor', !!(await until(`__t.has('${libEd}')`)));
   const firstSave = await saveLibrary(library(TEN));
   check('Big10 with ten inputs is saved separately in the Library editor',
-    firstSave === 'Saved; the module made the source.', firstSave);
+    firstSave === 'Saved.', firstSave);
 
+  await treeView('pous');
+  await evaluate(`__t.dblclick('tree-library-manager')`);
+  await until(`__t.has('[data-testid="library-manager"]')`);
+  await evaluate(`__e2e.click('.logic-packages nav button:last-child')`);
+  await until(`__t.has('.logic-package-fields')`);
+  for (const [field, value] of Object.entries({ name: 'Cell equipment', id: 'org.example.cell', license: 'MIT', namespace: 'Cell' })) {
+    await evaluate(`__e2e.set('.logic-package-fields input[name="${field}"]', '${value}')`);
+  }
+  await evaluate(`__e2e.click('.logic-packages button[type=submit]')`);
+  const exported = await until(`__t.text('.logic-packages').find(t => t.includes('Cell_Big10.st') && t.includes('program:Counter') && t.includes('Download ZIP'))`);
+  check('Library Manager previews prefixed FC/FB files and lists excluded PRGs', !!exported, await evaluate(`__t.text('.logic-packages').join(' ')`));
+  await shot('e2e_11_library_export');
+  if (exported) {
+    await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: outDir });
+    await evaluate(`__e2e.click('.logic-packages form button[type=button]')`);
+    const file = join(outDir, 'org.example.cell-1.0.0.zip');
+    for (let n = 0; n < 40 && !existsSync(file); ++n) await sleep(125);
+    await send('Browser.setDownloadBehavior', { behavior: 'default' });
+    check('the checked package downloads as a ZIP', existsSync(file));
+    if (existsSync(file)) {
+      await evaluate(`__e2e.click('.logic-packages nav button:nth-child(2)')`);
+      await until(`__t.has('input[aria-label="Library package"]')`);
+      const { result: { root } } = await send('DOM.getDocument');
+      const { result: { nodeId } } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[aria-label="Library package"]' });
+      await send('DOM.setFileInputFiles', { nodeId, files: [file] });
+      const checked = await until(`__t.text('.logic-packages [role=status]')[0] === 'Ready to install'`);
+      check('the downloaded library passes preflight', !!checked, await evaluate(`__t.text('.logic-packages').join(' ')`));
+      if (checked) {
+        await evaluate(`__e2e.click('.logic-packages section > button.btn--primary')`);
+        await until(`__t.has('.logic-package-list button')`);
+        await evaluate(`__e2e.click('.logic-package-list button')`);
+        check('the Library Manager shows installed sources', !!await until(`__t.text('.logic-package-list summary').includes('src/Cell_Big10.st')`));
+        await shot('e2e_11_installed_library');
+        await evaluate(`__e2e.click('.logic-package-list .logic-folder-buttons button')`);
+        await evaluate(`__e2e.click('.logic-package-list .logic-folder-buttons button:last-child')`);
+        check('removing a library takes confirmation and refreshes the list', !!await until(`__t.text('.logic-packages [role=status]')[0] === 'Removed org.example.cell.' && !__t.has('.logic-package-list button')`));
+      }
+    }
+  }
+  await evaluate(`document.querySelector('.workarea__close').click(); true`);
   // An LD program to place into; the Library group is closed at first and opened as an engineer opens it.
   await newProgram('Rung10', 'ld');
   await until(`__t.has('[data-testid="ld-editor"]')`);
@@ -1841,7 +1915,9 @@ END_FUNCTION_BLOCK
     await shot('e2e_11f_pou_references');
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
     await until(`window.innerWidth === 390`, 2000);
-    check('reference navigation fits a 390 px workspace', await evaluate(`[...document.querySelectorAll('.pou-refs, .pou-refs .editor__scroll, .pou-refs button')].every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)`));
+    const refsFit = await until(`document.querySelector('.pou-refs article') && [...document.querySelectorAll('.pou-refs, .pou-refs .editor__scroll, .pou-refs button')].every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)`, 3000);
+    check('reference navigation fits a 390 px workspace', !!refsFit,
+      refsFit ? '' : await evaluate(`JSON.stringify([...document.querySelectorAll('.pou-refs, .pou-refs .editor__scroll, .pou-refs button')].map(el => [el.className, el.clientWidth, el.scrollWidth]))`));
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 });
     await evaluate(`__e2e.click('.pou-refs [title="Open logic/programs/Rung10.xml"]')`);
     check('a reference opens the corresponding ladder document', !!(await until(`__t.has('[data-testid="ld-editor"]')`, 5000)));
@@ -2141,8 +2217,7 @@ END_FUNCTION_BLOCK
   // read back from the tag bus. Three module processes and a simulated device; nothing stubbed.
   check('the logic module adds Programs to the project tree', await evaluate(`__t.has('[data-testid="tree-programs"]')`));
   await treeView('pous');
-  await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
-  await evaluate(`__t.type('Program name', 'Doubler'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
+  await newProgram('Doubler', 'st'); await sleep(1500);
   check('a program added from the tree opens in the program editor', await evaluate(`__t.has('[data-testid="program-editor"]')`));
   check('under a header the module names', (await evaluate(`__t.text('.workarea__path')[0]`)) === 'Boiler HouseProgramsDoubler',
     await evaluate(`__t.text('.workarea__path')[0]`));
@@ -2293,8 +2368,7 @@ END_FUNCTION_BLOCK
   // follows the counter, so the contact on it changes state as the device counts.
   {
   await treeView('pous');
-  await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
-  await evaluate(`__t.type('Program name', 'Ladder'); __t.type('Program language', 'ld'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
+  await newProgram('Ladder', 'ld'); await sleep(1500);
   // Since L3b-2b an engineer gets the editor: a new diagram has its rails and no network yet.
   check('an LD program added from the tree opens in the Ladder Diagram editor, with no network and no text area',
     (await evaluate(`__t.has('[data-testid="ld-editor"]') && __t.has('[data-testid="ld-no-networks"]')`))
@@ -2389,8 +2463,7 @@ END_FUNCTION_BLOCK
   // to the input would set it.
   {
   await treeView('pous');
-  await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
-  await evaluate(`__t.type('Program name', 'Seal'); __t.type('Program language', 'ld'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
+  await newProgram('Seal', 'ld'); await sleep(1500);
   const sealUrl = `${base}/api/v1/projects/plant_a/logic/programs/Seal`;
   const created = (await (await api(sealUrl)).json()).source;
   check('an engineer gets the Ladder Diagram editor, with no network yet', await evaluate(`__t.has('[data-testid="ld-editor"]') && __t.has('[data-testid="ld-no-networks"]')`));
@@ -2527,8 +2600,7 @@ END_FUNCTION_BLOCK
   // it in the FBD editor, which draws each network with the view and its live values.
   {
   await treeView('pous');
-  await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
-  await evaluate(`__t.type('Program name', 'Blender'); __t.type('Program language', 'fbd'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
+  await newProgram('Blender', 'fbd'); await sleep(1500);
   check('an FBD program added from the tree opens in the Function Block Diagram editor, with no network, no text area and no LD editor',
     (await evaluate(`__t.has('[data-testid="fbd-editor"]') && __t.has('[data-testid="fbd-no-networks"]') && !__t.has('[data-testid="ld-editor"]')`))
       && !(await evaluate(`__t.has('[aria-label="Structured Text source"]')`)),
@@ -2639,8 +2711,7 @@ END_FUNCTION_BLOCK
   // as a pushbutton would set them.
   {
   await treeView('pous');
-  await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
-  await evaluate(`__t.type('Program name', 'Mix'); __t.type('Program language', 'fbd'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
+  await newProgram('Mix', 'fbd'); await sleep(1500);
   const mixUrl = `${base}/api/v1/projects/plant_a/logic/programs/Mix`;
   const mixCreated = (await (await api(mixUrl)).json()).source;
   check('an engineer gets the FBD editor, with no network yet', await evaluate(`__t.has('[data-testid="fbd-editor"]') && __t.has('[data-testid="fbd-no-networks"]')`));
@@ -2767,8 +2838,7 @@ END_FUNCTION_BLOCK
   // the next step takes over and its action is on. Stopped, nothing is drawn live.
   {
   await treeView('pous');
-  await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
-  await evaluate(`__t.type('Program name', 'Sequence'); __t.type('Program language', 'sfc'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
+  await newProgram('Sequence', 'sfc'); await sleep(1500);
   check('an SFC program added from the tree opens on its chart: the template’s one initial step drawn, in the chart editor, no other editor',
     (await evaluate(`__t.has('[data-testid="sfc-editor"]') && __t.has('[data-testid="sfc-element"][data-kind="step"][data-initial="true"][data-name="Start"]')
       && !__t.has('[data-testid="sfc-read-only"]') && !__t.has('[data-testid="ld-editor"]') && !__t.has('[data-testid="fbd-editor"]')`)),
@@ -2887,8 +2957,7 @@ END_FUNCTION_BLOCK
   // on while Run is. Every screenshot measures that no control is past its pane.
   {
   await treeView('pous');
-  await evaluate(`__t.clickTestId('tree-add-program')`); await sleep(200);
-  await evaluate(`__t.type('Program name', 'Steps'); __t.type('Program language', 'sfc'); __t.press('Program name', 'Enter'); true`); await sleep(1500);
+  await newProgram('Steps', 'sfc'); await sleep(1500);
   check('an engineer gets the chart editor on a new SFC program', await evaluate(`__t.has('[data-testid="sfc-editor"]')`));
   await evaluate(`window.__s = {
     ed() { return document.querySelector('[data-testid="sfc-editor"]'); },

@@ -196,6 +196,12 @@ fn lower_sources_with_probes(
         }
         return mythos_logic_st::lower_project(sources.st, &project).map(|unit| (unit, Vec::new()));
     }
+    if !sources.tc6_library.is_empty() {
+        // A standalone ST check cannot resolve an ST block's graphical dependencies.
+        // Check the entire library without the program, then lower the combined tree.
+        check_project(sources)?;
+        return mythos_logic_graphic::lower_in_checked_project(&ld, st.as_ref(), &project);
+    }
     if project.is_empty() {
         return mythos_logic_graphic::lower_with_probes(&ld, st.as_ref());
     }
@@ -283,15 +289,14 @@ fn check_project_unit(sources: &Sources) -> Result<mythos_logic_ir::Unit, Vec<Di
         .iter()
         .map(|(name, text)| mythos_logic_graphic::Source { name, text })
         .collect();
-    mythos_logic_graphic::lower_project_with_probes(
+    mythos_logic_graphic::check_library(
         &docs,
-        Some(&mythos_logic_graphic::Source {
+        &mythos_logic_graphic::Source {
             name: "ProjectCheck.st",
             text: &st,
-        }),
+        },
         &sources.project(),
     )
-    .map(|(unit, _)| unit)
 }
 
 /// The functions and function blocks of `unit` that are not the standard library's, with
@@ -382,7 +387,7 @@ pub fn compile_sources(
     target: &TargetProfile,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let (unit, probes) = lower_sources_with_probes(sources)?;
-    if !sources.project().is_empty() || !sources.tc6_library.is_empty() {
+    if !sources.project().is_empty() && sources.tc6_library.is_empty() {
         // The project alone, laid out: a library type no program could hold is refused in
         // every program, used or not, as one in the program's own source is.
         check_project(sources)?;

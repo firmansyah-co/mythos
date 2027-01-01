@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Activity,
   Cable,
@@ -174,18 +174,38 @@ export function ProjectTree({ addItem }: Pick<TreeContext, 'addItem'>) {
   const project = useWorkbench((state) => state.project);
   const registered = useModuleUi((state) => state.treeSections);
   const sections = useMemo(() => orderedTreeSections(registered), [registered]);
+  const [tools, setTools] = useState<HTMLDivElement | null>(null);
+  const organizer = sections.find(({ item }) => item.view === 'pous' && item.organizer)?.item;
+  const objectSources = useMemo(
+    () =>
+      sections.flatMap(({ item }) =>
+        item.view === 'pous' && typeof item.organized === 'object' ? [item.organized] : []
+      ),
+    [sections]
+  );
   if (!project) return null;
 
   // Older modules, including plain DOM mounts, keep their original relative order.
   const mounts = (view?: TreeView) =>
     sections
-      .filter(({ item }) => item.view === view)
+      .filter(({ item }) => item.view === view && !(organizer && view === 'pous' && item.organized))
       .map(({ module, item }) => (
         <ModuleMount
           key={`${module}:${item.id}`}
-          mount={item.mount}
-          context={{ project: { id: project.id, name: project.name }, addItem }}
-          deps={[project.id, project.name, addItem]}
+          mount={item === organizer ? item.organizer!.mount : item.mount}
+          context={{
+            project: { id: project.id, name: project.name },
+            addItem,
+            objectSources: item === organizer ? objectSources : undefined,
+            tools: item === organizer ? (tools ?? undefined) : undefined,
+          }}
+          deps={[
+            project.id,
+            project.name,
+            addItem,
+            item === organizer ? objectSources : undefined,
+            item === organizer ? tools : null,
+          ]}
           className="tree__module"
           testId={`tree-module-${item.id}`}
         />
@@ -201,6 +221,7 @@ export function ProjectTree({ addItem }: Pick<TreeContext, 'addItem'>) {
           {mounts()}
         </>
       }
+      pousTools={organizer ? setTools : undefined}
       pous={mounts('pous')}
       hmi={mounts('hmi')}
     />

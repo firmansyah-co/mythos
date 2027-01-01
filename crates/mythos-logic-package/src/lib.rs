@@ -1,5 +1,5 @@
 //! A library package of the logic module (ADR-015 step 1): one zip file holding
-//! `manifest.json`, `checksums.json` and Structured Text sources `src/<name>.st`.
+//! `manifest.json`, `checksums.json` and sources in `src/`. Format 2 also accepts PLCopen TC6 XML.
 //!
 //! [`read`] takes the file's bytes and gives the whole package or refuses it with words that
 //! say what was wrong. It opens no file, reads no environment and writes nothing, so the logic
@@ -23,8 +23,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-/// The manifest format this reader takes.
-pub const PACKAGE_FORMAT: u32 = 1;
+/// Highest supported manifest format. Format 1 remains ST-only.
+pub const PACKAGE_FORMAT: u32 = 2;
 /// The largest package file taken, in bytes. Basis: base64 of it inside a JSON body stays under
 /// axum's default body limit of 2_097_152 bytes on a module route (ADR-015 P1 contract, H2).
 pub const MAX_PACKAGE_BYTES: usize = 1_048_576;
@@ -114,7 +114,7 @@ impl Package {
     }
 }
 
-/// A package's `manifest.json`, format 1. An optional field that is absent is `None` and is
+/// A package's `manifest.json`, format 1 or 2. An optional field that is absent is `None` and is
 /// left out when serialised: it is never filled with a default. Its fields are read directly
 /// and only this crate makes one. The one a [`Package`] gives is the one [`read`] took; a clone
 /// is its holder's to change, so what was checked is read from the package, never from a copy:
@@ -137,6 +137,9 @@ pub struct Manifest {
     pub version: String,
     pub form: String,
     pub languages: Vec<String>,
+    /// An IEC identifier prefix applied to every exported declaration in format 2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
     pub files: Vec<String>,
     pub depends: Vec<Dependency>,
     pub license: String,
@@ -211,7 +214,10 @@ pub fn read(file: &[u8]) -> Result<Package, String> {
         let map = manifest_object(&bytes)?;
         manifest_read = Some((index, bytes, map));
     }
-    if let Some(problem) = names_problem(&names) {
+    let graphic = manifest_read
+        .as_ref()
+        .is_some_and(|(_, _, map)| map.get("format").and_then(Value::as_u64) == Some(2));
+    if let Some(problem) = names_problem(&names, graphic) {
         return Err(problem);
     }
 
@@ -421,7 +427,7 @@ fn version_problem(field: &str, version: &str) -> Option<String> {
 /// The one rule for entry names: what is wrong with `name` as the name of an entry of a
 /// package; `None` when it is `manifest.json`, `checksums.json`, `src/` or `src/<stem>.st` with
 /// `<stem>` a library source name and the extension exactly `.st`.
-fn entry_name_problem(name: &str) -> Option<String> {
+fn entry_name_problem(name: &str, graphic: bool) -> Option<String> {
     if name == MANIFEST_FILE || name == CHECKSUMS_FILE || name == SOURCE_DIR {
         return None;
     }
@@ -429,10 +435,15 @@ fn entry_name_problem(name: &str) -> Option<String> {
         "{} is not a file a package may hold: {MANIFEST_FILE}, {CHECKSUMS_FILE} and {SOURCE_DIR}<name>{SOURCE_EXTENSION}",
         shown(name)
     );
-    let Some(stem) = name
-        .strip_prefix(SOURCE_DIR)
-        .and_then(|rest| rest.strip_suffix(SOURCE_EXTENSION))
-    else {
+    let Some(stem) = name.strip_prefix(SOURCE_DIR).and_then(|rest| {
+        rest.strip_suffix(SOURCE_EXTENSION).or_else(|| {
+            if graphic {
+                rest.strip_suffix(".xml")
+            } else {
+                None
+            }
+        })
+    }) else {
         return Some(refusal);
     };
     source_name_problem(stem).map(|why| format!("{refusal}; {why}"))
@@ -440,11 +451,11 @@ fn entry_name_problem(name: &str) -> Option<String> {
 
 /// The first entry name that is not taken, or the first two that are one name without regard to
 /// case.
-fn names_problem(names: &[String]) -> Option<String> {
+fn names_problem(names: &[String], graphic: bool) -> Option<String> {
     let mut seen: Vec<String> = Vec::with_capacity(names.len());
     for name in names {
         let name = name.clone();
-        if let Some(problem) = entry_name_problem(&name) {
+        if let Some(problem) = entry_name_problem(&name, graphic) {
             return Some(problem);
         }
         if seen.iter().any(|s: &String| s.eq_ignore_ascii_case(&name)) {
@@ -597,11 +608,14 @@ fn manifest_object(bytes: &[u8]) -> Result<Map<String, Value>, String> {
 /// 2^64 as a float: the first whole number a u64 does not hold.
 const PAST_U64: f64 = 18_446_744_073_709_551_616.0;
 
-/// Every other field of a format 1 manifest, each refused with words naming it.
+/// Every other field of the manifest, each refused with words naming it.
 fn manifest_of(map: Map<String, Value>) -> Result<Manifest, String> {
-    if let Some(key) = map.keys().find(|k| !MANIFEST_KEYS.contains(&k.as_str())) {
+    let format = map["format"].as_u64().expect("validated format") as u32;
+    if let Some(key) = map.keys().find(|k| {
+        !(MANIFEST_KEYS.contains(&k.as_str()) || (format == 2 && k.as_str() == "namespace"))
+    }) {
         return Err(format!(
-            "{MANIFEST_FILE} has the key '{}', which format {PACKAGE_FORMAT} does not have",
+            "{MANIFEST_FILE} has the key '{}', which format {format} does not have",
             shown(key)
         ));
     }
@@ -624,7 +638,25 @@ fn manifest_of(map: Map<String, Value>) -> Result<Manifest, String> {
         ));
     }
     let languages = required_texts(&map, "languages")?;
-    if languages != [LANGUAGE_ST] {
+    let namespace = if map.contains_key("namespace") {
+        let prefix = required_text(&map, "namespace")?;
+        if let Some(problem) = source_name_problem(&prefix) {
+            return Err(format!("Invalid namespace: {problem}"));
+        }
+        Some(prefix)
+    } else {
+        None
+    };
+    if format == 2 {
+        if languages.is_empty()
+            || languages.iter().collect::<HashSet<_>>().len() != languages.len()
+            || languages
+                .iter()
+                .any(|l| !matches!(l.as_str(), "st" | "ld" | "fbd" | "sfc"))
+        {
+            return Err("Expected distinct source languages st, ld, fbd or sfc.".into());
+        }
+    } else if languages != [LANGUAGE_ST] {
         return Err(format!(
             "languages '{}' are not taken: only {LANGUAGE_ST} (LD, FBD and SFC sources are ADR-015 step 4)",
             shown(&languages.join(", "))
@@ -676,7 +708,8 @@ fn manifest_of(map: Map<String, Value>) -> Result<Manifest, String> {
     };
 
     Ok(Manifest {
-        format: PACKAGE_FORMAT,
+        format,
+        namespace,
         id,
         name,
         version,

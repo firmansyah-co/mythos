@@ -150,9 +150,20 @@ export interface EditorContext {
   target?: string;
 }
 
+/** Optional contributions to the mixed project tree. UI state stays with the owning module. */
+export interface ProjectObjectSource {
+  subscribe(refresh: () => void): Dispose;
+  editors: Record<string, string>;
+  notes(): string[];
+  read(): { key: string; name: string; dirty: boolean; draft: boolean; folder?: string; type?: string }[];
+}
+
 export interface TreeContext {
+  /** Toolbar outside the ARIA tree for controls such as filters. */
+  tools?: HTMLElement;
+  objectSources?: ProjectObjectSource[];
   /** Open the workbench drawer with a module's object type preselected. */
-  addItem?: (type: string) => void;
+  addItem?: (type: string, folder?: string) => void;
   project: Project;
 }
 
@@ -164,6 +175,8 @@ export interface ViewContext {
 
 /** A request from the shell's project-item creation flow to the owning module. */
 export interface ProjectItemRequest {
+  /** Report the key once the new object has actually been saved. */
+  placement?: { folder: string; saved(key: string): void };
   category: string;
   type: string;
   name: string;
@@ -189,6 +202,13 @@ export interface ProjectItemCommand {
 export type TreeView = 'devices' | 'pous' | 'hmi';
 
 export interface TreeSection {
+  /** Participating POUs sections retain their own mount when there is no organizer. */
+  organized?: true | ProjectObjectSource;
+  organizer?: {
+    mount: Mount<TreeContext>;
+    paths(): string[];
+    place(project: string, key: string, folder: string): void;
+  };
   /** Omit for the default Devices view. Only loaded sections contribute tabs. */
   view?: TreeView;
   id: string;
