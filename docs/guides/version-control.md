@@ -13,7 +13,8 @@ Other plants have independent history and bindings.
 For the CLI, connect directly to the same trusted host. Use
 `mythosctl --controller HOST:PORT` with a verified `MYTHOS_FINGERPRINT` and an
 administrator `MYTHOS_TOKEN`. These are MythOS credentials. Both clients use
-`POST /api/v1/vcs`. Peer forwarding and MCP access are unavailable.
+`POST /api/v1/vcs` for explicit operations. Passive status and inline blame
+use the read-only `GET /api/v1/vcs` endpoint. Peer forwarding and MCP access are unavailable.
 
 ## Commit and compare
 

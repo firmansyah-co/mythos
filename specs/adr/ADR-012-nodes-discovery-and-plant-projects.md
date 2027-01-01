@@ -188,7 +188,8 @@ GitHub is optional. Each repository has at most one binding, with the GitHub
 repository ID, name, branch and visibility checked before transfer. Publishing
 to a public destination requires an additional exact repository confirmation.
 
-The direct Admin endpoint `POST /api/v1/vcs` is excluded from MCP under ADR-010
+The direct Admin endpoint `/api/v1/vcs` serves read-only editor annotations
+over GET and explicit operations over POST. It is excluded from MCP under ADR-010
 §2.5 because it authorizes an external account and can publish source.
 GitHub App device flow is scoped to the MythOS session. The engineering host
 keeps tokens in memory and accepts a public client ID from the environment or

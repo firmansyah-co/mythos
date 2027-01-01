@@ -133,6 +133,32 @@ struct Repo {
     binding: Option<Binding>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Read {
+    project: String,
+    path: Option<String>,
+}
+
+/// Editor decorations may only read the saved project. Keep every credential,
+/// publication, restore and mutation command out of the GET surface.
+pub(crate) async fn read<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    Extension(who): Extension<Identity>,
+    headers: HeaderMap,
+    axum::extract::Query(Read { project, path }): axum::extract::Query<Read>,
+) -> Response {
+    let action = match path {
+        Some(path) => Action::Blame {
+            project,
+            path,
+            reference: None,
+        },
+        None => Action::Status { project },
+    };
+    execute(state, who, headers, action).await
+}
+
 pub(crate) async fn handle<S: PlatformShm + 'static>(
     State(state): State<ApiState<S>>,
     Extension(who): Extension<Identity>,
@@ -142,6 +168,15 @@ pub(crate) async fn handle<S: PlatformShm + 'static>(
     let Ok(action) = serde_json::from_value::<Action>(body) else {
         return super::super::respond(Err(anyhow::anyhow!("Invalid version control request")));
     };
+    execute(state, who, headers, action).await
+}
+
+async fn execute<S: PlatformShm + 'static>(
+    state: ApiState<S>,
+    who: Identity,
+    headers: HeaderMap,
+    action: Action,
+) -> Response {
     let session = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

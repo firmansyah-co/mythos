@@ -15,6 +15,7 @@ def main(work):
         path.parent.mkdir(exist_ok=True)
         path.write_text("PROGRAM Motor\nEND_PROGRAM\n")
         assert not cli("vcs", "status", "line")["enabled"]
+        assert not api("vcs?project=line")["enabled"]
         status = cli("vcs", "init", "line")
         assert any(v["path"].endswith("/Motor.st") for v in status["changes"])
         first = cli("vcs", "commit", "line", "-m", "Initial", "--revision", status["revision"])
@@ -28,6 +29,7 @@ def main(work):
         cli("vcs", "commit", "line", "-m", "Stale", "--revision", status["revision"], fails="changed")
         relative = "line--plc/logic/programs/Motor.st"
         info = cli("vcs", "blame", "line", relative)
+        assert api("vcs?project=line&path=" + relative) == info
         assert info["lines"] == [first["commit"], None, first["commit"]]
         diff = cli("vcs", "diff", "line", "--path", relative)
         assert "+// reviewed change" in diff["diff"]

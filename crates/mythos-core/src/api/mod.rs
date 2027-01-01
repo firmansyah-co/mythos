@@ -197,7 +197,9 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
         )
         .route(
             "/api/v1/vcs",
-            post(recovery::vcs_handle::<S>).layer(axum::extract::DefaultBodyLimit::max(16384)),
+            get(recovery::vcs_read::<S>)
+                .post(recovery::vcs_handle::<S>)
+                .layer(axum::extract::DefaultBodyLimit::max(16384)),
         )
         .route(
             "/api/v1/recovery/git",

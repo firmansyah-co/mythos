@@ -781,6 +781,26 @@ async fn git_recovery_is_admin_only_and_outside_mcp() {
     let viewer = rig.user(&admin, "vera", "viewer").await;
     let operator = rig.user(&admin, "otto", "operator").await;
     let engineer = rig.user(&admin, "erin", "engineer").await;
+    let query = "/api/v1/vcs?project=plant";
+    for role in [&viewer, &operator, &engineer] {
+        assert_eq!(
+            rig.send(role, "GET", query, None).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        rig.send(&As::Nobody, "GET", query, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        rig.send(&admin, "GET", "/api/v1/vcs?project=plant&action=init", None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(NOT_TOOLS
+        .iter()
+        .any(|route| route.path == "/api/v1/vcs" && route.method == "GET"));
     for (path, actions) in [
         (
             "/api/v1/recovery/git",
@@ -792,6 +812,7 @@ async fn git_recovery_is_admin_only_and_outside_mcp() {
                 "init",
                 "status",
                 "log",
+                "blame",
                 "diff",
                 "commit",
                 "auth",

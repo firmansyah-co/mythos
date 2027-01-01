@@ -20,7 +20,7 @@ export function useProjectVersions(project: ProjectConfig | null) {
       const request = ++generation;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        void api.vcs<Status>({ action: 'status', project: id }).then((status) => {
+        void api.versionInfo<Status>(id).then((status) => {
           if (generation === request) useVersions.setState({ status: status.enabled && status.project === id ? status : undefined });
         }).catch(() => { if (generation === request) useVersions.setState({ status: undefined }); });
       }, 250);
@@ -44,7 +44,7 @@ export const versionService: NonNullable<WorkbenchHost['versions']> = {
   blame: (relative) => {
     const project = useVersions.getState().status?.project;
     if (!project) return Promise.reject(new Error('No versioned project'));
-    return api.vcs({ action: 'blame', project, path: project + '/' + relative });
+    return api.versionInfo(project, project + '/' + relative);
   },
   inspect: (relative) => {
     const project = useVersions.getState().status?.project;
