@@ -889,6 +889,30 @@ fn view(u: &StoredUser) -> UserView {
     }
 }
 
+pub const GITHUB_INSTALL_URL: &str =
+    "https://github.com/apps/firmansyahco-mythos/installations/new";
+
+/// Only these provider URLs may leave the CLI or the desktop shell through
+/// the system browser. A controller response is never an arbitrary open target.
+pub fn github_login_url(value: &str) -> bool {
+    if value == "https://github.com/login/device" {
+        return true;
+    }
+    value.starts_with("https://github.com/login/oauth/authorize?")
+        && value.len() < 4096
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":/.%_-?=&~".contains(&b))
+        && url::Url::parse(value).is_ok_and(|url| {
+            ["client_id", "state", "code_challenge", "redirect_uri"]
+                .iter()
+                .all(|field| url.query_pairs().any(|(k, v)| k == *field && !v.is_empty()))
+                && url
+                    .query_pairs()
+                    .any(|(k, v)| k == "code_challenge_method" && v == "S256")
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -67,6 +67,7 @@ const MODULE_ROUTES: &str =
 /// Routes that are not tools.
 pub const NOT_TOOLS: &[NotATool] = &[
     NotATool {method:"POST",path:"/api/v1/recovery",reason:"Recovery kits contain offline private keys and must not enter tool conversations"},
+    NotATool {method:"GET",path:"/api/v1/vcs/github/callback",reason:"One-time browser redirect for an interactive GitHub authorization"},
     NotATool {method:"GET",path:"/api/v1/vcs",reason:"Editor annotations reveal local source, repository metadata and Git author identities to direct administrators"},
     NotATool {method:"POST",path:"/api/v1/vcs",reason:"Version control grants interactive GitHub access and publishes engineering sources under explicit administrator review"},
     NotATool {method:"POST",path:"/api/v1/recovery/git",reason:"Git repository inspection and restore execute local process commands and are administrator-only"},

@@ -211,7 +211,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let external_url_for_setup = external_url.clone();
 
+    let github = tauri::plugin::Builder::<tauri::Wry>::new("github-login")
+        .on_navigation(|_, url| {
+            if url.as_str() != mythos_core::auth::GITHUB_INSTALL_URL
+                && !mythos_core::auth::github_login_url(url.as_str())
+            {
+                return true;
+            }
+            if open::that_detached(url.as_str()).is_err() {
+                error!("Could not open GitHub in the system browser");
+            }
+            false
+        })
+        .build();
     let app = tauri::Builder::default()
+        .plugin(github)
         .setup(move |app| {
             if let Some(url) = external_url_for_setup.as_deref() {
                 let main_window = app

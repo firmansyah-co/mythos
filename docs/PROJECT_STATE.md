@@ -133,11 +133,14 @@ Physical display hardware and firmware delivery were not tested.
   same saved revisions as `vcs log --path`, `vcs diff --path` and `vcs blame`.
   File history is path-based. Shared JSON and graphical XML have file-level
   history without object-level attribution. Administrators
-  can sign in through GitHub App device flow, link or publish a private or public
-  repository, fetch, compare, push, open a PR or pull as a copy. The public client ID
-  can be supplied in the IDE, CLI or `MYTHOS_GITHUB_CLIENT_ID`. Tokens are session
-  scoped and memory only. Remote behavior has offline provider coverage. Live
-  GitHub authorization and publication remain unverified.
+  can sign in with the built-in FirmansyahCo MythOS GitHub App, link or publish
+  a private or public repository, fetch, compare, push, open a PR or pull as a
+  copy. Device login requires no setup. The IDE, CLI and host also accept custom
+  client IDs. Trusted hosts can configure browser authorization with PKCE.
+  Session credentials stay in memory by default. Explicit opt-in permits reuse
+  via the host OS credential store for up to eight hours. Live GitHub device
+  code issuance was verified. User approval, live push and cross-platform
+  credential storage remain unverified.
 - Administrators can inspect and restore a commit from a trusted standalone SHA-1 Git
   checkout on the connected host. Deployment Center and `mythosctl recovery git` compare
   tracked working files or two commits, including device projects. Recovery separates

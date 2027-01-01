@@ -1,5 +1,8 @@
-//! GitHub App device flow. Pending codes and bearer tokens never leave this
-//! process, and are scoped to the authenticated MythOS session or CLI token.
+//! GitHub App browser and device authorization. Tokens stay off the wire to
+//! MythOS clients. Optional persistence uses the engineering host's OS vault.
+mod registration;
+mod store;
+pub(crate) mod web;
 use super::*;
 use std::{
     collections::HashMap,
@@ -16,8 +19,16 @@ pub(super) enum Command {
     Logout,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Flow {
+    Device,
+    Browser,
+}
+
 #[derive(Clone)]
 struct Pending {
+    slot: Option<String>,
     client_id: String,
     code: String,
     user_code: String,
@@ -29,11 +40,15 @@ struct Pending {
 pub(super) struct Client {
     pub login: String,
     token: String,
+    avatar: Option<u64>,
+    official: bool,
+    slot: Option<String>,
 }
 
 #[derive(Clone)]
 enum Session {
     Pending(Pending),
+    Web(web::PendingWeb),
     SignedIn(Client),
 }
 
@@ -98,14 +113,20 @@ fn field<'a>(data: &'a Value, name: &str) -> Result<&'a str> {
 
 fn report(session: Option<(Instant, Session)>) -> Value {
     match session {
-        Some((expires, Session::Pending(p))) => json!({"state":"pending","user_code":p.user_code,
-            "verification_uri":"https://github.com/login/device","interval":p.interval,
+        Some((expires, Session::Web(p))) => json!({"state":"pending","flow":"browser",
+            "authorization_uri":p.url,"interval":2,
             "expires_in":expires.saturating_duration_since(Instant::now()).as_secs()}),
+        Some((expires, Session::Pending(p))) => {
+            json!({"state":"pending","flow":"device","user_code":p.user_code,
+            "verification_uri":"https://github.com/login/device","interval":p.interval,
+            "expires_in":expires.saturating_duration_since(Instant::now()).as_secs()})
+        }
         Some((expires, Session::SignedIn(c))) => {
-            json!({"state":"signed_in","login":c.login,"expires_in":expires.saturating_duration_since(Instant::now()).as_secs()})
+            json!({"state":"signed_in","login":c.login,"avatar":c.avatar,"installation_uri":c.official.then_some(crate::auth::GITHUB_INSTALL_URL),"remembered":c.slot.is_some(),"expires_in":expires.saturating_duration_since(Instant::now()).as_secs()})
         }
         None => {
-            json!({"state":"signed_out","configured":std::env::var("MYTHOS_GITHUB_CLIENT_ID").is_ok_and(|s|!s.trim().is_empty())})
+            json!({"state":"signed_out","configured":registration::configured().is_some(),
+            "default_app":"firmansyahco-mythos","browser":web::configured()})
         }
     }
 }
@@ -129,41 +150,94 @@ fn complete(
             ),
         }
     }
+    Ok(Some(identify_user(&p.client_id, data, identify)?))
+}
+
+fn identify_user(
+    app: &str,
+    data: &Value,
+    identify: impl FnOnce(&Client) -> Result<Value>,
+) -> Result<(Client, Duration)> {
     let token = field(data, "access_token")?.to_owned();
     let lifetime = Duration::from_secs(data["expires_in"].as_u64().unwrap_or(28800).min(28800));
     let mut client = Client {
         login: String::new(),
         token,
+        avatar: None,
+        official: app == registration::MYTHOS_CLIENT_ID,
+        slot: None,
     };
-    client.login = field(&identify(&client)?, "login")?.to_owned();
-    Ok(Some((client, lifetime)))
+    ensure!(!lifetime.is_zero(), "GitHub login expired");
+    let profile = identify(&client)?;
+    client.login = field(&profile, "login")?.to_owned();
+    client.avatar = profile["id"].as_u64();
+    Ok((client, lifetime))
 }
 
-pub(super) fn auth(key: &str, command: Command, id: Option<&str>) -> Result<Value> {
+fn remember(
+    mut client: Client,
+    id: &str,
+    slot: Option<String>,
+    lifetime: Duration,
+) -> Result<Session> {
+    if let Some(name) = slot.as_deref() {
+        store::save(name, id, &client.token, lifetime)?;
+        client.slot = slot;
+    }
+    Ok(Session::SignedIn(client))
+}
+
+fn remove(key: &str) -> Option<Session> {
+    SESSIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(key)
+        .map(|(_, s)| s)
+}
+
+pub(super) fn auth(
+    key: &str,
+    command: Command,
+    id: Option<&str>,
+    flow: Option<Flow>,
+    slot: Option<String>,
+) -> Result<Value> {
     let now = Instant::now();
     let state = match command {
         Command::Logout => {
-            SESSIONS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(key);
+            let previous = remove(key);
+            let saved = if let Some(Session::SignedIn(client)) = previous {
+                client.slot
+            } else {
+                None
+            };
+            if let Some(name) = saved.or(slot) {
+                store::clear(&name)?;
+            }
             return Ok(report(None));
         }
         Command::Status => return Ok(report(get(key))),
         Command::Login => {
-            let client_id = std::env::var("MYTHOS_GITHUB_CLIENT_ID")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| id.map(str::to_owned))
-                .context("Configure a GitHub App client ID with device flow enabled")?;
             ensure!(
-                (8..=128).contains(&client_id.len())
-                    && client_id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
-                "Invalid public GitHub App client ID"
+                !matches!(get(key), Some((_, Session::SignedIn(_)))),
+                "Sign out of GitHub before switching accounts"
             );
-            local::check_text(&client_id)?;
+            let client_id = registration::resolve(id)?;
+            if let Some(name) = slot.as_deref() {
+                if let Some((token, ttl)) = store::load(name, &client_id)? {
+                    let data = json!({"access_token":token,"expires_in":ttl.as_secs()});
+                    let (mut client, ttl) =
+                        identify_user(&client_id, &data, |c| c.api("user", None)).context(
+                            "Saved login unavailable. Check connectivity or forget the login",
+                        )?;
+                    client.slot = slot;
+                    return put(key, (now + ttl, Session::SignedIn(client)));
+                }
+            }
+            if matches!(flow, Some(Flow::Browser)) || (flow.is_none() && web::configured()) {
+                let pending = web::start(client_id, slot)?;
+                return put(key, (now + Duration::from_secs(600), Session::Web(pending)));
+            }
             let data = device("device/code", &[("client_id", &client_id)])?;
             ensure!(
                 data["verification_uri"] == "https://github.com/login/device",
@@ -180,6 +254,7 @@ pub(super) fn auth(key: &str, command: Command, id: Option<&str>) -> Result<Valu
             (
                 expires,
                 Session::Pending(Pending {
+                    slot,
                     client_id,
                     interval,
                     next: now + Duration::from_secs(interval),
@@ -189,8 +264,24 @@ pub(super) fn auth(key: &str, command: Command, id: Option<&str>) -> Result<Valu
             )
         }
         Command::Poll => {
-            let Some((expires, Session::Pending(mut p))) = get(key) else {
-                return Ok(report(get(key)));
+            let (expires, mut p) = match get(key) {
+                Some((_, Session::Web(p))) => {
+                    // Read-only polls cannot overwrite a concurrently delivered callback.
+                    let result = p.exchange();
+                    if matches!(result, Ok(None)) {
+                        return Ok(report(get(key)));
+                    }
+                    remove(key);
+                    let data = result?.context("Missing GitHub callback")?;
+                    let (client, ttl) =
+                        identify_user(&p.client_id, &data, |c| c.api("user", None))?;
+                    return put(
+                        key,
+                        (now + ttl, remember(client, &p.client_id, p.slot, ttl)?),
+                    );
+                }
+                Some((expires, Session::Pending(p))) => (expires, p),
+                state => return Ok(report(state)),
             };
             if p.next > now {
                 return Ok(report(get(key)));
@@ -204,21 +295,27 @@ pub(super) fn auth(key: &str, command: Command, id: Option<&str>) -> Result<Valu
                 ],
             )?;
             match complete(&mut p, &data, |c| c.api("user", None)) {
-                Ok(Some((client, ttl))) => (now + ttl, Session::SignedIn(client)),
+                Ok(Some((client, ttl))) => {
+                    remove(key);
+                    (now + ttl, remember(client, &p.client_id, p.slot, ttl)?)
+                }
                 Ok(None) => {
                     p.next = Instant::now() + Duration::from_secs(p.interval);
                     (expires, Session::Pending(p))
                 }
                 Err(e) => {
-                    SESSIONS
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(key);
+                    remove(key);
                     return Err(e);
                 }
             }
         }
     };
+    put(key, state)
+}
+
+fn put(key: &str, state: (Instant, Session)) -> Result<Value> {
+    let now = Instant::now();
+    ensure!(state.0 > now, "GitHub login expired");
     let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
     sessions.retain(|_, (expires, _)| *expires > now);
     ensure!(
@@ -276,6 +373,7 @@ mod tests {
     #[test]
     fn device_flow_obeys_slowdown_and_keeps_credentials_out_of_responses() {
         let mut pending = Pending {
+            slot: None,
             client_id: "test".into(),
             code: "secret-code".into(),
             user_code: "user-code".into(),
@@ -315,6 +413,15 @@ mod tests {
         .unwrap();
         assert_eq!(ttl, Duration::from_secs(28800));
         assert_eq!(c.login, "dev");
+        assert!(!c.official);
+        let (official, _) = identify_user(
+            registration::MYTHOS_CLIENT_ID,
+            &json!({"access_token":"sample"}),
+            |_| Ok(json!({"login":"dev"})),
+        )
+        .unwrap();
+        let status = report(Some((Instant::now() + ttl, Session::SignedIn(official))));
+        assert_eq!(status["installation_uri"], crate::auth::GITHUB_INSTALL_URL);
         let expires = Instant::now() + Duration::from_secs(100);
         assert!(!report(Some((expires, Session::Pending(pending))))
             .to_string()
@@ -325,10 +432,10 @@ mod tests {
             .unwrap()
             .insert("a".into(), (expires, Session::SignedIn(c)));
         assert!(client("b").is_err());
-        assert!(!auth("a", Command::Status, None)
+        assert!(!auth("a", Command::Status, None, None, None)
             .unwrap()
             .to_string()
             .contains("private-test-token"));
-        assert!(auth("a", Command::Logout, None).is_ok() && client("a").is_err());
+        assert!(auth("a", Command::Logout, None, None, None).is_ok() && client("a").is_err());
     }
 }

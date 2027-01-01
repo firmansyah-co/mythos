@@ -196,6 +196,10 @@ fn api_routes<S: PlatformShm + 'static>() -> Router<ApiState<S>> {
                 .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
         .route(
+            "/api/v1/vcs/github/callback",
+            get(recovery::github_callback),
+        )
+        .route(
             "/api/v1/vcs",
             get(recovery::vcs_read::<S>)
                 .post(recovery::vcs_handle::<S>)

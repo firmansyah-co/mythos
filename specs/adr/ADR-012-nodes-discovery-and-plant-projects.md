@@ -191,9 +191,18 @@ to a public destination requires an additional exact repository confirmation.
 The direct Admin endpoint `/api/v1/vcs` serves read-only editor annotations
 over GET and explicit operations over POST. It is excluded from MCP under ADR-010
 §2.5 because it authorizes an external account and can publish source.
-GitHub App device flow is scoped to the MythOS session. The engineering host
-keeps tokens in memory and accepts a public client ID from the environment or
-the interactive client. Pull may advance local Git history. Both pull and
+GitHub sign-in uses a pinned public app client ID, overridable by the host
+or, where permitted, the client. Device flow requires no shared secret.
+A trusted host can configure browser OAuth with S256 PKCE. The public
+`GET /api/v1/vcs/github/callback` accepts a single response for an unexpired
+random state. Only the initiating Admin session can exchange the code.
+The client secret stays on the host. Both routes remain outside MCP.
+
+GitHub tokens are session scoped and held in host memory by default.
+Explicit opt-in allows a credential in the host OS vault bound to the app
+and the MythOS user and browser profile or API token. Reuse requires GitHub
+identity verification and expires within eight hours. There is no file fallback.
+Pull may advance local Git history. Both pull and
 restore materialize inactive copies without changing the running plant.
 See [Version Control](../../docs/guides/version-control.md) for operating limits.
 

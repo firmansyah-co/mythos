@@ -23,9 +23,10 @@ export interface Status {
 }
 export interface Commit { id: string; author: string; message: string; timestamp: number }
 export type Auth =
-  | { state: 'signed_out'; configured: boolean }
-  | { state: 'pending'; user_code: string; interval: number; expires_in: number }
-  | { state: 'signed_in'; login: string; expires_in: number };
+  | { state: 'signed_out'; configured: boolean; browser?: boolean }
+  | { state: 'pending'; flow: 'browser'; authorization_uri: string; interval: number; expires_in: number }
+  | { state: 'pending'; flow?: 'device'; user_code: string; interval: number; expires_in: number }
+  | { state: 'signed_in'; login: string; avatar?: number; installation_uri?: string | null; remembered?: boolean; expires_in: number };
 export type Operation = 'link' | 'publish' | 'unlink' | 'push' | 'request' | 'pull' | 'restore';
 export interface Review {
   revision: string;
