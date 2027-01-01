@@ -1,0 +1,51 @@
+.vcs-view { background: var(--c-surface-sunken); padding: 16px; min-width: 0; }
+.vcs-view > .deploy { max-width: 1280px; margin: 0 auto; }
+.vcs-heading { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.vcs-heading h2 { margin: 0; font-size: var(--fs-lg); font-weight: 650; }
+.vcs-start { display: grid; justify-items: center; text-align: center; gap: 12px; padding: 36px 20px; }
+.vcs-start p { color: var(--c-text-muted); max-width: 48ch; }
+.vcs-start svg, .vcs-added { color: var(--c-good); }
+.vcs-deleted { color: var(--c-bad); }
+.vcs-modified { color: var(--c-accent); }
+.vcs-stack, .vcs-form, .vcs-plan { display: grid; gap: 14px; min-width: 0; }
+.vcs-stack .form__row { margin: 0; }
+.vcs-view .deploy-tabs { gap: 8px; }
+.vcs-view .deploy-tabs button { padding: 7px 8px; }
+.vcs-files, .vcs-history, .vcs-excluded, .vcs-plan details { max-height: 230px; overflow: auto; }
+.vcs-files > div, .vcs-history button {
+  display: grid; align-items: center; gap: 12px; padding: 8px 18px;
+  grid-template-columns: 72px minmax(0, 1fr) auto; border-top: 1px solid var(--c-rule);
+}
+.vcs-files span { font-size: var(--fs-sm); text-transform: capitalize; font-weight: 600; }
+.vcs-view small, .vcs-options small { display: block; color: var(--c-text-muted); font-size: var(--fs-sm); }
+.vcs-history button {
+  width: 100%; grid-template-columns: 20px minmax(0,1fr) auto; text-align: left;
+  border-inline: none; border-bottom: none; background: transparent; color: var(--c-text);
+  font: inherit; cursor: pointer; overflow-wrap: anywhere;
+}
+.vcs-history button:hover { background: var(--c-hover); }
+.vcs-history [aria-pressed=true] { background: var(--c-select); box-shadow: inset 3px 0 var(--c-accent); }
+.vcs-history [aria-pressed=true] small { color: inherit; }
+.vcs-commit { align-items: flex-end; }
+.vcs-commit label { display: grid; gap: 6px; flex: 1 1 230px; font-weight: 600; }
+.vcs-commit input, .vcs-stack input {
+  min-width: 0; min-height: 32px; border: 1px solid var(--c-chrome-border);
+  padding: 5px 9px; background: var(--c-surface); border-radius: 5px; font-weight: 400;
+}
+.vcs-excluded { padding: 10px 18px; border-top: 1px solid var(--c-rule); }
+.vcs-excluded summary, .vcs-plan summary { cursor: pointer; font-weight: 600; }
+.vcs-excluded code, .vcs-plan details code { display: block; padding: 4px; }
+.vcs-view .vcs-device-code { display: block; font-size: 20px; font-weight: 600; letter-spacing: .1em; }
+.vcs-options { display: grid; border: none; gap: 8px; padding: 0; margin: 0; }
+.vcs-options legend { padding: 0 0 6px; font-weight: 600; }
+.vcs-options label { display: flex; align-items: center; gap: 10px; border: 1px solid var(--c-rule); padding: 12px; border-radius: 7px; cursor: pointer; }
+.vcs-options label:has(input:checked) { border-color: var(--c-accent); background: var(--c-surface-alt); }
+.vcs-options input { accent-color: var(--c-accent); }
+.vcs-warning { border-inline-start: 3px solid var(--c-warn); padding: 12px; background: var(--c-warn-soft); }
+.vcs-warning svg { vertical-align: text-bottom; }
+.vcs-form { overflow-wrap: anywhere; }
+@container (max-width: 440px) {
+  .vcs-files > div, .vcs-history button { padding: 9px; gap: 6px; }
+  .vcs-files > div { grid-template-columns: 62px minmax(0,1fr); }
+  .vcs-files small { display: none; }
+}

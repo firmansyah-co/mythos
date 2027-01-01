@@ -1,0 +1,221 @@
+//! Version control is scoped to saved plant projects. Only this route can
+//! mutate the managed bare repository. Neither Git nor GitHub applies a plant.
+mod github;
+mod local;
+mod remote;
+
+use super::{process::Git, snapshot, source, vault, Files};
+use crate::{
+    api::{ApiState, CONFIG_SAVES},
+    auth::Identity,
+    storage::{atomic_write_private, ControllerStorage},
+};
+use anyhow::{bail, ensure, Context, Result};
+use axum::{
+    extract::State,
+    http::{header, HeaderMap},
+    response::Response,
+    Extension, Json,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use mythos_pal::PlatformShm;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{fs, path::PathBuf};
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Init {
+        project: String,
+    },
+    Status {
+        project: String,
+    },
+    Log {
+        project: String,
+    },
+    Diff {
+        project: String,
+        reference: Option<String>,
+        base: Option<String>,
+    },
+    Commit {
+        project: String,
+        message: String,
+        revision: String,
+    },
+    Restore {
+        project: String,
+        reference: String,
+        destination: String,
+        confirm: Option<String>,
+    },
+    Auth {
+        command: github::Command,
+        client_id: Option<String>,
+    },
+    Repositories {
+        page: u16,
+    },
+    Request {
+        project: String,
+        branch: String,
+        title: String,
+        confirm: Option<String>,
+        confirm_public: Option<String>,
+    },
+    Link {
+        project: String,
+        repository: String,
+        branch: String,
+        confirm: Option<String>,
+    },
+    Publish {
+        project: String,
+        repository: String,
+        branch: String,
+        #[serde(default)]
+        visibility: Visibility,
+        confirm: Option<String>,
+        confirm_public: Option<String>,
+    },
+    Fetch {
+        project: String,
+    },
+    Push {
+        project: String,
+        confirm: Option<String>,
+        confirm_public: Option<String>,
+    },
+    Pull {
+        project: String,
+        destination: String,
+        confirm: Option<String>,
+    },
+    Unlink {
+        project: String,
+        confirm: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Visibility {
+    #[default]
+    Private,
+    Public,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+struct Binding {
+    id: u64,
+    repository: String,
+    branch: String,
+    visibility: Visibility,
+    remote_head: Option<String>,
+    last_sync: Option<String>,
+}
+
+struct Repo {
+    project: String,
+    dir: PathBuf,
+    git: Git,
+    head: Option<String>,
+    binding: Option<Binding>,
+}
+
+pub(crate) async fn handle<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    Extension(who): Extension<Identity>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Ok(action) = serde_json::from_value::<Action>(body) else {
+        return super::super::respond(Err(anyhow::anyhow!("Invalid version control request")));
+    };
+    let session = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|v| format!("bearer:{}", v.trim()))
+        .or_else(|| crate::api::auth::session_cookie(&headers).map(|v| format!("cookie:{v}")));
+    let Some(session) = session else {
+        return super::super::respond(Err(anyhow::anyhow!("A direct admin session is required")));
+    };
+    let key = vault::hash(format!(
+        "{:?}\0{}\0{}",
+        state.storage.system_dir(),
+        who.username,
+        session
+    ));
+    // Keep publication and branch pointer updates single-writer, including a
+    // pending create whose push may need retrying. No config lock across network I/O.
+    static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let lock = WRITER.lock().await;
+    let result = tokio::task::spawn_blocking(move || {
+        let _lock = lock;
+        run(&state.storage, &key, &who.username, action)
+    })
+    .await
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("Version control task failed")));
+    super::super::respond(result)
+}
+
+fn run(storage: &ControllerStorage, key: &str, user: &str, action: Action) -> Result<Value> {
+    use Action::*;
+    let project = match &action {
+        Auth { command, client_id } => return github::auth(key, *command, client_id.as_deref()),
+        Repositories { page } => return github::client(key)?.repositories(*page),
+        Request { project, .. }
+        | Init { project }
+        | Status { project }
+        | Log { project }
+        | Diff { project, .. }
+        | Commit { project, .. }
+        | Restore { project, .. }
+        | Link { project, .. }
+        | Publish { project, .. }
+        | Fetch { project }
+        | Push { project, .. }
+        | Pull { project, .. }
+        | Unlink { project, .. } => project,
+    };
+    let id = storage.resolve_project_id(project)?;
+    ensure!(
+        crate::storage::is_valid_new_project_id(&id),
+        "Invalid project"
+    );
+    let dir = storage.system_dir().join("vcs").join(format!("{id}.git"));
+    if matches!(action, Init { .. }) {
+        Repo::init(&dir)?;
+    } else if !dir.join("HEAD").try_exists()? {
+        ensure!(
+            matches!(action, Status { .. }),
+            "Enable version control for this project first"
+        );
+        return Ok(json!({"project":id,"enabled":false}));
+    }
+    let mut repo = Repo::open(dir, id)?;
+    match action {
+        Init { .. } | Status { .. } => repo.status(storage),
+        Log { .. } => repo.history(),
+        Diff {
+            reference, base, ..
+        } => repo.diff(storage, reference, base),
+        Commit {
+            message, revision, ..
+        } => repo.commit(storage, user, &message, &revision),
+        Restore {
+            reference,
+            destination,
+            confirm,
+            ..
+        } => repo.restore(storage, &reference, &destination, confirm.as_deref(), false),
+        Unlink { confirm, .. } => repo.unlink(confirm.as_deref()),
+        _ => repo.remote(storage, &github::client(key)?, action),
+    }
+}
+
+#[cfg(test)]
+mod tests;

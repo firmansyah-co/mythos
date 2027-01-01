@@ -88,6 +88,8 @@ export function editorTitle(
   switch (editor.kind) {
     case 'overview':
       return 'Project overview';
+    case 'version-control':
+      return 'Version Control';
     case 'global-tags':
       return 'Global Tag Browser';
     case 'plant':
@@ -121,6 +123,8 @@ export function editorPath(
   switch (editor.kind) {
     case 'overview':
       return [projectName, 'Project overview'];
+    case 'version-control':
+      return [projectName, 'Version Control'];
     case 'global-tags':
       return [projectName, 'Global Tag Browser'];
     case 'plant':

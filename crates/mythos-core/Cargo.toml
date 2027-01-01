@@ -11,6 +11,7 @@ description = "Microkernel Host Daemon, Actor Supervisor and Service Coordinator
 workspace = true
 
 [dependencies]
+ureq = { version = "3.2.1", default-features = false, features = ["rustls", "json"] }
 tempfile = "3.10"
 mythos-pal.workspace = true
 mythos-shm.workspace = true

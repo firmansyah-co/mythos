@@ -1,6 +1,7 @@
 //! Inspect immutable Git objects. Only explicit fetch may contact GitHub.
 mod process;
 mod source;
+pub(crate) mod vcs;
 
 use super::{
     snapshot::{self, Snapshot, MAX_BYTES, MAX_ENTRIES},
@@ -202,7 +203,7 @@ impl Tree {
     }
 }
 
-fn snapshot(source: &Source, project: &str, commit: &str) -> Result<(Snapshot, Tree)> {
+fn snapshot(git: &process::Git, project: &str, commit: &str) -> Result<(Snapshot, Tree)> {
     ensure!(
         snapshot::valid_path(project) && !project.starts_with('-') && project.len() <= 512,
         "Unsafe Git project path"
@@ -213,7 +214,7 @@ fn snapshot(source: &Source, project: &str, commit: &str) -> Result<(Snapshot, T
             (format!("{dir}/"), id)
         });
     let mut tree = Tree::default();
-    let files = tree.read_project(&source.git, commit, project)?;
+    let files = tree.read_project(git, commit, project)?;
     let plant = match tree.files.get(&format!("{project}/{PLANT_FILE}")) {
         Some(data) => serde_json::from_slice(data).context("Invalid Git plant.json")?,
         None => Plant {
@@ -222,7 +223,7 @@ fn snapshot(source: &Source, project: &str, commit: &str) -> Result<(Snapshot, T
     };
     let mut projects = BTreeMap::from([(root.to_owned(), files)]);
     for id in snapshot::members(root, &plant)?.into_iter().skip(1) {
-        let child = tree.read_project(&source.git, commit, &format!("{parent}{id}"))?;
+        let child = tree.read_project(git, commit, &format!("{parent}{id}"))?;
         projects.insert(id, child);
     }
     Ok((
@@ -337,7 +338,7 @@ pub(super) fn run(
     };
     let mut source = Source::open(storage, repo)?;
     let commit = source.select(reference)?;
-    let (saved, tree) = snapshot(&source, project, &commit)?;
+    let (saved, tree) = snapshot(&source.git, project, &commit)?;
     let mut result = source.summary(&commit);
     result["project"] = json!(project);
     result["reference"] = json!(reference);
@@ -381,7 +382,7 @@ pub(super) fn run(
     {
         let (patch, truncated) = if let Some(base) = base {
             let baseline = source.select(base)?;
-            let (prior, old) = snapshot(&source, project, &baseline)?;
+            let (prior, old) = snapshot(&source.git, project, &baseline)?;
             prior.plan(&prior.root, None)?;
             result["base"] = json!(baseline);
             if *include_xml {

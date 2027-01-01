@@ -150,8 +150,9 @@ strings and URL rewrites are unsupported. The GUI uses origin. The CLI can selec
 a remote. Git runs in a private bare repository without checkout hooks, diff drivers
 or credential helpers configured by the checkout. HTTPS can use a preconfigured
 Git Credential Manager executable. SSH needs an agent and a known host key.
-Credentials belong to the host account running MythOS. Interactive login, OAuth
-and SSO management are unavailable. Never paste a token into a field.
+Credentials belong to the host account running MythOS. For interactive GitHub login,
+publishing and pull requests, use [Project → Version Control](version-control.md).
+The Recovery checkout uses its own host access. Never paste a token into a field.
 
 Fetch caches a shallow copy under `.mythos-system/recovery/git` and returns
 `fetched/<commit>` for that checkout. This leaves the original refs, index and

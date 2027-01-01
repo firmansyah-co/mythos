@@ -6,6 +6,7 @@ import { isDirty, useIoConfig } from '../data/ioConfig';
 import { log, useLog } from '../data/log';
 import { useRuntimeScope } from '../data/scope';
 import { goOffline, goOnline, useTelemetry } from '../data/telemetry';
+import { useSession } from '../data/session';
 import { useWorkbench } from '../data/workbench';
 import { Inspector } from './Inspector';
 import { moveInTabRow } from './keyboard';
@@ -58,6 +59,7 @@ function scrollTabs(event: ReactWheelEvent<HTMLDivElement>) {
 }
 
 export function ProjectView({ onAbout }: { onAbout: () => void }) {
+  const admin = useSession((s) => s.user?.role === 'admin');
   const shell = useRef<HTMLDivElement>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [initialType, setInitialType] = useState<string>();
@@ -203,6 +205,7 @@ export function ProjectView({ onAbout }: { onAbout: () => void }) {
         { label: 'Open or create a project…', run: showPortal },
         { label: 'Add project item…', run: () => addItem() },
         { label: 'Global Tag Browser', run: () => openEditor('global-tags') },
+        ...(admin ? [{ label: 'Version Control…', run: () => openEditor('version-control') }] : []),
         { label: 'Deployment Center…', run: () => showSettings('deployment') },
         { label: 'Close project', run: close },
         { label: 'Settings…', run: () => showSettings() },

@@ -3369,6 +3369,44 @@ END_FUNCTION_BLOCK
   await evaluate(`__t.click('Project view')`); await sleep(800);
   check('and the project is one click away', await evaluate(`__t.has('[data-testid="project-view"]')`));
 
+  // Local version control over the real admin session. A disposable project
+  // and repository only. Do not initiate device login or contact GitHub.
+  await evaluate(`__t.click('Project')`); await sleep(150);
+  await evaluate(`__t.click('Version Control…')`);
+  check('the project opens its own version control workspace',
+    !!(await until(`__t.has('[data-testid="version-control"] .vcs-start')`)));
+  await evaluate(`__t.click('Enable version control')`);
+  await until(`__t.has('[aria-label="Commit message"]')`);
+  await evaluate(`__t.type('Commit message','Initial engineering version')`);
+  await sleep(250);
+  await shot('e2e_vcs_changes');
+  await evaluate(`__t.click('Commit locally')`);
+  check('an offline commit captures the saved engineering files',
+    !!(await until(`__t.text('.vcs-view [role="status"]')[0]?.includes('Committed ')`)));
+  await evaluate(`__t.click('History')`);
+  await until(`__t.has('.vcs-history button')`);
+  await evaluate(`document.querySelector('.vcs-history button').click()`);
+  check('an initial commit has an inspectable patch and an explicit restore action',
+    !!(await until(`__t.has('.vcs-view .git-file') && __t.text('.vcs-view button').includes('Restore a copy')`)));
+  await shot('e2e_vcs_history');
+  await evaluate(`__t.click('Restore a copy')`);
+  await until(`__t.has('[aria-label="Restore destination"]')`);
+  await evaluate(`__t.type('Restore destination','reviewed_copy')`);
+  await sleep(150);
+  await evaluate(`__t.click('Review')`);
+  check('version restore preview creates no project',
+    !!(await until(`__t.has('.vcs-plan')`)) &&
+    !(await (await api(base + '/api/v1/projects')).json()).includes('reviewed_copy'));
+  await sleep(300);
+  await shot('e2e_vcs_restore');
+  await evaluate(`__t.click('Cancel')`);
+  await evaluate(`__t.click('GitHub')`);
+  check('GitHub presents an explicit sign-in action with no token field',
+    !!(await until(`__t.text('.vcs-view button').includes('Sign in to GitHub') && !__t.has('.vcs-view input[type="password"]')`)));
+  await shot('e2e_vcs_github');
+  await evaluate(`document.querySelector('.workarea__close').click()`);
+  await sleep(200);
+
   // 10. Settings: the administrator's account and the controller's accounts.
   await evaluate(`__t.click('Project')`); await sleep(150);
   await evaluate(`__t.click('Settings…')`); await sleep(600);

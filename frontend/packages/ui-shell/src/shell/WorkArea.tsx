@@ -15,6 +15,7 @@ import { ModuleMount } from '../modules/ModuleMount';
 import { moduleEditor, useModuleUi } from '../modules/registry';
 import { useEditorNames } from './useEditorNames';
 
+const VersionControl = lazy(() => import('../editors/vcs/VersionControl'));
 const GlobalTagBrowser = lazy(() => import('../editors/GlobalTagBrowser'));
 
 /** An editor a module registered; says so plainly when no loaded module has it. */
@@ -46,6 +47,8 @@ function EditorBody({ editor }: { editor: EditorRef }) {
   switch (editor.kind) {
     case 'overview':
       return <ProjectOverview />;
+    case 'version-control':
+      return <Suspense fallback={<p className="muted">Opening version control…</p>}><VersionControl /></Suspense>;
     case 'global-tags':
       return <Suspense fallback={<p className="muted">Loading tag browser…</p>}><GlobalTagBrowser /></Suspense>;
     case 'plant':

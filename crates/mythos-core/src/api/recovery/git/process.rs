@@ -97,6 +97,21 @@ impl Git {
         cmd
     }
 
+    // Never place the bearer credential in Git configuration, arguments, URLs,
+    // requests to the workbench or error text. Only the transport inherits it.
+    pub(super) fn network(&self, args: &[&str], auth: &str) -> Result<Vec<u8>> {
+        let mut cmd = self.command();
+        cmd.env("MYTHOS_VCS_AUTH", auth)
+            .env("GIT_ALLOW_PROTOCOL", "https")
+            .args([
+                "--config-env=http.extraHeader=MYTHOS_VCS_AUTH",
+                "-c",
+                "fetch.fsckObjects=true",
+            ])
+            .args(args);
+        bounded(&mut cmd, Vec::new(), 16384, self.deadline)
+    }
+
     pub fn read(&self, args: &[&str], input: Vec<u8>, limit: usize) -> Result<Vec<u8>> {
         let mut cmd = self.command();
         cmd.args(args);
@@ -163,6 +178,18 @@ fn bounded(cmd: &mut Command, input: Vec<u8>, limit: usize, deadline: Instant) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_command_uses_process_scoped_configuration() {
+        let git = Git::new(None).unwrap();
+        let output = git
+            .network(&["config", "--get", "http.extraHeader"], "test-header")
+            .unwrap();
+        assert_eq!(String::from_utf8(output).unwrap().trim(), "test-header");
+        assert!(git
+            .read(&["config", "--get", "http.extraHeader"], vec![], 128)
+            .is_err());
+    }
 
     #[test]
     fn git_output_and_deadline_are_enforced() {
