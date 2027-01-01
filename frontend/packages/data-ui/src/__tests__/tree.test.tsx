@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DataTree } from '../DataTree';
 import { BLOCK_EDITOR, TYPE_EDITOR } from '../entry';
@@ -55,6 +56,21 @@ const failing = (route: RegExp, status: number, message: string): Backend['inter
   call.method === 'GET' && route.test(call.path) ? Response.json({ error: message }, { status, statusText: 'Internal Server Error' }) : undefined;
 
 describe('the Data section of the project tree', () => {
+  it('also opens type and block drafts from the drawer without overwriting a listed name', async () => {
+    const { calls } = await opened({ types: { Recipe: RECIPE }, blocks: [] });
+    const command = useModuleUi.getState().projectItemCommands.find(({ item }) => item.id === 'data-object')!.item;
+    await act(async () => {
+      expect((await command.create({ category: 'data', type: 'type', name: 'recipe' })).created).toBe(false);
+      for (const type of ['type', 'block']) {
+        const request = { category: 'data', type, name: 'Item' };
+        expect(command.canHandle(request)).toBe(true);
+        expect((await command.create(request)).created).toBe(true);
+        expect(useShell.getState().activeEditorId).toBe(`data-${type}:Item`);
+      }
+    });
+    expect(writes(calls)).toEqual([]);
+  });
+
   it('lists the user types and data blocks the module answered, under Data', async () => {
     const { tree } = await opened({
       types: { Recipe: RECIPE, Alarm: 'TYPE Alarm : STRUCT on : BOOL; END_STRUCT; END_TYPE' },
@@ -185,7 +201,7 @@ describe('the Data section of the project tree', () => {
 
   it('a new data block opens an editor, not a listed block, and a listed name opens that block', async () => {
     const { calls, tree } = await opened({ types: { Recipe: RECIPE }, blocks: [{ name: 'Line1', type: 'Recipe', retain: false }] });
-    expect(byTestId(tree, 'tree-add-block')?.textContent).toBe('Add new data block');
+    expect(byTestId(tree, 'tree-add-block')?.getAttribute('title')).toBe('Add data block');
     click(byTestId(tree, 'tree-add-block'));
     typeInput(tree.querySelector('input[aria-label="Data block name"]'), 'Line2');
     press(tree.querySelector('input[aria-label="Data block name"]'), 'Enter');
@@ -250,6 +266,6 @@ describe('the Data section of the project tree', () => {
   it('offers an engineer the row to add a type', async () => {
     useSession.setState({ phase: 'signed-in', user: { username: 'erin', display_name: 'Erin', role: 'engineer', via: 'session' } });
     const { tree } = await opened({ types: { Recipe: RECIPE }, blocks: [] });
-    expect(byTestId(tree, 'tree-add-type')?.textContent).toBe('Add new type');
+    expect(byTestId(tree, 'tree-add-type')?.getAttribute('title')).toBe('Add user type');
   });
 });

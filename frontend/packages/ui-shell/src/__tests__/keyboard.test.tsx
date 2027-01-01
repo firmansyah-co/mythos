@@ -5,6 +5,8 @@
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TreeNode } from '@mythos/workbench-sdk/tree';
+import { TreeNavigator } from '../shell/TreeNavigator';
 import type { ProjectConfig } from '../api/client';
 import { useController } from '../data/controller';
 import { useTelemetry } from '../data/telemetry';
@@ -27,6 +29,7 @@ import {
   render,
   resetStores,
   sample,
+  typeInto,
   unmountAll,
 } from './harness';
 
@@ -138,12 +141,69 @@ afterEach(() => {
 });
 
 describe('the project tree', () => {
+  it('finds a collapsed definition, follows its call, and keeps one document and tab stop', async () => {
+    act(() => useWorkbench.getState().openProject(project('boiler_house', 'Boiler House')));
+    const open = () => useWorkbench.getState().openEditor('program', 'Counter');
+    const common = { depth: 2, icon: null, label: 'Counter', editor: 'program:Counter', onOpen: open };
+    const add = vi.fn();
+    const view = render(
+      <TreeNavigator
+        projectName="Boiler House"
+        devices={
+          <TreeNode depth={1} icon={null} label="fast">
+            <TreeNode {...common} reference />
+          </TreeNode>
+        }
+        pous={[
+          <TreeNode key="programs" depth={1} icon={null} label="Programs" collapsed action={{ label: 'Add', run: add }}>
+            <TreeNode {...common} />
+          </TreeNode>,
+        ]}
+        hmi={[]}
+      />
+    );
+    await settle();
+    expect(view.querySelector('#tree-tab-hmi')).toBeNull();
+    const search = view.querySelector('input');
+    focus(view.querySelector<HTMLElement>('[data-tree-reference]'));
+    press('/');
+    expect(document.activeElement).toBe(search);
+    typeInto(search, 'COUNTER');
+    const hits = [...view.querySelectorAll<HTMLButtonElement>('.tree-results button')];
+    expect(hits.map((hit) => hit.querySelector('span')?.textContent)).toEqual(['Devices › fast', 'POUs › Programs']);
+    act(() => hits[1]!.click());
+    await settle();
+    const visible = () => [...view.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter((n) => !n.closest('[hidden]'));
+    expect(visible().map(name)).toEqual(['Boiler House', 'Programs', 'Counter']);
+    expect(useWorkbench.getState().activeEditorId).toBe('program:Counter');
+    focus(visible()[1]);
+    press('Insert');
+    expect(add).toHaveBeenCalledOnce();
+    focus(visible()[2]);
+    press('ContextMenu');
+    expect(document.activeElement?.textContent).toBe('Open');
+    press('ArrowDown');
+    expect(document.activeElement?.textContent).toContain('Show call');
+    act(() => (document.activeElement as HTMLElement).click());
+    await settle();
+    expect(visible().map(name)).toEqual(['Boiler House', 'fast', 'Counter']);
+    expect(visible().filter((item) => item.tabIndex === 0).map(name)).toEqual(['Counter']);
+    expect(useWorkbench.getState().activeEditorId).toBe('program:Counter');
+    focus(visible()[2]);
+    press('ContextMenu');
+    press('ArrowDown');
+    expect(document.activeElement?.textContent).toBe('Go to definition in POUs');
+    act(() => (document.activeElement as HTMLElement).click());
+    await settle();
+    expect(visible().map(name)).toEqual(['Boiler House', 'Programs', 'Counter']);
+  });
+
   async function tree() {
     act(() => useWorkbench.getState().openProject(project('boiler_house', 'Boiler House')));
     moduleSection();
     const view = render(<ProjectTree />);
     await settle();
-    const nodes = () => [...view.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+    const nodes = () => [...view.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter((row) => !row.closest('[hidden]'));
     const node = (label: string) => nodes().find((candidate) => name(candidate) === label);
     return { nodes, node };
   }
@@ -152,10 +212,8 @@ describe('the project tree', () => {
     const { nodes, node } = await tree();
     expect(nodes().map((n) => [name(n), n.getAttribute('aria-level'), n.tabIndex])).toEqual([
       ['Boiler House', '1', 0],
-      ['Audit ledger', '2', -1],
-      ['Plant', '2', -1],
       ['Devices & networks', '2', -1],
-      ['Trends & alarm history', '2', -1],
+      ['Project tools', '2', -1],
       ['Pumps', '2', -1],
       ['Feed pump', '3', -1],
     ]);
@@ -168,7 +226,7 @@ describe('the project tree', () => {
     press('ArrowUp');
     expect(focused()).toBe('Pumps');
     press('ArrowUp');
-    expect(focused()).toBe('Trends & alarm history');
+    expect(focused()).toBe('Project tools');
     press('ArrowDown');
     expect(focused()).toBe('Pumps');
     press('Home');
@@ -181,7 +239,7 @@ describe('the project tree', () => {
     const { nodes, node } = await tree();
     focus(node('Boiler House'));
     press('ArrowRight');
-    expect(focused()).toBe('Audit ledger');
+    expect(focused()).toBe('Devices & networks');
     press('ArrowLeft');
     expect(focused()).toBe('Boiler House');
 
@@ -208,6 +266,10 @@ describe('the project tree', () => {
     expect(press(' ')).toBe(true);
     expect(useWorkbench.getState().selection).toEqual({ kind: 'project' });
     press('ArrowDown');
+    press('ArrowDown');
+    press('ArrowRight');
+    press('ArrowRight');
+    expect(focused()).toBe('Audit ledger');
     press('Enter');
     expect(useWorkbench.getState().activeEditorId).toBe('audit');
   });

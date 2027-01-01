@@ -77,6 +77,23 @@ describe('Project Add drawer', () => {
     expect(view.textContent).not.toContain('Library source');
   });
 
+  it('previews the declaration file and passes the contents of an import without its local name', async () => {
+    let created: ProjectAddSelection | null = null;
+    const view = render(<Fixture onCreate={(selection) => { created = selection; }} />);
+    act(() => view.querySelector('button')!.click());
+    typeInto(view.querySelector('input[aria-required="true"]'), 'Main');
+    expect(view.querySelector('.add-drawer__location')?.textContent).toContain('Main.st');
+    act(() => view.querySelector<HTMLInputElement>('[value="fbd"]')!.click());
+    expect(view.querySelector('.add-drawer__location')?.textContent).toContain('Main.xml');
+    act(() => [...view.querySelectorAll<HTMLButtonElement>('.add-drawer__category')].find((b) => b.textContent?.includes('Import POU'))!.click());
+    const source = 'PROGRAM Process END_PROGRAM';
+    const file = view.querySelector<HTMLInputElement>('[type=file]')!;
+    Object.defineProperty(file, 'files', { value: [new File([source], 'another-name.st')] });
+    act(() => { file.dispatchEvent(new Event('change', { bubbles: true })); });
+    await act(async () => { view.querySelector<HTMLButtonElement>('[type=submit]')!.click(); });
+    expect(created).toEqual({ category: 'library', type: 'import-pou', source, name: '' });
+  });
+
   it('closes on Escape and restores focus to the trigger', () => {
     const view = render(<Fixture onCreate={() => undefined} />);
     const trigger = view.querySelector('button') as HTMLButtonElement;

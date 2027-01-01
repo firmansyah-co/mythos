@@ -1617,9 +1617,18 @@ async fn a_source_made_to_exhaust_the_stack_is_refused_and_the_module_answers_on
             "PUT",
             &format!("{deep}/source"),
             Some(json!({"source": source})),
-            200,
+            if source.starts_with("TYPE ") {
+                400
+            } else {
+                200
+            },
         )
         .await;
+        if source.starts_with("TYPE ") {
+            // The API rejects types in program sources. Keep testing the compiler
+            // against the same hand-edited recursive type on disk.
+            std::fs::write(rig.project.join("logic/programs/Deep.st"), source).unwrap();
+        }
         let refused = rig.eng("POST", &format!("{deep}/build"), None, 400).await;
         assert_eq!(refused["diagnostics"][0]["message"], told, "{refused}");
     }
@@ -1920,6 +1929,7 @@ async fn an_agent_writes_checks_and_builds_a_program_over_mcp() {
         names,
         [
             "list_logic_programs",
+            "import_logic_pou",
             "create_logic_program",
             "get_logic_program",
             "save_logic_source",
@@ -1960,6 +1970,7 @@ async fn an_agent_writes_checks_and_builds_a_program_over_mcp() {
     };
     for name in [
         "list_logic_programs",
+        "import_logic_pou",
         "create_logic_program",
         "get_logic_program",
         "save_logic_source",
@@ -2326,7 +2337,7 @@ async fn the_library_is_written_read_checked_and_deleted_through_the_server() {
         .send(
             &rig.operator,
             "PUT",
-            &format!("{library}/Motors"),
+            &format!("{library}/Twice"),
             Some(json!({"source": motors})),
         )
         .await;
@@ -2334,20 +2345,20 @@ async fn the_library_is_written_read_checked_and_deleted_through_the_server() {
     let saved = rig
         .eng(
             "PUT",
-            &format!("{library}/Motors"),
+            &format!("{library}/Twice"),
             Some(json!({"source": motors})),
             200,
         )
         .await;
-    assert_eq!(saved, json!({"name": "Motors", "created": true}));
+    assert_eq!(saved, json!({"name": "Twice", "created": true}));
     assert_eq!(
-        std::fs::read_to_string(rig.project.join("logic").join("library").join("Motors.st"))
+        std::fs::read_to_string(rig.project.join("logic").join("library").join("Twice.st"))
             .unwrap(),
         motors
     );
     let (status, listed) = rig.send(&rig.viewer, "GET", library, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed, json!({"sources": [{"name": "Motors"}]}));
+    assert_eq!(listed, json!({"sources": [{"name": "Twice"}]}));
     let (status, checked) = rig
         .send(&rig.viewer, "POST", &format!("{library}/check"), None)
         .await;
@@ -2357,6 +2368,7 @@ async fn the_library_is_written_read_checked_and_deleted_through_the_server() {
         checked,
         json!({"ok": true, "diagnostics": [], "blocks": [{
             "name": "Twice",
+            "source": "logic/library/Twice.st",
             "kind": "function",
             "inputs": [{"name": "x", "type": "INT"}],
             "outputs": [],
@@ -2398,9 +2410,9 @@ async fn the_library_is_written_read_checked_and_deleted_through_the_server() {
         .await;
     rig.eng("GET", &format!("{library}/Pumps"), None, 404).await;
     let deleted = rig
-        .eng("DELETE", &format!("{library}/MOTORS"), None, 200)
+        .eng("DELETE", &format!("{library}/TWICE"), None, 200)
         .await;
-    assert_eq!(deleted, json!({"deleted": "Motors"}));
+    assert_eq!(deleted, json!({"deleted": "Twice"}));
     // Without it the program no longer compiles.
     let checked = rig.eng("POST", &format!("{tank}/check"), None, 200).await;
     assert_eq!(checked["ok"], false, "{checked}");

@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useModuleUi } from '../../../ui-shell/src/modules/registry';
 import { goOnline } from '../bridge';
 import { FaceplateInstanceEditor } from '../FaceplateInstanceEditor';
 import { FaceplatesTree } from '../FaceplatesTree';
@@ -257,6 +258,19 @@ afterEach(() => {
 });
 
 describe('the faceplate library in the project tree', () => {
+  it('creates a type from the drawer and requires a specific parent for an instance', async () => {
+    const of = library();
+    await openPlant(of);
+    const request = { category: 'hmi', type: 'faceplate-type', name: 'Tank' };
+    const command = useModuleUi.getState().projectItemCommands.find(({ item }) => item.canHandle(request))!.item;
+    await act(async () => {
+      expect((await command.create({ ...request, type: 'faceplate-instance' })).created).toBe(false);
+      expect((await command.create(request)).created).toBe(true);
+    });
+    expect(of.drafts.at(-1)?.name).toBe('Tank');
+    expect(useShell.getState().activeEditorId).toBe(`faceplate-type:${of.drafts.at(-1)?.id}`);
+  });
+
   it('lists each type with its release state and the instances placed from it', async () => {
     const of = library();
     // Pump was saved again since its release.

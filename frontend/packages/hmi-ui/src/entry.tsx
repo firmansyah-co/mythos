@@ -6,7 +6,7 @@
 import type { ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Dispose, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
-import { bind, useWorkbench, whenSelected } from './bridge';
+import { bind, mayEngineer, useWorkbench, whenSelected } from './bridge';
 import { ElementProperties, ScreenContents } from './ElementProperties';
 import { FaceplateInstanceEditor } from './FaceplateInstanceEditor';
 import { FaceplatesTree } from './FaceplatesTree';
@@ -122,8 +122,32 @@ export function activate(host: WorkbenchHost): Dispose {
   });
 
   stops.push(
+    host.register.projectItemCommand({
+      id: 'hmi-object',
+      canHandle: ({ category, type }) => category === 'hmi' && ['screen', 'faceplate-type', 'faceplate-instance'].includes(type),
+      create: async ({ type, name }) => {
+        if (!mayEngineer()) return { created: false, message: 'An engineer must create an HMI object.' };
+        if (type === 'faceplate-instance') {
+          return { created: false, message: 'In HMI, use + on the parent faceplate type to create its instance.' };
+        }
+        const screen = type === 'screen';
+        const project = host.project()?.id;
+        const state = screen ? useScreens.getState() : useFaceplates.getState();
+        if (!project || state.projectId !== project || state.phase !== 'ready') {
+          return { created: false, message: 'The HMI project is not available.' };
+        }
+        const id = screen ? await useScreens.getState().create(name) : await useFaceplates.getState().createType(name);
+        if (!id) return { created: false, message: (screen ? useScreens.getState().error : useFaceplates.getState().createError) ?? 'Creation failed.' };
+        if (host.project()?.id === project) host.openEditor(type, id);
+        return { created: true };
+      },
+    })
+  );
+
+  stops.push(
     host.register.treeSection({
       id: 'hmi-screens',
+      view: 'hmi',
       mount: (container) =>
         draw(container, <ScreensTree openEditor={(kind, id) => host.openEditor(kind, id)} />),
     })
@@ -160,6 +184,7 @@ export function activate(host: WorkbenchHost): Dispose {
   stops.push(
     host.register.treeSection({
       id: 'hmi-faceplates',
+      view: 'hmi',
       mount: (container) =>
         draw(container, <FaceplatesTree openEditor={(kind, id) => host.openEditor(kind, id)} />),
     })

@@ -101,6 +101,8 @@ export interface RuntimeDoc {
 }
 
 export interface RuntimesState {
+  /** A navigation request for the editor. Never changes a task or the saved configuration. */
+  focusTask: { id: string; task: string | null } | null;
   projectId: string | null;
   /** The module's list; `null` while not read, or when the read failed. */
   list: RuntimesList | null;
@@ -206,7 +208,7 @@ let modulesRead = 0;
 // Which opening of a project this is: an answer to a request of an earlier one is dropped.
 let opening = 0;
 
-const EMPTY = { projectId: null, list: null, listError: null, modules: null, modulesError: null, docs: {} };
+const EMPTY = { focusTask: null, projectId: null, list: null, listError: null, modules: null, modulesError: null, docs: {} };
 
 export const useRuntimes = create<RuntimesState>((set, get) => {
   const patch = (id: string, change: Partial<RuntimeDoc>) =>

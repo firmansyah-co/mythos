@@ -10,14 +10,9 @@
 //! builds it: compiled for its target, bindings checked against its variables, packed as the
 //! runtime instance the core loads (`PUT /api/v1/projects/:id/runtimes`).
 //!
-//! **Each program is compiled from its own source and the project's library, never with
-//! another program's source.** Every program source holds a PROGRAM, and a program is compiled
-//! from sources of which exactly one POU is a PROGRAM, so another program's functions and
-//! function blocks cannot be compiled in without taking its PROGRAM out of its file; and a
-//! program built with another's POUs would change, and take a new version, when that other
-//! program is edited. A function or function block a program needs is in its own source (in a
-//! Ladder Diagram document beside its PROGRAM, in Structured Text before it) or in the project's
-//! library (below), which every program is compiled with.
+//! Each new source holds one named POU. PROGRAMs use the programs directory,
+//! FUNCTIONs and FUNCTION_BLOCKs the shared library. The compiler can still read
+//! legacy files with local declarations. No implicit migration occurs on open.
 //!
 //! **The project's library and data (ADR-014 §2.7, §2.8).** Beside the programs, the module
 //! keeps the project's library: Structured Text sources of functions and function blocks in
@@ -57,6 +52,7 @@ use tokio::sync::Mutex;
 
 mod owner_symbols;
 mod packages;
+mod pou;
 mod runtimes;
 
 pub const MODULE_ID: &str = "org.mythos.logic";
@@ -2217,6 +2213,9 @@ pub fn manifest() -> ModuleManifest {
                     },
                     "required": ["programs"]
                 })),
+            route("POST", "/pous", "engineer", "import_logic_pou",
+                "Create one PROGRAM, FUNCTION or FUNCTION_BLOCK from Structured Text or PLCopen XML (Ladder Diagram, Function Block Diagram or Sequential Function Chart). The declaration supplies the name and language. Never replaces an existing object or loads a runtime.",
+                Some(json!({"type": "object", "required": ["source"], "properties": {"source": {"type": "string"}}})), &[]),
             route("POST", "/programs", "engineer", "create_logic_program",
                 "Add a program to a project, in Structured Text (st, the default), Ladder Diagram (ld), Function Block Diagram (fbd) or Sequential Function Chart (sfc): an empty PROGRAM, not run when loaded until its settings say so. A Ladder Diagram starts as a PLCopen TC6 XML v2.01 document holding the PROGRAM, with the two power rails and no rung; a Function Block Diagram as one holding the PROGRAM with an empty FBD body; a Sequential Function Chart as one holding the PROGRAM with one initial step, Start, and nothing else.",
                 Some(json!({
@@ -2232,7 +2231,7 @@ pub fn manifest() -> ModuleManifest {
             route("GET", "/programs/:program", "viewer", "get_logic_program",
                 "A program's settings, bindings and source: Structured Text, or for a Ladder Diagram (language ld), a Function Block Diagram (fbd) or a Sequential Function Chart (sfc) the PLCopen TC6 XML v2.01 document.", None, &[]),
             route("PUT", "/programs/:program/source", "engineer", "save_logic_source",
-                "Replace a program's source, in its language: Structured Text, or for a Ladder Diagram (language ld), a Function Block Diagram (fbd) or a Sequential Function Chart (sfc) a PLCopen TC6 XML v2.01 document whose POUs include the PROGRAM (its body LD, FBD or SFC; one document may hold POUs of all three; a chart's actions in ST, LD or FBD, in its POU's actions or in an action block; its transitions' conditions in ST, LD or FBD, written in the transition, in the POU's transitions, or as an LD or FBD network drawn in the chart connected to the transition; a condition in LD or FBD writes the transition's name, by a coil or an output variable). Nothing is compiled or loaded: check_logic_program and build_logic_program do that.",
+                "Replace the source with one PROGRAM matching the program name and language, in Structured Text or PLCopen XML (Ladder Diagram, Function Block Diagram or Sequential Function Chart). Does not compile or load it.",
                 Some(json!({
                     "type": "object",
                     "required": ["source"],
@@ -2273,7 +2272,7 @@ pub fn manifest() -> ModuleManifest {
             route("GET", "/library/:name", "viewer", "get_logic_library_source",
                 "A source of the project's library, by name (without regard to case; answered with its stored spelling): Structured Text in .st or PLCopen TC6 graphical LD, FBD or SFC in .xml, holding functions and function blocks. Reads only.", None, &[]),
             route("PUT", "/library/:name", "engineer", "save_logic_library_source",
-                "Make or replace a source of the project's library: Structured Text in .st, or PLCopen TC6 Ladder Diagram, Function Block Diagram or Sequential Function Chart in .xml, holding FUNCTIONs and FUNCTION_BLOCKs, no PROGRAM and no TYPE (the project's types are made in the data module). Every program is compiled with every library source, and a mistake in one refuses every program, so check it first with check_logic_library. Nothing is compiled or loaded by this call; a name that differs only in case from a stored one is refused.",
+                "Make or replace a source of the project's library: Structured Text in .st, or PLCopen TC6 Ladder Diagram, Function Block Diagram or Sequential Function Chart in .xml, holding exactly one FUNCTION or FUNCTION_BLOCK that matches the file name, no PROGRAM and no TYPE (the project's types are made in the data module). Every program is compiled with every library source, and a mistake in one refuses every program, so check it first with check_logic_library. Nothing is compiled or loaded by this call; a name that differs only in case from a stored one is refused.",
                 Some(json!({
                     "type": "object",
                     "required": ["source"],
@@ -2285,7 +2284,7 @@ pub fn manifest() -> ModuleManifest {
             route("DELETE", "/library/:name", "engineer", "delete_logic_library_source",
                 "Remove a source from the project's library. Every program is then compiled without it: one that uses what it held no longer compiles. Refused, with nothing removed, while a data block of the project is an instance of a function block that only this source declares. Nothing is built or loaded.", None, &[]),
             route("POST", "/library/check", "viewer", "check_logic_library",
-                "Check the project's library with the compiler, with the project's library packages, user types and data blocks, without saving or building anything: the stored sources, or with 'name', 'source' and optional 'language' (all three for a draft, or none) that one source's text put in, new or replacing. Answers 'ok' and the diagnostics, each with 'source' naming its file when it is about one: a library source (logic/library/<name>.st or .xml), a type of the data module (data/types/<Name>.st), a source of a library package (logic/packages/<id>/<version>/src/<name>.st), a package's stored file (logic/packages/<id>/<version>.zip: missing, changed since it was added, no longer read as a package, or depending on a package logic/packages.json no longer lists) or logic/packages.json; when the project's types and data blocks do not check, the library is checked without them and 'project_problems' says why. Only when 'ok' is true it also answers 'blocks': each FUNCTION and FUNCTION_BLOCK the library declares, in the order the library is compiled: first the packages' blocks, package by package in the order of their ids without regard to case and in each by the path of its source, then the project's own library sources by file name; in each source in the order of its declarations; as {name, kind: 'function' or 'function_block', inputs: [{name, type}], outputs: [{name, type}], result}: inputs are the VAR_INPUT variables and outputs the VAR_OUTPUT ones in declaration order, names as declared and types as a program writes them, outputs empty for a function, and result the function's type or null for a function block, and 'package', the package's id, for a block a library package of the project declares (the library is checked with the packages); no block of the standard library and no PROGRAM is in it. A library that does not check answers no 'blocks'.",
+                "Check the project's library with the compiler, with the project's library packages, user types and data blocks, without saving or building anything: the stored sources, or with 'name', 'source' and optional 'language' (all three for a draft, or none) that one source's text put in, new or replacing. Answers 'ok' and the diagnostics, each with 'source' naming its file when it is about one: a library source (logic/library/<name>.st or .xml), a type of the data module (data/types/<Name>.st), a source of a library package (logic/packages/<id>/<version>/src/<name>.st), a package's stored file (logic/packages/<id>/<version>.zip: missing, changed since it was added, no longer read as a package, or depending on a package logic/packages.json no longer lists) or logic/packages.json; when the project's types and data blocks do not check, the library is checked without them and 'project_problems' says why. Only when 'ok' is true it also answers 'blocks': each FUNCTION and FUNCTION_BLOCK the library declares, in the order the library is compiled: first the packages' blocks, package by package in the order of their ids without regard to case and in each by the path of its source, then the project's own library sources by file name; in each source in the order of its declarations; as {name, kind: 'function' or 'function_block', inputs: [{name, type}], outputs: [{name, type}], result}: inputs are the VAR_INPUT variables and outputs the VAR_OUTPUT ones in declaration order, names as declared and types as a program writes them, outputs empty for a function, and result the function's type or null for a function block, and 'source' naming the declaring project file or 'package', the package's id, for a block a library package of the project declares (the library is checked with the packages); no block of the standard library and no PROGRAM is in it. A library that does not check answers no 'blocks'.",
                 Some(json!({
                     "type": "object",
                     "properties": {
@@ -2373,6 +2372,141 @@ pub struct Logic {
 /// The name and data of an event a call sends when it changed something.
 type Event = (&'static str, Value);
 
+/// Import is create-only and runs under the same project write lock as normal saves.
+fn import_pou(data: &Path, project: &str, source: String) -> Result<(Value, Event), Refusal> {
+    let source = source
+        .strip_prefix('\u{feff}')
+        .map(str::to_owned)
+        .unwrap_or(source);
+    let pou = pou::read(&source)?;
+    let name = &pou.name;
+    let language = pou.language;
+    let (kind, dir, event) = if pou.kind == PouKind::Program {
+        let program = Create {
+            name: name.clone(),
+            language: language.into(),
+            interval_ms: None,
+        };
+        create_program(data, program, Some(source))?;
+        let event = (
+            PROGRAMS_CHANGED_EVENT,
+            json!({"project": project, "program": name, "what": "created"}),
+        );
+        ("program", "programs", event)
+    } else {
+        if stored_library_name(data, name)?.is_some()
+            || load(data)?
+                .programs
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            return Err(error(409, format!("A POU named '{name}' already exists.")));
+        }
+        let path = library_path_for(data, name, language)?;
+        write_synced(&path, source.as_bytes())?;
+        let event = (
+            LIBRARY_CHANGED_EVENT,
+            json!({"project": project, "name": name, "what": "saved"}),
+        );
+        let kind = if pou.kind == PouKind::Function {
+            "function"
+        } else {
+            "function-block"
+        };
+        (kind, "library", event)
+    };
+    let extension = if language == "st" { "st" } else { "xml" };
+    Ok((
+        json!({"name":name, "kind":kind, "language":language, "file":format!("logic/{dir}/{name}.{extension}")}),
+        event,
+    ))
+}
+
+fn create_program(
+    data: &Path,
+    b: Create,
+    imported: Option<String>,
+) -> Result<(ProgramEntry, String), Refusal> {
+    if !valid_name(&b.name) {
+        return Err(error(
+            400,
+            format!(
+                "'{}' is not a program name: a letter, then letters, digits or _, at most 64",
+                b.name
+            ),
+        ));
+    }
+    // A new name only: a program that already has such a name still reads,
+    // checks, builds and deletes.
+    if device_name(&b.name) {
+        return Err(error(
+            400,
+            format!("'{}' cannot be a program name: it is a device name on Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9)", b.name),
+        ));
+    }
+    let mut programs = load(data)?;
+    if programs
+        .programs
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(&b.name))
+    {
+        return Err(error(
+            409,
+            format!("the project already has a program '{}'", b.name),
+        ));
+    }
+    if let Some(stored) = stored_library_name(data, &b.name)? {
+        return Err(error(
+            409,
+            format!("The library already has a POU named '{stored}'."),
+        ));
+    }
+    let configured = runtimes::load(data)?;
+    if let Some(r) = configured
+        .runtimes
+        .iter()
+        .find(|r| r.id.eq_ignore_ascii_case(&b.name))
+    {
+        return Err(error(
+            409,
+            format!(
+                "the project has a runtime '{}'; a program is not named like a runtime",
+                r.id
+            ),
+        ));
+    }
+    let now = std::time::SystemTime::now();
+    let entry = ProgramEntry {
+        name: b.name.clone(),
+        created: Some(making_mark(&b.name, now)),
+        language: b.language.clone(),
+        interval_ms: b.interval_ms.unwrap_or(100),
+        runtime: "vm".into(),
+        target: "pc".into(),
+        // A new program does not start by itself: that is said in its settings.
+        run: false,
+        inputs: vec![],
+        outputs: vec![],
+        published: vec![],
+    };
+    check_entry(&entry).map_err(|e| error(400, e))?;
+    let source = imported.unwrap_or_else(|| template(&b.name, &entry.language, now));
+    if source_path(data, &entry)
+        .try_exists()
+        .map_err(|e| error(500, e))?
+    {
+        return Err(error(409, "A program file with this name already exists."));
+    }
+    let path = source_path(data, &entry);
+    write_synced(&path, source.as_bytes())?;
+    programs.programs.push(entry.clone());
+    if let Err(refusal) = save(data, &programs) {
+        remove_written(&path)?;
+        return Err(refusal);
+    }
+    Ok((entry, source))
+}
+
 impl Logic {
     /// Answer `call`, with the event to send when it changed something. [`Service::handle`]
     /// is this, with the event sent.
@@ -2451,53 +2585,15 @@ impl Logic {
         };
         let reply = match (call.method.as_str(), call.route.as_str()) {
             ("GET", "/programs") => reply(load(data).map(|p| json!({ "programs": p.programs })), 200),
+            ("POST", "/pous") => reply(body::<SourceBody>(call).and_then(|b| {
+                let (answer, sent) = import_pou(data, &project, b.source)?;
+                *event.borrow_mut() = Some(sent);
+                Ok(answer)
+            }), 201),
             ("POST", "/programs") => reply(
                 body::<Create>(call).and_then(|b| {
-                    if !valid_name(&b.name) {
-                        return Err(error(
-                            400,
-                            format!("'{}' is not a program name: a letter, then letters, digits or _, at most 64", b.name),
-                        ));
-                    }
-                    // A new name only: a program that already has such a name still reads,
-                    // checks, builds and deletes.
-                    if device_name(&b.name) {
-                        return Err(error(
-                            400,
-                            format!("'{}' cannot be a program name: it is a device name on Windows (CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9)", b.name),
-                        ));
-                    }
-                    let mut programs = load(data)?;
-                    if programs.programs.iter().any(|p| p.name.eq_ignore_ascii_case(&b.name)) {
-                        return Err(error(409, format!("the project already has a program '{}'", b.name)));
-                    }
-                    let configured = runtimes::load(data)?;
-                    if let Some(r) = configured.runtimes.iter().find(|r| r.id.eq_ignore_ascii_case(&b.name)) {
-                        return Err(error(
-                            409,
-                            format!("the project has a runtime '{}'; a program is not named like a runtime", r.id),
-                        ));
-                    }
-                    let now = std::time::SystemTime::now();
-                    let entry = ProgramEntry {
-                        name: b.name.clone(),
-                        created: Some(making_mark(&b.name, now)),
-                        language: b.language.clone(),
-                        interval_ms: b.interval_ms.unwrap_or(100),
-                        runtime: "vm".into(),
-                        target: "pc".into(),
-                        // A new program does not start by itself: that is said in its settings.
-                        run: false,
-                        inputs: vec![],
-                        outputs: vec![],
-                        published: vec![],
-                    };
-                    check_entry(&entry).map_err(|e| error(400, e))?;
-                    let source = template(&b.name, &entry.language, now);
-                    write_synced(&source_path(data, &entry), source.as_bytes())?;
-                    programs.programs.push(entry.clone());
-                    save(data, &programs)?;
-                    changed("created", &b.name);
+                    let (entry, source) = create_program(data, b, None)?;
+                    changed("created", &entry.name);
                     Ok(json!({ "program": entry, "source": source }))
                 }),
                 201,
@@ -2513,6 +2609,7 @@ impl Logic {
             ("PUT", "/programs/:program/source") => reply(
                 body::<SourceBody>(call).and_then(|b| {
                     let entry = find(&load(data)?, name)?.clone();
+                    pou::verify(&b.source, name, &entry.language, true)?;
                     write_synced(&source_path(data, &entry), b.source.as_bytes())?;
                     changed("source", name);
                     Ok(json!({ "saved": true }))
@@ -2682,17 +2779,30 @@ fn library(call: &HttpCall, data: &Path) -> (HttpReply, Option<Value>) {
             Ok(answer)
         })(),
         ("PUT", "/library/:name") => body::<SourceBody>(call).and_then(|b| {
-            let stored = stored_library_name(data, name)?;
-            if let Some(other) = stored.as_deref().filter(|s| *s != name) {
+            let old = stored_library_file(data, name)?;
+            let stored = old.as_ref().map(|(stem, _)| stem.as_str());
+            if let Some(other) = stored.filter(|s| *s != name) {
                 return Err(other_spelling(other));
             }
             let language = b.language.as_deref().unwrap_or("st");
+            let kind = pou::verify(&b.source, name, language, false)?;
+            if let Some((_, old_path)) = &old {
+                // Keep a declared FB's instance contract intact even if the editor switches
+                // languages. A damaged or pre-rule file can still be repaired.
+                let bytes = std::fs::read(old_path).map_err(|e| error(500, e))?;
+                let prior = std::str::from_utf8(&bytes).ok().and_then(|text| pou::read(text).ok());
+                if prior.is_some_and(|p| p.kind != kind) {
+                    return Err(error(400, "Keep the existing POU kind. Create a separate FC or FB to change the interface."));
+                }
+            }
+            if stored.is_none() && load(data)?.programs.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+                return Err(error(409, format!("A program named '{name}' already exists.")));
+            }
             let path = library_path_for(data, name, language)?;
-            let old = stored_library_file(data, name)?;
             write_synced(&path, b.source.as_bytes())?;
-            if let Some((_, old_path)) = old {
-                if old_path != path {
-                    remove_written(&old_path)?;
+            if let Some((_, old_path)) = &old {
+                if old_path != &path {
+                    remove_written(old_path)?;
                 }
             }
             event = Some(json!({ "project": project, "name": name, "what": "saved" }));
@@ -2781,6 +2891,32 @@ fn other_spelling(existing: &str) -> Refusal {
     )
 }
 
+/// Map checked project declarations to editable sources. A legacy file can define several
+/// POUs, none of which need to have the file's name. Package sources are not editable.
+fn library_source_names(project: &Project) -> std::collections::HashMap<String, &str> {
+    let mut sources = std::collections::HashMap::new();
+    for (path, text) in &project.library {
+        let (unit, _) =
+            mythos_logic_st::parser::Parser::new(mythos_logic_st::lexer::tokens(text)).source();
+        for pou in unit.pous {
+            sources.insert(pou.name.to_ascii_lowercase(), path.as_str());
+        }
+    }
+    for (path, text) in &project.library_tc6 {
+        if let Ok((root, _)) = mythos_logic_graphic::xml::parse(text) {
+            if let Some(pous) = root.child("types").and_then(|types| types.child("pous")) {
+                for name in pous
+                    .children_named("pou")
+                    .filter_map(|pou| pou.attr("name"))
+                {
+                    sources.insert(name.to_ascii_lowercase(), path.as_str());
+                }
+            }
+        }
+    }
+    sources
+}
+
 /// The project's library checked with the compiler, with `draft` (a source's name and text)
 /// put in, new or replacing: what every program would be refused for.
 fn check_library(mut project: Project, draft: Option<(String, String, String)>) -> Value {
@@ -2846,12 +2982,15 @@ fn check_library(mut project: Project, draft: Option<(String, String, String)>) 
             };
             // Only a library that checks names its blocks: one that does not answers no
             // `blocks` at all, never an empty list.
+            let sources = library_source_names(&project);
             body["blocks"] = blocks
                 .iter()
                 .map(|b| {
                     let mut block = block_json(b);
                     if let Some(id) = owner(&b.name) {
                         block["package"] = json!(id);
+                    } else if let Some(source) = sources.get(&b.name.to_ascii_lowercase()) {
+                        block["source"] = json!(source);
                     }
                     block
                 })
@@ -4791,6 +4930,96 @@ END_PROGRAM";
         );
     }
 
+    #[tokio::test]
+    async fn import_uses_the_declaration_and_rejects_an_overwrite_before_writing() {
+        let dir = project_dir();
+        let logic = Logic::default();
+        let import = |source: &str| {
+            call(
+                "POST",
+                "/pous",
+                None,
+                Some(json!({"source":source})),
+                &dir.logic,
+            )
+        };
+        for (name, source, file) in [
+            ("Twice", MOTORS, "library/Twice.st"),
+            (
+                "StartUpMain",
+                "PROGRAM StartUpMain END_PROGRAM",
+                "programs/StartUpMain.st",
+            ),
+            (
+                "Motor",
+                "FUNCTION_BLOCK Motor END_FUNCTION_BLOCK",
+                "library/Motor.st",
+            ),
+        ] {
+            let (made, event) = logic.serve(&import(source)).await;
+            assert_eq!(made.status, 201, "{}", made.body);
+            assert_eq!(made.body["name"], name);
+            assert_eq!(made.body["file"], format!("logic/{file}"));
+            assert!(event.is_some());
+            let (refused, event) = logic
+                .serve(&import(&format!("{source} (* changed *)")))
+                .await;
+            assert_eq!(refused.status, 409);
+            assert!(event.is_none());
+            assert_eq!(
+                std::fs::read_to_string(dir.logic.join(file)).unwrap(),
+                source
+            );
+        }
+        for (name, replacement, original) in [
+            ("Twice", "FUNCTION_BLOCK Twice END_FUNCTION_BLOCK", MOTORS),
+            (
+                "Motor",
+                "FUNCTION Motor : BOOL END_FUNCTION",
+                "FUNCTION_BLOCK Motor END_FUNCTION_BLOCK",
+            ),
+        ] {
+            let (refusal, event) = logic
+                .serve(&call(
+                    "PUT",
+                    "/library/:name",
+                    Some(name),
+                    Some(json!({"source":replacement})),
+                    &dir.logic,
+                ))
+                .await;
+            assert_eq!(refusal.status, 400);
+            assert!(event.is_none());
+            assert_eq!(
+                std::fs::read_to_string(dir.logic.join(format!("library/{name}.st"))).unwrap(),
+                original
+            );
+        }
+        for bad in [
+            "PROGRAM X END_PROGRAM PROGRAM Y END_PROGRAM",
+            "FUNCTION_BLOCK CON END_FUNCTION_BLOCK",
+        ] {
+            let (result, event) = logic.serve(&import(bad)).await;
+            assert_eq!(result.status, 400);
+            assert!(event.is_none());
+        }
+        let (result, event) = logic
+            .serve(&call(
+                "PUT",
+                "/library/:name",
+                Some("Twice"),
+                Some(json!({"source":format!("{MOTORS}\nFUNCTION_BLOCK Also END_FUNCTION_BLOCK")})),
+                &dir.logic,
+            ))
+            .await;
+        assert_eq!(result.status, 400);
+        assert!(event.is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.logic.join("library/Twice.st")).unwrap(),
+            MOTORS
+        );
+    }
+
     #[test]
     fn a_library_name_is_one_name_without_regard_to_case_and_never_a_device() {
         for bad in ["cOn", "Prn", "aux", "NuL", "Com7", "lpT0"] {
@@ -4805,7 +5034,7 @@ END_PROGRAM";
                 Some(format!("'{bad}' is not a library source name: a letter, then letters, digits or _, at most 64"))
             );
         }
-        for good in ["Motors", "Con1", "CONSOLE", "x9", "COM10"] {
+        for good in ["Twice", "Con1", "CONSOLE", "x9", "COM10"] {
             assert_eq!(library_name_problem(good), None, "{good}");
         }
 
@@ -4815,7 +5044,7 @@ END_PROGRAM";
             &call(
                 "PUT",
                 "/library/:name",
-                Some("Motors"),
+                Some("Twice"),
                 Some(json!({"source": MOTORS})),
                 logic,
             ),
@@ -4823,21 +5052,21 @@ END_PROGRAM";
         );
         assert_eq!(
             (reply.status, reply.body),
-            (200, json!({"name": "Motors", "created": true}))
+            (200, json!({"name": "Twice", "created": true}))
         );
         assert_eq!(
             event,
-            Some(json!({"project": "plant", "name": "Motors", "what": "saved"}))
+            Some(json!({"project": "plant", "name": "Twice", "what": "saved"}))
         );
         assert_eq!(
-            std::fs::read_to_string(logic.join("library").join("Motors.st")).unwrap(),
+            std::fs::read_to_string(logic.join("library").join("Twice.st")).unwrap(),
             MOTORS
         );
         let (reply, _) = library(
             &call(
                 "PUT",
                 "/library/:name",
-                Some("Motors"),
+                Some("Twice"),
                 Some(json!({"source": MOTORS})),
                 logic,
             ),
@@ -4849,7 +5078,7 @@ END_PROGRAM";
             &call(
                 "PUT",
                 "/library/:name",
-                Some("MOTORS"),
+                Some("TWICE"),
                 Some(json!({"source": "x"})),
                 logic,
             ),
@@ -4859,7 +5088,7 @@ END_PROGRAM";
             (reply.status, reply.body),
             (
                 409,
-                json!({"error": "the project already has a library source 'Motors'; names that differ only in case are one name"})
+                json!({"error": "the project already has a library source 'Twice'; names that differ only in case are one name"})
             )
         );
         assert_eq!(event, None);
@@ -4867,21 +5096,21 @@ END_PROGRAM";
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(listed, ["Motors.st"], "no temporary is left");
+        assert_eq!(listed, ["Twice.st"], "no temporary is left");
         let (reply, _) = library(&call("GET", "/library", None, None, logic), logic);
-        assert_eq!(reply.body, json!({"sources": [{"name": "Motors"}]}));
+        assert_eq!(reply.body, json!({"sources": [{"name": "Twice"}]}));
         let (reply, _) = library(
-            &call("GET", "/library/:name", Some("motors"), None, logic),
+            &call("GET", "/library/:name", Some("twice"), None, logic),
             logic,
         );
-        assert_eq!(reply.body, json!({"name": "Motors", "source": MOTORS}));
+        assert_eq!(reply.body, json!({"name": "Twice", "source": MOTORS}));
         // A draft of another spelling is refused as a save would be; both or neither.
         let (reply, _) = library(
             &call(
                 "POST",
                 "/library/check",
                 None,
-                Some(json!({"name": "motors", "source": "x"})),
+                Some(json!({"name": "twice", "source": "x"})),
                 logic,
             ),
             logic,
@@ -4892,7 +5121,7 @@ END_PROGRAM";
                 "POST",
                 "/library/check",
                 None,
-                Some(json!({"name": "Motors"})),
+                Some(json!({"name": "Twice"})),
                 logic,
             ),
             logic,
@@ -4909,7 +5138,7 @@ END_PROGRAM";
                 "POST",
                 "/library/check",
                 None,
-                Some(json!({"name": "Motors", "source": MOTORS.replace("x * 2", "y * 2")})),
+                Some(json!({"name": "Twice", "source": MOTORS.replace("x * 2", "y * 2")})),
                 logic,
             ),
             logic,
@@ -4917,35 +5146,35 @@ END_PROGRAM";
         assert_eq!(reply.body["ok"], false, "{}", reply.body);
         assert_eq!(
             reply.body["diagnostics"][0]["source"],
-            "logic/library/Motors.st"
+            "logic/library/Twice.st"
         );
         let (reply, _) = library(&call("POST", "/library/check", None, None, logic), logic);
         assert_eq!(
             reply.body,
             json!({"ok": true, "diagnostics": [], "blocks": [
-                {"name": "Twice", "kind": "function", "inputs": [{"name": "x", "type": "INT"}], "outputs": [], "result": "INT"}
+                {"name": "Twice", "source": "logic/library/Twice.st", "kind": "function", "inputs": [{"name": "x", "type": "INT"}], "outputs": [], "result": "INT"}
             ]})
         );
         // Deleted by another spelling: the stored file goes.
         let (reply, event) = library(
-            &call("DELETE", "/library/:name", Some("motors"), None, logic),
+            &call("DELETE", "/library/:name", Some("twice"), None, logic),
             logic,
         );
-        assert_eq!(reply.body, json!({"deleted": "Motors"}));
+        assert_eq!(reply.body, json!({"deleted": "Twice"}));
         assert_eq!(
             event,
-            Some(json!({"project": "plant", "name": "Motors", "what": "deleted"}))
+            Some(json!({"project": "plant", "name": "Twice", "what": "deleted"}))
         );
-        assert!(!logic.join("library").join("Motors.st").exists());
+        assert!(!logic.join("library").join("Twice.st").exists());
         let (reply, _) = library(
-            &call("GET", "/library/:name", Some("Motors"), None, logic),
+            &call("GET", "/library/:name", Some("Twice"), None, logic),
             logic,
         );
         assert_eq!(
             (reply.status, reply.body),
             (
                 404,
-                json!({"error": "the project has no library source 'Motors'"})
+                json!({"error": "the project has no library source 'Twice'"})
             )
         );
     }
@@ -4986,52 +5215,73 @@ END_PROGRAM";
             ),
             logic,
         );
+        assert_eq!(reply.status, 400);
+        assert!(event.is_none());
+        assert!(!logic.join("library/Visual.xml").exists());
+        let single = GRAPHIC.replace(
+            &GRAPHIC[GRAPHIC.find("<pou name=\"Valve").unwrap()..GRAPHIC.find("</pous>").unwrap()],
+            "",
+        );
+        let (reply, event) = library(
+            &call(
+                "PUT",
+                "/library/:name",
+                Some("Scale"),
+                Some(json!({"source":single,"language":"fbd"})),
+                logic,
+            ),
+            logic,
+        );
         assert_eq!(reply.status, 200, "{}", reply.body);
         assert_eq!(event.unwrap()["what"], "saved");
-        assert!(logic.join("library/Visual.xml").is_file());
-        assert!(!logic.join("library/Visual.st").exists());
+        assert!(logic.join("library/Scale.xml").is_file());
+        assert!(!logic.join("library/Scale.st").exists());
 
         let (reply, _) = library(&call("GET", "/library", None, None, logic), logic);
         assert_eq!(
             reply.body,
-            json!({"sources": [{"name": "Visual", "language": "fbd"}]})
+            json!({"sources": [{"name": "Scale", "language": "fbd"}]})
         );
         let (reply, _) = library(
-            &call("GET", "/library/:name", Some("visual"), None, logic),
+            &call("GET", "/library/:name", Some("scale"), None, logic),
             logic,
         );
         assert_eq!(
             reply.body,
-            json!({"name": "Visual", "source": GRAPHIC, "language": "fbd"})
+            json!({"name": "Scale", "source": single, "language": "fbd"})
         );
         let (reply, _) = library(
             &call(
                 "POST",
                 "/library/check",
                 None,
-                Some(json!({"name": "Visual", "source": GRAPHIC, "language": "fbd"})),
+                Some(json!({"name": "Scale", "source": single, "language": "fbd"})),
                 logic,
             ),
             logic,
         );
         assert_eq!(reply.status, 200, "{}", reply.body);
         assert_eq!(reply.body["ok"], true, "{}", reply.body);
+        assert_eq!(reply.body["blocks"][0]["source"], "logic/library/Scale.xml");
         assert_eq!(reply.body["blocks"][0]["name"], "Scale");
-        assert_eq!(reply.body["blocks"][1]["kind"], "function_block");
-
+        // Multi-declaration files from earlier projects still resolve to their real source.
+        std::fs::write(logic.join("library/Scale.xml"), GRAPHIC).unwrap();
+        let answer = check_the_library(logic, None);
+        assert_eq!(answer["blocks"][1]["source"], "logic/library/Scale.xml");
+        std::fs::write(logic.join("library/Scale.xml"), single).unwrap();
         let (reply, _) = library(
             &call(
                 "PUT",
                 "/library/:name",
-                Some("Visual"),
-                Some(json!({"source": MOTORS})),
+                Some("Scale"),
+                Some(json!({"source": MOTORS.replace("Twice","Scale")})),
                 logic,
             ),
             logic,
         );
         assert_eq!(reply.status, 200, "{}", reply.body);
-        assert!(logic.join("library/Visual.st").is_file());
-        assert!(!logic.join("library/Visual.xml").exists());
+        assert!(logic.join("library/Scale.st").is_file());
+        assert!(!logic.join("library/Scale.xml").exists());
     }
 
     #[test]
@@ -5061,10 +5311,10 @@ END_FUNCTION
         assert_eq!(
             check_the_library(&dir.logic, None),
             json!({"ok": true, "diagnostics": [], "blocks": [
-                {"name": "Scale", "kind": "function",
+                {"name": "Scale", "source": "logic/library/Pumps.st", "kind": "function",
                  "inputs": [{"name": "raw", "type": "INT"}, {"name": "gain", "type": "REAL"}],
                  "outputs": [], "result": "REAL"},
-                {"name": "Valve", "kind": "function_block",
+                {"name": "Valve", "source": "logic/library/Valves.st", "kind": "function_block",
                  "inputs": [{"name": "open", "type": "BOOL"}, {"name": "limit", "type": "REAL"}, {"name": "spot", "type": "Point"}],
                  "outputs": [{"name": "position", "type": "REAL"}], "result": null}
             ]})
@@ -5081,21 +5331,21 @@ END_FUNCTION
         assert_eq!(
             check_the_library(&dir.logic, Some(("Motors", thrice))),
             json!({"ok": true, "diagnostics": [], "blocks": [
-                {"name": "Thrice", "kind": "function", "inputs": [{"name": "y", "type": "DINT"}], "outputs": [], "result": "DINT"}
+                {"name": "Thrice", "source": "logic/library/Motors.st", "kind": "function", "inputs": [{"name": "y", "type": "DINT"}], "outputs": [], "result": "DINT"}
             ]})
         );
         // A draft of a new name is put in beside the stored sources, in file name order.
         assert_eq!(
             check_the_library(&dir.logic, Some(("Axis", thrice))),
             json!({"ok": true, "diagnostics": [], "blocks": [
-                {"name": "Thrice", "kind": "function", "inputs": [{"name": "y", "type": "DINT"}], "outputs": [], "result": "DINT"},
-                {"name": "Twice", "kind": "function", "inputs": [{"name": "x", "type": "INT"}], "outputs": [], "result": "INT"}
+                {"name": "Thrice", "source": "logic/library/Axis.st", "kind": "function", "inputs": [{"name": "y", "type": "DINT"}], "outputs": [], "result": "DINT"},
+                {"name": "Twice", "source": "logic/library/Motors.st", "kind": "function", "inputs": [{"name": "x", "type": "INT"}], "outputs": [], "result": "INT"}
             ]})
         );
         // Nothing was saved: the stored library still answers its own.
         assert_eq!(
             check_the_library(&dir.logic, None)["blocks"],
-            json!([{"name": "Twice", "kind": "function", "inputs": [{"name": "x", "type": "INT"}], "outputs": [], "result": "INT"}])
+            json!([{"name": "Twice", "source": "logic/library/Motors.st", "kind": "function", "inputs": [{"name": "x", "type": "INT"}], "outputs": [], "result": "INT"}])
         );
     }
 
@@ -5244,7 +5494,7 @@ END_FUNCTION
     fn a_library_source_that_is_not_text_refuses_programs_and_its_own_routes_mend_it() {
         let dir = project_dir();
         let logic = &dir.logic;
-        dir.library("Motors", MOTORS);
+        dir.library("Twice", MOTORS);
         let old = "FUNCTION Old : INT\n  Old := 1;\nEND_FUNCTION\n";
         put_bytes(&dir, &["logic", "library", "Old.st"], &latin1(old));
         let route = |m: &str, r: &str, n: Option<&str>, b: Option<Value>| {
@@ -5255,10 +5505,10 @@ END_FUNCTION
             route("GET", "/library", None, None),
             (
                 200,
-                json!({"sources": [{"name": "Motors"}, {"name": "Old"}]})
+                json!({"sources": [{"name": "Old"}, {"name": "Twice"}]})
             )
         );
-        assert_eq!(route("GET", "/library/:name", Some("Motors"), None).0, 200);
+        assert_eq!(route("GET", "/library/:name", Some("Twice"), None).0, 200);
         let (status, body) = route("GET", "/library/:name", Some("Old"), None);
         assert_eq!(status, 500, "{body}");
         // Every program is refused, with the file named, as for any library mistake.
@@ -5287,8 +5537,8 @@ END_FUNCTION
         assert_eq!(
             body,
             json!({"ok": true, "diagnostics": [], "blocks": [
-                {"name": "Twice", "kind": "function", "inputs": [{"name": "x", "type": "INT"}], "outputs": [], "result": "INT"},
-                {"name": "Old", "kind": "function", "inputs": [], "outputs": [], "result": "INT"}
+                {"name": "Old", "source": "logic/library/Old.st", "kind": "function", "inputs": [], "outputs": [], "result": "INT"},
+                {"name": "Twice", "source": "logic/library/Twice.st", "kind": "function", "inputs": [{"name": "x", "type": "INT"}], "outputs": [], "result": "INT"}
             ]})
         );
         // Its neighbour can be saved, and it can be replaced or deleted by its route.
@@ -5296,7 +5546,7 @@ END_FUNCTION
             route(
                 "PUT",
                 "/library/:name",
-                Some("Motors"),
+                Some("Twice"),
                 Some(json!({"source": MOTORS}))
             )
             .0,
@@ -5387,13 +5637,13 @@ END_FUNCTION
         std::fs::create_dir_all(&lib).unwrap();
         let outside = dir.root.path().join("outside.txt");
         std::fs::write(&outside, "untouched").unwrap();
-        let file = lib.join("Motors.st");
+        let file = lib.join("Twice.st");
         std::os::unix::fs::symlink(&outside, temporary_path(&file).unwrap()).unwrap();
         let (reply, _) = library(
             &call(
                 "PUT",
                 "/library/:name",
-                Some("Motors"),
+                Some("Twice"),
                 Some(json!({"source": MOTORS})),
                 logic,
             ),
@@ -5407,7 +5657,7 @@ END_FUNCTION
             .is_file());
         assert!(std::fs::symlink_metadata(temporary_path(&file).unwrap()).is_err());
         let (reply, _) = library(&call("GET", "/library", None, None, logic), logic);
-        assert_eq!(reply.body, json!({"sources": [{"name": "Motors"}]}));
+        assert_eq!(reply.body, json!({"sources": [{"name": "Twice"}]}));
     }
 
     #[test]

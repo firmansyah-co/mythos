@@ -234,7 +234,16 @@ retention management.
 
 ### HMI and workbench
 
-- Portal, project view, project tree, inspector and task cards
+- Portal, project view, inspector and task cards
+- The [project tree](guides/project-tree.md) separates **Devices** (runtime tasks, program calls,
+  connections and project tools), **POUs** (programs, library declarations and data) and **HMI**
+  (screens and faceplates). Modules contribute through the workbench SDK. Search covers folded
+  nodes and all available views. A program call and its definition open the same editor.
+- Logic 0.15.6 enforces one named PRG, FC or FB per project source on write. **Add → Import POU**,
+  `mythosctl import-pou` and MCP `import_logic_pou` take the name and language from ST or
+  PLCopen XML and refuse overwrites. Saving must preserve the object's name and kind. Opening
+  an older project leaves its files alone. Multi-declaration sources require manual separation
+  before saving. Renaming across references and automatic migration remain unavailable.
 - Project View has a centralized **Add to project** drawer available from the toolbar, Project
   menu, and Project Tree header. It groups the implemented project object families by category,
   exposes the object type before the name is entered, shows the project-root placement, and keeps
@@ -252,9 +261,9 @@ retention management.
   `VAR_IN_OUT` or `VAR_TEMP` sections read-only with an explicit unsupported status. The ST program
   editor contains executable logic only and composes declarations back into the stored source on
   save or check. Library ST sources keep their full IEC text editor for source diagnostics, while
-  the Variables panel stays synchronized with the same declarations. Runtime tasks remain nested
-  in the Runtime editor. Final
-  creation for runtime, data and HMI objects remains module-owned and the drawer says so explicitly.
+  the Variables panel stays synchronized with the same declarations. Runtime tasks appear in
+  Devices and are edited in the Runtime editor. The drawer delegates runtime, data, screen and
+  faceplate type creation to their modules. Add instances under a released faceplate type.
 - Light and dark themes. Every text colour meets WCAG 2.1 AA in both: `tokens.test.ts` checks the
   token pairs drawn as text. The browser e2e checks each screen it photographs with axe-core
   (WCAG 2.1 A and AA), in each theme the screen can be drawn in (the sign-in page has only the

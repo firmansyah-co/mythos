@@ -420,8 +420,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
       const at = opening;
       patch(name, { busy: 'saving', refusal: null, held: null, saveAnswer: null });
       if (!anyway) {
-        // The module writes any text, and a library that does not check refuses every program:
-        // the text is checked first, as the module asks of a caller.
+        // The module checks file identity on write. Semantic errors affect every program, so
+        // check the draft before offering to save it.
         const seq = doc.checkSeq + 1;
         const data = dataChanges;
         const library = doc.libraryEpoch;

@@ -4,9 +4,10 @@
 
 import type { Dispose, WorkbenchHost, WorkbenchModule } from '@mythos/workbench-sdk';
 import { BlockEditor } from './BlockEditor';
-import { bind, DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, type DataChanged } from './bridge';
+import { bind, mayEngineer, DATA_CHANGED_EVENT, LIBRARY_CHANGED_EVENT, type DataChanged } from './bridge';
 import { DataTree } from './DataTree';
 import { draw } from './draw';
+import { sameName } from './model';
 import { anyBlockDirty, anyDirty, useData } from './store';
 import { TypeEditor } from './TypeEditor';
 // Extracted by the build into `data.css` beside `entry.js`, which `stylesheet()` links.
@@ -88,8 +89,30 @@ export function activate(host: WorkbenchHost): Dispose {
   );
 
   stops.push(
+    host.register.projectItemCommand({
+      id: 'data-object',
+      canHandle: ({ category, type }) => category === 'data' && (type === 'type' || type === 'block'),
+      create: ({ type, name }) => {
+        const state = useData.getState();
+        const isType = type === 'type';
+        const listed = isType ? state.types : state.blocks?.map((block) => block.name);
+        if (!mayEngineer() || !listed) return { created: false, message: 'An engineer and a readable object list are required.' };
+        const drafts = Object.keys(isType ? state.docs : state.blockDocs);
+        if ([...listed, ...drafts].some((n) => sameName(name, n))) {
+          return { created: false, message: 'This name is already in use. Open the object in POUs.' };
+        }
+        if (isType) state.openNew(name);
+        else state.openNewBlock(name);
+        host.openEditor(isType ? TYPE_EDITOR : BLOCK_EDITOR, name);
+        return { created: true };
+      },
+    })
+  );
+
+  stops.push(
     host.register.treeSection({
       id: 'data',
+      view: 'pous',
       order: 30,
       mount: (container) =>
         draw(

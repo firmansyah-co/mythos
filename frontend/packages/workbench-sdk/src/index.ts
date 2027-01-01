@@ -151,6 +151,8 @@ export interface EditorContext {
 }
 
 export interface TreeContext {
+  /** Open the workbench drawer with a module's object type preselected. */
+  addItem?: (type: string) => void;
   project: Project;
 }
 
@@ -166,6 +168,7 @@ export interface ProjectItemRequest {
   type: string;
   name: string;
   language?: string;
+  source?: string;
 }
 
 /** The result a module gives after it handles a project-item creation request. */
@@ -183,9 +186,13 @@ export interface ProjectItemCommand {
 }
 
 /** A section of the project tree. */
+export type TreeView = 'devices' | 'pous' | 'hmi';
+
 export interface TreeSection {
+  /** Omit for the default Devices view. Only loaded sections contribute tabs. */
+  view?: TreeView;
   id: string;
-  /** Sections are drawn in this order after the workbench's own; lower first. */
+  /** Sections within a view are drawn in this order; lower first. */
   order?: number;
   mount: Mount<TreeContext>;
 }

@@ -235,21 +235,6 @@
   background: var(--c-bad-soft);
 }
 
-.tree__node--action {
-  color: var(--c-text-muted);
-}
-
-.tree__node--input input {
-  flex: 1;
-  height: 20px;
-  min-width: 0;
-  margin-right: 8px;
-  padding: 0 4px;
-  border: 1px solid var(--c-focus);
-  border-radius: var(--radius);
-}
-
-
 /* Operator runtime -------------------------------------------------------- */
 
 .rt {
@@ -422,26 +407,6 @@
 /* The element each React root of the module draws into fills what the workbench gave it. */
 .hmi-root {
   display: contents;
-}
-
-/* Faceplate library: the tree's quiet marks and the editors of types and instances. */
-.tree__mark--quiet {
-  min-width: 0;
-  background: none;
-  color: var(--c-text-muted);
-  font-weight: 400;
-  white-space: nowrap;
-}
-
-.tree__mark--quiet.is-warn {
-  color: var(--c-warn);
-  font-weight: 600;
-}
-
-.tree__note--quiet {
-  border-left-color: var(--c-chrome-border);
-  background: none;
-  color: var(--c-text-muted);
 }
 
 .fp-editor {

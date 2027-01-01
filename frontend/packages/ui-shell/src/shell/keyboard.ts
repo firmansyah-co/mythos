@@ -29,7 +29,8 @@ function levelOf(item: HTMLElement): number {
 export function useListKeyboard(list: HTMLElement | null, { item: selector, tree = false }: ListKeys): void {
   useEffect(() => {
     if (!list) return;
-    const itemsOf = () => [...list.querySelectorAll<HTMLElement>(selector)];
+    const itemsOf = () => [...list.querySelectorAll<HTMLElement>(selector)]
+      .filter((item) => !tree || !item.closest('[hidden]'));
     let last: HTMLElement | null = null;
 
     // One item is in the Tab order: the one focused; with the focus elsewhere, the one selected,
@@ -115,7 +116,7 @@ export function useListKeyboard(list: HTMLElement | null, { item: selector, tree
     const drawn = new MutationObserver(settle);
     drawn.observe(list, { childList: true, subtree: tree });
     const selected = new MutationObserver(settle);
-    selected.observe(list, { subtree: true, attributeFilter: ['aria-selected'] });
+    selected.observe(list, { subtree: true, attributeFilter: tree ? ['aria-selected', 'hidden'] : ['aria-selected'] });
     list.addEventListener('focusin', onFocusIn);
     list.addEventListener('keydown', onKeyDown, true);
     settle();

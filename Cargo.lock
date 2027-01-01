@@ -2563,7 +2563,7 @@ dependencies = [
 
 [[package]]
 name = "mythos-data"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "async-trait",
  "mythos-logic-compiler",
@@ -2601,7 +2601,7 @@ dependencies = [
 
 [[package]]
 name = "mythos-hmi"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2627,13 +2627,14 @@ dependencies = [
 
 [[package]]
 name = "mythos-logic"
-version = "0.15.5"
+version = "0.15.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "hex",
  "mythos-data",
  "mythos-logic-compiler",
+ "mythos-logic-graphic",
  "mythos-logic-package",
  "mythos-logic-st",
  "mythos-module",

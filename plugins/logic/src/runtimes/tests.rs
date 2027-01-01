@@ -992,6 +992,26 @@ impl Project {
     }
 }
 
+/// Legacy files whose PROGRAM header differs from the object's name are still readable.
+/// The editor must refuse to create them now.
+async fn legacy_counter(logic: &Logic, p: &Project, name: &str, other: &str, settings: Value) {
+    written(logic, p, name, &counter(name), settings).await;
+    let source = counter(other);
+    let rejected = send(
+        logic,
+        p,
+        "PUT",
+        "/programs/:program/source",
+        &[("program", name)],
+        Some(json!({"source":source})),
+    )
+    .await;
+    assert_eq!(rejected.status, 400);
+    let path = p.logic.join(format!("programs/{name}.st"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), counter(name));
+    std::fs::write(path, source).unwrap();
+}
+
 /// Program `name` with `source` and `settings` (merged over interval 20, vm, pc, run).
 async fn written(logic: &Logic, p: &Project, name: &str, source: &str, settings: Value) {
     program(logic, p, name, 20).await;
@@ -1133,14 +1153,7 @@ async fn a_runtime_of_several_programs_is_built_with_its_tasks_in_order() {
         written(&logic, &p, name, &counter(name), json!({})).await;
     }
     // Its PROGRAM spelled otherwise, which is one name without regard to case.
-    written(
-        &logic,
-        &p,
-        "Pump",
-        &counter("PUMP"),
-        json!({ "interval_ms": 70 }),
-    )
-    .await;
+    legacy_counter(&logic, &p, "Pump", "PUMP", json!({ "interval_ms": 70 })).await;
     let tasks = json!([
         { "name": "fast", "kind": { "type": "cyclic", "interval_ms": 10, "phase_ms": 0 }, "priority": 1, "programs": ["B"] },
         { "name": "slow", "kind": { "type": "cycle", "min_cycle_ms": 0 }, "priority": 9, "watchdog_ms": 4000, "programs": ["pump", "A"] }
@@ -1209,7 +1222,7 @@ async fn a_runtime_of_several_programs_is_built_with_its_tasks_in_order() {
 async fn a_configured_runtime_of_one_program_gives_it_in_program_with_its_tasks() {
     let (logic, p) = (Logic::default(), project());
     // Alone in a runtime, a program may name its PROGRAM otherwise: nothing is prefixed.
-    written(&logic, &p, "A", &counter("Other"), json!({})).await;
+    legacy_counter(&logic, &p, "A", "Other", json!({})).await;
     let task = json!({ "name": "t", "kind": { "type": "cyclic", "interval_ms": 10, "phase_ms": 0 }, "priority": 1, "programs": ["A"] });
     ok(&put(
         &logic,
@@ -1240,7 +1253,7 @@ async fn a_configured_runtime_of_one_program_gives_it_in_program_with_its_tasks(
 #[tokio::test]
 async fn every_build_names_its_program_in_the_project() {
     let (logic, p) = (Logic::default(), project());
-    written(&logic, &p, "Mixer", &counter("Main"), json!({})).await;
+    legacy_counter(&logic, &p, "Mixer", "Main", json!({})).await;
     let alone = ok(&send(
         &logic,
         &p,
@@ -1275,7 +1288,7 @@ async fn every_build_names_its_program_in_the_project() {
     );
 
     // In a runtime of several, each program its own.
-    written(&logic, &p, "Pump", &counter("PUMP"), json!({})).await;
+    legacy_counter(&logic, &p, "Pump", "PUMP", json!({})).await;
     written(&logic, &p, "A", &counter("A"), json!({})).await;
     ok(&put(&logic, &p, "Line", one_task(&["pump", "A"])).await);
     let b = built(&logic, &p, "Line").await;
@@ -1616,7 +1629,7 @@ async fn a_program_in_a_runtime_is_compiled_for_the_runtimes_target() {
 async fn a_program_named_otherwise_in_its_source_is_not_built_into_a_runtime_of_several() {
     let (logic, p) = (Logic::default(), project());
     written(&logic, &p, "A", &counter("A"), json!({})).await;
-    written(&logic, &p, "B", &counter("Other"), json!({})).await;
+    legacy_counter(&logic, &p, "B", "Other", json!({})).await;
     ok(&put(&logic, &p, "Line", json!({ "module": "vm", "target": "pc", "run": true, "tasks": [
         { "name": "t", "kind": { "type": "cyclic", "interval_ms": 20 }, "priority": 1, "programs": ["A", "B"] }
     ]})).await);
@@ -2101,14 +2114,7 @@ async fn a_runtime_stored_under_an_id_that_is_not_one_can_be_deleted_by_it() {
 #[tokio::test]
 async fn the_implied_task_listed_is_the_one_the_core_derives_from_the_programs_build() {
     let (logic, p) = (Logic::default(), project());
-    written(
-        &logic,
-        &p,
-        "Tank",
-        &counter("Other"),
-        json!({ "interval_ms": 20 }),
-    )
-    .await;
+    legacy_counter(&logic, &p, "Tank", "Other", json!({ "interval_ms": 20 })).await;
     let a = [("program", "Tank")];
     let built = ok(&send(&logic, &p, "POST", "/programs/:program/build", &a, None).await).clone();
     let program: RuntimeProgram =
@@ -2126,7 +2132,7 @@ async fn the_implied_task_listed_is_the_one_the_core_derives_from_the_programs_b
         &logic,
         &p,
         "Broken",
-        "PROGRAM Elsewhere\n  x := ;\nEND_PROGRAM",
+        "PROGRAM Broken\n  x := ;\nEND_PROGRAM",
         json!({}),
     )
     .await;

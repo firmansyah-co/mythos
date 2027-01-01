@@ -1563,7 +1563,7 @@ describe('the Programs section of the tree', () => {
 
     click(byTestId(tree, 'tree-add-program'));
     typeInto(byLabel(tree, 'Program name'), '2pump');
-    expect(byTestId(tree, 'tree-program-name-invalid')).not.toBeNull();
+    expect(tree.querySelector('.tree__new [role=alert]')).not.toBeNull();
     await doing(() => byLabel(tree, 'Program name')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
     expect(writes(calls)).toEqual([]);
 

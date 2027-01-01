@@ -5,6 +5,7 @@
 
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProjectTree } from '../../../ui-shell/src/shell/ProjectTree';
 import { orderedTreeSections } from '../../../ui-shell/src/modules/registry';
 import { RUNTIME_EDITOR, RUNTIMES_CHANGED_EVENT } from '../runtimes';
 import { useRuntimes } from '../runtimestore';
@@ -148,7 +149,7 @@ describe('the Runtimes section of the project tree', () => {
     expect(byTestId(tree, 'tree-add-runtime')).toBeNull();
     answer(Response.json({ runtimes: [], implied: [], problems: [] }));
     await settle();
-    expect(byTestId(tree, 'tree-runtimes-empty')?.textContent).toBe('No runtime is configured: every program runs alone.');
+    expect(byTestId(tree, 'tree-runtimes-empty')?.textContent).toBe('No configured runtimes.');
     expect(byTestId(tree, 'tree-runtimes-reading')).toBeNull();
     expect(byTestId(tree, 'tree-runtime')).toBeNull();
   });
@@ -236,7 +237,57 @@ describe('the Runtimes section of the project tree', () => {
     resetStores();
     useSession.setState({ phase: 'signed-in', user: { username: 'enzo', display_name: 'Enzo', role: 'engineer', via: 'session' } });
     const engineer = await opened({ programs: programs(), configured: [] });
-    expect(byTestId(engineer.tree, 'tree-add-runtime')?.textContent).toBe('Add new runtime');
+    expect(byTestId(engineer.tree, 'tree-add-runtime')?.getAttribute('title')).toBe('Add runtime');
+  });
+
+  it('searches collapsed task calls and program definitions, preserving one editor and its source', async () => {
+    server({ programs: programs(), configured: [{ id: 'Line', programs: ['tank', 'Pump'] }] });
+    useShell.setState({ project: project('plant'), view: 'project' });
+    await settle();
+    const tree = render(<ProjectTree />);
+    await settle();
+    const row = (id: string) => byTestId(tree, id) as HTMLElement;
+    const tab = (name: string) => tree.querySelector<HTMLElement>(`#tree-tab-${name}`)!;
+    expect(tab('devices').getAttribute('aria-selected')).toBe('true');
+    expect(tab('hmi')).toBeNull();
+    expect(row('tree-task').textContent).toBe('t10 ms');
+    const call = row('tree-program-call');
+    expect(call.dataset.treeEditor).toBe('logic-program:Tank');
+    press(row('tree-runtime'), 'ArrowLeft');
+    expect(call.closest('[hidden]')).not.toBeNull();
+    const search = byLabel(tree, 'Search all project views');
+    typeInto(search, 'missing');
+    expect(tree.querySelector('[role="status"]')?.textContent).toBe('No matching objects');
+    typeInto(search, 'TANK');
+    const hits = [...tree.querySelectorAll<HTMLButtonElement>('.tree-results button')];
+    expect(hits).toHaveLength(2);
+    expect(hits[0]?.textContent).toContain('Devices › Runtimes › Line › Task configuration › t');
+    expect(hits[1]?.textContent).toContain('POUs › Programs');
+    click(hits[0]!);
+    await settle();
+    expect(call.closest('[hidden]')).toBeNull();
+    expect(editors()).toEqual(['logic-program:Tank']);
+    press(call, 'ContextMenu');
+    const definition = [...tree.querySelectorAll('button')].find((b) => b.textContent === 'Go to definition in POUs');
+    click(definition!);
+    await settle();
+    expect(tab('pous').getAttribute('aria-selected')).toBe('true');
+    expect(row('tree-program').getAttribute('aria-selected')).toBe('true');
+    press(row('tree-program'), 'Enter');
+    expect(editors()).toEqual(['logic-program:Tank']);
+    press(row('tree-program'), 'ContextMenu');
+    click([...tree.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Show call'))!);
+    await settle();
+    expect(tab('devices').getAttribute('aria-selected')).toBe('true');
+    expect(call.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('does not open a phantom editor for a dangling call', async () => {
+    const { tree } = await opened({ programs: programs(), configured: [{ id: 'Line', programs: ['Absent'] }] });
+    const call = byTestId(tree, 'tree-program-call');
+    expect(call?.textContent).toBe('AbsentMISSING');
+    press(call, 'Enter');
+    expect(editors()).toEqual([]);
   });
 
   it('the section sits between Programs and Library', () => {
