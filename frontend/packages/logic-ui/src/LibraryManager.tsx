@@ -37,7 +37,7 @@ function Summary({ manifest, hash }: { manifest: Manifest; hash: string }) {
         {manifest.id} · {manifest.license} · {manifest.languages.join(', ').toUpperCase()}
       </span>
       <span>
-        Identifier prefix <code>{manifest.namespace ? manifest.namespace + '_' : 'None'}</code>
+        Namespace <code>{manifest.namespace || 'None'}</code>
       </span>
       <span>Dependencies {manifest.depends.map((d) => d.id + ' ' + d.version).join(', ') || 'None'}</span>
       {manifest.format === 1 && <span>Format 1 · Dependency versions are informational.</span>}
@@ -85,7 +85,7 @@ function ExportForm({ base, folder, entries }: { base: string; folder: string; e
       onChange={() => setArchive(undefined)}
     >
       <h3>Export as library</h3>
-      <p>Includes saved FCs and FBs in this folder and its subfolders. Review the file list before downloading.</p>
+      <p>Includes saved FCs, FBs, interfaces and global lists in this folder and its subfolders. Review the file list before downloading.</p>
       <fieldset disabled={busy} className="logic-package-fields">
         <label className="field">
           Folder
@@ -116,9 +116,9 @@ function ExportForm({ base, folder, entries }: { base: string; folder: string; e
           <input name="license" required placeholder="License identifier" />
         </label>
         <label className="field">
-          Namespace prefix (optional)
-          <input name="namespace" placeholder="Motion" />
-          <small>Motion exports Start as Motion_Start. Only the copies change.</small>
+          Namespace (optional)
+          <input name="namespace" placeholder="Plant.Motion" />
+          <small>Use Plant.Motion.Start in Structured Text. Only the exported copies change.</small>
         </label>
         {entries.length > 0 && (
           <div>

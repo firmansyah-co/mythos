@@ -77,7 +77,7 @@ pub(crate) fn find(data: &Path, name: &str) -> Result<Value, Refusal> {
                     .map(|b| &b.name),
             );
         }
-        PouKind::Function => {}
+        PouKind::Function | PouKind::Interface | PouKind::Globals => {}
     }
 
     let mut files = Vec::new();

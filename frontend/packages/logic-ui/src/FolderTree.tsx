@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Boxes, Database, FileCode2, Folder, FolderPlus, Library, RefreshCw, SquareFunction, Type } from 'lucide-react';
+import { Activity, Boxes, Database, FileCode2, Folder, FolderPlus, Library, RefreshCw, SquareFunction, Type } from 'lucide-react';
 import type { TreeContext } from '@mythos/workbench-sdk';
 import { TreeNode } from '@mythos/workbench-sdk/tree';
 import { host, mayEngineer } from './bridge';
@@ -25,11 +25,15 @@ import { unsavedMark } from './ProgramsTree';
 import { requestRename } from './RenamePou';
 import { PROGRAM_EDITOR } from './runtimes';
 
+import { EXPLORER } from './VariableExplorer';
+
 export const MANAGER = 'logic-libraries';
 const kinds = {
   program: ['PRG', FileCode2, PROGRAM_EDITOR, 'tree-program'],
   function: ['FC', SquareFunction, LIBRARY_EDITOR, 'tree-library-declaration'],
   'function-block': ['FB', Boxes, LIBRARY_EDITOR, 'tree-library-declaration'],
+  interface: ['ITF', Type, LIBRARY_EDITOR, 'tree-interface'],
+  gvl: ['GVL', Database, LIBRARY_EDITOR, 'tree-gvl'],
   type: ['DUT', Type, undefined, 'tree-type'],
   block: ['DB', Database, undefined, 'tree-block'],
   source: ['Source', FileCode2, LIBRARY_EDITOR, 'tree-library-source'],
@@ -370,6 +374,8 @@ export function FolderTree({ addItem, objectSources, tools }: TreeContext) {
         )}
       {folder('', 1)}
       {managerRow}
+      <TreeNode depth={1} icon={<Activity size={14} />} label="Variable Explorer" testId="tree-variable-explorer"
+        editor={EXPLORER} onOpen={() => host().openEditor(EXPLORER)} />
       {prompt && <FolderDialog prompt={prompt} close={() => setPrompt(null)} />}
     </>
   );

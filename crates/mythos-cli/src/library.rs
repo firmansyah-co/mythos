@@ -13,7 +13,7 @@ use std::{
 pub(super) enum Folders {
     /// Show folders, placement keys and saved objects. Empty destination means root.
     List {
-        #[arg(long,value_parser=["program","function","function-block","source","type","block"])]
+        #[arg(long,value_parser=["program","function","function-block","interface","gvl","source","type","block"])]
         kind: Option<String>,
     },
     /// Create one path under an existing parent.
@@ -64,6 +64,17 @@ impl Folders {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Library {
+    /// Check all saved declarations including interfaces, GVLs and implementations.
+    Validate,
+    /// Read a saved ST or graphical library declaration.
+    Source { name: String },
+    /// Update a saved declaration from a local file, keeping the name and kind.
+    Update {
+        name: String,
+        file: PathBuf,
+        #[arg(long,default_value="st",value_parser=["st","ld","fbd","sfc"])]
+        language: String,
+    },
     /// Show installed packages and their pinned versions.
     List,
     /// Read the manifest, dependencies, blocks and source files.
@@ -89,7 +100,7 @@ pub(super) enum Library {
         version: String,
         #[arg(long)]
         license: String,
-        /// Optional IEC prefix. For example Motor exports Motor_Start.
+        /// Optional dotted namespace. Call exported blocks as Plant.Motion.Start.
         #[arg(long)]
         namespace: Option<String>,
         /// Installed package ID. Repeat for multiple dependencies.
@@ -133,7 +144,7 @@ pub(super) fn import(
             .ok_or("Missing imported POU name.")?;
         let kind = match result["kind"].as_str() {
             Some("program") => "program",
-            Some("function" | "function-block") => "library",
+            Some("function" | "function-block" | "interface" | "gvl") => "library",
             _ => return Err("Unknown imported POU kind.".into()),
         };
         let object = format!("{kind}:{name}");
@@ -166,6 +177,38 @@ impl Library {
     pub(super) fn execute(&self, cli: &Cli, root: &str) -> Result<Value, String> {
         let path = format!("{root}/packages");
         match self {
+            Self::Validate => call(
+                cli,
+                "POST",
+                &format!("{root}/library/check"),
+                Some(json!({})),
+            ),
+            Self::Source { name } | Self::Update { name, .. } => {
+                if let Some(why) = mythos_logic_package::source_name_problem(name) {
+                    return Err(why);
+                }
+                let url = format!("{root}/library/{name}");
+                if let Self::Update { file, language, .. } = self {
+                    let source = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+                    let draft = json!({"name":name,"source":source,"language":language});
+                    let check = call(cli, "POST", &format!("{root}/library/check"), Some(draft))?;
+                    if check["ok"] != true {
+                        return Err(format!(
+                            "Declaration check failed: {}",
+                            check["diagnostics"]
+                        ));
+                    }
+                    call(cli, "GET", &url, None)?;
+                    call(
+                        cli,
+                        "PUT",
+                        &url,
+                        Some(json!({"source":source,"language":language})),
+                    )
+                } else {
+                    call(cli, "GET", &url, None)
+                }
+            }
             Self::List => call(cli, "GET", &path, None),
             Self::Show { id } | Self::Remove { id, .. } => {
                 if let Some(why) = mythos_logic_package::id_problem(id) {

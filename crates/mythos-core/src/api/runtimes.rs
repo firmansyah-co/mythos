@@ -238,7 +238,8 @@ const WATCH_WAIT: std::time::Duration = std::time::Duration::from_millis(2_500);
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchBody {
-    variables: Vec<String>,
+    variables: Option<Vec<String>>,
+    monitor: Option<crate::runtimes::Monitor>,
 }
 
 /// `POST /api/v1/runtimes/:runtime/watch` — the values of a program's variables as its last
@@ -265,7 +266,17 @@ pub async fn watch<S: PlatformShm + 'static>(
     Json(body): Json<WatchBody>,
 ) -> Result<Json<Value>, ApiError> {
     let project = stored_name(&state.storage, CommandQuery::from_pairs(pairs)?);
-    if body.variables.is_empty() || body.variables.len() > WATCH_LIMIT {
+    if body.variables.is_some() == body.monitor.is_some() {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Specify variables or monitor exclusively.",
+        ));
+    }
+    if body
+        .variables
+        .as_ref()
+        .is_some_and(|v| v.is_empty() || v.len() > WATCH_LIMIT)
+    {
         return Err(failure(
             StatusCode::BAD_REQUEST,
             format!("a watch names between 1 and {WATCH_LIMIT} variables"),
@@ -278,6 +289,33 @@ pub async fn watch<S: PlatformShm + 'static>(
         ));
     };
     let runtimes = io.runtimes();
+    let page = if let Some(request) = body.monitor {
+        let project = project
+            .as_deref()
+            .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Monitoring requires project_id."))?;
+        if !(1..=64).contains(&request.limit) || request.filter.len() > 256 {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "Use a limit of 1 to 64 and a filter up to 256 bytes.",
+            ));
+        }
+        let page = runtimes
+            .monitor(&id, project, &request)
+            .map_err(|e| refusal(&id, e))?;
+        if page.names.is_empty() {
+            return Ok(Json(
+                json!({"id":id,"system":page.system,"total":page.total,"values":[]}),
+            ));
+        }
+        Some(page)
+    } else {
+        None
+    };
+    let variables = page
+        .as_ref()
+        .map(|p| p.names.as_slice())
+        .or(body.variables.as_deref())
+        .unwrap_or_default();
     let answered = runtimes.answered();
     let deadline = tokio::time::Instant::now() + WATCH_WAIT;
     loop {
@@ -289,18 +327,29 @@ pub async fn watch<S: PlatformShm + 'static>(
         // replaced by a runtime of another project. Asking again only renews a list already
         // watched, which is never refused for its bounds.
         runtimes
-            .watch(&id, &body.variables, project.as_deref())
+            .watch(&id, variables, project.as_deref())
             .map_err(|refused| refusal(&id, refused))?;
-        if let Some((age, answer)) = runtimes.watched(&id, &body.variables) {
+        if let Some((age, answer)) = runtimes.watched(&id, variables) {
             if age <= WATCH_FRESH {
                 return match answer {
-                    Ok(reply) => Ok(Json(json!({
-                        "id": id,
-                        "state": reply.state,
-                        "values": reply.values,
-                        "age_ms": age.as_millis() as u64,
-                        "fresh_ms": WATCH_FRESH.as_millis() as u64,
-                    }))),
+                    Ok(reply) => {
+                        let mut answer = json!({
+                            "id": id,"state":reply.state,"values":reply.values,
+                            "age_ms": age.as_millis() as u64,
+                            "fresh_ms": WATCH_FRESH.as_millis() as u64,
+                        });
+                        if let Some(page) = page {
+                            if !runtimes.still_reporting(&id, page.generation) {
+                                return Err(failure(
+                                    StatusCode::CONFLICT,
+                                    "The runtime changed during monitoring. Refresh its variables.",
+                                ));
+                            }
+                            answer["system"] = json!(page.system);
+                            answer["total"] = json!(page.total);
+                        }
+                        Ok(Json(answer))
+                    }
                     Err(why) => Err(failure(StatusCode::BAD_GATEWAY, why)),
                 };
             }

@@ -640,7 +640,7 @@ fn manifest_of(map: Map<String, Value>) -> Result<Manifest, String> {
     let languages = required_texts(&map, "languages")?;
     let namespace = if map.contains_key("namespace") {
         let prefix = required_text(&map, "namespace")?;
-        if let Some(problem) = source_name_problem(&prefix) {
+        if let Some(problem) = prefix.split('.').find_map(source_name_problem) {
             return Err(format!("Invalid namespace: {problem}"));
         }
         Some(prefix)

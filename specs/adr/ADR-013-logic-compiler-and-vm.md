@@ -26,6 +26,10 @@ unknown here; nothing below claims to follow ed. 4.
 
 ---
 
+**Implementation update, 2027-01-01**
+
+Logic 0.19.0 emits private FC frame symbols and a validity flag reset each scan. VM 0.6.2 reports only the last call of that scan. A skipped call has no diagnostic value. A standalone INTERFACE describes required input and output pins for an ST FB.
+
 ## 1. Context
 
 MythOS has no control logic. `POST /api/v1/control/deploy` answers 501. The plan has three parts

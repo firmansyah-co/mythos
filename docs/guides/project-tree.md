@@ -6,7 +6,7 @@ its modules are installed. Changing tabs keeps the open documents and folded bra
 | View | What belongs here |
 | --- | --- |
 | Devices | Configured runtimes, task schedules, program calls, device connections and project tools |
-| POUs | Program definitions, functions, function blocks, user types and data blocks |
+| POUs | Program definitions, functions, function blocks, interfaces, global lists, user types, data blocks and Variable Explorer |
 | HMI | Screens, faceplate types and their instances |
 
 Under **Devices → Runtimes**, expand a runtime and **Task configuration** to see the programs
@@ -31,7 +31,7 @@ The IDE uses that spelling for the declaration, file and tree entry.
 | Function (FC) | `logic/library/Scale.st` | `logic/library/Scale.xml` |
 | Function block (FB) | `logic/library/Valve.st` | `logic/library/Valve.xml` |
 
-Each source holds one top-level POU. Keep local variables and the interface with that object.
+Each source holds one named declaration. Keep local variables and the interface with that object.
 Define shared types with **Add → Data**. Package declarations are read-only.
 If the library check fails, open the affected project source under **Project objects**.
 
@@ -52,6 +52,87 @@ Drag the lower edge to adjust the height limit. With the divider focused, use �
 change it, Home or End to reach a limit, and Enter to reset. A double-click also resets
 the height. The workbench remembers the limit and collapsed state in local browser storage.
 Use **?** for keyboard hints and guidance specific to the interface.
+
+## Interfaces and global variable lists
+
+Choose **Add → Logic → Interface** or **Global variable list**. Both open as ST
+declarations. Edit their rows in **Table** or switch to **Script**. Keep one declaration
+per file. For example, save these three objects separately.
+
+```iecst
+INTERFACE IValve
+VAR_INPUT Enable : BOOL; END_VAR
+VAR_OUTPUT Opened : BOOL; END_VAR
+END_INTERFACE
+```
+
+```iecst
+FUNCTION_BLOCK Valve IMPLEMENTS IValve
+VAR_INPUT Enable : BOOL; END_VAR
+VAR_OUTPUT Opened : BOOL; END_VAR
+Opened := Enable;
+END_FUNCTION_BLOCK
+```
+
+```iecst
+VAR_GLOBAL ProcessData RETAIN
+  Enabled : BOOL;
+  Count : DINT;
+END_VAR
+```
+
+Select **Implements** on a local ST function block or enter the clause in its source.
+The compiler checks one interface per FB. Each required pin must have the declared
+direction, name and type. Extra pins are allowed. This MythOS subset supports pin
+contracts only. Methods, properties, interface variables and dynamic dispatch remain
+unsupported.
+
+The name after `VAR_GLOBAL` identifies the list. `RETAIN` applies to the entire list.
+Read and write members in an ST program with `ProcessData.Count`. The compiler creates
+a typed data block in the build for each referenced list. Programs in a runtime share
+its data under the existing single-writer rule per member. Each runtime has independent
+storage. For an FB or FC, pass values through the declared pins. Publishing a value to a
+device needs a separate binding and grant.
+
+```sh
+mythosctl import-pou plant_a IValve.st
+mythosctl import-pou plant_a Valve.st
+mythosctl import-pou plant_a ProcessData.st
+mythosctl folders plant_a list --kind gvl
+mythosctl library plant_a source ProcessData
+mythosctl library plant_a update ProcessData ProcessData.st
+mythosctl library plant_a validate
+```
+
+## Variable Explorer
+
+Open **POUs → Variable Explorer**, select a loaded runtime and switch between
+**POU variables** and **System & tasks**. The latter shows reported scan times,
+overruns, run counts, mode and task details. The path filter searches the loaded
+program symbols before array expansion. Use **Next** to read another page.
+An unloaded project has no live variables. Save, rebuild and load after editing.
+
+```sh
+mythosctl runtimes
+mythosctl --json runtime plant_a Line1 monitor
+mythosctl --json runtime plant_a Line1 monitor --filter Valve --offset 0 --limit 16
+mythosctl --json runtime plant_a Line1 watch Main.v.Opened
+```
+
+The same request uses `POST /api/v1/runtimes/Line1/watch?project_id=plant_a` or
+MCP `watch_runtime` with `{"monitor":{"filter":"Valve","offset":0,"limit":16}}`.
+A page includes `system`, `values` and the total matching variable count. Each request
+reads 1–64 names (32 by default), subject to the controller's shared 256-name watch
+limit. Stop other watches or let old pages expire after five seconds if a page is refused.
+
+Program locals, instance members, GVL copies and array elements use the VM
+watch image. On builds made by Logic 0.19.0 with VM 0.6.2, `__FC.Scale.x` reads
+the last call of Scale in the program's last completed scan. A skipped call reports
+`NOT CALLED`. Multiple calls in a scan share the snapshot. Diagnostic frames cannot
+be forced, bound or retained. With several programs, prefix watch paths with the
+program name. A stopped scan shows its last image, and delayed or missing readings
+are marked stale or unknown. New builds expose scalar members of composite array elements such as
+`bank[2].Opened`. Older builds require a rebuild to discover these paths. Monitoring grants no external tag access.
 
 ## Importing one file
 
@@ -89,8 +170,8 @@ resolved before saving. Review references and run **Check** after reorganizing a
 
 ## Mixed project folders
 
-Open **POUs → Project objects**. Programs, functions, function blocks, user types and data
-blocks can share a folder, including at the root. The badges identify PRG, FC, FB, DUT and
+Open **POUs → Project objects**. Programs, functions, function blocks, interfaces, global lists, user types and data
+blocks can share a folder, including at the root. The badges identify PRG, FC, FB, ITF, GVL, DUT and
 DB. Use **All object types** to filter the view. A source whose declaration cannot be
 identified appears as **Source**. Open its editor to repair it.
 
@@ -140,14 +221,16 @@ or `remove`, `path` and `destination` for `move`, and `object` and `destination`
 
 Choose **Export as library** on a folder, or open **POUs → Library Manager → Export folder**.
 Save edits first. Specify a package ID, name, version and license. Select installed
-dependencies to pin their exact versions. **Check export** compiles the saved FC and FB
+dependencies to pin their exact versions. **Check export** compiles the saved FC, FB, interface and GVL
 copies with those dependencies. The check fails if the selection needs a missing definition.
 Review the included files and excluded programs, types and data blocks before **Download ZIP**.
 
-The optional namespace prefix rewrites declarations and references in the exported copies.
-For example, `Motion` exports `Valve` as `Motion_Valve`. Use that identifier in the consumer.
-The PLC compiler has no dotted package namespace. Format 2 supports one FC or FB per
-ST or PLCopen XML file, including LD, FBD and SFC. Format 1 remains readable with its
+Enter a namespace such as `Plant.Motion` on export. Use `Plant.Motion.Valve` as a
+type, `Plant.Motion.Scale(x)` as a call or `Plant.Motion.ProcessData.Count` as a
+global in a consuming ST program. Each namespace segment is an IEC identifier.
+The archive keeps flattened identifiers such as `Plant_Motion_Valve` so the block
+palette and PLCopen tools can use them. Conflicting flattened names are rejected.
+Format 2 supports one declaration per file, including graphical FCs and FBs. Format 1 remains readable with its
 original ST and dependency rules.
 
 In the receiving project open **Check & install** and select the ZIP. Review the

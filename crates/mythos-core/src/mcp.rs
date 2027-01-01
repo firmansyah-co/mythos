@@ -562,8 +562,9 @@ fn datatype_body() -> Value {
 fn watch_body() -> Value {
     json!({
         "type": "object",
-        "required": ["variables"],
+        "oneOf":[{"required":["variables"]},{"required":["monitor"]}],
         "properties": {
+            "monitor":{"type":"object","description":"Discover variables from the loaded build with runtime and task diagnostics. Requires project_id. Filter by path before expanding arrays.","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64},"filter":{"type":"string","maxLength":256}},"additionalProperties":false},
             "variables": {
                 "type": "array",
                 "minItems": 1,

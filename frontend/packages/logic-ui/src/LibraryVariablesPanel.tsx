@@ -1,6 +1,6 @@
 import { VariablePanel } from './VariablePanel';
 import { parseStDeclarations, serializeStDeclarations, type StVariableRow } from './stinterface';
-import { declarationScriptOf, rowsFromDeclarationScript, type PlcSection, type PouVariableRow } from './pouinterface';
+import { declarationScriptOf, rowsFromDeclarationScript, type PouVariableRow } from './pouinterface';
 
 type Row = StVariableRow | PouVariableRow;
 
@@ -23,9 +23,15 @@ export function LibraryVariablesPanel({
   parseError?: string | null;
   onChange: (rows: Row[], script: string) => void;
 }) {
-  const sections: readonly PlcSection[] = graphical
-    ? ['VAR_INPUT', 'VAR_OUTPUT', 'VAR']
-    : ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT', 'VAR', 'VAR_TEMP'];
+  const contract = pouType === 'INTERFACE';
+  const global = pouType === 'VAR_GLOBAL';
+  const sections: readonly string[] = global
+    ? ['VAR_GLOBAL']
+    : contract
+      ? ['VAR_INPUT', 'VAR_OUTPUT']
+      : graphical
+        ? ['VAR_INPUT', 'VAR_OUTPUT', 'VAR']
+        : ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT', 'VAR', 'VAR_TEMP'];
   const serialize = (next: Row[]) =>
     graphical ? declarationScriptOf(next as PouVariableRow[]) : serializeStDeclarations(next as StVariableRow[]);
   const fb = pouType === 'functionBlock';
@@ -34,6 +40,7 @@ export function LibraryVariablesPanel({
       declarations={{
         rows,
         sections,
+        pinContract: contract,
         readOnly: readOnly || Boolean(parseError),
         script: script ?? serialize(rows),
         sectionLabel: (s) => (s === 'VAR' && graphical ? (fb ? 'VAR (Static / instance)' : 'VAR (Internal)') : s),
@@ -52,11 +59,17 @@ export function LibraryVariablesPanel({
         ) : null
       }
       help={
-        graphical && (
-          <p>
-            {fb ? 'VAR is static instance state.' : 'VAR is internal function state.'} The graphical compiler does not
-            support IN_OUT or TEMP.
-          </p>
+        global ? (
+          <p>Read or write ListName.Member from an ST program on this runtime. RETAIN applies to the list.</p>
+        ) : contract ? (
+          <p>Use FUNCTION_BLOCK Name IMPLEMENTS InterfaceName. Matching pins must have the same direction and type.</p>
+        ) : (
+          graphical && (
+            <p>
+              {fb ? 'VAR is static instance state.' : 'VAR is internal function state.'} The graphical compiler does not
+              support IN_OUT or TEMP.
+            </p>
+          )
         )
       }
     />

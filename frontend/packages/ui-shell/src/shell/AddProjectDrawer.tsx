@@ -54,6 +54,8 @@ const CATEGORIES: AddCategory[] = [
       { id: 'program', label: 'Executable program (PRG)', description: 'One runnable IEC 61131-3 program', badge: 'PRG' },
       { id: 'function', label: 'Function (FC)', description: 'Reusable declaration saved in the Logic library', badge: 'FC' },
       { id: 'function-block', label: 'Function block (FB)', description: 'Reusable stateful declaration saved in the Logic library', badge: 'FB' },
+      { id: 'interface', label: 'Interface', description: 'Required input and output pins for an ST function block', badge: 'ITF' },
+      { id: 'gvl', label: 'Global variable list', description: 'Named variables shared by programs on one runtime', badge: 'GVL' },
     ],
     languages: [
       { id: 'st', label: 'Structured Text', description: 'Text-based program', badge: 'ST' },
@@ -105,7 +107,7 @@ const CATEGORIES: AddCategory[] = [
     label: 'Import POU',
     description: 'ST or PLCopen XML file',
     icon: FileCode2,
-    types: [{ id: 'import-pou', label: 'Import one PRG, FC or FB', description: 'Read the object name and language from its declaration' }],
+    types: [{ id: 'import-pou', label: 'Import one PRG, FC or FB', description: 'Also accepts an INTERFACE or named VAR_GLOBAL declaration' }],
   },
 ];
 
@@ -141,6 +143,7 @@ export function AddProjectDrawer({
 
   const category = CATEGORIES.find((candidate) => candidate.id === categoryId) ?? CATEGORIES[0]!;
   const selectedType = category.types.find((candidate) => candidate.id === typeId) ?? category.types[0]!;
+  const declaration = selectedType.id === 'gvl' || selectedType.id === 'interface';
   const languages = category.languages ?? [];
   const search = query.trim().toLowerCase();
   const visibleCategories = useMemo(
@@ -325,7 +328,7 @@ export function AddProjectDrawer({
                       name="project-object-type"
                       value={type.id}
                       checked={type.id === selectedType.id}
-                      onChange={() => { setTypeId(type.id); setFeedback(null); }}
+                      onChange={() => { setTypeId(type.id); if (type.id === 'gvl' || type.id === 'interface') setLanguage('st'); setFeedback(null); }}
                     />
                     <span className="add-drawer__type-check"><Check size={13} aria-hidden /></span>
                     <span className="add-drawer__type-copy"><strong>{type.label}</strong><small>{type.description}</small></span>
@@ -334,7 +337,7 @@ export function AddProjectDrawer({
                 ))}
               </div>
 
-              {category.languages && (
+              {category.languages && !declaration && (
                 <div className="add-drawer__languages" role="radiogroup" aria-label="Program language">
                   <div className="add-drawer__subheading">
                     <span className="add-drawer__section-label">Language</span>

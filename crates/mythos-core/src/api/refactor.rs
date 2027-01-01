@@ -112,7 +112,7 @@ fn prepare(dir: &Path, request: Rename, mut plan: Plan) -> Result<Value, Failure
         || (folder == "logic/programs") != (plan.kind == "program")
         || !matches!(
             plan.kind.as_str(),
-            "function" | "function-block" | "program"
+            "function" | "function-block" | "program" | "interface" | "gvl"
         )
         || !plan.edits.contains_key(&plan.source)
         || plan.edits.keys().any(|p| {

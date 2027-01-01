@@ -24,6 +24,10 @@ a task's run when the whole task run has ended); the library of function blocks 
 foundation (§2.4, §4). The owner answered each on 2026-11-23: §2.9 holds his words and what
 follows from them.
 
+**Implementation update, 2027-01-01**
+
+Logic 0.19.0 accepts VAR_GLOBAL as a named standalone list and lowers used lists to typed blocks for ST programs. Runtime ownership, retention and handover follow tier one. Inline VAR_GLOBAL sections remain unsupported.
+
 ## 1. Context
 
 A runtime runs several programs in tasks (ADR-013 §2.19). Programs do not share memory:

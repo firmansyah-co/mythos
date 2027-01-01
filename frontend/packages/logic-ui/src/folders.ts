@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { host, log } from './bridge';
 import { refusalOf } from './library';
 
-export type Kind = 'program' | 'function' | 'function-block' | 'type' | 'block' | 'source';
+export type Kind = 'program' | 'function' | 'function-block' | 'interface' | 'gvl' | 'type' | 'block' | 'source';
 export interface Item {
   key: string;
   kind: Kind;

@@ -24,6 +24,10 @@ A), the manifest's fields, the layout of the store, the assessments of the compi
 of CODESYS and of OSCAT, and which module owns what. Each is marked where it stands. Where the
 owner has not answered, §5 asks.
 
+**Implementation update, 2027-01-01**
+
+Logic 0.19.0 supports dotted namespace references to pinned format 2 packages. The package stores flattened declarations. The exporter includes standalone INTERFACE pin contracts and GVL lists. General NAMESPACE and USING remain future work.
+
 ## 1. Context
 
 ### 1.1 What a library is today

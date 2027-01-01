@@ -17,6 +17,7 @@ export interface Declarations {
   rows: readonly Row[];
   script: string;
   sections: readonly string[];
+  pinContract?: boolean;
   sectionLabel?: (section: string) => string;
   readOnly: boolean;
   changeRows(rows: Row[]): void;
@@ -152,7 +153,9 @@ export function VariablePanel({ declarations, monitor, count, bindings, forced, 
     const name = 'variable' + number;
     focusNew.current = name;
     show('table');
-    declarations.changeRows([...rows, { name, type: 'BOOL', initial: '', section: 'VAR', retain: false }]);
+    const section = declarations.sections.includes('VAR') ? 'VAR' : declarations.sections[0]!;
+    const retain = section === 'VAR_GLOBAL' && rows[0]?.retain === true;
+    declarations.changeRows([...rows, { name, type: 'BOOL', initial: '', section, retain }]);
   }
   useLayoutEffect(() => {
     if (!focusNew.current) return;
@@ -425,7 +428,7 @@ export function VariablePanel({ declarations, monitor, count, bindings, forced, 
                         className="mono"
                         aria-label={`${prefix} initial value ${index + 1}`}
                         value={row.initial}
-                        disabled={locked || result}
+                        disabled={locked || result || declarations.pinContract}
                         onChange={(e) => update(index, { initial: e.target.value })}
                       />
                     </td>
@@ -434,8 +437,13 @@ export function VariablePanel({ declarations, monitor, count, bindings, forced, 
                         type="checkbox"
                         aria-label={`Retain ${library ? 'library ' : ''}variable ${index + 1}`}
                         checked={row.retain}
-                        disabled={locked || result}
-                        onChange={(e) => update(index, { retain: e.target.checked })}
+                        disabled={locked || result || declarations.pinContract}
+                        onChange={(e) => {
+                          const retain = e.target.checked;
+                          if (row.section === 'VAR_GLOBAL' && declarations.sections.length === 1) {
+                            declarations.changeRows(rows.map((r) => ({ ...r, retain })));
+                          } else update(index, { retain });
+                        }}
                       />
                     </td>
                     <td>

@@ -21,10 +21,12 @@
 //! This is not a safety system (ADR-013 §2.11): if this server itself stops, nothing here
 //! writes anything.
 
+mod monitor;
 use crate::io::{ConnectionConfig, IoStatusHandle, WriteError};
 use crate::storage::ControllerStorage;
 use crate::tag::TagCatalog;
 use base64::Engine;
+pub use monitor::Monitor;
 use mythos_logic_runtime_core::{ActivationError, ArtifactRevision};
 use mythos_module::protocol::{
     check_data, check_tasks, implied_task, program_set_keys, same_program, same_program_set,

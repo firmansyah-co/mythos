@@ -386,13 +386,29 @@ pub fn compile_sources(
     sources: &Sources,
     target: &TargetProfile,
 ) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_project(sources, target, false)
+}
+
+/// Build with read-only scan snapshots of project and package FC call frames.
+pub fn compile_monitored(
+    sources: &Sources,
+    target: &TargetProfile,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_project(sources, target, true)
+}
+
+fn compile_project(
+    sources: &Sources,
+    target: &TargetProfile,
+    monitor: bool,
+) -> Result<Compiled, Vec<Diagnostic>> {
     let (unit, probes) = lower_sources_with_probes(sources)?;
     if !sources.project().is_empty() && sources.tc6_library.is_empty() {
         // The project alone, laid out: a library type no program could hold is refused in
         // every program, used or not, as one in the program's own source is.
         check_project(sources)?;
     }
-    let mut compiled = compile_unit(unit, target, sources.data)?;
+    let mut compiled = compile_unit(unit, target, sources.data, monitor)?;
     compiled.probes = probes;
     Ok(compiled)
 }
@@ -409,7 +425,7 @@ pub fn compile_in(
     target: &TargetProfile,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     match language {
-        Language::St => compile_unit(lower(source, language)?, target, &[]),
+        Language::St => compile_unit(lower(source, language)?, target, &[], false),
         Language::Ld | Language::Fbd | Language::Sfc => compile_sources(
             &Sources {
                 tc6: &[("", source)],
@@ -425,6 +441,7 @@ fn compile_unit(
     unit: mythos_logic_ir::Unit,
     target: &TargetProfile,
     data: &[DataBlock],
+    monitor: bool,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let mut diags = Vec::new();
     if target.format_version != mythos_logic_backend_vm::FORMAT_VERSION {
@@ -467,7 +484,9 @@ fn compile_unit(
             return Err(diags);
         }
     }
-    let out = match mythos_logic_backend_vm::emit(&unit) {
+    let out = match mythos_logic_backend_vm::emit_observed(&unit, |name| {
+        monitor && !mythos_logic_st::library::declares(&name.to_ascii_uppercase())
+    }) {
         Ok(out) => out,
         Err(d) => {
             diags.push(d);

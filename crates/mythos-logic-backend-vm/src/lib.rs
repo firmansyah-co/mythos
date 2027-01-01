@@ -334,6 +334,9 @@ struct Emitter<'u> {
     body: Vec<u16>,
     /// For each function of the unit: where its parameters and locals are.
     frame: Vec<u64>,
+    /// One scan-validity byte per monitored function, separate from its call frame.
+    observations: Vec<Option<u32>>,
+    observation_range: (u32, u32),
     /// For each POU already emitted: the stack slots and the call frames its body needs.
     need_stack: Vec<i32>,
     need_calls: Vec<u32>,
@@ -469,6 +472,12 @@ pub fn data_layouts(u: &Unit) -> Result<Vec<ExternalLayout>, Diagnostic> {
 
 /// Lay `u` out and emit its bytecode. `Err` as [`variable_memory`].
 pub fn emit(u: &Unit) -> Result<Output, Diagnostic> {
+    emit_observed(u, |_| false)
+}
+
+/// Include private diagnostic symbols for selected FCs. Each call overwrites
+/// its own fixed frame. A flag distinguishes the last call from a skipped FC.
+pub fn emit_observed(u: &Unit, observe: impl Fn(&str) -> bool) -> Result<Output, Diagnostic> {
     let Plan {
         order,
         lay,
@@ -480,11 +489,21 @@ pub fn emit(u: &Unit) -> Result<Output, Diagnostic> {
     for (k, &p) in order.iter().enumerate() {
         body[p] = k as u16;
     }
+    let mut observations = vec![None; u.pous.len()];
+    let mut next = memory;
+    for &p in &order {
+        if matches!(u.pous[p].kind, PouKind::Function { .. }) && observe(&u.pous[p].name) {
+            observations[p] = Some(next as u32);
+            next += 1;
+        }
+    }
     let mut e = Emitter {
+        observations,
+        observation_range: (memory as u32, (next - memory) as u32),
         u,
         lay,
         code: Vec::new(),
-        memory,
+        memory: next,
         body,
         frame,
         need_stack: vec![0; u.pous.len()],
@@ -544,6 +563,32 @@ pub fn emit(u: &Unit) -> Result<Output, Diagnostic> {
             // A variable the front-end made (an edge memory) is its POU's alone to write.
             v.hidden,
         );
+    }
+    for (p, marker) in e.observations.iter().enumerate() {
+        let Some(marker) = marker else { continue };
+        let prefix = format!("__FC.{}", u.pous[p].name);
+        e.lay.symbols(
+            &mut symbols,
+            &format!("{prefix}.__called"),
+            Ty::Bool,
+            Section::Var,
+            Retention::NonRetain,
+            u64::from(*marker),
+            false,
+            true,
+        );
+        for (i, v) in u.pous[p].vars.iter().enumerate().filter(|(_, v)| !v.hidden) {
+            e.lay.symbols(
+                &mut symbols,
+                &format!("{prefix}.{}", v.name),
+                v.ty,
+                v.section,
+                Retention::NonRetain,
+                e.frame[p] + e.lay.pous[p].offsets[i],
+                false,
+                true,
+            );
+        }
     }
     let types = e.lay.types();
     let externals = e.lay.externals();
@@ -917,6 +962,13 @@ impl Emitter<'_> {
             if len > 0 {
                 self.init((self.frame[p] + start) as u32, len as u32);
             }
+        }
+        if p == u.entry && self.observation_range.1 > 0 {
+            self.init(self.observation_range.0, self.observation_range.1);
+        }
+        if let Some(at) = self.observations[p] {
+            self.push_const(Ty::Bool, Const::Bool(true));
+            self.store(Ty::Bool, Loc::absolute(at));
         }
         self.stmts(&pou.body);
         self.leave();

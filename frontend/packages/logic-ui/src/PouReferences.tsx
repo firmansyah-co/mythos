@@ -12,8 +12,8 @@ export function findReferences(name: string) {
   host().openEditor(REFERENCES_EDITOR, name);
 }
 
-const kinds = { program: 'PRG', function: 'FC', 'function-block': 'FB' };
-const uses = { call: 'Call', instance: 'Instance type', read: 'Read' };
+const kinds = { program: 'PRG', function: 'FC', 'function-block': 'FB', interface: 'ITF', gvl: 'GVL' };
+const uses = { call: 'Call', instance: 'Instance type', read: 'Read', implements: 'Implements', global: 'Global variable' };
 
 interface Pou {
   name: string;

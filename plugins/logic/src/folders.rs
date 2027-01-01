@@ -200,8 +200,7 @@ impl Tree {
             let name = stem(&path)?;
             let obj = pou::read(&text).ok().filter(|obj| obj.name == name);
             let kind = match obj.as_ref().map(|obj| obj.kind) {
-                Some(PouKind::Function) => "function",
-                Some(PouKind::FunctionBlock) => "function-block",
+                Some(kind) if kind != PouKind::Program => kind.label(),
                 _ => "source",
             };
             objects.push(Object {
@@ -353,14 +352,10 @@ pub(super) fn export(data: &Path, request: Export) -> Result<Value, Refusal> {
     use std::io::Cursor;
     let mut tree = Tree::read(data)?;
     tree.layout.require(&request.path)?;
-    if !request.namespace.is_empty()
-        && (!valid_name(&request.namespace)
-            || !type_name(&request.namespace)
-            || mythos_logic_ir::is_keyword(&request.namespace))
-    {
+    if !request.namespace.is_empty() && !scopes::valid_namespace(&request.namespace) {
         return Err(error(
             400,
-            "Use an IEC name for the optional namespace prefix.",
+            "Use IEC identifiers separated by dots for the namespace.",
         ));
     }
     let installed = packages::load(data)?;
@@ -391,7 +386,10 @@ pub(super) fn export(data: &Path, request: Export) -> Result<Value, Refusal> {
                 format!("Repair library source '{}' before export.", obj.name),
             ));
         }
-        if !matches!(obj.kind, "function" | "function-block") {
+        if !matches!(
+            obj.kind,
+            "function" | "function-block" | "interface" | "gvl"
+        ) {
             excluded.push(&obj.key);
             continue;
         }
@@ -406,7 +404,10 @@ pub(super) fn export(data: &Path, request: Export) -> Result<Value, Refusal> {
         selected.push((identity, text));
     }
     if selected.is_empty() {
-        return Err(error(400, "Choose a folder containing a saved FC or FB."));
+        return Err(error(
+            400,
+            "Choose a folder containing a saved FC, FB, interface or GVL.",
+        ));
     }
     let mut languages = BTreeSet::new();
     let mut files = BTreeMap::new();
@@ -416,7 +417,7 @@ pub(super) fn export(data: &Path, request: Export) -> Result<Value, Refusal> {
         if request.namespace.is_empty() {
             s.to_owned()
         } else {
-            format!("{}_{s}", request.namespace)
+            format!("{}_{s}", request.namespace.replace('.', "_"))
         }
     };
     for (obj, text) in &selected {
