@@ -73,7 +73,12 @@ export function activate(host: WorkbenchHost): Dispose {
     host.events.subscribe(DATA_CHANGED_EVENT, (data) => {
       const event = eventOf(data);
       if (!event) return;
-      const close = useData.getState().changed(event);
+      const state = useData.getState();
+      if (event.project !== state.projectId) return;
+      // An unload may have followed the last read in the block editor. Check
+      // the current configuration before reporting a deleted block as carried.
+      if (event.what === 'block' && event.change === 'deleted') void state.readRuntimes();
+      const close = state.changed(event);
       if (close !== null) host.closeEditor(close.what === 'type' ? TYPE_EDITOR : BLOCK_EDITOR, close.name);
     })
   );
