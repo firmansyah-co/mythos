@@ -310,9 +310,7 @@ fn fetched_receipt_selects_cached_objects_without_moving_checkout() {
     donor.modify("<x/>");
     git(donor.repo.path(), &["commit", "-qam", "cache fixture"]);
     let source = Source::open(&f.storage, checkout.to_str().unwrap()).unwrap();
-    let git_dir = vault::dir(&f.storage);
-    fs::create_dir_all(&git_dir).unwrap();
-    let scratch = process::Git::new(Some(&git_dir)).unwrap();
+    let scratch = source.fetch_scratch().unwrap();
     // Populate the private bare repo without credentials or an external service.
     git(
         scratch.dir.path(),

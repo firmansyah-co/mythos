@@ -261,12 +261,16 @@ impl Source {
         Ok(commit)
     }
 
+    pub(super) fn fetch_scratch(&self) -> Result<Git> {
+        Git::new(Some(&self.cache))
+    }
+
     pub fn fetch(&self, name: &str, reference: &str) -> Result<Value> {
         valid_ref(reference)?;
         let (public, url) = self.remote(name).context(
             "Choose an existing GitHub HTTPS or SSH remote without embedded credentials",
         )?;
-        let scratch = Git::new(Some(&self.cache))?;
+        let scratch = self.fetch_scratch()?;
         scratch.read(
             &[
                 "-c",
