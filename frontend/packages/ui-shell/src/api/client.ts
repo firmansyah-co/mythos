@@ -917,6 +917,7 @@ function json(method: string, body: unknown): RequestInit {
 
 export const api = {
   recovery: <T>(body: Record<string, unknown>) => request<T>('/api/v1/recovery', json('POST', body)),
+  recoveryGit: <T>(body: Record<string, unknown>) => request<T>('/api/v1/recovery/git', json('POST', body)),
   listProjectIds: () => request<string[]>('/api/v1/projects'),
   getProject: (id: string) => request<ProjectConfig>(`/api/v1/projects/${encodeURIComponent(id)}`),
   createProject: (project: Pick<ProjectConfig, 'id' | 'name' | 'description' | 'author'>) =>

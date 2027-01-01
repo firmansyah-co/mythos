@@ -25,6 +25,8 @@ Each entry has one of these states.
 
 | Decision | State | Authority |
 | --- | --- | --- |
+| Private GitHub authentication stays in the IDE credential boundary. The current Git source uses Git Credential Manager or SSH agent and does not implement a MythOS token form. The adopted next step is GitHub OAuth Device Flow with read-only Contents permission and OS-vault storage. | Adopted | [Plant recovery guide](guides/plant-recovery.md) |
+| Git is an optional, explicit recovery source. Only an administrator may inspect, fetch or restore a selected commit. Diff text is escaped. XML DTDs, external entities, links, submodules and unsafe paths are refused before restore. | Implemented | [Plant recovery guide](guides/plant-recovery.md) and `crates/mythos-core/src/api/recovery/git.rs` |
 | Device deployment and engineering recovery are separate. A saved plant may retain encrypted copies on selected peers. Restore requires a matching offline kit, explicit review, unused IDs and separate commissioning. | Implemented | [ADR-012 §2.7](../specs/adr/ADR-012-nodes-discovery-and-plant-projects.md#27-plant-recovery) |
 | `origin/dev` is the source branch for new work. One slice uses one branch and one worktree. | Adopted | [`CLAUDE.md`](../CLAUDE.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md) |
 | Pull requests target `dev` and enter GitHub merge queue through auto-merge. Direct pushes and direct merge API calls are not the release path. | Adopted | [`CONTRIBUTING.md`](../CONTRIBUTING.md) §5 |

@@ -99,3 +99,51 @@ backup policy on the replacement.
   A power loss across multiple directory moves can leave inactive projects to
   inspect. Replication protects saved engineering files. It does not provide live
   state failover or an external repository service.
+
+## Git and GitHub recovery source
+
+Deployment Center → Recovery also accepts an explicit local Git worktree. The CLI
+uses `mythosctl recovery git`. The worktree may have an `origin` remote on GitHub.
+The controller displays the commit, branch, redacted remote, commit link and a
+bounded unified diff. Fetch uses the named existing remote and never accepts a
+shell command or an arbitrary remote URL. A GitHub token is handled by Git's
+credential helper and is never sent through the MythOS API.
+
+Inspect and diff are read-only. Git restore is preview-first and creates the same
+inactive project shape as an encrypted archive restore. The selected commit, source
+path, destination and reviewed revision must match again before publication. Git
+recovery does not trust unsigned source files as a release artifact. Review the
+commit provenance and the project preview before commissioning.
+
+Ladder, FBD and SFC sources are ordinary tracked XML files. The UI renders their
+diff in an escaped text code block with line-level additions, removals and hunk
+highlighting. It never assigns repository text to `innerHTML`. XML is parsed before
+restore with bounded depth and event counts. DTDs, external entities, links,
+submodules, hidden paths, path traversal, unsafe Windows names and oversized files
+are refused. XML character references such as `&amp;` are accepted. A valid XML
+file is syntax-safe for recovery, but schema or PLCopen semantic validation still
+belongs to the corresponding graphical editor.
+
+```sh
+mythosctl recovery git inspect --repo /engineering/line --project plant_a --reference HEAD
+mythosctl recovery git diff --repo /engineering/line --project plant_a --reference HEAD --base origin/main
+mythosctl recovery git fetch --repo /engineering/line --reference main
+mythosctl recovery git restore --repo /engineering/line --project plant_a --as plant_recovered
+# Repeat with the returned revision to publish the inactive copy.
+mythosctl recovery git restore --repo /engineering/line --project plant_a --as plant_recovered --confirm REVISION
+```
+
+### Private GitHub access
+
+This slice does not ask MythOS for a GitHub password or PAT. A private repository works
+when the selected worktree's Git Credential Manager or SSH agent already has access.
+That credential is consumed only by the explicit Fetch origin action and remains outside
+MythOS storage.
+
+The next GitHub connector slice should use GitHub OAuth Device Flow from the desktop IDE
+with a read-only Contents permission. The IDE should store the resulting refresh material
+in the OS credential vault, keep the controller unaware of it, and proxy only a selected
+commit's bounded tree to the recovery preview. Organization SSO and token revocation must
+be visible. A browser-only workbench must show a handoff to the desktop credential vault
+instead of asking for a token in a form. No personal access token belongs in a project,
+archive, CLI argument, log, or MCP request.

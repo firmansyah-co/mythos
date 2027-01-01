@@ -167,6 +167,18 @@ pub(super) struct Plan {
 }
 
 impl Snapshot {
+    pub(super) fn from_git(
+        root: String,
+        plant: Plant,
+        projects: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    ) -> Self {
+        Self {
+            root,
+            plant,
+            projects,
+        }
+    }
+
     /// Validate the entire snapshot even when the user needs only one device.
     pub fn plan(&self, destination: &str, device: Option<&str>) -> Result<Plan> {
         let ids = members(&self.root, &self.plant)?;

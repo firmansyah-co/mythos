@@ -75,7 +75,7 @@ function controller({ deployment = true, local = DISCOVERY, remote }: {
     if (path === '/api/v1/modules') return json(MODULES);
     if (path === '/api/v1/runtimes') return json(RUNTIMES);
     if (path === '/api/v1/node') return json({ id: 'node-01', name: 'Engineering PC', role: 'workstation', site: '', version: '0.9.0', module_protocol: 1, listening: null, listen_address: null, restart_required: false, field_io: { on: false, from_role: false }, announce: { on: false, from_role: false }, field_io_off: null, http_on_network: false, https: { listening: null, listen_address: null, fingerprint: null, fingerprint_spoken: null } });
-    return json({ error: 'not in test' }, 404);
+    return new Response(JSON.stringify({ error: 'not in test' }), { status: 404 });
   }));
   return calls;
 }
@@ -391,5 +391,40 @@ describe('Recovery', () => {
     expect(calls.filter((c) => c.action === 'restore').map((c) => [c.destination, c.confirm, c.revision]))
       .toEqual([['First', false, undefined], ['New', false, undefined], ['New', true, 'reviewed']]);
     expect(view.textContent).toContain('Restored New as an inactive copy');
+  });
+});
+
+describe('Git recovery', () => {
+  it('shows escaped diff and XML validation before a reviewed restore', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const json = (value: unknown) => new Response(JSON.stringify(value));
+      if (path === '/api/v1/projects') return json(['Line']);
+      if (path === '/api/v1/pairings') return json({ peers: [] });
+      if (path === '/api/v1/recovery') return json(null);
+      if (path === '/api/v1/recovery/git') {
+        const body = JSON.parse(String(init?.body));
+        if (body.action === 'inspect') return json({ commit: 'abcdef1234567890', branch: 'main', remote: 'https://github.com/acme/line', github_url: 'https://github.com/acme/line/commit/abcdef', xml: { safe: true, files: ['logic/ladder.xml'] } });
+        if (body.action === 'diff') return json({ commit: 'abcdef1234567890', diff: '<project>\n+ <rung/>\n</project>', truncated: false, xml: { safe: true, files: ['logic/ladder.xml'] }, github_url: 'https://github.com/acme/line/compare/abcdef' });
+        return json({ commit: 'abcdef1234567890', restored: body.confirm, revision: 'git-reviewed', projects: [] });
+      }
+      return new Response(JSON.stringify({ error: 'not in test' }), { status: 404 });
+    }));
+    const view = render(<DeploymentCenterSettings />);
+    clickButton(view, 'Recovery');
+    await settle();
+    const repo = view.querySelector('[aria-label="Git repository path"]') as HTMLInputElement;
+    const project = view.querySelector('[aria-label="Git project path"]') as HTMLInputElement;
+    typeInto(repo, '/tmp/line');
+    typeInto(project, 'Line');
+    clickButton(view, 'Inspect');
+    await settle();
+    expect(view.textContent).toContain('XML validated');
+    expect(view.textContent).toContain('Open GitHub');
+    clickButton(view, 'Show diff');
+    await settle();
+    expect(view.querySelector('[aria-label="Git diff"]')?.textContent).toContain('<project>');
+    expect(view.querySelector('[aria-label="Git diff"]')?.innerHTML).toContain('&lt;project&gt;');
+    expect(view.querySelector('[aria-label="Git diff"]')?.innerHTML).not.toContain('<project>');
   });
 });

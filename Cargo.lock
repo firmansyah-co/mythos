@@ -3128,6 +3128,7 @@ dependencies = [
  "mythos-plugin-sdk",
  "mythos-shm",
  "mythos-update",
+ "quick-xml",
  "rand 0.8.8",
  "rcgen",
  "ring",

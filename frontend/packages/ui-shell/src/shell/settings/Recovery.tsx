@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Archive, Download, FileUp, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Archive, Download, FileUp, GitBranch, RefreshCw, ShieldCheck } from 'lucide-react';
 import { api, type PairedNode } from '../../api/client';
 import { isDirty, useIoConfig } from '../../data/ioConfig';
 import { useModuleUi } from '../../modules/registry';
@@ -36,6 +36,75 @@ async function read(file: File | undefined, max: number) {
   if (!file || file.size > max) throw new Error('Choose a valid recovery file within the size limit.');
   try { return JSON.parse(await file.text()) as unknown; }
   catch { throw new Error('Cannot read this recovery file.'); }
+}
+
+
+type GitResult = {
+  repo?: string; project?: string; reference?: string; commit?: string; branch?: string;
+  remote?: string; github_url?: string; diff?: string; truncated?: boolean;
+  xml?: { safe: boolean; files: string[]; errors?: { path: string; error: string }[] };
+  restored?: boolean; revision?: string; projects?: Preview['projects'];
+};
+
+function highlightedDiff(diff: string) {
+  return diff.split('\n').map((line, index) => {
+    const tone = line.startsWith('+++') || line.startsWith('---') ? 'git-diff__meta'
+      : line.startsWith('+') ? 'git-diff__add'
+        : line.startsWith('-') ? 'git-diff__remove'
+          : line.startsWith('@@') ? 'git-diff__hunk' : undefined;
+    return <span key={index} className={tone}>{line || ' '}{'\n'}</span>;
+  });
+}
+
+function GitRecovery({ project }: { project: string }) {
+  const [repo, setRepo] = useState('');
+  const [path, setPath] = useState(project);
+  const [reference, setReference] = useState('HEAD');
+  const [base, setBase] = useState('');
+  const [destination, setDestination] = useState('');
+  const [result, setResult] = useState<GitResult>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [preview, setPreview] = useState<GitResult>();
+  const request = async (body: Record<string, unknown>) => {
+    setBusy(true); setError('');
+    try { return await api.recoveryGit<GitResult>(body); }
+    catch (cause) { setError(describeError(cause)); throw cause; }
+    finally { setBusy(false); }
+  };
+  const inspect = () => void request({ action: 'inspect', repo, project: path, reference: reference || undefined }).then(setResult).catch(() => undefined);
+  const showDiff = () => void request({ action: 'diff', repo, project: path, reference: reference || undefined, base: base || undefined }).then(setResult).catch(() => undefined);
+  const fetchRemote = () => void request({ action: 'fetch', repo, reference, remote: 'origin' }).then(setResult).catch(() => undefined);
+  const restore = () => void request({ action: 'restore', repo, project: path, reference: reference || undefined, destination: destination.trim(), revision: preview?.revision, confirm: !!preview }).then((value) => { setPreview(value); setResult(value); }).catch(() => undefined);
+  const xml = result?.xml;
+  return <section className="deploy-panel" aria-label="Git recovery" data-testid="git-recovery">
+    <header><h3><GitBranch size={18} aria-hidden /> Git / GitHub recovery</h3>
+      <span className="muted">Read-only inspection, diff and reviewed restore</span></header>
+    <div className="deploy-row deploy-form">
+      <label className="form__row"><span>Repository path</span><input aria-label="Git repository path" value={repo} disabled={busy} placeholder="/engineering/mythos-project" onChange={(e) => setRepo(e.target.value)} /></label>
+      <label className="form__row"><span>Project path</span><input aria-label="Git project path" value={path} disabled={busy} onChange={(e) => setPath(e.target.value)} /></label>
+      <label className="form__row"><span>Commit or ref</span><input aria-label="Git reference" value={reference} disabled={busy} onChange={(e) => setReference(e.target.value)} /></label>
+      <label className="form__row"><span>Diff base · optional</span><input aria-label="Git diff base" value={base} disabled={busy} placeholder="previous commit or branch" onChange={(e) => setBase(e.target.value)} /></label>
+      <div className="deploy-actions">
+        <button className="btn" disabled={busy || !repo || !path} onClick={inspect}>Inspect</button>
+        <button className="btn" disabled={busy || !repo || !path} onClick={showDiff}>Show diff</button>
+        <button className="btn" disabled={busy || !repo || !reference} onClick={fetchRemote}>Fetch origin</button>
+      </div>
+    </div>
+    {result && <div className="deploy-extra">
+      <div className="deploy-meta"><strong>{result.commit?.slice(0, 12) ?? 'No commit'}</strong>{result.branch && <span>branch {result.branch}</span>}{result.remote && <span>{result.remote}</span>}{result.github_url && <a href={result.github_url} target="_blank" rel="noreferrer">Open GitHub</a>}</div>
+      {xml && <div className="deploy-meta" data-testid="git-xml-safety"><span>XML files {xml.files.length}</span><strong className={xml.safe ? '' : 'deploy-danger'}>{xml.safe ? 'XML validated' : 'XML rejected'}</strong></div>}
+      {result.diff !== undefined && <pre className="git-diff" aria-label="Git diff" tabIndex={0}><code>{result.diff ? highlightedDiff(result.diff) : 'No changes in this diff.'}</code></pre>}
+      {result.truncated && <p className="muted">Diff was capped at 1.5 MiB. Inspect the commit in Git for the complete change.</p>}
+      {!!xml?.errors?.length && <ul className="form__error">{xml.errors.map((item) => <li key={item.path}>{item.path}: {item.error}</li>)}</ul>}
+      <div className="deploy-line">
+        <input aria-label="Git restore destination" value={destination} disabled={busy} placeholder="Recovered_from_git" onChange={(e) => { setDestination(e.target.value); setPreview(undefined); }} />
+        <button className="btn" disabled={busy || !destination.trim() || !repo || !path || !xml?.safe} onClick={restore}>{preview ? 'Restore inactive copy' : 'Preview Git restore'}</button>
+      </div>
+      {preview && <p className="deploy-feedback" role="status">Verified commit {preview.commit?.slice(0, 12)}. Restore revision {preview.revision}. The active project remains unchanged.</p>}
+    </div>}
+    {error && <p className="form__error" role="alert">{error}</p>}
+  </section>;
 }
 
 function RecoveryForm({ task, project, policy, peers, from, finish }: {
@@ -240,6 +309,7 @@ export function Recovery({ current }: { current?: string }) {
       {(ioDirty || modulesDirty) && <footer>Save pending changes before backing up.</footer>}
     </section>
     {message && <p className="deploy-feedback" role="status">{message}</p>}
+    <GitRecovery project={project} />
     {error && <p className="form__error" role="alert">{error}</p>}
     <section className="deploy-panel" aria-label="Recovery archives">
       <header><h3>Archives <span>{entries.length}</span></h3>

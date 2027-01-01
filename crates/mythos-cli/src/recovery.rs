@@ -21,6 +21,48 @@ pub(super) enum Mode {
 }
 
 #[derive(Debug, Subcommand)]
+pub(super) enum GitAction {
+    /// Inspect a saved project at a commit and report XML safety plus a GitHub commit link.
+    Inspect {
+        #[arg(long)]
+        repo: PathBuf,
+        project: String,
+        #[arg(long)]
+        reference: Option<String>,
+    },
+    /// Show a bounded, escaped unified diff for a commit or two commits.
+    Diff {
+        #[arg(long)]
+        repo: PathBuf,
+        project: String,
+        #[arg(long)]
+        reference: Option<String>,
+        #[arg(long)]
+        base: Option<String>,
+    },
+    /// Fetch one explicit branch or commit from an existing Git remote.
+    Fetch {
+        #[arg(long)]
+        repo: PathBuf,
+        reference: String,
+        #[arg(long)]
+        remote: Option<String>,
+    },
+    /// Preview a Git restore. Repeat with --confirm REVISION to create an inactive copy.
+    Restore {
+        #[arg(long)]
+        repo: PathBuf,
+        project: String,
+        #[arg(long)]
+        reference: Option<String>,
+        #[arg(long = "as")]
+        destination: String,
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub(super) enum Action {
     /// Generate a kit. Keep the new file offline and separate from the archives.
     Key {
@@ -81,6 +123,11 @@ pub(super) enum Action {
         #[arg(long, value_name = "REVISION")]
         confirm: Option<String>,
     },
+    /// Inspect, diff, fetch or recover a project from a local Git/GitHub worktree.
+    Git {
+        #[command(subcommand)]
+        action: GitAction,
+    },
     /// Delete one local archive only.
     Remove {
         id: String,
@@ -125,6 +172,41 @@ impl Action {
                 "Connect directly to the destination. Use --from to read paired archives".into(),
             );
         }
+        if let Self::Git { action } = self {
+            let post = |body| call(cli, "POST", "/api/v1/recovery/git", Some(body));
+            let body = match action {
+                GitAction::Inspect {
+                    repo,
+                    project,
+                    reference,
+                } => {
+                    json!({"action":"inspect","repo":repo,"project":project,"reference":reference})
+                }
+                GitAction::Diff {
+                    repo,
+                    project,
+                    reference,
+                    base,
+                } => {
+                    json!({"action":"diff","repo":repo,"project":project,"reference":reference,"base":base})
+                }
+                GitAction::Fetch {
+                    repo,
+                    reference,
+                    remote,
+                } => json!({"action":"fetch","repo":repo,"reference":reference,"remote":remote}),
+                GitAction::Restore {
+                    repo,
+                    project,
+                    reference,
+                    destination,
+                    confirm,
+                } => {
+                    json!({"action":"restore","repo":repo,"project":project,"reference":reference,"destination":destination,"revision":confirm,"confirm":confirm.is_some()})
+                }
+            };
+            return post(body);
+        }
         let post = |body| call(cli, "POST", "/api/v1/recovery", Some(body));
         let body = match self {
             Self::Key { out } => return save(out, &post(json!({"action":"key"}))?),
@@ -159,6 +241,7 @@ impl Action {
                 return save(out, &post(json!({"action":"export","id":id,"from":from}))?)
             }
             Self::Remove { id, yes } => json!({"action":"remove","id":id,"confirm":yes}),
+            Self::Git { .. } => unreachable!("Git recovery handled above"),
             Self::Restore {
                 id,
                 file,
@@ -209,6 +292,8 @@ mod tests {
         );
         assert!(parse(&["remove", "archive"]).is_err());
         assert!(parse(&["disable", "project"]).is_err());
+        assert!(parse(&["git", "inspect", "--repo", ".", "line"]).is_ok());
+        assert!(parse(&["git", "restore", "--repo", ".", "line", "--as", "copy"]).is_ok());
     }
 
     #[test]

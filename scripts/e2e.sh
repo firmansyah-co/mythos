@@ -205,6 +205,18 @@ curl -fsS -o /dev/null "${AUTH[@]}" -X POST "$API/api/v1/projects" -H 'content-t
     || cannot_run "the test project could not be created"
 [ -d "$WORK/data/plant_a" ] \
     || cannot_run "the test project was not created in this run's storage ($WORK/data)"
+# A disposable Git source for the Recovery UI. It contains no repository credentials.
+GIT_RECOVERY="$WORK/git-recovery"
+mkdir -p "$GIT_RECOVERY"
+cp -a "$WORK/data/plant_a" "$GIT_RECOVERY/plant_a"
+mkdir -p "$GIT_RECOVERY/plant_a/logic"
+printf '<project><rung/></project>\n' > "$GIT_RECOVERY/plant_a/logic/ladder.xml"
+git -C "$GIT_RECOVERY" init -q
+git -C "$GIT_RECOVERY" config user.email e2e@mythos.invalid
+git -C "$GIT_RECOVERY" config user.name MythOS-E2E
+git -C "$GIT_RECOVERY" add plant_a
+git -C "$GIT_RECOVERY" commit -qm "recovery baseline"
+printf '<project><rung changed="1"/></project>\n' > "$GIT_RECOVERY/plant_a/logic/ladder.xml"
 curl -fsS -o /dev/null "${AUTH[@]}" -X POST "$API/api/v1/projects/plant_a/activate" \
     || cannot_run "the test project could not be activated"
 curl -fsS -o /dev/null "${AUTH[@]}" -X PUT "$API/api/v1/projects/plant_a/notes/notes/shift-log" \
@@ -220,7 +232,7 @@ echo "=== workbench, in $BROWSER ==="
 # In the background and waited for, so that an interrupt is acted on at once rather than when
 # the browser run ends.
 MYTHOS_E2E_USER="$E2E_USER" MYTHOS_E2E_PASSWORD="$E2E_PASSWORD" MYTHOS_E2E_TOKEN="$TOKEN" \
-MYTHOS_E2E_PROGRAM="$WORK/fan.json" MYTHOS_E2E_PROFILE="$PROFILE" \
+MYTHOS_E2E_PROGRAM="$WORK/fan.json" MYTHOS_E2E_PROFILE="$PROFILE" MYTHOS_E2E_GIT_REPO="$GIT_RECOVERY" \
     node "$ROOT/frontend/e2e/workbench.mjs" "$WORK/shots" "$API" "$SIM_PORT" "$BROWSER" & DRIVER=$!
 wait "$DRIVER"
 status=$?

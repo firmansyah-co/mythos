@@ -1,5 +1,6 @@
 //! Recovery operations always run on the directly connected controller. Peers only
 //! receive signed ciphertext. No identity, policy mutation or restore is relayed.
+mod git;
 mod snapshot;
 mod vault;
 
@@ -124,6 +125,25 @@ fn respond(result: Result<Value>) -> Response {
         ),
     };
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+pub async fn git_handle<S: PlatformShm + 'static>(
+    State(state): State<ApiState<S>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let action = match serde_json::from_value::<git::Action>(body) {
+        Ok(action) => action,
+        Err(_) => return respond(Err(anyhow::anyhow!("Invalid Git recovery request"))),
+    };
+    let storage = state.storage;
+    respond(
+        tokio::task::spawn_blocking(move || match action {
+            git::Action::Restore { .. } => git::restore_local(&storage, action),
+            action => git::run(action),
+        })
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("Git recovery task failed"))),
+    )
 }
 
 pub async fn exchange<S: PlatformShm + 'static>(

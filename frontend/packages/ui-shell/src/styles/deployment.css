@@ -223,3 +223,22 @@
   .deploy-panel > header .deploy-actions > .btn { flex: 1 0 auto; }
   .deploy-panel > header .deploy-actions > .btn--primary { flex-basis: 100%; }
 }
+
+.git-diff {
+  max-height: 420px;
+  overflow: auto;
+  margin: var(--gap-3) 0 0;
+  padding: var(--gap-3);
+  border: 1px solid var(--c-chrome-border);
+  border-radius: 6px;
+  background: var(--c-surface-sunken);
+  color: var(--c-text);
+  font: 12px/1.5 var(--font-mono, ui-monospace, monospace);
+  white-space: pre;
+  tab-size: 4;
+}
+
+.git-diff__add { color: var(--c-good); background: color-mix(in srgb, var(--c-good) 12%, transparent); }
+.git-diff__remove { color: var(--c-bad); background: color-mix(in srgb, var(--c-bad) 12%, transparent); }
+.git-diff__meta, .git-diff__hunk { color: var(--c-accent); }
+.git-diff span { display: inline-block; min-width: 100%; }

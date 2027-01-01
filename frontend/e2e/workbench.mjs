@@ -3451,6 +3451,14 @@ END_FUNCTION_BLOCK
   check('a saved plant is archived locally',
     !!(await until(`__t.has('[aria-label="Recovery archives"] .deploy-row')`)));
   await shot('e2e_recovery');
+  if (process.env.MYTHOS_E2E_GIT_REPO) {
+    await evaluate(`__t.type('Git repository path', ${JSON.stringify(process.env.MYTHOS_E2E_GIT_REPO)}); __t.click('Inspect');`);
+    await until(`__t.has('[data-testid="git-xml-safety"]')`);
+    await evaluate(`__t.click('Show diff')`);
+    await until(`__t.has('[aria-label="Git diff"]') && __t.text('[aria-label="Git diff"]')[0].includes('changed="1"')`);
+    check('Git recovery shows the validated source and escaped diff', await evaluate(`__t.text('[data-testid="git-xml-safety"]')[0].includes('XML validated') && !!document.querySelector('[aria-label="Git diff"]')`));
+    await shot('e2e_recovery_git_diff');
+  }
   await evaluate(`[...document.querySelectorAll('[aria-label="Recovery archives"] button')].find(b => b.textContent.trim() === 'Restore').click()`);
   await until(`__t.has('[aria-label="New project ID"]')`);
   await evaluate(`__t.type('New project ID','recovered_line'); attachTestKit(); delete window.attachTestKit`);
