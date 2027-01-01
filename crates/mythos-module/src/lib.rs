@@ -25,6 +25,7 @@ pub mod namespace;
 pub mod protocol;
 /// serde_json's own key in JSON text: found before a reader parses it.
 pub mod raw_value;
+pub mod refactor;
 pub mod serve;
 pub mod service;
 pub mod settle;

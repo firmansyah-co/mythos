@@ -41,6 +41,18 @@ struct Cli {
 enum Command {
     /// Create one PLC object from its declaration. The input file name is ignored.
     ImportPou { project: String, file: PathBuf },
+    /// Rename a PRG, FC or FB with its project references. Does not deploy.
+    RenamePou {
+        project: String,
+        name: String,
+        new_name: String,
+        /// List the affected files and revision without writing.
+        #[arg(long)]
+        preview: bool,
+        /// Apply only the plan reviewed with --preview.
+        #[arg(long)]
+        revision: Option<String>,
+    },
     /// List saved HMI screens and compile read-only portable screen files.
     Hmi {
         project: String,
@@ -366,6 +378,27 @@ fn online(cli: &Cli) -> Result<Value, String> {
     };
     let peer = "/api/v1/deployment/peer";
     match &cli.command {
+        Command::RenamePou {
+            project,
+            name,
+            new_name,
+            preview,
+            revision,
+        } => {
+            let path = project_route(project, "logic/pous/rename")?;
+            let result = call(
+                cli,
+                "POST",
+                &path,
+                Some(json!({
+                    "name":name, "new_name":new_name, "preview":preview, "revision":revision
+                })),
+            )?;
+            if result["applied"] != !preview {
+                return Err("The controller did not confirm this rename operation.".into());
+            }
+            return Ok(result);
+        }
         Command::ImportPou { project, file } => {
             let path = project_route(project, "logic/pous")?;
             let source =

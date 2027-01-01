@@ -243,7 +243,15 @@ retention management.
   `mythosctl import-pou` and MCP `import_logic_pou` take the name and language from ST or
   PLCopen XML and refuse overwrites. Saving must preserve the object's name and kind. Opening
   an older project leaves its files alone. Multi-declaration sources require manual separation
-  before saving. Renaming across references and automatic migration remain unavailable.
+  before saving. Automatic migration remains unavailable.
+- Logic 0.16.0 adds **Rename** (F2) to stored program and library definitions and program calls.
+  The IDE previews the file set, data block instances and engineering aliases. The same operation
+  is available through `mythosctl rename-pou`, the Logic REST route and MCP `rename_logic_pou`.
+  The service resolves references in ST, LD, FBD and SFC. The host checks the reviewed revision,
+  stages files and rolls them back on an install failure. Task assignments and FB instance types
+  follow the rename. Published wire addresses, released HMIs and running builds stay in place.
+  A new build and load is a separate operation. Case-only changes and ambiguous legacy declarations
+  are refused. No power-loss recovery guarantee is made for the multi-file move.
 - Project View has a centralized **Add to project** drawer available from the toolbar, Project
   menu, and Project Tree header. It groups the implemented project object families by category,
   exposes the object type before the name is entered, shows the project-root placement, and keeps

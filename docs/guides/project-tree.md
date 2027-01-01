@@ -66,3 +66,44 @@ convert an FC to an FB.
 Older sources stay untouched when opened. Before editing a file with several declarations,
 keep a backup and separate them into individual files. A legacy name mismatch must also be
 resolved before saving. Review references and run **Check** after reorganizing a project.
+
+## Renaming a POU and updating references
+
+1. Save pending work. In **POUs**, select a program, function or function block. A resolved
+   program call in **Devices** works too.
+2. Press **F2** or right-click and choose **Rename**. Enter a different IEC name and select
+   **Preview changes**. You need engineer or administrator access.
+3. Review the source and destination paths, affected files, FB instances and published names.
+   Select **Rename and update references**. The editor opens the renamed object. If a file in
+   the preview has changed, review a fresh preview before applying.
+
+The controller updates the declaration and file together. It follows function calls, the FC
+result, FB type declarations, graphical block types, ST actions and conditions, program task
+assignments and qualified program reads. Local instance names, pin names, comments and string
+literals keep their spelling. A data block typed by the FB keeps its name and retention setting.
+Installed packages are read-only. Resolve malformed sources or name collisions first. Names
+that differ only by letter case are treated as the same name.
+
+An automatic publication such as `Line.Writer.result` can appear in engineering code as
+`Line.Produce.result` after renaming Writer to Produce. Its tag address remains
+`Line.Writer.result`, so existing HMI bindings, alarms, history, export permissions and remote
+consumers keep their keys. Explicit aliases stay independent of the POU name.
+
+Use a direct controller connection for the CLI. The first command returns a revision. Use
+that value in the second command to apply only the reviewed changes.
+
+```sh
+mythosctl --json rename-pou plant_a Writer Produce --preview
+mythosctl --json rename-pou plant_a Writer Produce --revision "$REVISION"
+```
+
+The REST route is `POST /api/v1/projects/<id>/logic/pous/rename`. Send
+`{"name":"Writer","new_name":"Produce","preview":true}`. To apply, send the same names,
+`preview` set to false, and the returned `revision`. MCP exposes the same body through
+`rename_logic_pou` with `project_id`. Omitting both optional fields applies the current plan
+directly. A stale revision or conflict returns HTTP 409 without applying it.
+
+This operation edits the saved project. It leaves deployed binaries, running tasks and
+RETAIN snapshots untouched. Review the updated configuration, rebuild and load separately.
+The host stages replacements and restores originals on an install error. Keep a project
+backup for process or power loss during a multi-file change.

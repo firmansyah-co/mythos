@@ -13,6 +13,7 @@ import { LibraryTree } from './LibraryTree';
 import { ProgramEditor } from './ProgramEditor';
 import { ProgramsTree } from './ProgramsTree';
 import { anyDirty, followsSavedSource, usePrograms } from './programs';
+import { followRename, resetRename } from './RenamePou';
 import { RuntimeEditor } from './RuntimeEditor';
 import { RUNTIME_EDITOR, RUNTIMES_CHANGED_EVENT, runtimesEventOf, sameId } from './runtimes';
 import { anyRuntimeDirty, useRuntimes } from './runtimestore';
@@ -48,6 +49,7 @@ export function activate(host: WorkbenchHost): Dispose {
   // The open project's programs, runtimes and library are read when it opens, and dropped when it
   // closes.
   const load = (projectId: string | null) => {
+    resetRename();
     if (projectId === null) {
       usePrograms.getState().reset();
       useRuntimes.getState().reset();
@@ -60,6 +62,9 @@ export function activate(host: WorkbenchHost): Dispose {
   };
   load(host.project()?.id ?? null);
   stops.push(host.onProject((project) => load(project?.id ?? null)));
+
+  stops.push(host.events.subscribe('LOGIC_POU_RENAMED', followRename));
+  stops.push(resetRename);
 
   // Closing the project asks first while a program has changes that are not saved.
   stops.push(

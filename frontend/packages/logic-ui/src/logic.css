@@ -761,3 +761,64 @@ button.logic-diagnostic:hover {
   background: var(--c-surface-alt);
   color: var(--c-accent);
 }
+
+/* Native dialog retains keyboard focus even when launched from a folded tree. */
+.pou-rename {
+  width: min(500px, calc(100vw - 24px));
+  max-height: 90dvh;
+  padding: 0;
+  border: 1px solid var(--c-rule);
+  border-radius: 8px;
+  color: var(--c-text);
+  background: var(--c-surface);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 25%);
+  overflow-wrap: anywhere;
+}
+.pou-rename::backdrop { background: rgb(10 20 36 / 50%); }
+.pou-rename form { display: flex; flex-direction: column; max-height: 89dvh; }
+.pou-rename header, .pou-rename footer {
+  display: flex; align-items: center; gap: 8px; justify-content: space-between;
+  padding: 14px 18px; border-bottom: 1px solid var(--c-rule);
+}
+.pou-rename h2 { font-size: 17px; margin: 0; }
+.pou-rename footer { border: 0; border-top: 1px solid var(--c-rule); justify-content: flex-end; flex-wrap: wrap; }
+.pou-rename__body { padding: 18px; overflow: auto; display: grid; gap: 14px; }
+.pou-rename__body p { margin: 0; color: var(--c-text-muted); line-height: 1.5; }
+.pou-rename__body section { display: grid; gap: 10px; }
+.pou-rename__path { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px; background: var(--c-surface-alt); }
+.pou-rename__body ul { margin: 0; padding-inline-start: 16px; font-family: monospace; line-height: 1.65; }
+
+@media (max-width: 600px) {
+  .logic-library-editor > .editor__tools {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-block: 6px;
+  }
+  .logic-library-editor > .logic-variables { flex: none; overflow: auto; max-height: 46%; }
+  .logic-variables__table, .logic-variables__table tbody { display: block; }
+  .logic-variables__table thead {
+    position: absolute;
+    width: 1px; height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .logic-variables__table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-bottom: 8px;
+    border: 1px solid var(--c-rule);
+  }
+  .logic-variables__table tbody td { min-width: 0; border: 0; }
+  .logic-variables__table tbody td::before {
+    display: block; font-size: var(--fs-xs); color: var(--c-text-muted);
+    margin-bottom: 2px;
+  }
+  .logic-variables__table td:nth-child(1)::before { content: "Name"; }
+  .logic-variables__table td:nth-child(2)::before { content: "Type"; }
+  .logic-variables__table td:nth-child(3)::before { content: "Section"; }
+  .logic-variables__table td:nth-child(4)::before { content: "Initial value"; }
+  .logic-variables__table td:nth-child(5)::before { display: inline; content: "Retain"; }
+  .logic-variables__table td:last-child { text-align: right; }
+  .logic-variables__table input[type="checkbox"] { min-width: auto; width: auto; vertical-align: middle; }
+}

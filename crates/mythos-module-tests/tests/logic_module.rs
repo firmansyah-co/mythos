@@ -1929,6 +1929,7 @@ async fn an_agent_writes_checks_and_builds_a_program_over_mcp() {
         names,
         [
             "list_logic_programs",
+            "rename_logic_pou",
             "import_logic_pou",
             "create_logic_program",
             "get_logic_program",
@@ -3077,5 +3078,182 @@ END_PROGRAM
             .contains("the tag is an output of runtime 'Tank'"),
         "{refused}"
     );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_pou_previews_applies_and_protects_the_whole_project() {
+    const IMPORT: &str = "/api/v1/projects/plant/logic/pous";
+    const RENAME: &str = "/api/v1/projects/plant/logic/pous/rename";
+    let rig = rig().await;
+    for source in [
+        "FUNCTION DoubleIt : INT VAR_INPUT n : INT; END_VAR DoubleIt := n * 2; END_FUNCTION",
+        "FUNCTION_BLOCK Pump VAR_OUTPUT speed : INT; END_VAR speed := DoubleIt(3); END_FUNCTION_BLOCK",
+        "PROGRAM Writer VAR motor : Pump; END_VAR VAR_OUTPUT result : INT; END_VAR motor(); result := DoubleIt(motor.speed); END_PROGRAM",
+        "PROGRAM Reader VAR x : INT; END_VAR x := 42; END_PROGRAM",
+    ]{rig.eng("POST",IMPORT,Some(json!({"source":source})),201).await;}
+    rig.eng("PUT", &format!("{RUNTIMES}/Line"), Some(line()), 200)
+        .await;
+    let read = |p: &str| std::fs::read_to_string(rig.project.join(p)).unwrap();
+    let request = json!({"name":"DoubleIt","new_name":"Twice"});
+    for role in [&rig.viewer, &rig.operator] {
+        assert_eq!(
+            rig.send(role, "POST", RENAME, Some(request.clone()))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let mut preview = request.clone();
+    preview["preview"] = json!(true);
+    let report = rig.eng("POST", RENAME, Some(preview), 200).await;
+    assert_eq!(report["applied"], false);
+    assert_eq!(report["files"].as_array().unwrap().len(), 3);
+    assert!(report.get("edits").is_none());
+    assert!(!rig.project.join("logic/library/Twice.st").exists());
+    let writer = read("logic/programs/Writer.st");
+    rig.eng(
+        "PUT",
+        &format!("{PROGRAMS}/Writer/source"),
+        Some(json!({"source":format!("{writer}\n// DoubleIt(42)")})),
+        200,
+    )
+    .await;
+    let mut stale = request.clone();
+    stale["revision"] = report["revision"].clone();
+    rig.eng("POST", RENAME, Some(stale), 409).await;
+    assert!(read("logic/library/DoubleIt.st").contains("DoubleIt : INT"));
+    for (new_name, status) in [
+        ("pump", 409),
+        ("Reader", 409),
+        ("Line", 409),
+        ("../bad", 400),
+        ("VAR", 400),
+    ] {
+        rig.eng(
+            "POST",
+            RENAME,
+            Some(json!({"name":"DoubleIt","new_name":new_name})),
+            status,
+        )
+        .await;
+    }
+    rig.eng("POST", RENAME, Some(request), 200).await;
+    assert!(read("logic/library/Twice.st").contains("Twice := n"));
+    assert!(!rig.project.join("logic/library/DoubleIt.st").exists());
+    assert!(read("logic/library/Pump.st").contains("Twice(3)"));
+    assert!(read("logic/programs/Writer.st").contains("Twice(motor.speed)"));
+    assert!(read("logic/programs/Writer.st").contains("// DoubleIt(42)"));
+
+    std::fs::create_dir_all(rig.project.join("data")).unwrap();
+    std::fs::write(
+        rig.project.join("data/blocks.json"),
+        r#"{"blocks":[{"name":"Station","type":"Pump","retain":false}]}"#,
+    )
+    .unwrap();
+    let report = rig
+        .eng(
+            "POST",
+            RENAME,
+            Some(json!({"name":"pump","new_name":"Drive"})),
+            200,
+        )
+        .await;
+    assert_eq!(report["blocks"], json!(["Station"]));
+    assert!(read("data/blocks.json").contains("Drive"));
+    assert!(read("logic/programs/Writer.st").contains("motor : Drive;"));
+    let before = rig
+        .eng("GET", &format!("{PROGRAMS}/Writer"), None, 200)
+        .await;
+    let build = rig
+        .eng("POST", &format!("{RUNTIMES}/Line/build"), None, 200)
+        .await;
+    let deployed = json!({"instances":[build["instance"]]});
+    std::fs::write(rig.project.join("runtimes.json"), deployed.to_string()).unwrap();
+    rig.eng("PUT",&format!("{PROGRAMS}/Reader/source"),Some(json!({"source":"PROGRAM Reader VAR x : INT; END_VAR x := Line.Writer.result; END_PROGRAM"})),200).await;
+    let renamed = rig
+        .eng(
+            "POST",
+            RENAME,
+            Some(json!({"name":"Writer","new_name":"Produce"})),
+            200,
+        )
+        .await;
+    assert_eq!(renamed["applied"], true);
+    assert_eq!(
+        renamed["symbols"]["Line.Writer.result"],
+        "Line.Produce.result"
+    );
+    let after = rig
+        .eng("GET", &format!("{PROGRAMS}/Produce"), None, 200)
+        .await;
+    assert_eq!(before["program"]["created"], after["program"]["created"]);
+    assert!(read("logic/tasks.json").contains("Produce"));
+    assert!(read("logic/programs/Reader.st").contains("Line.Produce.result"));
+    assert_eq!(read("runtimes.json"), deployed.to_string());
+    let build = rig
+        .eng("POST", &format!("{RUNTIMES}/Line/build"), None, 200)
+        .await;
+    assert_eq!(
+        build["instance"]["programs"][0]["published"][0]["tag"],
+        "Line.Writer.result"
+    );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_pou_tracks_two_graphical_calls_and_only_applies_a_review_once() {
+    const IMPORT: &str = "/api/v1/projects/plant/logic/pous";
+    const RENAME: &str = "/api/v1/projects/plant/logic/pous/rename";
+    let rig = rig().await;
+    // Import the two POUs of the compiler's real multi-language example separately.
+    let fixture = include_str!("../../mythos-logic-graphic/tests/sfc/doors.xml");
+    let (header, body) = fixture.split_once("<pous>").unwrap();
+    let (body, footer) = body.split_once("</pous>").unwrap();
+    let (first, second) = body.split_once("</pou>").unwrap();
+    let document = |unit: &str| format!("{header}<pous>{unit}</pous>{footer}");
+    let caller = document(second);
+    for source in [document(&format!("{first}</pou>")), caller.clone()] {
+        rig.eng("POST", IMPORT, Some(json!({"source":source})), 201)
+            .await;
+    }
+    let preview = rig
+        .eng(
+            "POST",
+            RENAME,
+            Some(json!({"name":"Door","new_name":"GateDrive","preview":true})),
+            200,
+        )
+        .await;
+    let apply = || {
+        rig.send(
+            &rig.engineer,
+            "POST",
+            RENAME,
+            Some(json!({"name":"Door","new_name":"GateDrive","revision":preview["revision"]})),
+        )
+    };
+    let (a, b) = tokio::join!(apply(), apply());
+    let mut status = [a.0.as_u16(), b.0.as_u16()];
+    status.sort();
+    assert_eq!(status, [200, 404]);
+    let updated = std::fs::read_to_string(rig.project.join("logic/programs/Doors.xml")).unwrap();
+    assert_eq!(updated.matches("typeName=\"GateDrive\"").count(), 2);
+    assert_eq!(updated.matches("derived name=\"GateDrive\"").count(), 2);
+    assert_eq!(
+        updated,
+        caller
+            .replace("derived name=\"Door\"", "derived name=\"GateDrive\"")
+            .replace("typeName=\"Door\"", "typeName=\"GateDrive\"")
+    );
+    let check = rig
+        .eng(
+            "POST",
+            &format!("{PROGRAMS}/Doors/check"),
+            Some(json!({})),
+            200,
+        )
+        .await;
+    assert_eq!(check["ok"], true, "{check}");
     rig.close().await;
 }
