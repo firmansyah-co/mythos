@@ -8,6 +8,7 @@ import runpy
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.error import HTTPError
 
 fixture = runpy.run_path("scripts/test-managed-deployment.py")
 
@@ -99,8 +100,6 @@ def exercise(cli, api, work):
     folders("remove", "Cell")
     assert folders("list")["folders"] == ["Tools"]
 
-
-
     folders("create", "Contracts")
     add("INTERFACE IValve VAR_INPUT Enable : BOOL; END_VAR VAR_OUTPUT Opened : BOOL; END_VAR END_INTERFACE", folder="Contracts")
     add("FUNCTION_BLOCK Valve IMPLEMENTS IValve VAR_INPUT Enable : BOOL; END_VAR VAR_OUTPUT Opened : BOOL; END_VAR VAR internalState : BOOL; END_VAR internalState := Enable; Opened := internalState; END_FUNCTION_BLOCK", folder="Contracts")
@@ -154,6 +153,35 @@ END_PROGRAM""", "consumer")
     assert filtered["total"] == 3 and filtered["values"][0]["value"] == 6, filtered
     cli("runtime", "author", runtime, "monitor", fails="runs project")
     print("PASS dotted package, GVL, INTERFACE, runtime/POU/FC observability and project guard")
+
+    # A second program reads the same list in task order. Its only dependency
+    # on the library is the GVL, so the package must still be in its build lock.
+    add("""PROGRAM Reader VAR resultValue : INT; END_VAR
+resultValue := Cell.Drives.ProcessMemory.Count * 2;
+END_PROGRAM""", "consumer")
+    reader = api(f"{root}/logic/programs/Reader/build", method="POST")
+    assert [p["id"] for p in reader["built_with"]["packages"]] == ["org.example.contracts"]
+    line = f"{root}/logic/runtimes/Line"
+    task = {"name": "control", "kind": {"type": "cyclic", "interval_ms": 40},
+            "priority": 3, "programs": ["Inspect", "Reader"]}
+    api(line, {"module": "vm", "target": "pc", "run": True, "tasks": [task]}, "PUT")
+    instance = api(f"{line}/build", method="POST")["instance"]
+    assert len(instance["data"]) == 1
+    assert api(f"{root}/runtimes", {"instances": [instance]}, "PUT")["applied"]
+    fixture["wait_for"](lambda: any(r["id"] == "Line" and r["scans"] for r in cli("runtimes")["runtimes"]))
+    monitor = cli("runtime", "consumer", "Line", "monitor", "--filter", "Reader")
+    observed = {row["variable"]: row["value"] for row in monitor["values"]}
+    assert observed["Reader.resultValue"] == 8 and observed["Reader.Cell_Drives_ProcessMemory.Count"] == 4
+    api(f"{root}/logic/programs/Reader/source",
+        {"source": "PROGRAM Reader Cell.Drives.ProcessMemory.Count := 11; END_PROGRAM"}, "PUT")
+    try:
+        api(f"{line}/build", method="POST")
+    except HTTPError as exc:
+        message = exc.read().decode()
+        assert all(term in message for term in ("Inspect", "Reader", "Count", "one writer")), message
+    else:
+        raise AssertionError("The compiler accepted two writers for the same GVL member")
+    print("PASS GVL-only dependency, multi-program handover and duplicate writer refusal")
 
 
 if __name__ == "__main__":
