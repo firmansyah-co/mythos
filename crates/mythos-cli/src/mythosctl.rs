@@ -75,6 +75,17 @@ enum Command {
         #[arg(long)]
         folder: Option<String>,
     },
+    /// Read an LD/SFC graph and diagnostics, or preview an offline edit.
+    Diagram {
+        project: String,
+        name: String,
+        /// JSON file containing revision and operations. Does not save by default.
+        #[arg(long)]
+        edit: Option<PathBuf>,
+        /// Save exactly the reviewed candidate using its preview token.
+        #[arg(long, requires = "edit")]
+        apply: Option<String>,
+    },
     /// Find direct references to a saved PRG, FC or FB in the project.
     FindReferences { project: String, name: String },
     /// Rename a PRG, FC or FB with its project references. Does not deploy.
@@ -441,12 +452,34 @@ fn online(cli: &Cli) -> Result<Value, String> {
         Command::Library { project, action } => {
             return action.execute(cli, &project_route(project, "logic")?)
         }
-        Command::FindReferences { project, name } => {
+        Command::FindReferences { project, name } | Command::Diagram { project, name, .. } => {
             if name.len() > 64
                 || !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
                 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
             {
                 return Err("provide a valid POU name".into());
+            }
+            if let Command::Diagram { edit, apply, .. } = &cli.command {
+                let path = project_route(project, &format!("logic/programs/{name}/diagram"))?;
+                let Some(file) = edit else {
+                    return call(cli, "GET", &path, None);
+                };
+                let mut body: Value =
+                    serde_json::from_slice(&std::fs::read(file).map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                if !body.is_object() || body.get("apply").is_some() {
+                    return Err(
+                        "Supply a diagram edit object without apply. Only --apply may save.".into(),
+                    );
+                }
+                if let Some(token) = apply {
+                    body["apply"] = json!(token)
+                }
+                let result = call(cli, "POST", &path, Some(body))?;
+                if result["saved"] != apply.is_some() {
+                    return Err("Unexpected diagram save status.".into());
+                }
+                return Ok(result);
             }
             let path = project_route(project, &format!("logic/pous/{name}/references"))?;
             return call(cli, "GET", &path, None);
@@ -886,6 +919,25 @@ fn dispatch() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagram_edits_require_explicit_apply_and_direct_scope() {
+        let command = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["mythosctl", "diagram", "Plant", "Main"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(command(&["--apply", "token"]).is_err());
+        let cli = command(&["--edit", "ops.json", "--apply", "token"]).unwrap();
+        assert!(matches!(cli.command,Command::Diagram{apply:Some(t),..} if t=="token"));
+        let mut cli = command(&[]).unwrap();
+        cli.node = Some("peer".into());
+        assert!(online(&cli).unwrap_err().contains("directly connected"));
+        let cli = Cli::try_parse_from(["mythosctl", "diagram", "Plant", "../Main"]).unwrap();
+        assert!(online(&cli).unwrap_err().contains("POU name"));
+    }
 
     #[test]
     fn find_references_is_scoped_to_a_direct_project_and_one_identifier() {

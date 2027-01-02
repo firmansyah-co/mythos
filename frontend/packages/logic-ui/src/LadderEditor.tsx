@@ -13,7 +13,7 @@
 //
 // Keys, while the editor has the focus (TIA's for the favourites):
 //   Shift+F2 normally open contact · Shift+F3 normally closed contact · Shift+F7 coil
-//   Shift+F5 empty box · Shift+F8 open a branch · Shift+F9 close it
+//   Shift+F5 call picker · Shift+F8 open a branch · Shift+F9 close it
 //   Ctrl+R a network after the selected one · Alt+↑/↓ move the network
 //   ←/→ the previous or next element · Shift+←/→ widen the selection along its series
 //   ↑/↓ the previous or next network · Enter the operand of the selection · Delete it
@@ -22,12 +22,19 @@
 // declare it as proposed · Escape back to the diagram.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Plus, Redo, Trash2, Undo } from 'lucide-react';
+import { NetworkHeader, focusLabel } from './NetworkHeader';
+import { Plus, Redo, Undo } from 'lucide-react';
+import { BranchDraft } from './BranchDraft';
+import { CallCatalog } from './CallCatalog';
+import { instanceName, type CallChoice } from './calls';
+import { treeCall } from './treeCall';
 import type { Diagnostic } from './bridge';
 import { findBox, type BoxDef } from './ldcatalog';
 import {
   addNetwork,
   branch,
+  branchContact,
+  moveInstruction,
   check,
   declarationFor,
   declareVariable,
@@ -421,15 +428,6 @@ const VARIANTS: Record<string, Array<[string, string, Pick<El, 'negated' | 'edge
   ],
 };
 
-/** A name for a new instance of `type` that no variable has: its name in lower case and a number. */
-export function instanceName(type: string, vars: readonly VarInfo[]): string {
-  const base = type.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_+$/, '');
-  for (let n = 1; ; n += 1) {
-    const name = `${base}${n}`;
-    if (!vars.some((v) => v.name.toLowerCase() === name)) return name;
-  }
-}
-
 export function LadderEditor({
   text,
   onText,
@@ -452,6 +450,7 @@ export function LadderEditor({
   program: string | null;
   diagnostics: Diagnostic[];
 }) {
+  const [catalogAt, setCatalogAt] = useState<{ selection: Sel; source: string } | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [unreadable, setUnreadable] = useState<string | null>(null);
   const [pouIndex, setPouIndex] = useState(0);
@@ -477,6 +476,7 @@ export function LadderEditor({
       setSession(null);
       return;
     }
+    setCatalogAt(null);
     setUnreadable(null);
     setSession(next);
     setSel(null);
@@ -525,6 +525,7 @@ export function LadderEditor({
         setMessage(edited.error);
         return edited.error;
       }
+      setMark(null);
       setMessage(null);
       const history = [...now.history.slice(0, now.at + 1), edited.model];
       const written = write(now.source, edited.model, now.ids);
@@ -558,6 +559,7 @@ export function LadderEditor({
       sessionRef.current = next;
       setSession(next);
       setSel(null);
+      setMark(null);
       setMessage(null);
       setNote(null);
       onText(written.text);
@@ -568,14 +570,20 @@ export function LadderEditor({
   const backToDiagram = useCallback(() => root.current?.focus(), []);
 
   const place = useCallback(
-    (instruction: Instruction, where: Sel | null) => {
+    (instruction: Instruction, where: Sel | null, choice?: CallChoice) => {
       if (!sessionRef.current) return;
       const s = where ?? sel;
+      if (instruction.id === 'box') {
+        const target = s ?? { kind: 'network' as const, pou: pouIndex, net: 0 };
+        setCatalogAt({ selection: target, source: sessionRef.current.text });
+        return;
+      }
       if (instruction.spec === 'branch-open') {
         if (s?.kind !== 'element') {
           setMessage('Select the element a branch opens at.');
           return;
         }
+        setSel(s);
         setMark({ pou: s.pou, net: s.net, id: s.id });
         setMessage(null);
         return;
@@ -591,21 +599,31 @@ export function LadderEditor({
           setMessage('Select the network the label is for.');
           return;
         }
-        document.querySelector<HTMLInputElement>(`[data-testid="ld-network-label"][data-network="${s.net + 1}"]`)?.focus();
+        focusLabel(root.current, s.net+1);
         return;
       }
       const spec = instruction.spec;
       const def = spec.kind === 'box' ? findBox(spec.type, own) : null;
+      if (def?.kind === 'functionBlock' && pou?.pouType === 'function') {
+        return refuse('A stateless function cannot own a function block instance.');
+      }
       commit((m, ids) => {
-        const edited = insert(m, ids, s, spec, own);
+        const first = choice && s?.kind === 'network' && !m.pous[s.pou]?.networks.length ? addNetwork(m, s.pou, 0) : null;
+        if (first && !first.ok) return first;
+        const edited = insert(first?.model ?? m, ids, s, spec, own);
         if (!edited.ok || def?.kind !== 'functionBlock' || edited.sel?.kind !== 'element') return edited;
-        // A function block gets an instance, as TIA asks for an instance DB: a name no
-        // variable has is proposed in its field, and Enter there declares it.
-        const named = setInstance(edited.model, ids, edited.sel.pou, edited.sel.id, instanceName(def.name, vars));
-        return named.ok ? { ...named, sel: edited.sel } : named;
+        const name = choice?.instance ?? instanceName(def.name, vars);
+        const named = setInstance(edited.model, ids, edited.sel.pou, edited.sel.id, name);
+        if (!named.ok) return named;
+        if (choice?.declare) {
+          const declared = declareVariable(named.model, edited.sel.pou, { name, type: def.name, section: 'localVars' }, vars);
+          if (!declared.ok) return declared;
+          return { ...declared, sel: edited.sel };
+        }
+        return { ...named, sel: edited.sel };
       }, true);
     },
-    [sel, mark, own, vars, commit]
+    [sel, mark, own, vars, commit, pouIndex, pou?.pouType, refuse]
   );
 
   const all: Instruction[] = useMemo(() => allInstructions(own), [own]);
@@ -627,7 +645,7 @@ export function LadderEditor({
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!session || !model || !pou) return;
     const target = e.target as HTMLElement;
-    if (target !== root.current && target.closest('input, textarea, select')) return;
+    if (target !== root.current && target.closest('input, textarea, select, button, dialog')) return;
     const key = `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`;
     const fav = all.find((x) => x.key === key);
     const run = (f: () => void) => {
@@ -651,6 +669,8 @@ export function LadderEditor({
       case 'Ctrl+r':
       case 'Ctrl+R':
         return run(() => commit((m) => addNetwork(m, pouIndex, sel ? sel.net + 1 : pou.networks.length)));
+      case 'Escape':
+        return run(() => setMark(null));
       case 'Delete':
         return run(() => commit((m) => remove(m, sel)));
       case 'Enter':
@@ -703,9 +723,47 @@ export function LadderEditor({
 
   const isProgram = program !== null ? pou.name.toLowerCase() === program.toLowerCase() : pou.pouType === 'program';
   const drawnOf = session.drawn[pouIndex] ?? [];
+  const range =
+    mark && sel?.kind === 'element' && mark.pou === sel.pou && mark.net === sel.net
+      ? { ...sel, id: mark.id, to: sel.to ?? sel.id }
+      : null;
+  function selectPoint(s: Sel) {
+    if (mark) {
+      if (s.kind !== 'element' || mark.pou !== s.pou || mark.net !== s.net)
+        return refuse('Select the last contact on the same path or cancel.');
+      const draft = { ...s, id: mark.id, to: s.to ?? s.id };
+      const valid = branch(model!, draft);
+      if (!valid.ok) return refuse(valid.error);
+      setSel(draft);
+    } else setSel(s);
+    setMessage(null);
+    root.current?.focus({ preventScroll: true });
+  }
 
   return (
     <div className="ld-editor" data-testid="ld-editor" tabIndex={0} ref={root} onKeyDown={onKey} aria-label="Ladder Diagram editor">
+      {catalogAt && catalogAt.source === text && (
+        <CallCatalog
+          site="ld"
+          vars={vars}
+          own={own}
+          exclude={pouSource.name}
+          stateless={pou.pouType === 'function'}
+          close={() => setCatalogAt(null)}
+          onPick={(choice) =>
+            place(
+              {
+                id: 'box:' + choice.def.name,
+                name: choice.def.name,
+                symbol: choice.def.name,
+                spec: { kind: 'box', type: choice.def.name },
+              },
+              catalogAt.selection,
+              choice
+            )
+          }
+        />
+      )}
       <div className="toolbar ld-editor__bar" role="toolbar" aria-label="Favourites" data-testid="ld-favourites">
         <Favourites />
         <span className="toolbar__sep" aria-hidden />
@@ -735,10 +793,17 @@ export function LadderEditor({
           {message}
         </p>
       )}
-      {mark && (
-        <p className="muted" data-testid="ld-branch-open">
-          A branch is open at element {mark.id}: select where it closes, in the same series, and close it (Shift+F9).
-        </p>
+      {range && (
+        <BranchDraft
+          key={range.id}
+          vars={suggestions}
+          cancel={() => {
+            setMark(null);
+            setMessage(null);
+            setSel({ ...range, to: null });
+          }}
+          place={(operand, negated) => commit((m, ids) => branchContact(m, ids, range, operand, negated))}
+        />
       )}
       <div className="ld-editor__body">
         <div className="ld-editor__networks" data-testid="ld-networks">
@@ -787,12 +852,32 @@ export function LadderEditor({
                 sel={sel?.pou === pouIndex && sel.net === n ? sel : null}
                 problems={problems}
                 count={pou.networks.length}
-                onSelect={(s) => {
-                  setSel(s);
+                onSelect={selectPoint}
+                preview={range?.net === n}
+                onSpan={(first, last) => {
+                  const draft: Sel = { kind: 'element', pou: pouIndex, net: n, id: first, to: last };
+                  const valid = branch(model, draft);
+                  if (!valid.ok) return refuse(valid.error);
+                  setSel(draft);
+                  setMark({ pou: pouIndex, net: n, id: first });
                   setMessage(null);
-                  root.current?.focus();
                 }}
+                onReorder={(id, destination) =>
+                  commit((m) => moveInstruction(m, { kind: 'element', pou: pouIndex, net: n, id, to: null }, destination))
+                }
                 onDrop={(s) => {
+                  const fromTree = treeCall.current;
+                  if (fromTree) {
+                    treeCall.current = null;
+                    const def = own.find((d) => d.name === fromTree && d.name.toUpperCase() !== pouSource.name.toUpperCase());
+                    if (!def) return refuse('The project library must check successfully before this call can be placed.');
+                    place({ id: 'box:' + def.name, name: def.name, symbol: def.name, spec: { kind: 'box', type: def.name } }, s, {
+                      def,
+                      declare: def.kind === 'functionBlock',
+                      text: '',
+                    });
+                    return;
+                  }
                   const x = dragged.current;
                   dragged.current = null;
                   if (x) place(x, s);
@@ -855,6 +940,9 @@ function NetworkView({
   problems,
   count,
   onSelect,
+  preview,
+  onSpan,
+  onReorder,
   onDrop,
   onHeader,
   onMove,
@@ -873,6 +961,9 @@ function NetworkView({
   problems: ReturnType<typeof check> | null;
   count: number;
   onSelect: (s: Sel) => void;
+  preview: boolean;
+  onSpan: (first: number, last: number) => void;
+  onReorder: (id: number, destination: number) => void;
   onDrop: (s: Sel) => void;
   onHeader: (what: 'title' | 'comment' | 'label', value: string) => void;
   onMove: (by: -1 | 1) => void;
@@ -880,12 +971,6 @@ function NetworkView({
   onInsertAbove: () => void;
   children: ReactNode;
 }) {
-  const [title, setTitle] = useState(net.title);
-  const [comment, setComment] = useState(net.comment);
-  const [label, setLabelDraft] = useState(net.label);
-  useEffect(() => setTitle(net.title), [net.title]);
-  useEffect(() => setComment(net.comment), [net.comment]);
-  useEffect(() => setLabelDraft(net.label), [net.label]);
   const holder = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState<SVGSVGElement | null>(null);
   const [box, setBox] = useState('');
@@ -943,6 +1028,25 @@ function NetworkView({
     const [a, b] = [Math.min(at.index, end.index), Math.max(at.index, end.index)];
     return series.slice(a, b + 1).flatMap((item) => (item.t === 'el' ? [item.el.id] : item.branches.flatMap(elementsOf).map((e) => e.id)));
   })() : [];
+  const spanBoxes = selected.flatMap((id) => places.get(id) ?? []);
+  const first = spanBoxes[0],
+    last = spanBoxes.at(-1);
+  const bend = first ? Math.max(...spanBoxes.map((p) => p.y + p.h)) + 11 : 0;
+  const start = useRef<{ id: number; pointer: number; x: number; y: number } | null>(null);
+  const suppress = useRef(false);
+  const selectedAt = sel?.kind === 'element' && net.rung ? locate(net.rung, sel.id) : null;
+  const serial = selectedAt && net.rung ? seriesAt(net.rung, selectedAt.path) : null;
+  const here = selectedAt && serial?.[selectedAt.index];
+  const nearest = (x: number, y: number) => {
+    const bounds = svg?.getBoundingClientRect();
+    if (!bounds || !svg || !bounds.width || !bounds.height) return;
+    const view = svg.viewBox.baseVal;
+    const localX = view.x + ((x - bounds.left) * view.width) / bounds.width;
+    const localY = view.y + ((y - bounds.top) * view.height) / bounds.height;
+    return gaps
+      .filter((g) => Math.abs(g.x - localX) < 23 && Math.abs(g.y - localY) < 25)
+      .sort((a, b) => Math.hypot(a.x - localX, a.y - localY) - Math.hypot(b.x - localX, b.y - localY))[0];
+  };
   const ownProblems = net.rung ? elementsOf(net.rung).filter((e) => (problems?.elements.get(e.id) ?? []).length > 0) : [];
   return (
     <section
@@ -952,62 +1056,16 @@ function NetworkView({
       data-kept={net.rung === null ? 'true' : undefined}
       aria-label={`Network ${number}${net.title ? `: ${net.title}` : ''}`}
     >
-      <header className="ld-network__header">
-        <button type="button" className="btn btn--flat ld-network__number" onClick={() => onSelect({ kind: 'network', pou: pouIndex, net: n })} data-testid="ld-network-select">
-          Network {number}
-        </button>
-        <input
-          className="ld-network__title"
-          aria-label={`Title of network ${number}`}
-          data-testid="ld-network-title"
-          placeholder="Title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={() => title !== net.title && onHeader('title', title)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-          }}
-        />
-        <label className="ld-network__label">
-          <span className="muted">Label</span>
-          <input
-            className="mono"
-            aria-label={`Label of network ${number}`}
-            data-testid="ld-network-label"
-            data-network={number}
-            value={label}
-            size={8}
-            onChange={(e) => setLabelDraft(e.target.value)}
-            onBlur={() => label.trim() !== net.label && onHeader('label', label)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-            }}
-          />
-        </label>
-        <span className="ld-network__actions">
-          <button type="button" className="icon-btn" aria-label={`Insert a network above network ${number}`} title="Insert a network above" onClick={onInsertAbove}>
-            <Plus size={13} aria-hidden />
-          </button>
-          <button type="button" className="icon-btn" aria-label={`Move network ${number} up`} title="Move up (Alt+↑)" disabled={n === 0} onClick={() => onMove(-1)}>
-            <ArrowUp size={13} aria-hidden />
-          </button>
-          <button type="button" className="icon-btn" aria-label={`Move network ${number} down`} title="Move down (Alt+↓)" disabled={n === count - 1} onClick={() => onMove(1)}>
-            <ArrowDown size={13} aria-hidden />
-          </button>
-          <button type="button" className="icon-btn" aria-label={`Delete network ${number}`} title="Delete the network" onClick={onDelete}>
-            <Trash2 size={13} aria-hidden />
-          </button>
-        </span>
-      </header>
-      <textarea
-        className="ld-network__comment"
-        aria-label={`Comment of network ${number}`}
-        data-testid="ld-network-comment"
-        placeholder="Comment"
-        rows={Math.max(1, comment.split('\n').length)}
-        value={comment}
-        onChange={(e) => setComment(e.target.value)}
-        onBlur={() => comment !== net.comment && onHeader('comment', comment)}
+      <NetworkHeader
+        language="ld"
+        number={number}
+        count={count}
+        net={net}
+        onSelect={() => onSelect({ kind: 'network', pou: pouIndex, net: n })}
+        onHeader={onHeader}
+        onMove={onMove}
+        onDelete={onDelete}
+        onInsertAbove={onInsertAbove}
       />
       {net.rung === null && (
         <p className="muted" data-testid="ld-network-kept">
@@ -1020,7 +1078,56 @@ function NetworkView({
         aria-label={`Network ${number} diagram`}
         tabIndex={0}
         ref={holder}
-        onClick={(e) => selectAt(e.target as Element, e.shiftKey)}
+        onPointerEnter={(e) => e.currentTarget.toggleAttribute('data-mouse', e.pointerType === 'mouse')}
+        onPointerLeave={(e) => e.currentTarget.removeAttribute('data-mouse')}
+        onClick={(e) => {
+          if (suppress.current) {
+            suppress.current = false;
+            return;
+          }
+          selectAt(e.target as Element, e.shiftKey);
+        }}
+        onPointerDown={(e) => {
+          suppress.current = false;
+          if (e.pointerType !== 'mouse' || e.button !== 0 || !net.rung || preview) return;
+          const target = (e.target as Element).closest('[data-testid="ld-element"]');
+          const id = Number(target?.getAttribute('data-local-id'));
+          if (!target || !elementsOf(net.rung).some((el) => el.id === id && ['block', 'contact'].includes(el.kind))) return;
+          start.current = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY };
+        }}
+        onPointerMove={(e) => {
+          const s = start.current;
+          if (!s || s.pointer !== e.pointerId || !e.buttons || Math.hypot(e.clientX - s.x, e.clientY - s.y) < 6) return;
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.setPointerCapture(e.pointerId);
+          e.currentTarget.classList.add('ld-moving');
+          const at = nearest(e.clientX, e.clientY);
+          e.currentTarget
+            .querySelectorAll('.ld-gap')
+            .forEach((el) =>
+              el.classList.toggle(
+                'ld-target',
+                at !== undefined &&
+                  el.getAttribute('data-path') === at.path.join('.') &&
+                  el.getAttribute('data-index') === String(at.index)
+              )
+            );
+        }}
+        onLostPointerCapture={(e) => {
+          start.current = null;
+          e.currentTarget.classList.remove('ld-moving');
+          e.currentTarget.querySelector('.ld-target')?.classList.remove('ld-target');
+        }}
+        onPointerUp={(e) => {
+          const from = start.current;
+          start.current = null;
+          if (!from || !net.rung || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          suppress.current = true;
+          const dest = nearest(e.clientX, e.clientY);
+          const before = locate(net.rung, from.id);
+          if (!before || !dest || before.path.join() !== dest.path.join()) return;
+          const to = dest.index > before.index ? dest.index - 1 : dest.index;
+          if (to !== before.index) onReorder(from.id, to);
+        }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -1044,11 +1151,37 @@ function NetworkView({
               </rect>
             ) : null;
           })}
+          {preview && first && last && (
+            <path
+              data-testid="ld-path-preview"
+              d={`M${first.x - 9} ${first.line} V${bend} H${last.x + last.w + 9} V${last.line}`}
+              stroke="var(--c-focus)"
+              strokeDasharray="4 3"
+              strokeWidth={2}
+              fill="none"
+            />
+          )}
           {gaps.map((g) => (
             <rect
               key={`g${g.path.join('.')}:${g.index}`}
               className="ld-gap"
               data-testid="ld-gap"
+              onPointerDown={(e) => {
+                if (e.pointerType !== 'mouse' || e.button !== 0 || !net.rung) return;
+                e.currentTarget.setPointerCapture(e.pointerId);
+              }}
+              onPointerUp={(e) => {
+                if (e.pointerType !== 'mouse' || !e.currentTarget.hasPointerCapture(e.pointerId) || !net.rung) return;
+                const dest = nearest(e.clientX, e.clientY);
+                if (!dest || g.index === dest.index || g.path.join() !== dest.path.join()) return;
+                const lane = seriesAt(net.rung, g.path);
+                const a = lane?.[Math.min(g.index, dest.index)],
+                  b = lane?.[Math.max(g.index, dest.index) - 1];
+                if (a?.t === 'el' && b?.t === 'el') {
+                  suppress.current = true;
+                  onSpan(a.el.id, b.el.id);
+                }
+              }}
               data-path={g.path.join('.')}
               data-index={g.index}
               data-selected={sameGap(sel, g) ? 'true' : undefined}
@@ -1060,6 +1193,10 @@ function NetworkView({
               stroke="var(--c-text-muted)"
               onClick={(e) => {
                 e.stopPropagation();
+                if (suppress.current) {
+                  suppress.current = false;
+                  return;
+                }
                 onSelect({ kind: 'gap', pou: pouIndex, net: n, path: g.path, index: g.index });
               }}
               onDragOver={(e) => e.preventDefault()}
@@ -1079,6 +1216,29 @@ function NetworkView({
           {p}
         </p>
       ))}
+      {here?.t === 'el' && selectedAt && !preview && ['block', 'contact'].includes(here.el.kind) && (
+        <div className="ld-selection-tools">
+          <button className="btn" type="button" onClick={() => onSpan(here.el.id, here.el.id)}>
+            Branch
+          </button>
+          <button
+            className="btn"
+            type="button"
+            disabled={selectedAt.index === 0}
+            onClick={() => onReorder(here.el.id, selectedAt.index - 1)}
+          >
+            Move left
+          </button>
+          <button
+            className="btn"
+            type="button"
+            disabled={selectedAt.index + 1 === (serial?.length ?? 0)}
+            onClick={() => onReorder(here.el.id, selectedAt.index + 1)}
+          >
+            Move right
+          </button>
+        </div>
+      )}
       {children}
     </section>
   );

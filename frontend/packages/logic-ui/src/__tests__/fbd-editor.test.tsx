@@ -264,6 +264,10 @@ describe('networks', () => {
     act(() => title.focus());
     typeInto(title, 'The second');
     act(() => title.blur());
+    const options = container.querySelector('[aria-label="Network 2 options"]')!;
+    expect(options.getAttribute('aria-expanded')).toBe('false');
+    click(options);
+    expect(options.getAttribute('aria-expanded')).toBe('true');
     expect(source()).toContain('title="The second"');
     click(container.querySelector('[aria-label="Move network 2 up"]'));
     expect([tree(source(), 0), tree(source(), 1)]).toEqual(['_ => two', '_ => one']);
@@ -271,6 +275,7 @@ describe('networks', () => {
     act(() => root.focus());
     press('ArrowDown', { alt: true });
     expect([tree(source(), 0), tree(source(), 1)]).toEqual(['_ => one', '_ => two']);
+    click(container.querySelector('[aria-label="Network 1 options"][aria-expanded="false"]'));
     click(container.querySelector('[aria-label="Delete network 1"]'));
     expect(tree(source(), 0)).toBe('_ => two');
     click(byTestId(container, 'fbd-undo'));

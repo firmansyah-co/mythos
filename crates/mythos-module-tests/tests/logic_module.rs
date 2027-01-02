@@ -1667,6 +1667,18 @@ async fn each_role_does_what_it_may_and_what_is_wrong_is_refused_and_not_saved()
         let (status, _) = rig.send(&rig.operator, method, &uri, Some(body)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
     }
+    for who in [&rig.viewer, &rig.operator] {
+        let (status, _) = rig
+            .send(who, "POST", &format!("{tank}/diagram"), Some(json!({})))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    // A viewer may reach the graph reader. ST has no diagram.
+    let (status, refusal) = rig
+        .send(&rig.viewer, "GET", &format!("{tank}/diagram"), None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+    assert!(refusal["error"].as_str().unwrap().contains("LD and SFC"));
     let (status, listed) = rig.send(&rig.viewer, "GET", PROGRAMS, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed["programs"][0]["name"], "Tank", "{listed}");
@@ -1936,6 +1948,8 @@ async fn an_agent_writes_checks_and_builds_a_program_over_mcp() {
             "rename_logic_pou",
             "import_logic_pou",
             "create_logic_program",
+            "get_logic_diagram",
+            "edit_logic_diagram",
             "get_logic_program",
             "save_logic_source",
             "save_logic_settings",
@@ -2002,6 +2016,23 @@ async fn an_agent_writes_checks_and_builds_a_program_over_mcp() {
     .await;
     assert!(!error, "{created}");
     assert_eq!(created["program"]["language"], "sfc", "{created}");
+    let base = json!({"project_id":"plant","program":"Filler"});
+    let (error, view) = tool("get_logic_diagram", base.clone()).await;
+    assert!(!error, "{view}");
+    assert_eq!(view["nodes"][0]["name"], "Start");
+    let mut request = base.clone();
+    request["body"] = json!({"revision":view["revision"],"operations":[{"op":"step","after":"Start","condition":"TRUE","name":"Mix"}]});
+    let (error, preview) = tool("edit_logic_diagram", request.clone()).await;
+    assert!(!error && preview["preview"].is_string(), "{preview}");
+    assert_eq!(preview["saved"], false);
+    request["body"]["apply"] = preview["preview"].clone();
+    let (error, applied) = tool("edit_logic_diagram", request.clone()).await;
+    assert!(!error && applied["saved"] == true, "{applied}");
+    let (error, stale) = tool("edit_logic_diagram", request).await;
+    assert!(error, "{stale}");
+    let (error, reread) = tool("get_logic_diagram", base).await;
+    assert!(!error, "{reread}");
+    assert_eq!(reread["nodes"][2]["name"], "Mix");
     let (error, refs) = tool(
         "find_logic_pou_references",
         json!({"project_id":"plant","name":"filler"}),

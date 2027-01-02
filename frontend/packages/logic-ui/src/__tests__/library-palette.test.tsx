@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act } from 'react';
+import { treeCall } from '../treeCall';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckResult } from '../bridge';
 import { open as openFbd } from '../fbdmodel';
@@ -375,10 +376,44 @@ for (const lang of [LD, FBD]) {
       expect(pinsInText(p, source(), 'Scale')).toEqual({ pins: p === 'ld' ? 'EN,RAW,FACTOR / ENO,OUT' : 'RAW,FACTOR / OUT', instance: '' });
     });
 
+    it('drops a checked project block from the tree with one automatic local instance', async () => {
+      const { container } = await opened(lang, backendOf(lang, lang.empty, checksWith(MOTOR, SCALE)));
+      click(byTestId(container, `${p}-add-network`));
+      treeCall.current = 'Motor';
+      act(() => {
+        container.querySelector('.ld-network__diagram')?.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+      });
+      expect(treeCall.current).toBeNull();
+      expect(pinsInText(p, source(), 'Motor').instance).toBe('motor1');
+      expect(source()).toContain('<derived name="Motor"/>');
+    });
+
+    it('Fn previews pins, declares the FB in the same undo step and leaves the FC stateless', async () => {
+      const { container } = await opened(lang, backendOf(lang, lang.empty, checksWith(MOTOR, SCALE)));
+      click(byTestId(container, `${p}-add-network`));
+      const before = source();
+      click(item(container, p, 'box'));
+      click(container.querySelector('[data-call="Motor"]'));
+      expect(container.querySelector('.fn-fields code')?.textContent).toContain('RUN: BOOL');
+      expect(source()).toEqual(before);
+      click(container.querySelector('.fn-form button[type="submit"]'));
+      expect(pinsInText(p, source(), 'Motor')).toEqual({ pins: 'RUN,SPEED / RUNNING,RPM', instance: 'motor1' });
+      expect(source()).toContain('<variable name="motor1"><type><derived name="Motor"/></type></variable>');
+      click(byTestId(container, `${p}-undo`));
+      expect(source()).not.toContain('motor1');
+      click(byTestId(container, `${p}-add-network`));
+      click(item(container, p, 'box'));
+      click(container.querySelector('[data-call="Scale"]'));
+      expect(container.querySelector('[aria-label="Instance name"]')).toBeNull();
+      click(container.querySelector('.fn-form button[type="submit"]'));
+      expect(source()).toContain('typeName="Scale"');
+      expect(source()).not.toContain('instanceName=');
+    });
+
     it('typing a library block’s name into an empty box gives it its pins', async () => {
       const { container } = await opened(lang, backendOf(lang, lang.empty, checksWith(MOTOR, SCALE)));
       click(byTestId(container, `${p}-add-network`));
-      click(item(container, p, 'box'));
+      click(item(container, p, 'empty'));
       const type = byTestId(container, `${p}-box-type`) as HTMLInputElement;
       typeInto(type, 'motor');
       press('Enter', {}, type);

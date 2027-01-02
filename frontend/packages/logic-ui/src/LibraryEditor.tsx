@@ -277,10 +277,40 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
   // Graphical library declarations use the same PLCopen TC6 model editors as programs. The
   // library POU is a FUNCTION or FUNCTION_BLOCK, so passing no program keeps runtime monitoring
   // disabled while preserving the editor's normal model, undo and palette behavior.
+  // The library editor includes the IEC header and declarations. Outside the
+  // executable body, a call belongs at the end of that body.
+  const normalized = doc.draft.replace(/\r\n?/g, '\n');
+  const bodyStart = stModel
+    ? normalized
+        .split('\n')
+        .slice(0, stModel.bodyLine - 1)
+        .join('\n').length + 1
+    : 0;
+  const bodyEnd = stModel ? normalized.lastIndexOf(stModel.footer) : 0;
+  const acceptsCalls = stModel && /^FUNCTION(?:_BLOCK)?\b/i.test(stModel.header) && stModel.footer && bodyEnd >= bodyStart;
   const sourceEditor = () => (
-    <SourceEditor ref={editor} source={doc.draft}
-      file={{ path: 'logic/library/' + name + (doc.language === 'st' ? '.st' : '.xml'),
-        fullSource: doc.draft, firstLine: 1, saved: doc.draft === doc.saved }} readOnly={!may} diagnostics={drawn} onChange={(text) => edit(name, text)} />
+    <SourceEditor
+      ref={editor}
+      source={doc.draft}
+      callVars={acceptsCalls ? stModel.rows : undefined}
+      excludeCall={name}
+      bodyRange={acceptsCalls ? [bodyStart, bodyEnd] : undefined}
+      stateless={!!stModel && /^FUNCTION\b/i.test(stModel.header)}
+      file={{
+        path: 'logic/library/' + name + (doc.language === 'st' ? '.st' : '.xml'),
+        fullSource: doc.draft,
+        firstLine: 1,
+        saved: doc.draft === doc.saved,
+      }}
+      readOnly={!may}
+      diagnostics={drawn}
+      onChange={(text, instance) => {
+        if (!instance) return edit(name, text);
+        const parsed = parseStInterface(text);
+        const script = parsed.script + `\nVAR\n  ${instance.name} : ${instance.type};\nEND_VAR`;
+        edit(name, composeStInterface(parsed, parsed.rows, script, parsed.body));
+      }}
+    />
   );
   const graphicalFallback = (
     <div className="logic-editor logic-editor--fallback" data-testid="library-graphical-fallback">

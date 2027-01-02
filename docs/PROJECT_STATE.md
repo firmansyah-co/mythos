@@ -299,6 +299,12 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
+- Logic 0.20.0 adds [Fn and diagram editing](guides/logic-diagrams.md). LD and FBD share a call
+  picker with ST and SFC inline ST. LD has contact path selection, drag and tap controls. SFC
+  distinguishes alternative from simultaneous branches. MCP `get_logic_diagram` and
+  `edit_logic_diagram`, HTTP and `mythosctl diagram` read, preview, check and save bounded
+  changes to saved LD and SFC programs. The tools return probe mappings for monitoring.
+  They do not edit library bodies, deploy, control a running program or collect scan history.
 - Logic 0.19.0 and Data 0.3.5 contribute a [mixed project tree](guides/project-tree.md#mixed-project-folders).
   Nested folders organize PRG, FC, FB, interface, GVL, DUT and DB objects. Add, drag and drop, keyboard move,
   rename and empty-folder removal share the revisioned metadata used by `mythosctl folders`

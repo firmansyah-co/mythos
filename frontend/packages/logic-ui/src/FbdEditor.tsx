@@ -11,7 +11,7 @@
 // Save, as Structured Text is.
 //
 // Keys, while the editor has the focus (ADR-013 §2.8 says why these):
-//   Shift+F2 AND · Shift+F3 OR · Shift+F7 assignment · Shift+F5 empty box
+//   Shift+F2 AND · Shift+F3 OR · Shift+F7 assignment · Shift+F5 call picker
 //   Shift+F8 one more assignment from the selected box · Shift+F9 one more input (AND, OR, XOR)
 //   Ctrl+R a network after the selected one · Alt+↑/↓ move the network
 //   ←/→ the previous or next element of the network · ↑/↓ the previous or next network
@@ -19,7 +19,11 @@
 //   Ctrl+Z undo · Ctrl+Y or Ctrl+Shift+Z redo · Ctrl+S save
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Plus, Redo, Trash2, Undo } from 'lucide-react';
+import { NetworkHeader, focusLabel } from './NetworkHeader';
+import { Plus, Redo, Trash2, Undo } from 'lucide-react';
+import { CallCatalog } from './CallCatalog';
+import { instanceName, type CallChoice } from './calls';
+import { treeCall } from './treeCall';
 import type { Diagnostic } from './bridge';
 import { readFbd, type FbdElement, type FbdPou } from './fbd';
 import { EXTENSIBLE, findFbdBox } from './fbdcatalog';
@@ -60,7 +64,7 @@ import { ownBoxes } from './ldmodel';
 import type { Ids, Section, VarInfo } from './ldmodel';
 import { callable, dragged, Favourites, useLibraryBoxes } from './LdInstructions';
 import { declaredType, type LibraryBoxes } from './libraryblocks';
-import { DeclareOffer, instanceName, OperandField } from './LadderEditor';
+import { DeclareOffer, OperandField } from './LadderEditor';
 import { declareWith, INSTANCE_BLOCK_SECTION, mayBeInstanceBlock } from './instanceblocks';
 import { useLibrary } from './librarystore';
 
@@ -160,6 +164,7 @@ export function FbdEditor({
   outputTypes: Map<string, string>;
   fallback?: ReactNode;
 }) {
+  const [catalogAt, setCatalogAt] = useState<{ selection: Sel; source: string } | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [unreadable, setUnreadable] = useState<string | null>(null);
   const [pouIndex, setPouIndex] = useState(0);
@@ -181,6 +186,7 @@ export function FbdEditor({
       setSession(null);
       return;
     }
+    setCatalogAt(null);
     setUnreadable(null);
     setSession(next);
     setSel(null);
@@ -273,16 +279,21 @@ export function FbdEditor({
   const backToDiagram = useCallback(() => root.current?.focus(), []);
 
   const place = useCallback(
-    (instruction: FbdInstruction, where: Sel | null) => {
+    (instruction: FbdInstruction, where: Sel | null, choice?: CallChoice) => {
       if (!sessionRef.current) return;
       const s = where ?? sel;
+      if (instruction.id === 'box') {
+        const target = s ?? { kind: 'network' as const, pou: pouIndex, net: 0 };
+        setCatalogAt({ selection: target, source: sessionRef.current.text });
+        return;
+      }
       const spec = instruction.spec;
       if (spec === 'label') {
         if (!s) {
           setMessage('Select the network the label is for.');
           return;
         }
-        document.querySelector<HTMLInputElement>(`[data-testid="fbd-network-label"][data-network="${s.net + 1}"]`)?.focus();
+        focusLabel(root.current, s.net+1);
         return;
       }
       if (spec === 'insert-input') {
@@ -294,16 +305,26 @@ export function FbdEditor({
         return;
       }
       const def = spec.kind === 'box' ? findFbdBox(spec.type, own) : null;
+      if (def?.kind === 'functionBlock' && pou?.pouType === 'function') {
+        return refuse('A stateless function cannot own a function block instance.');
+      }
       commit((m, ids) => {
-        const edited = insert(m, ids, s, spec, own);
+        const first = choice && s?.kind === 'network' && !m.pous[s.pou]?.networks.length ? addNetwork(m, s.pou, 0) : null;
+        if (first && !first.ok) return first;
+        const edited = insert(first?.model ?? m, ids, s, spec, own);
         if (!edited.ok || def?.kind !== 'functionBlock' || edited.sel?.kind !== 'element') return edited;
-        // A function block gets an instance, as TIA asks for an instance DB: a name no
-        // variable has is proposed in its field, and Enter there declares it.
-        const named = setInstance(edited.model, ids, edited.sel.pou, edited.sel.net, edited.sel.id, instanceName(def.name, vars));
-        return named.ok ? { ...named, sel: edited.sel } : named;
+        const name = choice?.instance ?? instanceName(def.name, vars);
+        const named = setInstance(edited.model, ids, edited.sel.pou, edited.sel.net, edited.sel.id, name);
+        if (!named.ok) return named;
+        if (choice?.declare) {
+          const declared = declareVariable(named.model, edited.sel.pou, { name, type: def.name, section: 'localVars' }, vars);
+          if (!declared.ok) return declared;
+          return { ...declared, sel: edited.sel };
+        }
+        return { ...named, sel: edited.sel };
       }, true);
     },
-    [sel, own, vars, commit]
+    [sel, own, vars, commit, pouIndex, pou?.pouType, refuse]
   );
 
   const all = useMemo(() => allFbdInstructions(own), [own]);
@@ -322,7 +343,7 @@ export function FbdEditor({
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!session || !model || !pou) return;
     const target = e.target as HTMLElement;
-    if (target !== root.current && target.closest('input, textarea, select')) return;
+    if (target !== root.current && target.closest('input, textarea, select, button, dialog')) return;
     const key = `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`;
     const fav = all.find((x) => x.key === key);
     const run = (f: () => void) => {
@@ -404,6 +425,28 @@ export function FbdEditor({
 
   return (
     <div className="ld-editor fbd-editor" data-testid="fbd-editor" tabIndex={0} ref={root} onKeyDown={onKey} aria-label="Function Block Diagram editor">
+      {catalogAt && catalogAt.source === text && (
+        <CallCatalog
+          site="fbd"
+          vars={vars}
+          own={own}
+          exclude={pouSource.name}
+          stateless={pou.pouType === 'function'}
+          close={() => setCatalogAt(null)}
+          onPick={(choice) =>
+            place(
+              {
+                id: 'box:' + choice.def.name,
+                name: choice.def.name,
+                symbol: choice.def.name,
+                spec: { kind: 'box', type: choice.def.name },
+              },
+              catalogAt.selection,
+              choice
+            )
+          }
+        />
+      )}
       <div className="toolbar ld-editor__bar" role="toolbar" aria-label="Favourites" data-testid="fbd-favourites">
         <Favourites kit={FBD_KIT} />
         <span className="toolbar__sep" aria-hidden />
@@ -484,9 +527,21 @@ export function FbdEditor({
                 onSelect={(s) => {
                   setSel(s);
                   setMessage(null);
-                  root.current?.focus();
+                  root.current?.focus({ preventScroll: true });
                 }}
                 onDrop={(s) => {
+                  const fromTree = treeCall.current;
+                  if (fromTree) {
+                    treeCall.current = null;
+                    const def = own.find((d) => d.name === fromTree && d.name.toUpperCase() !== pouSource.name.toUpperCase());
+                    if (!def) return refuse('The project library must check successfully before this call can be placed.');
+                    place({ id: 'box:' + def.name, name: def.name, symbol: def.name, spec: { kind: 'box', type: def.name } }, s, {
+                      def,
+                      declare: def.kind === 'functionBlock',
+                      text: '',
+                    });
+                    return;
+                  }
                   const x = dragged.current;
                   dragged.current = null;
                   if (x) place(x as FbdInstruction, s);
@@ -575,12 +630,6 @@ function NetworkView({
   onInsertAbove: () => void;
   children: ReactNode;
 }) {
-  const [title, setTitle] = useState(net.title);
-  const [comment, setComment] = useState(net.comment);
-  const [label, setLabelDraft] = useState(net.label);
-  useEffect(() => setTitle(net.title), [net.title]);
-  useEffect(() => setComment(net.comment), [net.comment]);
-  useEffect(() => setLabelDraft(net.label), [net.label]);
   const holder = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState<SVGSVGElement | null>(null);
   const [box, setBox] = useState('');
@@ -629,62 +678,16 @@ function NetworkView({
       data-kept={net.why !== null ? 'true' : undefined}
       aria-label={`Network ${number}${net.title ? `: ${net.title}` : ''}`}
     >
-      <header className="ld-network__header">
-        <button type="button" className="btn btn--flat ld-network__number" onClick={() => onSelect({ kind: 'network', pou: pouIndex, net: n })} data-testid="fbd-network-select">
-          Network {number}
-        </button>
-        <input
-          className="ld-network__title"
-          aria-label={`Title of network ${number}`}
-          data-testid="fbd-network-title"
-          placeholder="Title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={() => title !== net.title && onHeader('title', title)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-          }}
-        />
-        <label className="ld-network__label">
-          <span className="muted">Label</span>
-          <input
-            className="mono"
-            aria-label={`Label of network ${number}`}
-            data-testid="fbd-network-label"
-            data-network={number}
-            value={label}
-            size={8}
-            onChange={(e) => setLabelDraft(e.target.value)}
-            onBlur={() => label.trim() !== net.label && onHeader('label', label)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-            }}
-          />
-        </label>
-        <span className="ld-network__actions">
-          <button type="button" className="icon-btn" aria-label={`Insert a network above network ${number}`} title="Insert a network above" onClick={onInsertAbove}>
-            <Plus size={13} aria-hidden />
-          </button>
-          <button type="button" className="icon-btn" aria-label={`Move network ${number} up`} title="Move up (Alt+↑)" disabled={n === 0} onClick={() => onMove(-1)}>
-            <ArrowUp size={13} aria-hidden />
-          </button>
-          <button type="button" className="icon-btn" aria-label={`Move network ${number} down`} title="Move down (Alt+↓)" disabled={n === count - 1} onClick={() => onMove(1)}>
-            <ArrowDown size={13} aria-hidden />
-          </button>
-          <button type="button" className="icon-btn" aria-label={`Delete network ${number}`} title="Delete the network" onClick={onDelete}>
-            <Trash2 size={13} aria-hidden />
-          </button>
-        </span>
-      </header>
-      <textarea
-        className="ld-network__comment"
-        aria-label={`Comment of network ${number}`}
-        data-testid="fbd-network-comment"
-        placeholder="Comment"
-        rows={Math.max(1, comment.split('\n').length)}
-        value={comment}
-        onChange={(e) => setComment(e.target.value)}
-        onBlur={() => comment !== net.comment && onHeader('comment', comment)}
+      <NetworkHeader
+        language="fbd"
+        number={number}
+        count={count}
+        net={net}
+        onSelect={() => onSelect({ kind: 'network', pou: pouIndex, net: n })}
+        onHeader={onHeader}
+        onMove={onMove}
+        onDelete={onDelete}
+        onInsertAbove={onInsertAbove}
       />
       {net.why !== null && (
         <p className="muted" data-testid="fbd-network-kept">

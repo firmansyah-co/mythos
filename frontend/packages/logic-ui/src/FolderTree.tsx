@@ -1,3 +1,4 @@
+import { treeCall } from './treeCall';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, Boxes, Database, FileCode2, Folder, FolderPlus, Library, RefreshCw, SquareFunction, Type } from 'lucide-react';
@@ -220,10 +221,13 @@ export function FolderTree({ addItem, objectSources, tools }: TreeContext) {
           start:
             target.object || target.path
               ? () => {
+                  const item = target.object;
+                  treeCall.current = item && (item.kind === 'function' || item.kind === 'function-block') ? item.name : null;
                   dragged.current = { ...target, revision: layout.revision };
                 }
               : undefined,
           end: () => {
+            treeCall.current = null;
             dragged.current = null;
           },
           accepts: () => {

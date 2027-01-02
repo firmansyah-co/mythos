@@ -94,6 +94,7 @@ export function libraryBoxes(stored: StoredCheck | null, listError: string | nul
       inputs: b.inputs,
       outputs: b.kind === 'function' ? [{ name: 'OUT', type: b.result }] : b.outputs,
       group: LIBRARY_GROUP,
+      ...(entry && typeof entry === 'object' && 'package' in entry && isText(entry.package) ? { package: entry.package } : {}),
     });
   }
   return { boxes, why: null };

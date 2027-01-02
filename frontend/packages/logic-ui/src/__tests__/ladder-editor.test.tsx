@@ -157,6 +157,54 @@ afterEach(() => {
 });
 
 describe('building rungs', () => {
+  it('keeps the rung unchanged when the parallel contact cannot rejoin', async () => {
+    const { container } = await opened(motor());
+    const root = editor(container);
+    act(() => root.focus());
+    press('r', { ctrl: true });
+    press('F2', { shift: true });
+    operand('run', true);
+    const before = source();
+    click(container.querySelector('.ld-selection-tools button'));
+    typeInto(container.querySelector('[aria-label="Parallel operand"]'), 'run');
+    click(container.querySelector('.ld-branch-draft .btn--primary'));
+    expect(byTestId(container, 'ld-edit-error')?.textContent).toContain('rejoin');
+    expect(source()).toEqual(before);
+  });
+
+  it('previews a range by tap and adds a parallel contact in a single undo step', async () => {
+    const { container } = await opened(motor());
+    const root = editor(container);
+    act(() => root.focus());
+    press('r', { ctrl: true });
+    for (const operandName of ['first', 'second']) {
+      press('F2', { shift: true });
+      operand(operandName, true);
+    }
+    press('F7', { shift: true });
+    operand('result', true);
+    const tap = (name: string) =>
+      act(() => {
+        elementOf(container, name).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+    tap('first');
+    const before = source();
+    click(container.querySelector('.ld-selection-tools button'));
+    tap('second');
+    expect(container.querySelector('[data-testid="ld-path-preview"]')).toBeTruthy();
+    expect(source()).toBe(before);
+    typeInto(container.querySelector('[aria-label="Parallel operand"]'), 'first');
+    expect(container.querySelector<HTMLButtonElement>('.ld-branch-draft .btn--primary')?.disabled).toBe(false);
+    click(container.querySelector('.ld-branch-draft .btn--primary'));
+    expect(byTestId(container, 'ld-edit-error')?.textContent).toBeUndefined();
+    expect(rung(source(), 0)).toBe('(contact first contact second | contact first) coil result');
+    click(byTestId(container, 'ld-undo'));
+    expect(rung(source(), 0)).toBe('contact first contact second coil result');
+    tap('first');
+    click(container.querySelector('.ld-selection-tools button:last-child'));
+    expect(rung(source(), 0)).toBe('contact second contact first coil result');
+  });
+
   it('builds a seal-in rung from the keyboard, declares its variables where they are typed, and saves it', async () => {
     const { calls, container } = await opened(motor());
     const root = editor(container);
@@ -260,6 +308,10 @@ describe('networks', () => {
     act(() => title.focus());
     typeInto(title, 'The second');
     act(() => title.blur());
+    const options = container.querySelector('[aria-label="Network 2 options"]')!;
+    expect(options.getAttribute('aria-expanded')).toBe('false');
+    click(options);
+    expect(options.getAttribute('aria-expanded')).toBe('true');
     const comment = container.querySelectorAll('[data-testid="ld-network-comment"]')[1] as HTMLTextAreaElement;
     act(() => comment.focus());
     act(() => {
@@ -277,6 +329,7 @@ describe('networks', () => {
     act(() => root.focus());
     press('ArrowDown', { alt: true });
     expect([rung(source(), 0), rung(source(), 1)]).toEqual(['coil one', 'coil two']);
+    click(container.querySelector('[aria-label="Network 1 options"][aria-expanded="false"]'));
     click(container.querySelector('[aria-label="Delete network 1"]'));
     expect(rung(source(), 0)).toBe('coil two');
     // Undone, it is back; redone, it goes again.

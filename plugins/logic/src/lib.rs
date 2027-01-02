@@ -51,6 +51,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+mod diagram;
 mod folders;
 mod owner_symbols;
 mod packages;
@@ -1916,7 +1917,22 @@ fn instance_data(
         .collect()
 }
 
-/// Compile `source` for the entry's target: the answer of `check`.
+/// Check against the assigned task and target, matching the editor and diagram tools.
+fn check_program(data: &Path, entry: &ProgramEntry, source: &str) -> Result<Value, Refusal> {
+    let configured = runtimes::load(data)?;
+    let project = read_project(data)?;
+    Ok(match runtimes::assignment(&configured, &entry.name) {
+        // In a configured runtime: compiled for its target, and the version is
+        // the one that runtime's build gives the program.
+        Some((runtime, task)) => {
+            let mut in_runtime = entry.clone();
+            in_runtime.target.clone_from(&runtime.target);
+            check_in(&in_runtime, source, &project, &runtime.id, Some(task))
+        }
+        None => check(entry, source, &project),
+    })
+}
+
 fn check(entry: &ProgramEntry, source: &str, project: &Project) -> Value {
     check_in(entry, source, project, &entry.name, None)
 }
@@ -2366,6 +2382,10 @@ pub fn manifest() -> ModuleManifest {
                         "interval_ms": { "type": "integer", "minimum": 1, "default": 100 }
                     }
                 })), &[]),
+            route("GET", "/programs/:program/diagram", "viewer", "get_logic_diagram",
+                "Inspect a saved LD or SFC program as nodes and incoming edges with stable local IDs, source revision, compiler diagnostics and power/chart probe mappings. Probe mappings describe the build, never live values.", None, &[]),
+            route("POST", "/programs/:program/diagram", "engineer", "edit_logic_diagram",
+                "Compose an LD or SFC program with ordered operations. First use get_logic_diagram. Declare variables, append a rung (parallel paths, optional FC/FB and coil), branch around series contacts with parallel, append a step or fork after a terminal step by name, or set an operand, call input, inline ST action or transition by local_id. Actions are ST statements. Preview omitting apply. Review nodes and check, then repeat with apply set to the preview token. Saves source only, never deploys.", Some(diagram::schema()), &[]),
             route("GET", "/programs/:program", "viewer", "get_logic_program",
                 "A program's settings, bindings and source: Structured Text, or for a Ladder Diagram (language ld), a Function Block Diagram (fbd) or a Sequential Function Chart (sfc) the PLCopen TC6 XML v2.01 document.", None, &[]),
             route("PUT", "/programs/:program/source", "engineer", "save_logic_source",
@@ -2744,6 +2764,12 @@ impl Logic {
                 }),
                 201,
             ),
+            ("GET", "/programs/:program/diagram") => reply(diagram::run(data, name, None), 200),
+            ("POST", "/programs/:program/diagram") => reply(body(call).and_then(|b| {
+                let report = diagram::run(data, name, Some(b))?;
+                if report["saved"] == true { changed("source", name); }
+                Ok(report)
+            }), 200),
             ("GET", "/programs/:program") => reply(
                 load(data).and_then(|p| {
                     let entry = find(&p, name)?.clone();
@@ -2818,18 +2844,7 @@ impl Logic {
                         Some(source) => source,
                         None => read_source(data, entry)?,
                     };
-                    let configured = runtimes::load(data)?;
-                    let project = read_project(data)?;
-                    Ok(match runtimes::assignment(&configured, name) {
-                        // In a configured runtime: compiled for its target, and the version is
-                        // the one that runtime's build gives the program.
-                        Some((runtime, task)) => {
-                            let mut in_runtime = entry.clone();
-                            in_runtime.target.clone_from(&runtime.target);
-                            check_in(&in_runtime, &source, &project, &runtime.id, Some(task))
-                        }
-                        None => check(entry, &source, &project),
-                    })
+                    check_program(data, entry, &source)
                 }),
                 200,
             ),

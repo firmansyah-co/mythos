@@ -7,6 +7,7 @@ import {
   byTestId,
   button,
   click,
+  endTest,
   entryOf,
   project,
   render,
@@ -52,11 +53,53 @@ beforeEach(async () => {
   await settle();
 });
 
-afterEach(() => {
-  usePrograms.getState().reset();
+afterEach(async () => {
+  await act(async () => {
+    endTest();
+    usePrograms.getState().reset();
+  });
 });
 
 describe('ST variable declarations panel', () => {
+  it('Fn inserts an ST call and declares the new instance outside the program body', () => {
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="source-editor"] textarea')!;
+    act(() => {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+    click(container.querySelector('.fn-trigger'));
+    click(container.querySelector('[data-call="TON"]'));
+    const fields = container.querySelectorAll('.fn-fields input');
+    typeInto(fields[1]!, 'Enable');
+    typeInto(fields[2]!, 'T#2s');
+    click(container.querySelector('.fn-form button[type="submit"]'));
+    expect(input.value).toContain('ton1(IN := Enable, PT := T#2s);');
+    expect(input.value).not.toContain('VAR');
+    expect(usePrograms.getState().programs[0]?.source).toContain('ton1 : TON;');
+  });
+
+  it('completes an FC at the caret and shows its pin signature without changing the interface', async () => {
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="source-editor"] textarea')!;
+    act(() => {
+      input.focus();
+      const setText = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      setText.call(input, 'Active := G');
+      input.setSelectionRange(input.value.length, input.value.length);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, code: 'Space', bubbles: true }));
+    });
+    const suggestion = [...container.querySelectorAll('[role="option"]')].find((item) => item.textContent === 'GT');
+    expect(suggestion).toBeDefined();
+    click(suggestion!);
+    await settle();
+    expect(input.value).toBe('Active := GT()');
+    expect(input.selectionStart).toBe(input.value.length - 1);
+    expect(container.querySelector('.logic-source__calls code')?.textContent).toContain('GT(IN1: ANY_ELEMENTARY');
+    expect(usePrograms.getState().programs[0]?.source).not.toContain(': GT;');
+  });
+
   it('keeps declarations out of the program source editor', () => {
     expect((container.querySelector('[data-testid="source-editor"] textarea') as HTMLTextAreaElement).value).toBe(
       '  Active := Enable;'
