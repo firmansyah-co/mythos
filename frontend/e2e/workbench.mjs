@@ -3112,6 +3112,7 @@ END_FUNCTION_BLOCK
   const branchOpened = await tapVisible('.sfc-branch-choice > button');
   check('a tap at a selected step offers both SFC branch types',
     branchOpened && await evaluate(`document.querySelectorAll('.sfc-branch-choice [role=group] button').length === 2`));
+  await shot('logic-sfc-branch-mobile');
   if (branchOpened) await tapVisible('.sfc-branch-choice > button');
   await send('Emulation.setTouchEmulationEnabled', { enabled: false });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 });

@@ -544,6 +544,9 @@ function ChartView({
       className="ld-network__diagram sfc-editor__chart"
       ref={holder}
       data-testid="sfc-editor-chart"
+      role="group"
+      aria-label="Sequence diagram"
+      tabIndex={0}
       onClick={(e) => onSelect(selectionAt(e.target as Element))}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {

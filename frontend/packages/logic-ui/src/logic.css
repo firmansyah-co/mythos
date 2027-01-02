@@ -771,6 +771,7 @@ button.logic-diagnostic:hover {
 
 .sfc-fields {
   border-top: 1px solid var(--c-rule);
+  container: sfc-fields / inline-size;
 }
 
 .sfc-fields__branch {
@@ -808,6 +809,64 @@ button.logic-diagnostic:hover {
 
 .sfc-actions tr.is-selected td {
   background: var(--c-select);
+}
+
+.sfc-actions tr.is-selected .muted {
+  color: var(--c-text);
+}
+
+/* Keep each action and its controls together when only a narrow pane is available.
+   The real column headings remain available to assistive technology. */
+@container sfc-fields (max-width: 660px) {
+  .sfc-actions, .sfc-actions tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+  .sfc-actions thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .sfc-actions tbody tr {
+    display: grid;
+    grid-template-columns: 5rem minmax(0, 1fr) 44px;
+    border-top: 1px solid var(--c-rule);
+  }
+  .sfc-actions td {
+    min-width: 0;
+    border: 0;
+    padding: 4px;
+  }
+  .sfc-actions td:first-child::before { content: 'Qualifier'; }
+  .sfc-actions td:nth-child(2)::before { content: 'Duration'; }
+  .sfc-actions td:nth-child(3)::before { content: 'Action'; }
+  .sfc-actions td::before {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--c-text);
+  }
+  .sfc-actions td:nth-child(3) { grid-column: 1 / -1; }
+  .sfc-actions td:last-child { grid-column: 3; grid-row: 1; padding: 0; align-content: end; }
+  .sfc-actions .ld-pin, .sfc-actions .ld-declare {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .sfc-actions :is(.ld-operand, input, select, textarea) {
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .sfc-actions .sfc-text { min-width: 0; }
+  .sfc-fields > label:has(input[type="checkbox"]) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    gap: 6px;
+  }
+  .ld-editor .sfc-fields input[type="checkbox"] { min-width: 18px; min-height: 18px; }
 }
 
 .logic-completion {
