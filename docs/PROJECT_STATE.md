@@ -135,12 +135,18 @@ Physical display hardware and firmware delivery were not tested.
   history without object-level attribution. Administrators
   can sign in with the built-in FirmansyahCo MythOS GitHub App, link or publish
   a private or public repository, fetch, compare, push, open a PR or pull as a
-  copy. Device login requires no setup. The IDE, CLI and host also accept custom
-  client IDs. Trusted hosts can configure browser authorization with PKCE.
+  copy. Private repository access requires a separate GitHub App installation
+  for the destination account. The IDE,
+  CLI and host also accept custom client IDs. Trusted hosts can configure
+  browser authorization with PKCE.
   Session credentials stay in memory by default. Explicit opt-in permits reuse
-  via the host OS credential store for up to eight hours. Live GitHub device
-  code issuance was verified. User approval, live push and cross-platform
-  credential storage remain unverified.
+  via the host OS credential store for up to eight hours. At `89ac52e3`,
+  the Firefox workbench and CLI both completed live GitHub device authorization,
+  private repository creation, link, push, fetch, comparison, pull as an
+  inactive copy, unlink and sign-out on Linux. Pulling preserved the original
+  files and active project selection. The run covered PR preview only.
+  Public uploads, live PR creation and cross-platform credential storage
+  remain unverified.
 - Administrators can inspect and restore a commit from a trusted standalone SHA-1 Git
   checkout on the connected host. Deployment Center and `mythosctl recovery git` compare
   tracked working files or two commits, including device projects. Recovery separates
