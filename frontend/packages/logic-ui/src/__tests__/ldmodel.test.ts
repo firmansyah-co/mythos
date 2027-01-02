@@ -408,8 +408,8 @@ describe('instructions', () => {
     r.step((m) => setPin(m, r.ids, 0, ctu, 'outputs', 'CV', 'count'));
     const cv = findEl(r.model, 0, ctu)?.el.outputs.find((p) => p.formal === 'CV')?.varId ?? -1;
     expect(cv).toBeGreaterThan(ctu);
-    // The power goes in at CU and out at Q; the operands are at R, PV and as a variable at CV.
-    expect(r.text).toContain('<variable formalParameter="R"><connectionPointIn><relPosition x="0" y="50"/><expression>reset</expression></connectionPointIn></variable>');
+    // The power goes in at CU and out at Q; the operands are at R, PV and as a variable at CV (row 1 aligns at y=60).
+    expect(r.text).toContain('<variable formalParameter="R"><connectionPointIn><relPosition x="0" y="60"/><expression>reset</expression></connectionPointIn></variable>');
     expect(inputsOf(r.text, cv)).toEqual([`${ctu}.CV`]);
     // A comparison passes power at OUT, entered at EN.
     r.step((m) => insert(m, r.ids, element(0, ctu), { kind: 'box', type: 'GT' }, own));
@@ -752,5 +752,40 @@ describe('a document from another tool', () => {
     expect(titled.ok).toBe(true);
     // Back to the model as read, with no id given out: the text as read.
     expect(write(r.source, r.model, idsFor(r.source)).text).toBe(text);
+  });
+
+  it('keeps LD power and multi-output data wires straight horizontally without overlapping external tags', () => {
+    const r = new Run(TEMPLATE('Main'));
+    r.step((m) => addNetwork(m, 0, 0));
+    r.step((m) => insert(m, r.ids, network(0), { kind: 'contact' }, []));
+    r.step((m) => setOperand(m, r.ids, 0, r.id, 'up_cmd'));
+    r.step((m) => insert(m, r.ids, element(0, r.id), { kind: 'box', type: 'CTUD' }, []));
+    const ctud = r.id;
+    r.step((m) => setInstance(m, r.ids, 0, ctud, 'c1'));
+    r.step((m) => setPin(m, r.ids, 0, ctud, 'outputs', 'QD', 'down_out'));
+    r.step((m) => setPin(m, r.ids, 0, ctud, 'outputs', 'CV', 'count_out'));
+    r.step((m) => insert(m, r.ids, element(0, ctud), { kind: 'coil' }, []));
+    r.step((m) => setOperand(m, r.ids, 0, r.id, 'up_out'));
+
+    const parsed = readLadder(r.text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const elements = parsed.pous[0]!.elements;
+    const byId = new Map(elements.map((e) => [e.localId, e]));
+    const block = byId.get(ctud)!;
+    const outs = elements.filter((e) => e.kind === 'outVariable').sort((a, b) => a.y - b.y);
+    expect(outs).toHaveLength(2);
+    // Every external output tag stays clear of the next tag (30 px pitch for 20 px TC6 box) and aligns straight with its pin.
+    expect(outs[1]!.y - outs[0]!.y).toBeGreaterThanOrEqual(30);
+    for (const ov of outs) {
+      expect([ov.x % 10, ov.y % 10]).toEqual([0, 0]);
+      const conn = ov.inputs[0]!.connections[0]!;
+      const pin = block.outputs.find((o) => o.formal === conn.formal)!;
+      expect(block.y + (pin.at?.y ?? 0)).toBe(ov.y + (ov.inputs[0]!.at?.y ?? 10));
+    }
+    // Power path enters and leaves the block straight horizontally.
+    const contact = elements.find((e) => e.kind === 'contact')!;
+    const coil = elements.find((e) => e.kind === 'coil')!;
+    expect(contact.y + 10).toBe(block.y + (block.inputs[0]!.at?.y ?? 30));
+    expect(block.y + (block.outputs[0]!.at?.y ?? 30)).toBe(coil.y + 10);
   });
 });

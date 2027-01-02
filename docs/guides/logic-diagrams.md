@@ -5,6 +5,10 @@
 - LD, FBD and SFC share vector IEC 61131-3 symbols across the canvas, favourites
   bar, Instructions card and moving-branch previews. Static symbols follow theme
   tokens and keep live power, forced and fault colours distinct.
+- LD and FBD use a compact TIA Portal straight-pin layout on the 10-unit TC6 grid:
+  FBD spaces operand pins at 30 units and stretches parent inputs for nested boxes
+  so wires run horizontally into every pin; LD keeps power paths horizontal across
+  blocks and expands paired rows to 30 units where external variable tags attach.
 - In LD or FBD select an insertion point, then choose **Fn** or press **Shift+F5**.
   Search by name, FC, FB or package. The picker shows the input and output pins.
   Recent calls and stars are local to this browser and project. You can also drag a

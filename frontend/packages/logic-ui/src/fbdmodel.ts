@@ -711,13 +711,18 @@ const OPERAND_GAP = 70;
 const BOX_GAP = 90;
 const OUT_GAP = 90;
 /**
- * An operand's or an assignment's height, and how far apart one is from the next: the view writes
- * a variable's own value under it, which needs the room below it.
+ * Compact TIA Portal geometry on the 10-unit TC6 grid: 30 px pin pitch matching 20 px signal
+ * tags (drawn as slim 18 px visual pills) so every input, output, and nested-block wire stays
+ * straight horizontal while keeping clean room below each tag for live values and FORCED badges.
  */
+const FIRST_PIN = 30;
+const PIN_PITCH = 30;
+const BOTTOM_PAD = 10;
 const VAR_H = 20;
-const VAR_PITCH = 40;
+const VAR_PITCH = 30;
+const SUBTREE_GAP = 10;
 
-/** The size of a box as written: its pins 20 apart from 30 below its top, as the view draws them. */
+/** The minimum size of a box before nested subtrees stretch its pin positions. */
 export function boxSize(box: Box): { w: number; h: number } {
   const inText = Math.max(
     0,
@@ -738,7 +743,8 @@ export function boxSize(box: Box): { w: number; h: number } {
       CHAR * box.instance.length + 4,
     ),
   );
-  const h = 20 + 20 * Math.max(1, box.inputs.length, box.outputs.length);
+  const pins = Math.max(1, box.inputs.length, box.outputs.length);
+  const h = FIRST_PIN + PIN_PITCH * (pins - 1) + BOTTOM_PAD;
   return { w, h };
 }
 
@@ -752,73 +758,164 @@ const sinkWidth = (s: Sink) =>
       ? up(Math.max(80, CHAR * (s.text.length + 4)))
       : 80;
 
-/** Where an element of a laid-out tree is. */
+/** Where an element of a laid-out tree is, with elastic pin offsets for blocks. */
 interface Placed {
   id: number;
   x: number;
   y: number;
   w: number;
   h: number;
+  inY?: number[];
+  outY?: number[];
+}
+
+interface BoxPlan {
+  box: Box;
+  w: number;
+  h: number;
+  inY: number[];
+  outY: number[];
+  /** Relative offset from this box's top to each input operand / nested child box top. */
+  childTop: Array<number | null>;
+  children: Array<BoxPlan | null>;
+  /** Relative offset from this box's top to each output's sink tops. */
+  sinkTops: number[][];
+  /** Reserve space between this nested box and its parent when it also feeds side sinks. */
+  sideWidth: number;
+  /** Total height occupied by this box, its input subtrees, and its output sinks. */
+  subtreeH: number;
 }
 
 function layoutRoot(root: Root): Placed[] {
-  const out: Placed[] = [];
-  const sinksAt = (
-    x: number,
-    outY: number,
-    sinks: Sink[],
-    cursor: number,
-  ): number => {
-    let at = cursor;
-    for (const s of sinks) {
-      const y = Math.max(at, outY - VAR_H / 2);
-      out.push({ id: s.id, x, y, w: sinkWidth(s), h: VAR_H });
-      at = y + VAR_PITCH;
-    }
-    return at;
-  };
-  /** Lay `box` with its right edge at `right` and its top at `top`; the bottom of what it took. */
-  const layBox = (box: Box, right: number, top: number): number => {
-    const { w, h } = boxSize(box);
-    // An inner box may feed both its parent and separate assignments. Reserve
-    // space before the parent for the widest sink and its incoming wire.
-    const nested = root.t === "box" && box !== root.box;
-    const widest = nested ? Math.max(0, ...box.outputs.flatMap((o) => o.to.map(sinkWidth))) : 0;
-    const x = right - w - (widest ? widest + OUT_GAP : 0);
-    out.push({ id: box.id, x, y: top, w, h });
-    let cursor = top;
+  const planBox = (box: Box, nested: boolean): BoxPlan => {
+    const { w } = boxSize(box);
+    const children: Array<BoxPlan | null> = box.inputs.map((pin) =>
+      pin.src?.t === "box" ? planBox(pin.src.box, true) : null,
+    );
+    const inY: number[] = [];
+    const childTop: Array<number | null> = [];
+    let inCursor = 0;
     box.inputs.forEach((pin, i) => {
-      const pinY = top + 30 + 20 * i;
-      const src = pin.src;
-      if (src?.t === "operand" && src.varId !== null) {
-        const ow = varWidth(src.text);
-        const y = Math.max(cursor, pinY - VAR_H / 2);
+      const minPinY = i === 0 ? FIRST_PIN : (inY[i - 1] as number) + PIN_PITCH;
+      const child = children[i];
+      if (pin.src?.t === "box" && child) {
+        const formal = pin.src.output;
+        const idx = Math.max(
+          0,
+          pin.src.box.outputs.findIndex((o) => o.formal === formal),
+        );
+        const childOutY = child.outY[idx] ?? FIRST_PIN;
+        const top = Math.max(inCursor, minPinY - childOutY);
+        childTop.push(top);
+        inY.push(top + childOutY);
+        inCursor = top + child.subtreeH + SUBTREE_GAP;
+      } else if (pin.src?.t === "operand" && pin.src.varId !== null) {
+        const top = Math.max(inCursor, minPinY - VAR_H / 2);
+        childTop.push(top);
+        inY.push(top + VAR_H / 2);
+        inCursor = top + VAR_PITCH;
+      } else {
+        // Inline literal or empty pin: no tag to the left of the box, so stay compact.
+        childTop.push(null);
+        inY.push(minPinY);
+      }
+    });
+
+    const outY: number[] = [];
+    const sinkTops: number[][] = [];
+    let outCursor = 0;
+    if (nested) {
+      box.outputs.forEach((_, j) => {
+        outY.push(j === 0 ? FIRST_PIN : (outY[j - 1] as number) + PIN_PITCH);
+      });
+    } else {
+      box.outputs.forEach((o, j) => {
+        const minOutY = j === 0 ? FIRST_PIN : (outY[j - 1] as number) + PIN_PITCH;
+        if (o.to.length === 0) {
+          outY.push(minOutY);
+          sinkTops.push([]);
+          return;
+        }
+        const firstTop = Math.max(outCursor, minOutY - VAR_H / 2);
+        const pinY = firstTop + VAR_H / 2;
+        outY.push(pinY);
+        const tops: number[] = [];
+        let at = firstTop;
+        for (let k = 0; k < o.to.length; k++) {
+          tops.push(at);
+          at += VAR_PITCH;
+        }
+        sinkTops.push(tops);
+        outCursor = at;
+      });
+    }
+
+    const maxPin = Math.max(FIRST_PIN, ...inY, ...outY);
+    const h = maxPin + BOTTOM_PAD;
+
+    // A nested box that also feeds side assignments places those assignments cleanly below
+    // its body in a dedicated lane so the main wire to its parent stays straight and clear.
+    let nestedSinksBottom = h;
+    if (nested) {
+      let at = h + 10;
+      for (const o of box.outputs) {
+        const tops: number[] = [];
+        for (let k = 0; k < o.to.length; k++) {
+          tops.push(at);
+          at += VAR_PITCH;
+        }
+        sinkTops.push(tops);
+      }
+      if (at > h + 10) nestedSinksBottom = at - (VAR_PITCH - VAR_H);
+    }
+
+    const sideWidth = nested
+      ? Math.max(0, ...box.outputs.flatMap((o) => o.to.map(sinkWidth)))
+      : 0;
+    const inBottom = inCursor > 0 ? inCursor - SUBTREE_GAP : h;
+    const outBottom = outCursor > 0 ? outCursor - (VAR_PITCH - VAR_H) : h;
+    const subtreeH = Math.max(h, inBottom, outBottom, nestedSinksBottom);
+    return { box, w, h, inY, outY, childTop, children, sinkTops, sideWidth, subtreeH };
+  };
+
+  const out: Placed[] = [];
+  const emitPlan = (plan: BoxPlan, right: number, top: number) => {
+    const { box, w, h, inY, outY, childTop, children, sinkTops, sideWidth } = plan;
+    const x = right - w - (sideWidth ? sideWidth + OUT_GAP : 0);
+    out.push({ id: box.id, x, y: top, w, h, inY, outY });
+    box.inputs.forEach((pin, i) => {
+      const cTop = childTop[i];
+      if (cTop === null || cTop === undefined) return;
+      if (pin.src?.t === "operand" && pin.src.varId !== null) {
+        const ow = varWidth(pin.src.text);
         out.push({
-          id: src.varId,
+          id: pin.src.varId,
           x: x - OPERAND_GAP - ow,
-          y,
+          y: top + cTop,
           w: ow,
           h: VAR_H,
         });
-        cursor = y + VAR_PITCH;
-      } else if (src?.t === "box") {
-        const index = Math.max(
-          0,
-          src.box.outputs.findIndex((o) => o.formal === src.output),
-        );
-        const y = Math.max(cursor, pinY - (30 + 20 * index));
-        cursor = layBox(src.box, x - BOX_GAP, y) + 10;
+      } else if (pin.src?.t === "box" && children[i]) {
+        emitPlan(children[i]!, x - BOX_GAP, top + cTop);
       }
     });
-    // Leave the path from the inner output to the parent's input unobstructed.
-    let sinks = nested ? top + h + 10 : top;
     box.outputs.forEach((o, j) => {
-      sinks = sinksAt(x + w + OUT_GAP, top + 30 + 20 * j, o.to, sinks);
+      const tops = sinkTops[j] ?? [];
+      o.to.forEach((s, k) => {
+        out.push({
+          id: s.id,
+          x: x + w + OUT_GAP,
+          y: top + (tops[k] ?? 0),
+          w: sinkWidth(s),
+          h: VAR_H,
+        });
+      });
     });
-    return Math.max(top + h, cursor - 10, sinks - 10);
   };
-  if (root.t === "box") layBox(root.box, 0, 0);
-  else {
+
+  if (root.t === "box") {
+    emitPlan(planBox(root.box, false), 0, 0);
+  } else {
     const ow = root.src?.varId != null ? varWidth(root.src.text) : 0;
     if (root.src?.varId != null)
       out.push({
@@ -1115,13 +1212,13 @@ function emitRoot(
     const inputs = b.inputs
       .map(
         (pin, i) =>
-          `<${q("variable")} formalParameter="${escapeAttr(pin.formal)}"${pin.negated ? ' negated="true"' : ""}>${pointIn(pin.src, 30 + 20 * i)}${pinExtras("inputVariables", pin.formal)}</${q("variable")}>`,
+          `<${q("variable")} formalParameter="${escapeAttr(pin.formal)}"${pin.negated ? ' negated="true"' : ""}>${pointIn(pin.src, p.inY?.[i] ?? FIRST_PIN + PIN_PITCH * i)}${pinExtras("inputVariables", pin.formal)}</${q("variable")}>`,
       )
       .join("");
     const outputs = b.outputs
       .map(
         (o, i) =>
-          `<${q("variable")} formalParameter="${escapeAttr(o.formal)}"${o.negated ? ' negated="true"' : ""}><${q("connectionPointOut")}>${rel(p.w, 30 + 20 * i)}</${q("connectionPointOut")}>${pinExtras("outputVariables", o.formal)}</${q("variable")}>`,
+          `<${q("variable")} formalParameter="${escapeAttr(o.formal)}"${o.negated ? ' negated="true"' : ""}><${q("connectionPointOut")}>${rel(p.w, p.outY?.[i] ?? FIRST_PIN + PIN_PITCH * i)}</${q("connectionPointOut")}>${pinExtras("outputVariables", o.formal)}</${q("variable")}>`,
       )
       .join("");
     parts.push(

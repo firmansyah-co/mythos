@@ -135,8 +135,14 @@ export function outputValue(live: FbdLive | null, network: number | null, from: 
 export function sizeOf(e: FbdElement): { w: number; h: number } {
   const given = (w: number, h: number) => ({ w: e.width ?? w, h: e.height ?? h });
   switch (e.kind) {
-    case 'block':
-      return given(100, 20 + 20 * Math.max(1, e.inputs.length, e.outputs.length));
+    case 'block': {
+      const pinMax = Math.max(
+        30,
+        ...e.inputs.map((p, i) => p.at?.y ?? 30 + 20 * i),
+        ...e.outputs.map((p, i) => p.at?.y ?? 30 + 20 * i)
+      );
+      return given(100, Math.max(20 + 20 * Math.max(1, e.inputs.length, e.outputs.length), pinMax + 10));
+    }
     case 'inVariable':
     case 'outVariable':
     case 'inOutVariable':
@@ -177,7 +183,8 @@ function ElementView({
   const ran = networkState(network, live);
   let symbol: ReactNode = null;
   let caption: string | null = null;
-  const pinY = (i: number) => e.y + 30 + 20 * i;
+  const inPinY = (i: number) => e.y + (e.inputs[i]?.at?.y ?? 30 + 20 * i);
+  const outPinY = (i: number) => e.y + (e.outputs[i]?.at?.y ?? 30 + 20 * i);
   switch (e.kind) {
     case 'block': {
       const isOperator = ['AND', 'OR', 'XOR', 'NOT'].includes((e.typeName ?? '').toUpperCase());
@@ -186,8 +193,8 @@ function ElementView({
           <BlockFrame x={e.x} y={e.y} w={w} h={h} name={e.typeName} isFunctionBlock={!!e.instanceName} isOperator={isOperator} />
           {e.inputs.map((pin, i) => (
             <g key={`in${i}`} data-testid="fbd-pin" data-pin={pin.formal ?? ''} data-negated={pin.negated ? 'true' : undefined}>
-              {!pin.negated && <path d={`M${e.x - 3} ${pinY(i)}H${e.x}`} stroke="var(--c-text)" strokeWidth={1.6} />}
-              <text x={e.x + 4} y={pinY(i) + 4} style={TEXT}>
+              {!pin.negated && <path d={`M${e.x - 3} ${inPinY(i)}H${e.x}`} stroke="var(--c-text)" strokeWidth={1.6} />}
+              <text x={e.x + 4} y={inPinY(i) + 4} style={TEXT}>
                 {pin.formal}
                 {pin.expression !== null && pin.connections.length === 0 && (
                   <>
@@ -196,19 +203,19 @@ function ElementView({
                   </>
                 )}
               </text>
-              {pin.negated && <circle cx={e.x - 4} cy={pinY(i)} r={4} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.55} />}
+              {pin.negated && <circle cx={e.x - 4} cy={inPinY(i)} r={4} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.55} />}
             </g>
           ))}
           {e.outputs.map((pin, i) => {
             const read = values.get(pin.formal.toUpperCase());
             return (
               <g key={`out${i}`} data-testid="fbd-pin" data-pin={pin.formal} data-negated={pin.negated ? 'true' : undefined}>
-                {!pin.negated && <path d={`M${e.x + w} ${pinY(i)}H${e.x + w + 3}`} stroke="var(--c-text)" strokeWidth={1.6} />}
-                <text x={e.x + w - 4} y={pinY(i) + 4} textAnchor="end" style={TEXT}>
+                {!pin.negated && <path d={`M${e.x + w} ${outPinY(i)}H${e.x + w + 3}`} stroke="var(--c-text)" strokeWidth={1.6} />}
+                <text x={e.x + w - 4} y={outPinY(i) + 4} textAnchor="end" style={TEXT}>
                   {pin.formal}
                 </text>
-                {pin.negated && <circle cx={e.x + w + 4} cy={pinY(i)} r={4} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.55} />}
-                {read && <OutputValue read={read} x={e.x + w + 10} y={pinY(i) - 4} from={e.localId} output={pin.formal.toUpperCase()} />}
+                {pin.negated && <circle cx={e.x + w + 4} cy={outPinY(i)} r={4} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.55} />}
+                {read && <OutputValue read={read} x={e.x + w + 10} y={outPinY(i) - 4} from={e.localId} output={pin.formal.toUpperCase()} />}
               </g>
             );
           })}
@@ -276,13 +283,16 @@ function ElementView({
         </text>
       )}
       {isVariable && own !== null && (
-        <text data-testid="fbd-variable-value" x={e.x + w / 2} y={e.y + h + 12} textAnchor="middle" style={{ ...TEXT, fill: STROKE[own.state] }}>
-          {own.text}
-        </text>
-      )}
-      {isVariable && own?.forced && (
-        <text data-testid="variable-forced" x={e.x + w / 2} y={e.y + h + 24} textAnchor="middle" style={{ ...TEXT, fill: 'var(--c-warn)' }}>
-          FORCED
+        <text x={e.x + w / 2} y={e.y + h + 8} textAnchor="middle" style={{ ...TEXT, fontSize: '10px', fill: STROKE[own.state] }}>
+          <tspan data-testid="fbd-variable-value">{own.text}</tspan>
+          {own.forced && (
+            <>
+              {' '}
+              <tspan data-testid="variable-forced" style={{ fill: 'var(--c-warn)' }}>
+                FORCED
+              </tspan>
+            </>
+          )}
         </text>
       )}
     </g>

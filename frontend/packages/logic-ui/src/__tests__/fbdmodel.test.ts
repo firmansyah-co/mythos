@@ -637,3 +637,52 @@ describe('the editor’s own check', () => {
     expect(problems.networks.get(0)).toEqual(['Nothing uses what the network computes: assign the output of its last box.']);
   });
 });
+
+describe('compact TIA Portal straight-pin layout', () => {
+  it('aligns every FBD operand, output, and nested block output straight horizontally on the 10-unit grid', () => {
+    const r = new Run(TEMPLATE('Main'));
+    // Network 1: OR(start, motor) -> AND.IN1, stop -> AND.IN2, AND.OUT -> motor
+    r.step((m) => addNetwork(m, 0, 0));
+    r.step((m) => insert(m, r.ids, network(0), { kind: 'box', type: 'AND' }, []));
+    const and = r.id;
+    r.step((m) => setPinOperand(m, r.ids, pin(0, and, 'IN1'), 'start'));
+    r.step((m) => setPinOperand(m, r.ids, pin(0, and, 'IN2'), 'stop'));
+    r.step((m) => insert(m, r.ids, element(0, and), { kind: 'assign' }, []));
+    r.step((m) => setSinkText(m, r.ids, 0, 0, r.id, 'motor'));
+    r.step((m) => insert(m, r.ids, pin(0, and, 'IN1'), { kind: 'box', type: 'OR' }, []));
+    const or = r.id;
+    r.step((m) => setPinOperand(m, r.ids, pin(0, or, 'IN1'), 'start'));
+    r.step((m) => setPinOperand(m, r.ids, pin(0, or, 'IN2'), 'motor'));
+    // Network 2: TON(motor, T#2s) -> Q => ready, ET => elapsed
+    r.step((m) => addNetwork(m, 0, 1));
+    r.step((m) => insert(m, r.ids, network(1), { kind: 'box', type: 'TON' }, []));
+    const ton = r.id;
+    r.step((m) => setInstance(m, r.ids, 0, 1, ton, 't1'));
+    r.step((m) => setPinOperand(m, r.ids, pin(1, ton, 'IN'), 'motor'));
+    r.step((m) => setPinOperand(m, r.ids, pin(1, ton, 'PT'), 'T#2s'));
+    r.step((m) => insert(m, r.ids, element(1, ton), { kind: 'assign' }, []));
+    r.step((m) => setSinkText(m, r.ids, 0, 1, r.id, 'ready'));
+    r.step((m) => addSink(m, r.ids, 0, 1, ton, 'ET', 'assign'));
+    r.step((m) => setSinkText(m, r.ids, 0, 1, r.id, 'elapsed'));
+
+    const parsed = readFbd(r.text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const elements = parsed.pous[0]!.elements;
+    const byId = new Map(elements.map((e) => [e.localId, e]));
+    for (const e of elements) {
+      expect([e.x % 10, e.y % 10], `${e.kind} ${e.localId} on grid`).toEqual([0, 0]);
+      e.inputs.forEach((input, index) => {
+        const endY = e.y + (input.at?.y ?? (e.kind === 'block' ? 30 + 20 * index : (e.height ?? 20) / 2));
+        for (const c of input.connections) {
+          const from = byId.get(c.from)!;
+          const out =
+            from.kind === 'block'
+              ? from.outputs.find((o) => o.formal.toUpperCase() === (c.formal ?? '').toUpperCase()) ?? from.outputs[0]
+              : from.outputs[0];
+          const startY = from.y + (out?.at?.y ?? (from.height ?? 20) / 2);
+          expect(startY, `straight wire ${c.from} -> ${e.localId}.${input.formal ?? ''}`).toBe(endY);
+        }
+      });
+    }
+  });
+});
