@@ -2972,6 +2972,14 @@ END_FUNCTION_BLOCK
         if (touch) await tapVisible('[data-testid="wire-target"]');
         else await drag(await center(`document.querySelector('[data-testid="wire-port"]')`),
           await center(`document.querySelector('[data-testid="wire-target"]')`), async () => {
+            // Refresh the list while holding the wire. The drag target must
+            // survive the render independently of the keyboard selection.
+            await evaluate(`(() => {
+              const picker = document.querySelector('.wire-choose');
+              picker.selectedIndex = 0;
+              picker.dispatchEvent(new Event('change', { bubbles: true }));
+            })()`);
+            await sleep(100);
             check('the FBD loose end moves to the new input and leaves an empty socket', await evaluate(`
               !!document.querySelector('.loose-wire .branch-port.is-target') &&
               document.querySelectorAll('.loose-wire .socket .is-armed').length === 1 &&

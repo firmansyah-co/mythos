@@ -136,8 +136,10 @@ export function LooseWire({ wire, connect, moves }: { wire: Wire; connect: () =>
   // The wire stays attached to the fixed pin. The loose end follows the
   // pointer, even when the drag started at the fixed pin.
   const anchor = moves?.fixed ?? tip?.socket ?? armed;
-  const target = tip ? tip.target : moves?.ports.find((p) => p.value === moves.preview);
-  const point = tip?.point ?? target;
+  // A picker change or a monitor update rebuilds the port objects mid-drag.
+  // Resolve the current pin again instead of comparing stale object references.
+  const target = moves?.ports.find((p) => p.value === (tip ? tip.target?.value : moves.preview));
+  const point = target ?? tip?.point;
   return (
     <g className="loose-wire" onClick={(e) => e.stopPropagation()}>
       {anchor && point && (
