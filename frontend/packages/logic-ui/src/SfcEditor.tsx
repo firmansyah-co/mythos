@@ -1,16 +1,20 @@
+import { useBranchGuard, type End } from './BranchRoute';
+import { LooseWire, useWire, WireTools, type Wire } from './WireEdit';
+import { endpoints, firstId, joinBranch, startBranch, type SfcBranch, type Start } from './sfcbranch';
+import { SfcBranchBar, SfcBranchTrace, type SfcDraft } from './SfcBranch';
 import { BranchChoice } from './BranchDraft';
 import { TextCall } from './CallCatalog';
 // The Sequential Function Chart editor (ADR-013 §2.8, §2.17, L3d-3), an engineer's; everyone else
 // gets the read-only view. It follows the FBD editor (FbdEditor.tsx), which follows the TIA
 // Portal's workflow by the owner's decision (2026-11-18); for a chart that is S7-GRAPH's sequence
 // editor: a step and a transition put as a pair, alternative and simultaneous branches opened and
-// closed at once, jumps, the end of a sequence; a transition's condition and a step's actions
+// joined at a chosen endpoint, jumps, the end of a sequence; a transition's condition and a step's actions
 // (qualifier, duration, action) edited where they are selected; the initial step marked; online
 // monitoring as the view draws it. IEC 61131-3's symbols (§6.7), never Siemens' artwork.
 //
 // The document is the model (sfcmodel.ts) written back into the TC6 text after every edit, and
 // the chart is drawn by the view (`SfcPouView`) from that text, with the live state the view
-// draws: what is on screen is what is saved and what compiles. The program is unsaved until Save,
+// draws. Branch drafts are overlays until joined. The program is unsaved until Save,
 // as Structured Text is.
 //
 // Keys, while the editor has the focus (ADR-013 §2.8 says why these):
@@ -20,7 +24,7 @@ import { TextCall } from './CallCatalog';
 //   Ctrl+R a new sequence · Enter the first field of the selection · Delete it
 //   Ctrl+Z undo · Ctrl+Y or Ctrl+Shift+Z redo · Ctrl+S save
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Plus, Redo, Trash2, Undo } from 'lucide-react';
 import type { Diagnostic } from './bridge';
 import { DeclareOffer, OperandField } from './LadderEditor';
@@ -31,7 +35,6 @@ import {
   addAction,
   addChart,
   addJump,
-  altBranch,
   check,
   declareVariable,
   endSequence,
@@ -46,14 +49,28 @@ import {
   setConditionNegated,
   setInitial,
   setJumpTarget,
-  simBranch,
   stepOfBlock,
   type Edited,
   type Problems,
   type Sel,
 } from './sfcedit';
 import { allSfcInstructions, SFC_KIT, useSfcPalette, type SfcInstruction } from './SfcInstructions';
-import { itemsOf, open, QUALIFIERS, shapeOf, stepsOf, TIMED, varsOfPou, write, type Assoc, type DocModel, type Item, type PouModel, type Source, type Step, type Trans } from './sfcmodel';
+import {
+  itemsOf,
+  open,
+  QUALIFIERS,
+  shapeOf,
+  stepsOf,
+  TIMED,
+  varsOfPou,
+  write,
+  type Assoc,
+  type DocModel,
+  type PouModel,
+  type Source,
+  type Step,
+  type Trans,
+} from './sfcmodel';
 import { NamedBodies, place, SfcPouView, type SfcLive } from './SfcView';
 
 interface Session {
@@ -134,6 +151,10 @@ export function SfcEditor({
   const [sel, setSel] = useState<Sel | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [focusReq, setFocusReq] = useState<{ key: FieldKey; token: number } | null>(null);
+  const [draft, setDraft] = useState<SfcBranch | null>(null);
+  const link = useWire(text);
+  const pending = !!draft || !!link.wire?.cut;
+  useBranchGuard(pending);
   const root = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<Session | null>(null);
   sessionRef.current = session;
@@ -141,6 +162,7 @@ export function SfcEditor({
   useEffect(() => {
     const now = sessionRef.current;
     if (now !== null && now.text === text) return;
+    setDraft(null);
     const next = start(text, now);
     if (typeof next === 'string') {
       setUnreadable(next);
@@ -214,8 +236,74 @@ export function SfcEditor({
 
   const backToChart = useCallback(() => root.current?.focus(), []);
 
+  function cancel() {
+    setDraft(null);
+    link.set(null);
+    setMessage(null);
+    root.current?.focus({ preventScroll: true });
+  }
+  function update(next: SfcBranch) {
+    setDraft(next);
+    setMessage(null);
+  }
+  function beginBranch(kind: Start, s: Sel, cut?: End) {
+    if (!session || !model) return;
+    const plan = startBranch(model, session.ids, s, kind, vars, cut);
+    if (typeof plan === 'string') return setMessage(plan);
+    if (!cut) link.set(null);
+    setSel(s);
+    update(plan);
+  }
+  function disconnect() {
+    const w = link.wire;
+    if (!w || !pou) return;
+    link.set({ ...w, cut: true });
+    for (const end of ['from', 'to'] as const) {
+      const id = end === 'from' ? w.to : w.from;
+      const at = locate(pou, id);
+      if (at?.owner && (end === 'from' ? at.owner.div === w.from : at.owner.conv === w.to)) {
+        if (at.owner.conv !== null && at.owner.branches.every((b) => at.owner?.t === 'sim' || b.at(-1)?.t === 'trans'))
+          beginBranch('move', { kind: 'el', pou: pouIndex, id }, end);
+        return;
+      }
+    }
+  }
+  function choose(end: End, value: number) {
+    if (!draft) return;
+    const options = endpoints(draft);
+    if (!(end === 'from' ? options.starts : options.ends).some((s) => s.value === value)) {
+      return setMessage(draft.alt ? 'Pick a highlighted step on this sequence.' : 'Pick a highlighted transition on this sequence.');
+    }
+    const loose = end === draft.loose ? undefined : draft.loose;
+    const next = {
+      ...draft,
+      loose,
+      picking: loose ?? ('to' as const),
+      ...(end === 'from' ? { from: value, to: draft.to !== null && draft.to > value ? draft.to : null } : { to: value }),
+    };
+    update(next);
+    if (link.wire?.cut && !loose && next.to !== null) finish(next);
+  }
+  function finish(plan: SfcBranch | null = draft) {
+    if (!plan || !session) return;
+    const ends = endpoints(plan).ends;
+    const to = plan.to ?? (plan.moving ? null : ((ends.find((s) => s.value === plan.originalJoin) ?? ends[0])?.value ?? null));
+    const edit = joinBranch({ ...plan, to }, session.ids, vars);
+    if (!edit.ok) return setMessage(edit.error);
+    commit(() => edit);
+    cancel();
+  }
+  const routing: SfcDraft | null = draft
+    ? { plan: draft, update, choose, pick: (picking) => update({ ...draft, picking }), finish: () => finish(), cancel, ...endpoints(draft) }
+    : null;
+
   const place_ = useCallback(
     (instruction: SfcInstruction, where: Sel | null) => {
+      if (pending) {
+        if (draft && !draft.moving && !draft.fixed && instruction.spec === 'pair') return update({ ...draft, extra: draft.extra + 1 });
+        return setMessage('Finish or cancel the open connection first.');
+      }
+      link.set(null);
       const now = sessionRef.current;
       if (!now) return;
       const s = where ?? sel ?? { kind: 'chart' as const, pou: pouIndex, chart: 0 };
@@ -225,9 +313,8 @@ export function SfcEditor({
         case 'pair':
           return commit((m, ids) => insertPair(m, ids, pouIndex, s, vars), true);
         case 'alt':
-          return commit((m, ids) => altBranch(m, ids, pouIndex, s, vars), true);
         case 'sim':
-          return commit((m, ids) => simBranch(m, ids, pouIndex, s, vars), true);
+          return beginBranch(spec, s);
         case 'jump':
           return commit((m, ids) => addJump(m, ids, pouIndex, s), true);
         case 'end':
@@ -241,7 +328,7 @@ export function SfcEditor({
           return undefined;
       }
     },
-    [sel, pouIndex, vars, commit]
+    [sel, pouIndex, vars, commit, pending, draft, model]
   );
 
   const all = useMemo(() => allSfcInstructions(), []);
@@ -256,6 +343,23 @@ export function SfcEditor({
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!session || !model || !pou) return;
+    if (e.key === 'Escape' && (pending || link.wire)) {
+      e.preventDefault();
+      cancel();
+      return;
+    }
+    if (pending) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !(e.target as Element).closest('input,textarea')) {
+        e.preventDefault();
+        cancel();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
     const target = e.target as HTMLElement;
     if (target !== root.current && target.closest('input, textarea, select, button, dialog')) return;
     const key = `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`;
@@ -264,6 +368,8 @@ export function SfcEditor({
       e.preventDefault();
       f();
     };
+    if (link.wire && (key === 'Delete' || key === 'Backspace')) return run(disconnect);
+    if (link.wire && key.startsWith('Arrow')) link.set(null);
     if (fav && editable) return run(() => place_(fav, null));
     switch (key) {
       case 'Ctrl+z':
@@ -338,10 +444,17 @@ export function SfcEditor({
       <div className="toolbar ld-editor__bar" role="toolbar" aria-label="Favourites" data-testid="sfc-favourites">
         <Favourites kit={SFC_KIT} />
         <span className="toolbar__sep" aria-hidden />
-        <button type="button" className="btn" data-testid="sfc-undo" disabled={session.at === 0} onClick={() => travel(-1)} title="Undo (Ctrl+Z)">
+        <button type="button" className="btn" data-testid="sfc-undo" disabled={pending || session.at === 0} onClick={() => travel(-1)} title="Undo (Ctrl+Z)">
           <Undo size={13} aria-hidden /> Undo
         </button>
-        <button type="button" className="btn" data-testid="sfc-redo" disabled={session.at >= session.history.length - 1} onClick={() => travel(1)} title="Redo (Ctrl+Y)">
+        <button
+          type="button"
+          className="btn"
+          data-testid="sfc-redo"
+          disabled={pending || session.at >= session.history.length - 1}
+          onClick={() => travel(1)}
+          title="Redo (Ctrl+Y)"
+        >
           <Redo size={13} aria-hidden /> Redo
         </button>
       </div>
@@ -360,7 +473,9 @@ export function SfcEditor({
               aria-selected={i === pouIndex}
               className="inspector__tab"
               data-testid="sfc-pou-tab"
+              disabled={pending}
               onClick={() => {
+                link.set(null);
                 setPouIndex(i);
                 setSel(null);
               }}
@@ -404,8 +519,10 @@ export function SfcEditor({
                   type="button"
                   className="btn btn--flat"
                   data-testid="sfc-chart-select"
+                  disabled={pending}
                   aria-pressed={sel?.kind === 'chart' && sel.chart === n}
                   onClick={() => {
+                    link.set(null);
                     setSel({ kind: 'chart', pou: pouIndex, chart: n });
                     root.current?.focus({ preventScroll: true });
                   }}
@@ -415,8 +532,19 @@ export function SfcEditor({
               ))}
             </div>
           )}
+          {link.wire && !draft && <WireTools wire={link.wire} disconnect={disconnect} reconnect={cancel} cancel={cancel} />}
           {drawnPou && (
             <ChartView
+              draft={routing}
+              cut={link.wire?.cut && !draft ? link.wire : null}
+              onReconnect={cancel}
+              onWire={(e) => {
+                if (pending || !link.select(e)) return false;
+                setSel(null);
+                setMessage(null);
+                root.current?.focus({ preventScroll: true });
+                return true;
+              }}
               pou={pou}
               drawn={drawnPou}
               pouIndex={pouIndex}
@@ -425,6 +553,16 @@ export function SfcEditor({
               sel={sel?.pou === pouIndex ? sel : null}
               problems={problems}
               onSelect={(s) => {
+                if (draft) {
+                  if (s.kind === 'el')
+                    choose(
+                      draft.picking,
+                      draft.track.findIndex((item) => firstId(item) === s.id)
+                    );
+                  return;
+                }
+                if (link.wire?.cut) return;
+                link.set(null);
                 setSel(s);
                 setMessage(null);
                 root.current?.focus({ preventScroll: true });
@@ -436,8 +574,10 @@ export function SfcEditor({
               }}
             />
           )}
-          {sel?.pou === pouIndex && sel.kind === 'el' && (
+          {routing && <SfcBranchBar draft={routing} />}
+          {!pending && sel?.pou === pouIndex && sel.kind === 'el' && (
             <Fields
+              onBranch={(kind) => beginBranch(kind, sel)}
               pou={pou}
               pouIndex={pouIndex}
               sel={sel}
@@ -458,7 +598,7 @@ export function SfcEditor({
             </p>
           )}
           {drawnPou && <NamedBodies pou={drawnPou} diagnostics={mine} />}
-          {sel?.kind !== 'el' && (
+          {!pending && !link.wire && sel?.kind !== 'el' && (
             <p className="muted" data-testid="sfc-hint">
               Select a step or a transition: a new step and transition, a branch or a jump go after it, and its fields are shown here.
             </p>
@@ -469,10 +609,12 @@ export function SfcEditor({
   );
 }
 
-const firstId = (item: Item): number => (item.t === 'step' ? item.step.id : item.t === 'trans' ? item.trans.id : item.t === 'jump' ? item.id : item.div);
-
 /** The chart drawn by the view, with the selection and the editor's own marks over it. */
 function ChartView({
+  draft,
+  cut,
+  onReconnect,
+  onWire,
   pou,
   drawn,
   pouIndex,
@@ -484,6 +626,10 @@ function ChartView({
   onDrop,
 }: {
   pou: PouModel;
+  draft: SfcDraft | null;
+  cut: Wire | null;
+  onReconnect: () => void;
+  onWire: (e: MouseEvent) => boolean;
   drawn: SfcPou;
   pouIndex: number;
   live: SfcLive | null;
@@ -543,11 +689,14 @@ function ChartView({
     <div
       className="ld-network__diagram sfc-editor__chart"
       ref={holder}
+      style={draft ? { paddingBottom: 70 + draft.plan.extra * 26 } : undefined}
       data-testid="sfc-editor-chart"
       role="group"
       aria-label="Sequence diagram"
       tabIndex={0}
-      onClick={(e) => onSelect(selectionAt(e.target as Element))}
+      onClick={(e) => {
+        if (!onWire(e)) onSelect(selectionAt(e.target as Element));
+      }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -564,6 +713,8 @@ function ChartView({
           height={svg.getAttribute('height') ?? undefined}
           aria-hidden
         >
+          {cut && <LooseWire wire={cut} connect={onReconnect} />}
+          {draft && <SfcBranchTrace draft={draft} placed={placed} />}
           {selected.map((id) => {
             const p = boxOf(id);
             return p ? (
@@ -646,6 +797,7 @@ function TextArea({ label, testId, value, focusToken, onFocused, onCommit, onLea
 
 /** The fields of the selection: a step with its actions, a transition's condition, a jump's target, a divergence. */
 function Fields({
+  onBranch,
   pou,
   pouIndex,
   sel,
@@ -667,6 +819,7 @@ function Fields({
   compiler: Diagnostic[];
   focus: { key: FieldKey; token: number } | null;
   onFocused: () => void;
+  onBranch: (kind: Start) => void;
   onEdit: (f: (m: DocModel, ids: Ids) => Edited, focus?: boolean) => void;
   onSelect: (s: Sel) => void;
   onDeclare: (name: string, type: string, section: Section) => void;
@@ -705,16 +858,15 @@ function Fields({
       >
         <ArrowRight size={12} aria-hidden />
       </button>
+      <button type="button" className="btn" data-testid="sfc-move-branch" onClick={() => onBranch('move')}>
+        Move branch
+      </button>
       <button type="button" className="btn btn--flat" data-testid="sfc-delete-branch" onClick={() => onEdit((m) => removeBranch(m, pi, sel))}>
         <Trash2 size={12} aria-hidden /> Delete the branch
       </button>
     </span>
   ) : null;
-  const branchChoice = (
-    <BranchChoice
-      onPick={(kind) => onEdit((m, ids) => (kind === 'alt' ? altBranch(m, ids, pi, sel, vars) : simBranch(m, ids, pi, sel, vars)), true)}
-    />
-  );
+  const branchChoice = <BranchChoice onPick={onBranch} />;
   const deleteButton = (what: string) => (
     <button type="button" className="btn btn--flat" data-testid="sfc-delete" onClick={() => onEdit((m) => remove(m, pi, { kind: 'el', pou: pi, id: sel.id }))} title="Delete (Delete)">
       <Trash2 size={12} aria-hidden /> Delete {what}
@@ -784,15 +936,16 @@ function Fields({
       <span>
         {item.t === 'sel' ? 'Alternative branches (selection)' : 'Simultaneous branches'}: {item.branches.length}
       </span>
+      <button type="button" className="btn btn--flat" data-testid="sfc-add-branch" onClick={() => onBranch(item.t === 'sel' ? 'alt' : 'sim')}>
+        <Plus size={12} aria-hidden /> Branch
+      </button>
       <button
         type="button"
         className="btn btn--flat"
-        data-testid="sfc-add-branch"
-        onClick={() => onEdit((m, ids) => (item.t === 'sel' ? altBranch(m, ids, pi, sel, vars) : simBranch(m, ids, pi, sel, vars)), true)}
+        data-testid="sfc-delete"
+        onClick={() => onEdit((m) => remove(m, pi, sel))}
+        title="Keeps the first branch that meets the convergence; deletes the others"
       >
-        <Plus size={12} aria-hidden /> Branch
-      </button>
-      <button type="button" className="btn btn--flat" data-testid="sfc-delete" onClick={() => onEdit((m) => remove(m, pi, sel))} title="Keeps the first branch that meets the convergence; deletes the others">
         <Trash2 size={12} aria-hidden /> Delete the other branches
       </button>
       {branchTools}

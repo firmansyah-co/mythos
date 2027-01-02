@@ -224,29 +224,12 @@
 }
 
 .ld-selection-tools,
-.ld-branch-draft,
 .sfc-branch-choice,
 .sfc-branch-choice [role='group'] {
   display: flex;
   gap: 6px;
   align-items: center;
   flex-wrap: wrap;
-}
-.ld-branch-draft {
-  padding: 8px 12px;
-  background: var(--c-select);
-  border-block: 1px solid var(--c-rule);
-}
-.ld-branch-draft span {
-  flex: 1 1 160px;
-}
-.ld-branch-draft input,
-.ld-branch-draft select {
-  max-width: 100%;
-  min-width: 0;
-}
-.ld-branch-draft input {
-  flex: 1 1 124px;
 }
 .ld-selection-tools {
   margin-top: 4px;

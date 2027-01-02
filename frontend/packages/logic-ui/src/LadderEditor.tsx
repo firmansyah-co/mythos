@@ -9,7 +9,7 @@
 //
 // The document is the model (ldmodel.ts) written back into the TC6 text after every edit, and
 // what is drawn is that text as the viewer reads it (`PouView`, network by network): what is on
-// screen is what is saved. The program is unsaved until Save, as Structured Text is.
+// screen is the source plus any temporary wiring overlay. Only completed edits enter the source.
 //
 // Keys, while the editor has the focus (TIA's for the favourites):
 //   Shift+F2 normally open contact · Shift+F3 normally closed contact · Shift+F7 coil
@@ -24,7 +24,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { NetworkHeader, focusLabel } from './NetworkHeader';
 import { Plus, Redo, Undo } from 'lucide-react';
-import { BranchDraft } from './BranchDraft';
+import { useBranchGuard, type End } from './BranchRoute';
+import { useWire, LooseWire, WireTools, type Wire } from './WireEdit';
+import { contact, ladderDestination, openPath, ladderTrack, joinPath, type LadderBranch } from './ldbranch';
+import { LadderBranchBar, LadderBranchTrace, type LadderDraft } from './LadderBranch';
 import { CallCatalog } from './CallCatalog';
 import { instanceName, type CallChoice } from './calls';
 import { treeCall } from './treeCall';
@@ -32,8 +35,6 @@ import type { Diagnostic } from './bridge';
 import { findBox, type BoxDef } from './ldcatalog';
 import {
   addNetwork,
-  branch,
-  branchContact,
   moveInstruction,
   check,
   declarationFor,
@@ -455,7 +456,10 @@ export function LadderEditor({
   const [unreadable, setUnreadable] = useState<string | null>(null);
   const [pouIndex, setPouIndex] = useState(0);
   const [sel, setSel] = useState<Sel | null>(null);
-  const [mark, setMark] = useState<{ pou: number; net: number; id: number } | null>(null);
+  const [draft, setDraft] = useState<LadderBranch | null>(null);
+  const link = useWire(text);
+  const pending = !!draft || !!link.wire?.cut;
+  useBranchGuard(pending);
   const [message, setMessage] = useState<string | null>(null);
   /** What an edit did beside the document, said until the next edit: an instance data block saved to the project. */
   const [note, setNote] = useState<string | null>(null);
@@ -470,6 +474,7 @@ export function LadderEditor({
   useEffect(() => {
     const now = sessionRef.current;
     if (now !== null && now.text === text) return;
+    setDraft(null);
     const next = start(text, now);
     if (typeof next === 'string') {
       setUnreadable(next);
@@ -480,7 +485,6 @@ export function LadderEditor({
     setUnreadable(null);
     setSession(next);
     setSel(null);
-    setMark(null);
     // The POU shown stays while the document has it as an LD body; else the PROGRAM's.
     setPouIndex((at) => {
       if (next.source.pous[at]?.ld) return at;
@@ -506,6 +510,10 @@ export function LadderEditor({
     () => [...(pouSource?.vars ?? []), ...(pou?.declared ?? []).map((d) => ({ name: d.name, type: d.type, section: d.section }))],
     [pouSource, pou]
   );
+  const stagedVars = [
+    ...vars,
+    ...(draft?.parts.flatMap(({ call }) => (call?.instance && call.declare ? [{ name: call.instance, type: call.def.name, section: 'localVars' }] : [])) ?? []),
+  ];
   const suggestions = useMemo(() => operands(vars, own), [vars, own]);
   const problems = useMemo(() => (pou ? check(pou, vars, own, library) : null), [pou, vars, own, library]);
   const ladder = useMemo(() => (session ? readLadder(session.text) : null), [session]);
@@ -516,16 +524,20 @@ export function LadderEditor({
    * one event (an operand and its declaration) both stay.
    */
   const commit = useCallback(
-    (make: (m: DocModel, ids: Ids) => Edited, focus = false): string | null => {
+    (make: (m: DocModel, ids: Ids) => Edited, focus = false, joining = false): string | null => {
       const now = sessionRef.current;
       if (!now) return 'The document is not open.';
       setNote(null);
+      if (pending && !joining) {
+        const why = 'Finish or cancel the open connection first.';
+        setMessage(why);
+        return why;
+      }
       const edited = make(now.history[now.at] as DocModel, now.ids);
       if (!edited.ok) {
         setMessage(edited.error);
         return edited.error;
       }
-      setMark(null);
       setMessage(null);
       const history = [...now.history.slice(0, now.at + 1), edited.model];
       const written = write(now.source, edited.model, now.ids);
@@ -538,7 +550,7 @@ export function LadderEditor({
       onText(written.text);
       return null;
     },
-    [onText]
+    [onText, pending]
   );
 
   /** An edit that was not made, and why: no note of an earlier one stays beside it. */
@@ -559,7 +571,6 @@ export function LadderEditor({
       sessionRef.current = next;
       setSession(next);
       setSel(null);
-      setMark(null);
       setMessage(null);
       setNote(null);
       onText(written.text);
@@ -569,62 +580,157 @@ export function LadderEditor({
 
   const backToDiagram = useCallback(() => root.current?.focus(), []);
 
-  const place = useCallback(
-    (instruction: Instruction, where: Sel | null, choice?: CallChoice) => {
-      if (!sessionRef.current) return;
-      const s = where ?? sel;
-      if (instruction.id === 'box') {
-        const target = s ?? { kind: 'network' as const, pou: pouIndex, net: 0 };
-        setCatalogAt({ selection: target, source: sessionRef.current.text });
+  function cancel() {
+    setDraft(null);
+    link.set(null);
+    setMessage(null);
+    setCatalogAt(null);
+    root.current?.focus({ preventScroll: true });
+  }
+  function startPath(s: Sel | null, move = false, cut?: End) {
+    const rung = s && pou?.networks[s.net]?.rung;
+    if (!s || !rung) return refuse('Select a point in an editable network.');
+    const plan = openPath(rung, s, move);
+    if (typeof plan === 'string') return refuse(plan);
+    setSel(s);
+    setDraft(cut ? { ...plan, picking: cut, to: cut === 'to' ? null : plan.to, loose: cut } : plan);
+    if (!cut) link.set(null);
+    setMessage(null);
+    root.current?.focus({ preventScroll: true });
+  }
+  function disconnect() {
+    const w = link.wire;
+    if (!w) return;
+    const rung = pou?.networks[w.net]?.rung;
+    link.set({ ...w, cut: true });
+    if (!rung) return;
+    for (const end of ['from', 'to'] as const) {
+      const id = end === 'from' ? w.to : w.from;
+      const at = locate(rung, id);
+      if (!at?.path.length) continue;
+      const lane = seriesAt(rung, at.path);
+      if (lane && at.index === (end === 'from' ? 0 : lane.length - 1)) {
+        startPath({ kind: 'element', id, to: null, net: w.net, pou: pouIndex }, true, end);
         return;
       }
-      if (instruction.spec === 'branch-open') {
-        if (s?.kind !== 'element') {
-          setMessage('Select the element a branch opens at.');
-          return;
-        }
-        setSel(s);
-        setMark({ pou: s.pou, net: s.net, id: s.id });
-        setMessage(null);
+    }
+  }
+  function changeDraft(plan: LadderBranch) {
+    setDraft(plan);
+    setMessage(null);
+  }
+  function choose(end: End, index: number) {
+    if (!draft || index < 0) return;
+    const original = pou?.networks[draft.net]?.rung;
+    const stops = original && ladderTrack(original, draft);
+    if (!stops || index > stops.track.length || (end === 'from' && index === stops.track.length)) return refuse('Pick a highlighted point on this path.');
+    if (end === 'to' && index <= draft.from) return refuse('Choose a join after the start on this path.');
+    const loose = draft.loose === end ? undefined : draft.loose;
+    const next = {
+      ...draft,
+      loose,
+      waiting: false,
+      picking: loose ?? ('to' as const),
+      ...(end === 'from' ? { from: index, to: draft.to !== null && draft.to > index ? draft.to : null } : { to: index }),
+    };
+    changeDraft(next);
+    if (link.wire?.cut && !loose && next.to !== null) finish(next);
+  }
+  function appendInput(plan: LadderBranch) {
+    return plan.input.operand.trim() ? [...plan.parts, plan.input] : plan.parts;
+  }
+  function append() {
+    if (!draft || !draft.input.operand.trim()) return;
+    changeDraft({ ...draft, parts: appendInput(draft), input: contact() });
+    root.current?.focus({ preventScroll: true });
+  }
+  function finish(plan: LadderBranch, parts = appendInput(plan), focus = false) {
+    if (plan.moving && !plan.loose && plan.from === plan.moving.at && plan.to === plan.moving.join) return cancel();
+    if (plan.loose) return refuse('Connect the loose end before applying.');
+    if (plan.to === null && !plan.moving) {
+      if (plan.parts.length && !plan.input.operand.trim()) return refuse('Choose a point to rejoin the rung.');
+      append();
+      return;
+    }
+    const why = commit((m, ids) => joinPath(m, ids, plan, vars, parts), focus, true);
+    if (!why) cancel();
+  }
+  function place(instruction: Instruction, where: Sel | null, choice?: CallChoice) {
+    if (!sessionRef.current) return;
+    const s = where ?? sel;
+    if (!pending) link.set(null);
+    if (instruction.spec === 'branch-open') return pending ? refuse('Finish or cancel the draft first.') : startPath(s);
+    if (instruction.spec === 'branch-close') {
+      if (link.wire?.cut && !draft) return refuse('Reconnect the highlighted ports first.');
+      if (!draft) {
+        if (s?.kind !== 'element') return refuse('Select a run of instructions first.');
+        const rung = pou?.networks[s.net]?.rung;
+        if (!rung) return;
+        const plan = openPath(rung, s);
+        if (typeof plan === 'string') return refuse(plan);
+        changeDraft({ ...plan, to: plan.to ?? plan.from + 1, waiting: true });
         return;
       }
-      if (instruction.spec === 'branch-close') {
-        const opened = mark && s?.kind === 'element' && mark.pou === s.pou && mark.net === s.net ? mark.id : null;
-        commit((m) => branch(m, s, opened));
-        setMark(null);
-        return;
-      }
-      if (instruction.spec === 'label') {
-        if (!s) {
-          setMessage('Select the network the label is for.');
-          return;
-        }
-        focusLabel(root.current, s.net+1);
-        return;
-      }
+      const next = { ...draft, to: draft.to ?? draft.from + 1 };
+      if (!draft.moving && !appendInput(next).length) return changeDraft({ ...next, waiting: true });
+      return finish(next);
+    }
+    if (draft?.moving || link.wire?.cut) return refuse('Finish or cancel this connection first.');
+    if (instruction.id === 'box' || (draft && !choice && typeof instruction.spec === 'object' && instruction.spec.kind === 'box' && !instruction.spec.type)) {
+      const target = s ?? { kind: 'network' as const, pou: pouIndex, net: 0 };
+      setCatalogAt({ selection: target, source: sessionRef.current.text });
+      return;
+    }
+    if (draft) {
       const spec = instruction.spec;
-      const def = spec.kind === 'box' ? findBox(spec.type, own) : null;
-      if (def?.kind === 'functionBlock' && pou?.pouType === 'function') {
-        return refuse('A stateless function cannot own a function block instance.');
+      if (typeof spec !== 'object' || spec.kind === 'return' || spec.kind === 'jump') return refuse('Use a contact, call or coil in this branch.');
+      const parts = appendInput(draft);
+      if (parts.at(-1)?.spec.kind === 'coil') return refuse('The coil ends this path.');
+      if (spec.kind === 'box') {
+        const def = findBox(spec.type, own);
+        if (!def || (pou?.pouType === 'function' && def.kind === 'functionBlock')) return refuse('Select a compatible function.');
+        const fb = def.kind === 'functionBlock';
+        const call = choice?.instance ? choice : { def, instance: fb ? instanceName(def.name, stagedVars) : undefined, declare: fb, text: '' };
+        const part = { spec, call, operand: '' };
+        if (draft.waiting) return finish(draft, [...parts, part], true);
+        changeDraft({ ...draft, parts: [...parts, part], input: contact() });
+      } else {
+        const input = { spec, operand: '' };
+        if (draft.waiting) return finish(draft, [...parts, input], true);
+        changeDraft({ ...draft, parts, input });
+        queueMicrotask(() => root.current?.querySelector<HTMLInputElement>('[aria-label="Parallel operand"]')?.focus());
       }
-      commit((m, ids) => {
-        const first = choice && s?.kind === 'network' && !m.pous[s.pou]?.networks.length ? addNetwork(m, s.pou, 0) : null;
-        if (first && !first.ok) return first;
-        const edited = insert(first?.model ?? m, ids, s, spec, own);
-        if (!edited.ok || def?.kind !== 'functionBlock' || edited.sel?.kind !== 'element') return edited;
-        const name = choice?.instance ?? instanceName(def.name, vars);
-        const named = setInstance(edited.model, ids, edited.sel.pou, edited.sel.id, name);
-        if (!named.ok) return named;
-        if (choice?.declare) {
-          const declared = declareVariable(named.model, edited.sel.pou, { name, type: def.name, section: 'localVars' }, vars);
-          if (!declared.ok) return declared;
-          return { ...declared, sel: edited.sel };
-        }
-        return { ...named, sel: edited.sel };
-      }, true);
-    },
-    [sel, mark, own, vars, commit, pouIndex, pou?.pouType, refuse]
-  );
+      return;
+    }
+    if (instruction.spec === 'label') {
+      if (!s) {
+        setMessage('Select the network the label is for.');
+        return;
+      }
+      focusLabel(root.current, s.net + 1);
+      return;
+    }
+    const spec = instruction.spec;
+    const def = spec.kind === 'box' ? findBox(spec.type, own) : null;
+    if (def?.kind === 'functionBlock' && pou?.pouType === 'function') {
+      return refuse('A stateless function cannot own a function block instance.');
+    }
+    commit((m, ids) => {
+      const first = choice && s?.kind === 'network' && !m.pous[s.pou]?.networks.length ? addNetwork(m, s.pou, 0) : null;
+      if (first && !first.ok) return first;
+      const edited = insert(first?.model ?? m, ids, s, spec, own);
+      if (!edited.ok || def?.kind !== 'functionBlock' || edited.sel?.kind !== 'element') return edited;
+      const name = choice?.instance ?? instanceName(def.name, vars);
+      const named = setInstance(edited.model, ids, edited.sel.pou, edited.sel.id, name);
+      if (!named.ok) return named;
+      if (choice?.declare) {
+        const declared = declareVariable(named.model, edited.sel.pou, { name, type: def.name, section: 'localVars' }, vars);
+        if (!declared.ok) return declared;
+        return { ...declared, sel: edited.sel };
+      }
+      return { ...named, sel: edited.sel };
+    }, true);
+  }
 
   const all: Instruction[] = useMemo(() => allInstructions(own), [own]);
 
@@ -644,6 +750,16 @@ export function LadderEditor({
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!session || !model || !pou) return;
+    if (e.key === 'Escape' && !catalogAt && (pending || link.wire)) {
+      e.preventDefault();
+      cancel();
+      return;
+    }
+    if (pending && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const target = e.target as HTMLElement;
     if (target !== root.current && target.closest('input, textarea, select, button, dialog')) return;
     const key = `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`;
@@ -652,7 +768,15 @@ export function LadderEditor({
       e.preventDefault();
       f();
     };
+    if (!pending && link.wire && (key === 'Delete' || key === 'Backspace')) return run(disconnect);
+    if (link.wire && !pending && key.startsWith('Arrow')) link.set(null);
     if (fav) return run(() => place(fav, null));
+    if (pending) {
+      if (key === 'Ctrl+z' || key === 'Ctrl+Z') return run(cancel);
+      if (key === 'Enter' && draft) return run(() => finish(draft));
+      if (key === 'Ctrl+s' || key === 'Ctrl+S' || key === 'Delete') return run(() => refuse('Finish or cancel the draft first.'));
+      return;
+    }
     const net = sel?.net ?? 0;
     switch (key) {
       case 'Ctrl+z':
@@ -669,8 +793,6 @@ export function LadderEditor({
       case 'Ctrl+r':
       case 'Ctrl+R':
         return run(() => commit((m) => addNetwork(m, pouIndex, sel ? sel.net + 1 : pou.networks.length)));
-      case 'Escape':
-        return run(() => setMark(null));
       case 'Delete':
         return run(() => commit((m) => remove(m, sel)));
       case 'Enter':
@@ -723,29 +845,45 @@ export function LadderEditor({
 
   const isProgram = program !== null ? pou.name.toLowerCase() === program.toLowerCase() : pou.pouType === 'program';
   const drawnOf = session.drawn[pouIndex] ?? [];
-  const range =
-    mark && sel?.kind === 'element' && mark.pou === sel.pou && mark.net === sel.net
-      ? { ...sel, id: mark.id, to: sel.to ?? sel.id }
-      : null;
   function selectPoint(s: Sel) {
-    if (mark) {
-      if (s.kind !== 'element' || mark.pou !== s.pou || mark.net !== s.net)
-        return refuse('Select the last contact on the same path or cancel.');
-      const draft = { ...s, id: mark.id, to: s.to ?? s.id };
-      const valid = branch(model!, draft);
-      if (!valid.ok) return refuse(valid.error);
-      setSel(draft);
-    } else setSel(s);
-    setMessage(null);
+    if (draft) {
+      const rung = pou?.networks[draft.net]?.rung;
+      const target = rung && ladderDestination(rung, draft, s);
+      if (target == null) return refuse('Choose a point on the same path.');
+      choose(draft.picking, target);
+    } else if (link.wire?.cut) {
+      if (s.kind === 'element' && s.net === link.wire.net && (s.id === link.wire.from || s.id === link.wire.to)) cancel();
+      else refuse('Reconnect the highlighted ports first.');
+    } else {
+      link.set(null);
+      setSel(s);
+      setMessage(null);
+    }
     root.current?.focus({ preventScroll: true });
   }
+  const rung = draft && pou.networks[draft.net]?.rung;
+  const track = rung && draft && ladderTrack(rung, draft);
+  const editing: LadderDraft | null =
+    draft && track
+      ? {
+          plan: draft,
+          track,
+          vars: suggestions,
+          choose,
+          update: changeDraft,
+          cancel,
+          append,
+          finish: () => finish(draft),
+          call: () => setCatalogAt({ selection: sel ?? { kind: 'network', pou: pouIndex, net: draft.net }, source: text }),
+        }
+      : null;
 
   return (
     <div className="ld-editor" data-testid="ld-editor" tabIndex={0} ref={root} onKeyDown={onKey} aria-label="Ladder Diagram editor">
       {catalogAt && catalogAt.source === text && (
         <CallCatalog
           site="ld"
-          vars={vars}
+          vars={stagedVars}
           own={own}
           exclude={pouSource.name}
           stateless={pou.pouType === 'function'}
@@ -767,16 +905,24 @@ export function LadderEditor({
       <div className="toolbar ld-editor__bar" role="toolbar" aria-label="Favourites" data-testid="ld-favourites">
         <Favourites />
         <span className="toolbar__sep" aria-hidden />
-        <button type="button" className="btn" data-testid="ld-undo" disabled={session.at === 0} onClick={() => travel(-1)} title="Undo (Ctrl+Z)">
+        <button type="button" className="btn" data-testid="ld-undo" disabled={pending || session.at === 0} onClick={() => travel(-1)} title="Undo (Ctrl+Z)">
           <Undo size={13} aria-hidden /> Undo
         </button>
-        <button type="button" className="btn" data-testid="ld-redo" disabled={session.at >= session.history.length - 1} onClick={() => travel(1)} title="Redo (Ctrl+Y)">
+        <button
+          type="button"
+          className="btn"
+          data-testid="ld-redo"
+          disabled={pending || session.at >= session.history.length - 1}
+          onClick={() => travel(1)}
+          title="Redo (Ctrl+Y)"
+        >
           <Redo size={13} aria-hidden /> Redo
         </button>
         <button
           type="button"
           className="btn"
           data-testid="ld-add-network"
+          disabled={pending}
           onClick={() => commit((m) => addNetwork(m, pouIndex, sel ? sel.net + 1 : pou.networks.length))}
           title="Add a network after the selected one (Ctrl+R)"
         >
@@ -793,18 +939,6 @@ export function LadderEditor({
           {message}
         </p>
       )}
-      {range && (
-        <BranchDraft
-          key={range.id}
-          vars={suggestions}
-          cancel={() => {
-            setMark(null);
-            setMessage(null);
-            setSel({ ...range, to: null });
-          }}
-          place={(operand, negated) => commit((m, ids) => branchContact(m, ids, range, operand, negated))}
-        />
-      )}
       <div className="ld-editor__body">
         <div className="ld-editor__networks" data-testid="ld-networks">
           {ldPous.length > 1 && (
@@ -817,6 +951,7 @@ export function LadderEditor({
                   aria-selected={i === pouIndex}
                   className="inspector__tab"
                   data-testid="ld-pou-tab"
+                  disabled={pending}
                   onClick={() => {
                     setPouIndex(i);
                     setSel(null);
@@ -853,18 +988,19 @@ export function LadderEditor({
                 problems={problems}
                 count={pou.networks.length}
                 onSelect={selectPoint}
-                preview={range?.net === n}
-                onSpan={(first, last) => {
-                  const draft: Sel = { kind: 'element', pou: pouIndex, net: n, id: first, to: last };
-                  const valid = branch(model, draft);
-                  if (!valid.ok) return refuse(valid.error);
-                  setSel(draft);
-                  setMark({ pou: pouIndex, net: n, id: first });
+                draft={editing?.plan.net === n ? editing : null}
+                cut={link.wire?.cut && link.wire.net === n && !draft ? link.wire : null}
+                onReconnect={cancel}
+                onWire={(e) => {
+                  if (pending || !net.rung || !link.select(e, n)) return false;
+                  setSel(null);
                   setMessage(null);
+                  root.current?.focus({ preventScroll: true });
+                  return true;
                 }}
-                onReorder={(id, destination) =>
-                  commit((m) => moveInstruction(m, { kind: 'element', pou: pouIndex, net: n, id, to: null }, destination))
-                }
+                onStart={(s, move) => startPath(s, move)}
+                onSpan={(first, last) => !pending && startPath({ kind: 'element', pou: pouIndex, net: n, id: first, to: last })}
+                onReorder={(id, destination) => commit((m) => moveInstruction(m, { kind: 'element', pou: pouIndex, net: n, id, to: null }, destination))}
                 onDrop={(s) => {
                   const fromTree = treeCall.current;
                   if (fromTree) {
@@ -889,7 +1025,8 @@ export function LadderEditor({
                 onDelete={() => commit((m) => remove(m, { kind: 'network', pou: pouIndex, net: n }))}
                 onInsertAbove={() => commit((m) => addNetwork(m, pouIndex, n))}
               >
-                {sel?.pou === pouIndex && sel.net === n && sel.kind === 'element' && (
+                {link.wire?.net === n && !draft && <WireTools wire={link.wire} disconnect={disconnect} reconnect={cancel} cancel={cancel} />}
+                {!pending && sel?.pou === pouIndex && sel.net === n && sel.kind === 'element' && (
                   <ElementFields
                     key={`${sel.id}`}
                     el={findEl(model, pouIndex, sel.id)?.el ?? null}
@@ -918,7 +1055,13 @@ export function LadderEditor({
               </NetworkView>
             );
           })}
-          <button type="button" className="btn btn--flat" onClick={() => commit((m) => addNetwork(m, pouIndex, pou.networks.length))} data-testid="ld-add-network-end">
+          <button
+            type="button"
+            className="btn btn--flat"
+            onClick={() => commit((m) => addNetwork(m, pouIndex, pou.networks.length))}
+            data-testid="ld-add-network-end"
+            disabled={pending}
+          >
             <Plus size={13} aria-hidden /> Add network
           </button>
         </div>
@@ -940,7 +1083,11 @@ function NetworkView({
   problems,
   count,
   onSelect,
-  preview,
+  draft,
+  cut,
+  onReconnect,
+  onWire,
+  onStart,
   onSpan,
   onReorder,
   onDrop,
@@ -961,7 +1108,11 @@ function NetworkView({
   problems: ReturnType<typeof check> | null;
   count: number;
   onSelect: (s: Sel) => void;
-  preview: boolean;
+  draft: LadderDraft | null;
+  cut: Wire | null;
+  onReconnect: () => void;
+  onWire: (e: React.MouseEvent) => boolean;
+  onStart: (s: Sel, move: boolean) => void;
   onSpan: (first: number, last: number) => void;
   onReorder: (id: number, destination: number) => void;
   onDrop: (s: Sel) => void;
@@ -1020,18 +1171,19 @@ function NetworkView({
   const leftRail = view?.view.elements.find((e) => e.kind === 'leftPowerRail');
   const railRight = leftRail ? leftRail.x + (leftRail.width ?? 3) : 3;
   const gaps = net.rung ? gapsOf(net.rung, places, railRight) : [];
-  const selected = sel?.kind === 'element' && net.rung ? (() => {
-    const at = locate(net.rung, sel.id);
-    const end = locate(net.rung, sel.to ?? sel.id);
-    const series = at ? seriesAt(net.rung, at.path) : null;
-    if (!at || !end || !series || at.path.join() !== end.path.join()) return [sel.id];
-    const [a, b] = [Math.min(at.index, end.index), Math.max(at.index, end.index)];
-    return series.slice(a, b + 1).flatMap((item) => (item.t === 'el' ? [item.el.id] : item.branches.flatMap(elementsOf).map((e) => e.id)));
-  })() : [];
-  const spanBoxes = selected.flatMap((id) => places.get(id) ?? []);
-  const first = spanBoxes[0],
-    last = spanBoxes.at(-1);
-  const bend = first ? Math.max(...spanBoxes.map((p) => p.y + p.h)) + 11 : 0;
+  const selected =
+    sel?.kind === 'element' && net.rung
+      ? (() => {
+          const at = locate(net.rung, sel.id);
+          const end = locate(net.rung, sel.to ?? sel.id);
+          const series = at ? seriesAt(net.rung, at.path) : null;
+          if (!at || !end || !series || at.path.join() !== end.path.join()) return [sel.id];
+          const [a, b] = [Math.min(at.index, end.index), Math.max(at.index, end.index)];
+          return series.slice(a, b + 1).flatMap((item) => (item.t === 'el' ? [item.el.id] : item.branches.flatMap(elementsOf).map((e) => e.id)));
+        })()
+      : [];
+  const preview = !!draft || !!cut;
+  const bottom = Math.max(50, ...[...places.values()].map((p) => p.y + p.h));
   const start = useRef<{ id: number; pointer: number; x: number; y: number } | null>(null);
   const suppress = useRef(false);
   const selectedAt = sel?.kind === 'element' && net.rung ? locate(net.rung, sel.id) : null;
@@ -1073,6 +1225,7 @@ function NetworkView({
         </p>
       )}
       <div
+        style={draft ? { paddingBottom: 64 } : undefined}
         className="ld-network__diagram"
         role="group"
         aria-label={`Network ${number} diagram`}
@@ -1085,7 +1238,7 @@ function NetworkView({
             suppress.current = false;
             return;
           }
-          selectAt(e.target as Element, e.shiftKey);
+          if (!onWire(e)) selectAt(e.target as Element, e.shiftKey);
         }}
         onPointerDown={(e) => {
           suppress.current = false;
@@ -1151,64 +1304,57 @@ function NetworkView({
               </rect>
             ) : null;
           })}
-          {preview && first && last && (
-            <path
-              data-testid="ld-path-preview"
-              d={`M${first.x - 9} ${first.line} V${bend} H${last.x + last.w + 9} V${last.line}`}
-              stroke="var(--c-focus)"
-              strokeDasharray="4 3"
-              strokeWidth={2}
-              fill="none"
-            />
-          )}
-          {gaps.map((g) => (
-            <rect
-              key={`g${g.path.join('.')}:${g.index}`}
-              className="ld-gap"
-              data-testid="ld-gap"
-              onPointerDown={(e) => {
-                if (e.pointerType !== 'mouse' || e.button !== 0 || !net.rung) return;
-                e.currentTarget.setPointerCapture(e.pointerId);
-              }}
-              onPointerUp={(e) => {
-                if (e.pointerType !== 'mouse' || !e.currentTarget.hasPointerCapture(e.pointerId) || !net.rung) return;
-                const dest = nearest(e.clientX, e.clientY);
-                if (!dest || g.index === dest.index || g.path.join() !== dest.path.join()) return;
-                const lane = seriesAt(net.rung, g.path);
-                const a = lane?.[Math.min(g.index, dest.index)],
-                  b = lane?.[Math.max(g.index, dest.index) - 1];
-                if (a?.t === 'el' && b?.t === 'el') {
-                  suppress.current = true;
-                  onSpan(a.el.id, b.el.id);
-                }
-              }}
-              data-path={g.path.join('.')}
-              data-index={g.index}
-              data-selected={sameGap(sel, g) ? 'true' : undefined}
-              x={g.x - 5}
-              y={g.y - 5}
-              width={10}
-              height={10}
-              fill={sameGap(sel, g) ? 'var(--c-focus)' : 'var(--c-surface)'}
-              stroke="var(--c-text-muted)"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (suppress.current) {
-                  suppress.current = false;
-                  return;
-                }
-                onSelect({ kind: 'gap', pou: pouIndex, net: n, path: g.path, index: g.index });
-              }}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onDrop({ kind: 'gap', pou: pouIndex, net: n, path: g.path, index: g.index });
-              }}
-            >
-              <title>Insert here</title>
-            </rect>
-          ))}
+          {draft && <LadderBranchTrace draft={draft} places={places} bottom={bottom} rail={railRight} />}
+          {cut && <LooseWire wire={cut} connect={onReconnect} />}
+          {!preview &&
+            gaps.map((g) => (
+              <rect
+                key={`g${g.path.join('.')}:${g.index}`}
+                className="ld-gap"
+                data-testid="ld-gap"
+                onPointerDown={(e) => {
+                  if (e.pointerType !== 'mouse' || e.button !== 0 || !net.rung) return;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onPointerUp={(e) => {
+                  if (e.pointerType !== 'mouse' || !e.currentTarget.hasPointerCapture(e.pointerId) || !net.rung) return;
+                  const dest = nearest(e.clientX, e.clientY);
+                  if (!dest || g.index === dest.index || g.path.join() !== dest.path.join()) return;
+                  const lane = seriesAt(net.rung, g.path);
+                  const a = lane?.[Math.min(g.index, dest.index)],
+                    b = lane?.[Math.max(g.index, dest.index) - 1];
+                  if (a?.t === 'el' && b?.t === 'el') {
+                    suppress.current = true;
+                    onSpan(a.el.id, b.el.id);
+                  }
+                }}
+                data-path={g.path.join('.')}
+                data-index={g.index}
+                data-selected={sameGap(sel, g) ? 'true' : undefined}
+                x={g.x - 5}
+                y={g.y - 5}
+                width={10}
+                height={10}
+                fill={sameGap(sel, g) ? 'var(--c-focus)' : 'var(--c-surface)'}
+                stroke="var(--c-text-muted)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (suppress.current) {
+                    suppress.current = false;
+                    return;
+                  }
+                  onSelect({ kind: 'gap', pou: pouIndex, net: n, path: g.path, index: g.index });
+                }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDrop({ kind: 'gap', pou: pouIndex, net: n, path: g.path, index: g.index });
+                }}
+              >
+                <title>Insert here</title>
+              </rect>
+            ))}
         </Overlay>
       </div>
       {(problems?.networks.get(n) ?? []).map((p) => (
@@ -1216,15 +1362,28 @@ function NetworkView({
           {p}
         </p>
       ))}
-      {here?.t === 'el' && selectedAt && !preview && ['block', 'contact'].includes(here.el.kind) && (
+      {draft && <LadderBranchBar draft={draft} />}
+      {sel?.kind === 'gap' && !preview && (
         <div className="ld-selection-tools">
-          <button className="btn" type="button" onClick={() => onSpan(here.el.id, here.el.id)}>
+          <button className="btn" type="button" onClick={() => onStart(sel, false)}>
+            Branch here
+          </button>
+        </div>
+      )}
+      {here?.t === 'el' && selectedAt && !preview && ['block', 'contact', 'coil'].includes(here.el.kind) && (
+        <div className="ld-selection-tools">
+          <button className="btn" type="button" onClick={() => sel && onStart(sel, false)}>
             Branch
           </button>
+          {!!selectedAt.path.length && (
+            <button className="btn" type="button" onClick={() => sel && onStart(sel, true)}>
+              Move branch
+            </button>
+          )}
           <button
             className="btn"
             type="button"
-            disabled={selectedAt.index === 0}
+            disabled={here.el.kind === 'coil' || selectedAt.index === 0}
             onClick={() => onReorder(here.el.id, selectedAt.index - 1)}
           >
             Move left
@@ -1232,7 +1391,7 @@ function NetworkView({
           <button
             className="btn"
             type="button"
-            disabled={selectedAt.index + 1 === (serial?.length ?? 0)}
+            disabled={here.el.kind === 'coil' || selectedAt.index + 1 === (serial?.length ?? 0)}
             onClick={() => onReorder(here.el.id, selectedAt.index + 1)}
           >
             Move right

@@ -640,24 +640,6 @@ export function declarationFor(
 /** The standard boxes the palette offers. */
 export const STANDARD_BOXES = STANDARD;
 
-/** A graphical shortcut must never leave a bypass wire while waiting for the operand. */
-export function branchContact(model: DocModel, ids: Ids, sel: Sel, operand: string, negated: boolean): Edited {
-  if (!operand.trim()) return { ok: false, error: 'Choose a BOOL operand.' };
-  const rung = model.pous[sel.pou]?.networks[sel.net]?.rung;
-  if (!rung || sel.kind !== 'element') return { ok: false, error: 'Select a contact or a call.' };
-  const range = rangeOf(rung, sel);
-  if (typeof range === 'string') return { ok: false, error: range };
-  const series = seriesAt(rung, range.path);
-  if (!series || (range.to === series.length - 1 && atRungEnd(rung, range.path)) || series.slice(range.from, range.to + 1).some(isOutput))
-    return { ok: false, error: 'End the path before an output or another instruction where both paths rejoin.' };
-  const fork = branch(model, sel);
-  if (!fork.ok) return fork;
-  const placed = insert(fork.model, ids, fork.sel, { kind: 'contact', negated }, []);
-  if (!placed.ok || placed.sel?.kind !== 'element') return placed;
-  const changed = setOperand(placed.model, ids, placed.sel.pou, placed.sel.id, operand);
-  return changed.ok ? { ...changed, sel: placed.sel } : changed;
-}
-
 /** A drag may only reorder a series. Never rewire a parallel or move an output. */
 export function moveInstruction(model: DocModel, sel: Extract<Sel, { kind: 'element' }>, destination: number): Edited {
   const m = clone(model);

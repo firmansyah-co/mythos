@@ -244,6 +244,68 @@ describe('building a sequence', () => {
     expect(useModuleUi.getState().taskCards[PANES.instructions]).toBeUndefined();
   });
 
+  it('routes an alternative to a later step, keeps IDs on disconnect and moves its join back in one undo step', async () => {
+    const { container } = await opened(tank());
+    for (const name of ['Fill', 'Drain']) {
+      click(item(container, 'pair'));
+      field(name);
+    }
+    const initial = source();
+    clickSvg(named(container, 'Start'));
+    click(item(container, 'alt'));
+    type(document.activeElement, 'stop');
+    expect(byTestId(container, 'sfc-path-preview')).toBeTruthy();
+    expect(container.querySelector<HTMLSelectElement>('[aria-label="Branch join"]')!.value).toBe('');
+    expect(container.querySelector<HTMLButtonElement>('.editor__tools .btn--primary')!.disabled).toBe(true);
+    clickSvg(drawn(container, transitions(container)[0]!));
+    expect(byTestId(container, 'sfc-edit-error')?.textContent).toContain('step');
+    expect(source()).toBe(initial);
+    clickSvg(named(container, 'Drain'));
+    click(byTestId(container, 'sfc-join'));
+    expect(chart(source())).toBe('Start* sel{ -FALSE- Fill -FALSE- | -stop- } Drain');
+    const saved = source();
+    const bar = container.querySelector('[data-kind="selectionConvergence"]')!.getAttribute('data-local-id');
+    const exits = container.querySelectorAll(`[data-testid="sfc-link"][data-to="${bar}"]`);
+    const id = Number(exits[1]!.getAttribute('data-from'));
+    clickSvg(exits[1]!);
+    press('Delete');
+    expect(container.querySelectorAll('path.is-disconnected')).toHaveLength(1);
+    expect(source()).toBe(saved);
+    expect(drawn(container, id)).toBeTruthy();
+    clickSvg(named(container, 'Fill'));
+    expect(byTestId(container, 'sfc-branch-draft')).toBeNull();
+    expect(chart(source())).toBe('Start* sel{ -FALSE- | -stop- } Fill -FALSE- Drain');
+    expect(drawn(container, id)).toBeTruthy();
+    click(byTestId(container, 'sfc-undo'));
+    expect(chart(source())).toBe(chart(saved));
+  });
+
+  it('keeps simultaneous paths provisional, extends the draft and reconnects a serial cut with two taps', async () => {
+    const { container } = await opened(tank());
+    click(item(container, 'pair'));
+    field('Fill');
+    const before = source();
+    clickSvg(container.querySelector('[data-testid="sfc-link"]'));
+    press('Backspace');
+    expect(container.querySelectorAll('[data-testid="wire-port"]')).toHaveLength(2);
+    const sockets = container.querySelectorAll('[data-testid="wire-port"]');
+    clickSvg(sockets[0]!);
+    expect(sockets[0]!.querySelector('.is-armed')).toBeTruthy();
+    clickSvg(sockets[1]!);
+    expect(byTestId(container, 'wire-tools')).toBeNull();
+    expect(source()).toBe(before);
+    clickSvg(named(container, 'Fill'));
+    click(item(container, 'sim'));
+    expect(byTestId(container, 'sfc-branch-draft')).toBeTruthy();
+    type(document.activeElement, 'Parallel');
+    click(item(container, 'pair'));
+    expect(source()).toBe(before);
+    click(byTestId(container, 'sfc-join'));
+    expect(chart(source())).toMatch(/^Start\* -FALSE- sim\{ Fill \| Parallel -FALSE- \w+ \} -FALSE- \w+$/);
+    click(byTestId(container, 'sfc-undo'));
+    expect(chart(source())).toBe(chart(before));
+  });
+
   it('adds an FB to an inline ST action and only offers Boolean FCs for transitions', async () => {
     const { container } = await opened(tank());
     clickSvg(drawn(container, 1));

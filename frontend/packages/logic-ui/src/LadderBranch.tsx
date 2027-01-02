@@ -1,0 +1,197 @@
+import { useId } from 'react';
+import { Plus, X } from 'lucide-react';
+import { BranchRoute, RouteFields, type Port, type End } from './BranchRoute';
+import { ladderTrack, type LadderBranch, type Part } from './ldbranch';
+import { elementsOf } from './ldedit';
+import type { Item, VarInfo } from './ldmodel';
+
+export interface LadderDraft {
+  plan: LadderBranch;
+  track: NonNullable<ReturnType<typeof ladderTrack>>;
+  update: (plan: LadderBranch) => void;
+  choose: (end: End, value: number) => void;
+  finish: () => void;
+  append: () => void;
+  call: () => void;
+  cancel: () => void;
+  vars: VarInfo[];
+}
+const describe = (p: Part) => p.call?.instance ?? p.call?.def.name ?? p.operand;
+export function LadderBranchBar({ draft: d }: { draft: LadderDraft }) {
+  const id = useId();
+  const { plan: p, track } = d;
+  const spec = p.input.spec;
+  const variant = spec.kind === 'coil' ? 'coil' : spec.kind === 'contact' ? (spec.edge ?? (spec.negated ? 'nc' : 'no')) : 'no';
+  const output = p.parts.at(-1)?.spec.kind === 'coil';
+  const change = (input: Part) => d.update({ ...p, input });
+  return (
+    <div className="branch-bar ld-branch-draft" data-testid="ld-branch-open">
+      <div className="branch-title">
+        <strong>{p.moving ? 'Move branch' : p.to === null ? 'Open branch' : 'Parallel path'}</strong>
+        <span>
+          {p.waiting
+            ? 'Insert the first instruction.'
+            : p.picking === 'from'
+              ? 'Pick the new start.'
+              : p.to === null
+                ? 'Tap a node or drag + to join.'
+                : 'Drag either end or choose a point.'}
+        </span>
+      </div>
+      <RouteFields route={p} starts={track.starts} ends={track.ends} pick={(picking) => d.update({ ...p, picking })} choose={d.choose} />
+      {!p.moving && (
+        <>
+          {!!p.parts.length && (
+            <div className="branch-parts">
+              {p.parts.map((part, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  className="btn"
+                  aria-label={`Remove ${describe(part)} from draft`}
+                  onClick={() => d.update({ ...p, parts: p.parts.filter((_, j) => j !== i) })}
+                >
+                  {describe(part)}
+                  <X size={13} />
+                </button>
+              ))}
+            </div>
+          )}
+          {!output && (
+            <div className="branch-input">
+              <select
+                aria-label="Parallel contact"
+                value={variant}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  change({
+                    ...p.input,
+                    spec:
+                      v === 'coil'
+                        ? { kind: 'coil' }
+                        : v === 'rising' || v === 'falling'
+                          ? { kind: 'contact', edge: v }
+                          : { kind: 'contact', negated: v === 'nc' },
+                  });
+                }}
+              >
+                <option value="no">NO · Open</option>
+                <option value="nc">NC · Closed</option>
+                <option value="rising">Rising</option>
+                <option value="falling">Falling</option>
+                <option value="coil">Coil</option>
+              </select>
+              <input
+                list={id}
+                placeholder="BOOL operand"
+                aria-label="Parallel operand"
+                autoCapitalize="none"
+                value={p.input.operand}
+                onChange={(e) => change({ ...p.input, operand: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (p.to !== null) d.finish();
+                    else d.append();
+                  }
+                }}
+              />
+              <datalist id={id}>
+                {d.vars
+                  .filter((v) => v.type.toUpperCase() === 'BOOL')
+                  .map((v) => (
+                    <option key={v.name} value={v.name} />
+                  ))}
+              </datalist>
+              <button
+                type="button"
+                className="btn"
+                title="Append instruction"
+                aria-label="Append instruction"
+                disabled={!p.input.operand.trim()}
+                onClick={d.append}
+              >
+                <Plus size={16} />
+              </button>
+              <button type="button" className="btn" aria-label="Fn · Append function or function block" onClick={d.call}>
+                Fn
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      <div className="branch-buttons">
+        <button
+          type="button"
+          className="btn btn--primary"
+          disabled={!!p.loose || (p.moving && p.to === null) || (!p.moving && !p.parts.length && !p.input.operand.trim())}
+          onClick={d.finish}
+        >
+          {p.moving ? 'Apply move' : p.to === null ? 'Add to branch' : 'Add path'}
+        </button>
+        <button type="button" className="btn" onClick={d.cancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+type Box = { x: number; y: number; w: number; h: number; line: number };
+export function LadderBranchTrace({ draft: d, places, bottom, rail }: { draft: LadderDraft; places: Map<number, Box>; bottom: number; rail: number }) {
+  const {
+    plan: p,
+    track: { track, held, starts, ends },
+  } = d;
+  const parts = p.input.operand.trim() ? [...p.parts, p.input] : p.parts;
+  const existing = held ? elementsOf(held) : [];
+  const names = held ? existing.map((e) => e.operand || e.instance || e.typeName) : parts.map(describe);
+  const boxes = (item: Item | undefined) => (item ? elementsOf([item]).flatMap((e) => places.get(e.id) ?? []) : []);
+  const port = (value: number) => {
+    const before = boxes(track[value - 1]);
+    const after = boxes(track[value]);
+    const left = before.length ? Math.max(...before.map((b) => b.x + b.w)) : rail;
+    const right = after.length ? Math.min(...after.map((b) => b.x)) : left + 44;
+    const y = boxes(track[0])[0]?.line ?? 50;
+    return { x: (left + right) / 2, y };
+  };
+  const markers = (list: typeof starts): Port[] => list.map((stop) => ({ ...stop, ...port(stop.value) }));
+  const y = bottom + 36;
+  const start = port(p.from);
+  const tip = { x: start.x + Math.max(54, 68 * names.length + 28), y };
+  const end = p.to === null ? tip : port(p.to);
+  const width = Math.max(36, end.x - start.x);
+  return (
+    <g data-testid="ld-path-preview">
+      <BranchRoute
+        route={p}
+        starts={markers(starts)}
+        ends={markers(ends)}
+        free={tip}
+        looseStart={{ x: start.x, y: y - 20 }}
+        choose={d.choose}
+        pick={(picking) => d.update({ ...p, picking })}
+        line={(a, b, open) => `M${a.x} ${a.y}V${y}H${b.x}${open ? '' : 'V' + b.y}`}
+      />
+      {names.map((name, i) => {
+        const x = start.x + (width * (i + 0.5)) / names.length;
+        const spec = existing[i] ?? parts[i]?.spec;
+        const symbol =
+          spec?.kind === 'coil'
+            ? '( )'
+            : spec?.kind === 'box' || spec?.kind === 'block'
+              ? '[Fn]'
+              : spec?.kind === 'contact' && spec.negated
+                ? '|/|'
+                : '| |';
+        return (
+          <g key={i} transform={`translate(${x} ${y})`} className="branch-symbol">
+            <rect x="-13" y="-10" width="26" height="20" rx="3" />
+            <text y="4">{symbol}</text>
+            {width / names.length > 42 && <text y="-15">{name.slice(0, 8)}</text>}
+          </g>
+        );
+      })}
+    </g>
+  );
+}
