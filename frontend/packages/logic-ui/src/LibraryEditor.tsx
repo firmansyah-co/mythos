@@ -5,8 +5,9 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Save, Trash2, Undo2 } from 'lucide-react';
-import type { DiagnosticsPanel } from '@mythos/workbench-sdk';
+import type { DiagnosticsPanel, Panel } from '@mythos/workbench-sdk';
 import { host, mayEngineer, type Diagnostic } from './bridge';
+import { useDiagramInspector } from './diagramInspector';
 import { draw } from './draw';
 import { useFolders } from './folders';
 import { FbdEditor } from './FbdEditor';
@@ -31,6 +32,35 @@ import { composePlcopenInterface, parsePlcopenInterface, type PouVariableRow } f
 
 /** The owner of this editor's panel in the Diagnostics tab. */
 export const LIBRARY_DIAGNOSTICS_OWNER = 'logic-library-check';
+/** The owner of this editor's panel in the Inspector Properties tab (graphical library POUs). */
+export const LIBRARY_INSPECTOR_OWNER = 'logic-library-properties';
+
+function LibraryInspector({ name }: { name: string }) {
+  const selection = useDiagramInspector((s) => s.selection);
+  const setSlot = useDiagramInspector((s) => s.setSlot);
+  return (
+    <div className="logic-properties" data-testid="library-inspector">
+      {selection && (
+        <div className="diag-insp__bar">
+          <span className="diag-insp__tab is-active">
+            <span className="diag-insp__badge">{selection.badge}</span>
+            <span>{selection.title}</span>
+          </span>
+          <span className="muted mono diag-insp__lib-name">{name}</span>
+        </div>
+      )}
+      <div
+        ref={setSlot}
+        className="diag-insp__slot"
+        data-testid="diagram-inspector-slot"
+        style={selection ? undefined : { display: 'none' }}
+      />
+      {!selection && (
+        <p className="muted">Select an element on the diagram to edit its properties, pins, or parameters.</p>
+      )}
+    </div>
+  );
+}
 
 const NONE: Diagnostic[] = [];
 
@@ -223,6 +253,20 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
   }, [pending, name, phase, wentTo]);
 
   const mount = useMemo<DiagnosticsPanel['mount']>(() => (panel) => draw(panel, <CheckCard name={name} />), [name]);
+  const inspectorMount = useMemo<Panel>(
+    () => ({ title: `Library: ${name}`, mount: (panel) => draw(panel, <LibraryInspector name={name} />) }),
+    [name]
+  );
+  const isGraphical = doc !== undefined && doc.language !== 'st';
+  useEffect(() => {
+    if (!isGraphical) return undefined;
+    host().setInspector(LIBRARY_INSPECTOR_OWNER, inspectorMount);
+    const unregister = useDiagramInspector.getState().registerHost();
+    return () => {
+      unregister();
+      host().setInspector(LIBRARY_INSPECTOR_OWNER, null);
+    };
+  }, [isGraphical, inspectorMount]);
   const count = problemCount(doc);
   const countRef = useRef(count);
   countRef.current = count;

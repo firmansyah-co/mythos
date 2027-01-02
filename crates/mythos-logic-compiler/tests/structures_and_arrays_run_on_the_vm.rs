@@ -538,7 +538,7 @@ fn what_types_do_not_support_yet_is_refused_by_name() {
         ),
         (
             "TYPE P : STRUCT x : INT; END_STRUCT; END_TYPE PROGRAM Main VAR p : P := (x := 1); END_VAR END_PROGRAM",
-            "an initialiser list (name := value, …) for a structure or a function block instance is not supported yet",
+            "an initialiser list (name := value, …) for a structure is not supported yet",
         ),
         (
             "TYPE P : STRUCT x : INT; END_STRUCT := (x := 1); END_TYPE PROGRAM Main END_PROGRAM",

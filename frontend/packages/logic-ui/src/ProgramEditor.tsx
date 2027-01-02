@@ -60,6 +60,7 @@ import { VariablePanel, type Declarations } from './VariablePanel';
 import { draw } from './draw';
 import { readFbd, type Fbd } from './fbd';
 import { FbdEditor } from './FbdEditor';
+import { useDiagramInspector } from './diagramInspector';
 import { FBD_KIT } from './FbdInstructions';
 import { FbdView } from './FbdView';
 import { readLadder, type Ladder } from './ladder';
@@ -1885,10 +1886,14 @@ function RuntimeCard({ name }: { name: string }) {
   return <RuntimePanel name={name} state={runState(name, runtimes, program, version, unattributedOf(active, projectId, runtimes.runtimes))} busy={busy} />;
 }
 
-/** The program's properties in the inspector: what it is, its task, and removing it. */
+/** The program's properties in the inspector: selected diagram element (when any), or program task/runtime settings. */
 function ProgramProperties({ name, onRemoved }: { name: string; onRemoved: () => void }) {
   const doc = usePrograms((s) => s.programs.find((d) => d.entry.name === name));
   const busy = usePrograms((s) => s.busy !== null);
+  const selection = useDiagramInspector((s) => s.selection);
+  const view = useDiagramInspector((s) => s.view);
+  const setView = useDiagramInspector((s) => s.setView);
+  const setSlot = useDiagramInspector((s) => s.setSlot);
   if (!doc) {
     return (
       <p className="muted" data-testid="program-properties">
@@ -1897,16 +1902,54 @@ function ProgramProperties({ name, onRemoved }: { name: string; onRemoved: () =>
     );
   }
   const may = mayEngineer();
+  const isGraphical = doc.entry.language === 'ld' || doc.entry.language === 'fbd' || doc.entry.language === 'sfc';
+  const showElement = isGraphical && selection !== null && view === 'element';
   return (
     <div className="logic-properties" data-testid="program-properties">
-      <dl className="props">
-        <dt>Program</dt>
-        <dd className="mono">{name}</dd>
-        <dt>Language</dt>
-        <dd>{LANGUAGE[doc.entry.language] ?? doc.entry.language}</dd>
-      </dl>
-      <SettingsPanel doc={doc} readOnly={!may} />
-      {may && <RemovePanel name={name} busy={busy} onRemoved={onRemoved} />}
+      {isGraphical && selection && (
+        <div className="diag-insp__bar" role="tablist" aria-label="Properties scope">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={showElement}
+            className={`diag-insp__tab${showElement ? ' is-active' : ''}`}
+            data-testid="inspector-tab-element"
+            onClick={() => setView('element')}
+          >
+            <span className="diag-insp__badge">{selection.badge}</span>
+            <span>{selection.title}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!showElement}
+            className={`diag-insp__tab${!showElement ? ' is-active' : ''}`}
+            data-testid="inspector-tab-program"
+            onClick={() => setView('program')}
+          >
+            Program ({name})
+          </button>
+        </div>
+      )}
+      {isGraphical && (
+        <div
+          ref={setSlot}
+          className="diag-insp__slot"
+          data-testid="diagram-inspector-slot"
+          style={showElement ? undefined : { display: 'none' }}
+        />
+      )}
+      <div className={showElement ? 'diag-insp__program-below' : undefined}>
+        {showElement && <div className="diag-insp__sep">Program settings</div>}
+        <dl className="props">
+          <dt>Program</dt>
+          <dd className="mono">{name}</dd>
+          <dt>Language</dt>
+          <dd>{LANGUAGE[doc.entry.language] ?? doc.entry.language}</dd>
+        </dl>
+        <SettingsPanel doc={doc} readOnly={!may} />
+        {may && <RemovePanel name={name} busy={busy} onRemoved={onRemoved} />}
+      </div>
     </div>
   );
 }
@@ -2092,8 +2135,12 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
   useEffect(() => {
     if (!ready) return undefined;
     host().setInspector(PANES.program, properties);
-    return () => host().setInspector(PANES.program, null);
-  }, [ready, properties]);
+    const unregister = isLadder || isFbd || isSfc ? useDiagramInspector.getState().registerHost() : null;
+    return () => {
+      unregister?.();
+      host().setInspector(PANES.program, null);
+    };
+  }, [ready, properties, isLadder, isFbd, isSfc]);
   const checkMount = useMemo<Panel['mount']>(
     () => (panel) => draw(panel, <CheckCard name={name} goTo={(diagnostic) => goToRef.current(diagnostic)} />),
     [name]

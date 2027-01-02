@@ -299,6 +299,21 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
+- Logic 0.24.0 adds CODESYS-style function block parameters (`VAR_INPUT CONSTANT`),
+  hide/show unused pins in LD and FBD, and a clean canvas layout across LD, FBD
+  and SFC. Function blocks declare compile-time parameters in ST
+  (`VAR_INPUT CONSTANT`) or PLCopen TC6 (`<inputVars constant="true">`); local
+  instances override them via ST named initialiser lists or TC6 `<structValue>`
+  without editing the FB source, while the compiler refuses runtime writes,
+  call-site writes and retention on constant parameters. LD and FBD omit hidden
+  unused optional pins in TC6 XML with preserved `urn:mythos:logic:hidden-pins`
+  metadata to avoid false drift warnings while keeping wired, power and sole
+  outputs protected. All element property forms move out from underneath networks
+  and SFC charts into **Inspector → Properties**, paired with floating on-canvas
+  `P` (Parameters), `+N` (Pin visibility) and right-click context popovers and
+  double-click inline operand editing. Instance Data Blocks (`VAR_EXTERNAL`)
+  continue to use FB declared defaults until Data module per-block initial values
+  are implemented.
 - Logic 0.23.1 adopts compact TIA Portal straight-pin layout in LD and FBD.
   FBD lays out blocks on the 10-unit TC6 grid with 30 px pin spacing and
   stretches receiving inputs for nested subtrees so every operand, nested block

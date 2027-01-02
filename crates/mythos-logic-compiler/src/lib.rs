@@ -239,6 +239,17 @@ pub fn check_project(sources: &Sources) -> Result<Vec<DataLayout>, Vec<Diagnosti
         .collect())
 }
 
+/// A `VAR_INPUT CONSTANT` parameter of a library function block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryParameter {
+    /// As declared in the function block.
+    pub name: String,
+    /// Type name as a program writes it ([`mythos_logic_ir::Unit::ty_name`]).
+    pub ty: String,
+    /// Default IEC literal when declared on the function block, else `None`.
+    pub default: Option<String>,
+}
+
 /// The interface of a FUNCTION or FUNCTION_BLOCK of the project's library, as the compiler
 /// checked it ([`library_blocks`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,9 +258,11 @@ pub struct LibraryBlock {
     pub name: String,
     /// A FUNCTION_BLOCK; a FUNCTION when false.
     pub function_block: bool,
-    /// `(name, type)` of each `VAR_INPUT` variable, in declaration order, the name as
+    /// `(name, type)` of each non-constant `VAR_INPUT` variable, in declaration order, the name as
     /// declared and the type as a program writes it ([`mythos_logic_ir::Unit::ty_name`]).
     pub inputs: Vec<(String, String)>,
+    /// `VAR_INPUT CONSTANT` parameters of a function block, in declaration order. Empty for functions.
+    pub parameters: Vec<LibraryParameter>,
     /// `(name, type)` of each `VAR_OUTPUT` variable, likewise. Empty for a function.
     pub outputs: Vec<(String, String)>,
     /// A function's result type; `None` for a function block.
@@ -299,6 +312,53 @@ fn check_project_unit(sources: &Sources) -> Result<mythos_logic_ir::Unit, Vec<Di
     )
 }
 
+fn format_time_ns(ns: i64) -> String {
+    if ns == 0 {
+        return "T#0ms".to_string();
+    }
+    let neg = ns < 0;
+    let abs = ns.unsigned_abs();
+    let (val, unit) = if abs.is_multiple_of(3_600_000_000_000) {
+        (abs / 3_600_000_000_000, "h")
+    } else if abs.is_multiple_of(60_000_000_000) {
+        (abs / 60_000_000_000, "m")
+    } else if abs.is_multiple_of(1_000_000_000) {
+        (abs / 1_000_000_000, "s")
+    } else if abs.is_multiple_of(1_000_000) {
+        (abs / 1_000_000, "ms")
+    } else if abs.is_multiple_of(1_000) {
+        (abs / 1_000, "us")
+    } else {
+        (abs, "ns")
+    };
+    if neg {
+        format!("T#-{val}{unit}")
+    } else {
+        format!("T#{val}{unit}")
+    }
+}
+
+fn format_init(init: &mythos_logic_ir::Init) -> Option<String> {
+    use mythos_logic_ir::{Const, Init};
+    match init {
+        Init::Value(Const::Bool(b)) => Some(if *b { "TRUE" } else { "FALSE" }.to_string()),
+        Init::Value(Const::Int(n)) => Some(n.to_string()),
+        Init::Value(Const::Real(x)) => {
+            let s = format!("{x}");
+            if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+                Some(format!("{s}.0"))
+            } else {
+                Some(s)
+            }
+        }
+        Init::Value(Const::Time(ns)) => Some(format_time_ns(*ns)),
+        Init::Str(bytes) => std::str::from_utf8(bytes)
+            .ok()
+            .map(|s| format!("'{}'", s.replace('$', "$$").replace('\'', "$'"))),
+        Init::Elements(_) | Init::Texts(_) | Init::Instance(_) => None,
+    }
+}
+
 /// The functions and function blocks of `unit` that are not the standard library's, with
 /// their pins ([`library_blocks`]).
 fn blocks_of(unit: &mythos_logic_ir::Unit) -> Vec<LibraryBlock> {
@@ -314,8 +374,18 @@ fn blocks_of(unit: &mythos_logic_ir::Unit) -> Vec<LibraryBlock> {
                 .vars
                 .iter()
                 .map(|v| (pin(v), v))
-                .filter(|(_, v)| v.section == Section::Input && !v.hidden)
+                .filter(|(_, v)| v.section == Section::Input && !v.hidden && !v.constant)
                 .map(|(pin, _)| pin)
+                .collect(),
+            parameters: p
+                .vars
+                .iter()
+                .filter(|v| v.section == Section::Input && !v.hidden && v.constant)
+                .map(|v| LibraryParameter {
+                    name: v.name.clone(),
+                    ty: unit.ty_name(v.ty),
+                    default: v.init.as_ref().and_then(format_init),
+                })
                 .collect(),
             outputs: p
                 .vars
@@ -574,6 +644,7 @@ mod tests {
                 name: "Edge".to_string(),
                 function_block: true,
                 inputs: vec![("clk".to_string(), "BOOL".to_string())],
+                parameters: vec![],
                 outputs: vec![("q".to_string(), "BOOL".to_string())],
                 result: None,
             }]

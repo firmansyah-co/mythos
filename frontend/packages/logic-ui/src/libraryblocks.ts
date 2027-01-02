@@ -9,7 +9,7 @@
 // as the document's own POUs' are (ldmodel.ts `boxOfPou`), and the types kept as answered.
 
 import { findFbdBox } from './fbdcatalog';
-import type { BoxDef, PinDef } from './ldcatalog';
+import type { BoxDef, ParamDef, PinDef } from './ldcatalog';
 import type { Pin } from './library';
 import type { StoredCheck } from './librarystore';
 
@@ -38,7 +38,7 @@ export const NO_BLOCKS = "The project's library declares no function or function
 /** A block entry of the shape `check_logic_library` gives, its pin names upper-cased; `null` for any other. */
 type Checked =
   | { name: string; kind: 'function'; inputs: PinDef[]; outputs: PinDef[]; result: string }
-  | { name: string; kind: 'function_block'; inputs: PinDef[]; outputs: PinDef[]; result: null };
+  | { name: string; kind: 'function_block'; inputs: PinDef[]; outputs: PinDef[]; parameters?: ParamDef[]; result: null };
 
 const isText = (x: unknown): x is string => typeof x === 'string' && x !== '';
 
@@ -54,6 +54,20 @@ function pinsOf(list: unknown): PinDef[] | null {
   return out;
 }
 
+function paramsOf(list: unknown): ParamDef[] | undefined | null {
+  if (list === undefined) return undefined;
+  if (!Array.isArray(list)) return null;
+  const out: ParamDef[] = [];
+  for (const p of list as unknown[]) {
+    if (p === null || typeof p !== 'object') return null;
+    const obj = p as Record<string, unknown>;
+    if (!isText(obj.name) || !isText(obj.type)) return null;
+    if (obj.default !== undefined && typeof obj.default !== 'string') return null;
+    out.push({ name: obj.name, type: obj.type, ...(obj.default !== undefined ? { default: obj.default } : {}) });
+  }
+  return out;
+}
+
 function checked(entry: unknown): Checked | null {
   if (entry === null || typeof entry !== 'object') return null;
   const e = entry as Record<string, unknown>;
@@ -64,7 +78,11 @@ function checked(entry: unknown): Checked | null {
   if (e.kind === 'function' && isText(e.result) && outputs.length === 0) {
     return { name: e.name, kind: 'function', inputs, outputs, result: e.result };
   }
-  if (e.kind === 'function_block' && e.result === null) return { name: e.name, kind: 'function_block', inputs, outputs, result: null };
+  if (e.kind === 'function_block' && e.result === null) {
+    const parameters = paramsOf(e.parameters);
+    if (parameters === null) return null;
+    return { name: e.name, kind: 'function_block', inputs, outputs, ...(parameters && parameters.length > 0 ? { parameters } : {}), result: null };
+  }
   return null;
 }
 
@@ -93,6 +111,7 @@ export function libraryBoxes(stored: StoredCheck | null, listError: string | nul
       kind: b.kind === 'function_block' ? 'functionBlock' : 'function',
       inputs: b.inputs,
       outputs: b.kind === 'function' ? [{ name: 'OUT', type: b.result }] : b.outputs,
+      ...(b.kind === 'function_block' && b.parameters ? { parameters: b.parameters } : {}),
       group: LIBRARY_GROUP,
       ...(entry && typeof entry === 'object' && 'package' in entry && isText(entry.package) ? { package: entry.package } : {}),
     });
@@ -128,11 +147,18 @@ const isPower = (formal: string) => {
 
 /**
  * What a box's stored pins lack or have beyond its block's declaration now, per pin: a pin the
- * declaration does not have, and a declared input the box does not have. EN and ENO are never
- * compared. The box is not changed: what it holds is the document's until the engineer edits it.
+ * declaration does not have, and a declared input the box does not have (unless intentionally
+ * hidden on this block instance). EN and ENO are never compared. The box is not changed: what
+ * it holds is the document's until the engineer edits it.
  */
-export function pinProblems(inputs: ReadonlyArray<{ formal: string }>, outputs: ReadonlyArray<{ formal: string }>, def: BoxDef): string[] {
+export function pinProblems(
+  inputs: ReadonlyArray<{ formal: string }>,
+  outputs: ReadonlyArray<{ formal: string }>,
+  def: BoxDef,
+  hiddenInputs: readonly string[] = []
+): string[] {
   const has = (list: ReadonlyArray<{ name: string }>, formal: string) => list.some((p) => p.name.toUpperCase() === formal.toUpperCase());
+  const isHidden = (name: string) => hiddenInputs.some((h) => h.toUpperCase() === name.toUpperCase());
   const out: string[] = [];
   for (const p of inputs) {
     if (!isPower(p.formal) && !has(def.inputs, p.formal)) out.push(`${p.formal} is not a pin of ${def.name} as it is declared now.`);
@@ -141,7 +167,7 @@ export function pinProblems(inputs: ReadonlyArray<{ formal: string }>, outputs: 
     if (!isPower(p.formal) && !has(def.outputs, p.formal)) out.push(`${p.formal} is not a pin of ${def.name} as it is declared now.`);
   }
   for (const d of def.inputs) {
-    if (!inputs.some((p) => p.formal.toUpperCase() === d.name.toUpperCase())) {
+    if (!inputs.some((p) => p.formal.toUpperCase() === d.name.toUpperCase()) && !isHidden(d.name)) {
       out.push(`${def.name} declares the input ${d.name}, which this box does not have.`);
     }
   }

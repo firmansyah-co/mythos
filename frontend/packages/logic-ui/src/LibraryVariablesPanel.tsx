@@ -25,16 +25,20 @@ export function LibraryVariablesPanel({
 }) {
   const contract = pouType === 'INTERFACE';
   const global = pouType === 'VAR_GLOBAL';
+  const fb = pouType === 'functionBlock' || pouType === 'FUNCTION_BLOCK';
   const sections: readonly string[] = global
     ? ['VAR_GLOBAL']
     : contract
       ? ['VAR_INPUT', 'VAR_OUTPUT']
       : graphical
-        ? ['VAR_INPUT', 'VAR_OUTPUT', 'VAR']
-        : ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT', 'VAR', 'VAR_TEMP'];
+        ? fb
+          ? ['VAR_INPUT', 'VAR_INPUT CONSTANT', 'VAR_OUTPUT', 'VAR']
+          : ['VAR_INPUT', 'VAR_OUTPUT', 'VAR']
+        : fb
+          ? ['VAR_INPUT', 'VAR_INPUT CONSTANT', 'VAR_OUTPUT', 'VAR_IN_OUT', 'VAR', 'VAR_TEMP']
+          : ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT', 'VAR', 'VAR_TEMP'];
   const serialize = (next: Row[]) =>
     graphical ? declarationScriptOf(next as PouVariableRow[]) : serializeStDeclarations(next as StVariableRow[]);
-  const fb = pouType === 'functionBlock';
   return (
     <VariablePanel
       declarations={{
@@ -43,7 +47,14 @@ export function LibraryVariablesPanel({
         pinContract: contract,
         readOnly: readOnly || Boolean(parseError),
         script: script ?? serialize(rows),
-        sectionLabel: (s) => (s === 'VAR' && graphical ? (fb ? 'VAR (Static / instance)' : 'VAR (Internal)') : s),
+        sectionLabel: (s) =>
+          s === 'VAR_INPUT CONSTANT'
+            ? 'VAR_INPUT CONSTANT (Parameters)'
+            : s === 'VAR' && graphical
+              ? fb
+                ? 'VAR (Static / instance)'
+                : 'VAR (Internal)'
+              : s,
         changeRows: (next) => onChange(next as Row[], serialize(next as Row[])),
         changeScript: (text) => onChange(graphical ? rowsFromDeclarationScript(text) : parseStDeclarations(text), text),
       }}

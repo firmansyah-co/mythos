@@ -9,6 +9,20 @@
   FBD spaces operand pins at 30 units and stretches parent inputs for nested boxes
   so wires run horizontally into every pin; LD keeps power paths horizontal across
   blocks and expands paired rows to 30 units where external variable tags attach.
+- Diagram canvases stay uncluttered across LD, FBD and SFC: selecting an element
+  shows its structured properties (operands, pins, actions, branch tools and
+  parameters) in **Inspector → Properties** instead of below each network or chart.
+  Double-click an operand, step or ST condition (or press **Enter**) to edit it
+  inline on the canvas; right-click any element for a contextual popover.
+- Function blocks can declare compile-time parameters with `VAR_INPUT CONSTANT`
+  (ST) or `<inputVars constant="true">` (TC6 XML). Click a block's **P** badge
+  (or use **Inspector → Properties → Parameters**) to configure per-instance
+  values on local instances without editing the FB source. Instance Data Blocks
+  (`VAR_EXTERNAL`) use the FB's declared defaults.
+- In LD and FBD, unused optional pins can be hidden individually or in one step
+  (**Hide unused**) and restored in declaration order from **Inspector → Properties**
+  or by clicking the block's **+N** badge / right-click pin checklist. Power pins,
+  wired/assigned pins and a block's sole output cannot be hidden.
 - In LD or FBD select an insertion point, then choose **Fn** or press **Shift+F5**.
   Search by name, FC, FB or package. The picker shows the input and output pins.
   Recent calls and stars are local to this browser and project. You can also drag a

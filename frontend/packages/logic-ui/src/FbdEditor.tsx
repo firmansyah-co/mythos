@@ -22,7 +22,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useBranchGuard } from './BranchRoute';
 import { LooseWire, outline, useWire, WireTools, type Wire } from './WireEdit';
 import { NetworkHeader, focusLabel } from './NetworkHeader';
-import { Plus, Redo, Trash2, Undo } from 'lucide-react';
+import { EyeOff, Plus, Redo, Trash2, Undo } from 'lucide-react';
+import { BlockCanvasBadges, BlockParamsControl, BlockPinsControl } from './BlockControls';
+import { DiagramInspectorPortal } from './diagramInspector';
+import { anchorToPixels, BlockParamsPopover, BlockPinsMenuPopover, ElementContextMenu, type AnchorBox, type ContextAction, type PinMenuEntry } from './DiagramPopover';
 import { CallCatalog } from './CallCatalog';
 import { instanceName, type CallChoice } from './calls';
 import { treeCall } from './treeCall';
@@ -34,12 +37,16 @@ import {
   addNetwork,
   addSink,
   boxesOf,
+  canHidePin,
   check,
   concrete,
   declarationFor,
   declareVariable,
   findBoxIn,
   FBD_BOXES,
+  hiddenPinsOf,
+  hidePin,
+  hideUnusedPins,
   insert,
   moveNetwork,
   moveWire,
@@ -52,10 +59,13 @@ import {
   setBoxType,
   setHeader,
   setInstance,
+  setInstanceParam,
   setLabel,
   setNegated,
   setPinOperand,
   setSinkText,
+  showAllPins,
+  showPin,
   sinksOf,
   type Edited,
   type Problems,
@@ -65,7 +75,7 @@ import { allFbdInstructions, useFbdPalette, FBD_KIT, type FbdInstruction } from 
 import { open, varsOfPou, write, type Box, type DocModel, type Drawn, type Network, type Root, type Sink, type Source } from './fbdmodel';
 import { FbdPouView, inPoint, outPoint, sizeOf, type FbdLive } from './FbdView';
 import type { BoxDef } from './ldcatalog';
-import { ownBoxes } from './ldmodel';
+import { ownBoxes, paramsOfInstance } from './ldmodel';
 import type { Ids, Section, VarInfo } from './ldmodel';
 import { callable, dragged, Favourites, useLibraryBoxes } from './LdInstructions';
 import { declaredType, type LibraryBoxes } from './libraryblocks';
@@ -177,6 +187,17 @@ export function FbdEditor({
   /** What an edit did beside the document, said until the next edit: an instance data block saved to the project. */
   const [note, setNote] = useState<string | null>(null);
   const [focusReq, setFocusReq] = useState<{ key: FieldKey; token: number } | null>(null);
+  const [popover, setPopover] = useState<
+    | { kind: 'params'; net: number; id: number; anchor: AnchorBox }
+    | { kind: 'pins'; net: number; id: number; anchor: AnchorBox }
+    | { kind: 'ctx'; net: number; id: number; anchor: AnchorBox }
+    | null
+  >(null);
+  const [inlineEdit, setInlineEdit] = useState<
+    | { kind: 'pin'; net: number; box: number; formal: string; token: number }
+    | { kind: 'sink'; net: number; id: number; token: number }
+    | null
+  >(null);
   const root = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<Session | null>(null);
   sessionRef.current = session;
@@ -191,6 +212,8 @@ export function FbdEditor({
       return;
     }
     setCatalogAt(null);
+    setPopover(null);
+    setInlineEdit(null);
     setUnreadable(null);
     setSession(next);
     setSel(null);
@@ -252,7 +275,19 @@ export function FbdEditor({
           libraryRef.current
         );
         const key = firstField(rootNow, s, ownNow);
-        if (key) setFocusReq({ key, token: Date.now() });
+        if (key) {
+          if (key.startsWith('pin:')) {
+            const [, rest] = key.split('pin:');
+            const sep = rest!.indexOf(':');
+            const box = Number(rest!.slice(0, sep));
+            const formal = rest!.slice(sep + 1);
+            setInlineEdit({ kind: 'pin', net: s.net, box, formal, token: Date.now() });
+          } else if (key.startsWith('sink:')) {
+            setInlineEdit({ kind: 'sink', net: s.net, id: Number(key.slice(5)), token: Date.now() });
+          } else {
+            setFocusReq({ key, token: Date.now() });
+          }
+        }
       }
       onText(written.text);
       return null;
@@ -414,7 +449,16 @@ export function FbdEditor({
         return run(() => {
           if (!sel) return;
           const k = firstField(pou.networks[sel.net]?.root ?? null, sel, own);
-          if (k) setFocusReq({ key: k, token: Date.now() });
+          if (!k) return;
+          if (k.startsWith('pin:')) {
+            const rest = k.slice(4);
+            const sep = rest.indexOf(':');
+            setInlineEdit({ kind: 'pin', net: sel.net, box: Number(rest.slice(0, sep)), formal: rest.slice(sep + 1), token: Date.now() });
+          } else if (k.startsWith('sink:')) {
+            setInlineEdit({ kind: 'sink', net: sel.net, id: Number(k.slice(5)), token: Date.now() });
+          } else {
+            setFocusReq({ key: k, token: Date.now() });
+          }
         });
       case 'Alt+ArrowUp':
       case 'Alt+ArrowDown':
@@ -574,9 +618,61 @@ export function FbdEditor({
                 live={isProgram ? live : null}
                 diagnostics={diagnostics.filter((d) => d.element?.pou === pou.name && d.element.local_id != null && drawn.ids.includes(d.element.local_id))}
                 sel={mine}
+                own={own}
+                baseVars={pouSource.vars}
+                pou={pou}
                 problems={problems}
                 count={pou.networks.length}
                 pending={pending}
+                onOpenParams={(id, anchor) => {
+                  if (pending) return;
+                  link.set(null);
+                  setInlineEdit(null);
+                  setSel({ kind: 'element', pou: pouIndex, net: n, id });
+                  setPopover((cur) => (cur?.kind === 'params' && cur.id === id ? null : { kind: 'params', net: n, id, anchor }));
+                  setMessage(null);
+                }}
+                onOpenPins={(id, anchor) => {
+                  if (pending) return;
+                  link.set(null);
+                  setInlineEdit(null);
+                  setSel({ kind: 'element', pou: pouIndex, net: n, id });
+                  setPopover((cur) => (cur?.kind === 'pins' && cur.id === id ? null : { kind: 'pins', net: n, id, anchor }));
+                  setMessage(null);
+                }}
+                onOpenCtx={(id, anchor) => {
+                  if (pending) return;
+                  link.set(null);
+                  setInlineEdit(null);
+                  setSel({ kind: 'element', pou: pouIndex, net: n, id });
+                  setPopover({ kind: 'ctx', net: n, id, anchor });
+                  setMessage(null);
+                }}
+                onInlineEdit={(target) => {
+                  if (pending) return;
+                  setPopover(null);
+                  setInlineEdit({ ...target, net: n, token: Date.now() });
+                }}
+                popover={popover?.net === n ? popover : null}
+                onClosePopover={() => setPopover(null)}
+                inlineEdit={inlineEdit?.net === n ? inlineEdit : null}
+                onCloseInline={() => {
+                  setInlineEdit(null);
+                  backToDiagram();
+                }}
+                suggestions={suggestions}
+                vars={vars}
+                outputTypes={isProgram ? outputTypes : new Map()}
+                onEdit={(f, focus) => commit(f, focus)}
+                onDeclare={(name, type, section) =>
+                  declareWith(
+                    projectId,
+                    { name, type, section },
+                    () => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars)),
+                    refuse,
+                    setNote
+                  )
+                }
                 cut={wire?.cut && wire.net === n ? wire : null}
                 route={wire?.net === n ? route ?? null : null}
                 previewPin={previewPin}
@@ -597,6 +693,8 @@ export function FbdEditor({
                 onSelect={(s) => {
                   if (pending) return;
                   link.set(null);
+                  setPopover(null);
+                  setInlineEdit(null);
                   setSel(s);
                   setMessage(null);
                   root.current?.focus({ preventScroll: true });
@@ -641,36 +739,60 @@ export function FbdEditor({
                     ) : undefined}
                   </WireTools>
                 )}
-                {mine && mine.kind !== 'network' && net.root && (
-                  <Fields
-                    root={net.root}
-                    sel={mine}
-                    focus={focusReq}
-                    onFocused={() => setFocusReq(null)}
-                    suggestions={suggestions}
-                    vars={vars}
-                    own={own}
-                    problems={problems}
-                    compiler={diagnostics.filter((d) => d.element?.pou === pou.name)}
-                    outputTypes={isProgram ? outputTypes : new Map()}
-                    onEdit={(f, focus) => commit(f, focus)}
-                    onSelect={(s) => setSel(s)}
-                    onDeclare={(name, type, section) =>
-                      declareWith(
-                        projectId,
-                        { name, type, section },
-                        () => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars)),
-                        refuse,
-                        setNote
-                      )
-                    }
-                    isProgram={pou.pouType === 'program'}
-                    onLeave={backToDiagram}
-                  />
-                )}
               </NetworkView>
             );
           })}
+          {!pending && sel?.pou === pouIndex && sel.kind !== 'network' && (() => {
+            const net = pou.networks[sel.net];
+            if (!net?.root) return null;
+            const rootNode = net.root;
+            const title =
+              rootNode.t === 'sink'
+                ? `${rootNode.sink.kind[0]!.toUpperCase()}${rootNode.sink.kind.slice(1)}${rootNode.sink.text ? ` · ${rootNode.sink.text}` : ''}`
+                : (() => {
+                    const boxId =
+                      sel.kind === 'pin'
+                        ? sel.box
+                        : (findBoxIn(rootNode, sel.id)?.id ?? boxesOf(rootNode).find((b) => b.outputs.some((o) => o.to.some((t) => t.id === sel.id)))?.id);
+                    const b = boxId !== undefined ? findBoxIn(rootNode, boxId) : null;
+                    if (!b) return 'Box';
+                    return `${b.typeName || 'Box'}${b.instance ? ` · ${b.instance}` : ''}`;
+                  })();
+            const key = sel.kind === 'pin' ? `fbd:${pouIndex}:${sel.net}:pin:${sel.box}:${sel.formal}` : `fbd:${pouIndex}:${sel.net}:el:${sel.id}`;
+            return (
+              <DiagramInspectorPortal selectionKey={key} title={title} badge="FBD" needsFocus={focusReq !== null}>
+                <Fields
+                  root={rootNode}
+                  sel={sel}
+                  focus={focusReq}
+                  onFocused={() => setFocusReq(null)}
+                  inlineEdit={inlineEdit?.net === sel.net ? inlineEdit : null}
+                  paramsPopoverOpen={popover?.kind === 'params' && popover.net === sel.net ? popover.id : null}
+                  suggestions={suggestions}
+                  vars={vars}
+                  own={own}
+                  problems={problems}
+                  compiler={diagnostics.filter((d) => d.element?.pou === pou.name)}
+                  outputTypes={isProgram ? outputTypes : new Map()}
+                  onEdit={(f, focus) => commit(f, focus)}
+                  onSelect={(s) => setSel(s)}
+                  onDeclare={(name, type, section) =>
+                    declareWith(
+                      projectId,
+                      { name, type, section },
+                      () => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars)),
+                      refuse,
+                      setNote
+                    )
+                  }
+                  isProgram={pou.pouType === 'program'}
+                  baseVars={pouSource.vars}
+                  pouModel={pou}
+                  onLeave={backToDiagram}
+                />
+              </DiagramInspectorPortal>
+            );
+          })()}
           <button type="button" className="btn btn--flat" onClick={() => commit((m) => addNetwork(m, pouIndex, pou.networks.length))} data-testid="fbd-add-network-end" disabled={pending}>
             <Plus size={13} aria-hidden /> Add network
           </button>
@@ -704,7 +826,7 @@ function WirePicker({ side, options, selected, preview, move, restore }: {
   );
 }
 
-/** One network: its number, title, label and comment, its drawing, and the fields of its selection. */
+/** One network: its number, title, label and comment, and its clean schematic drawing with on-canvas popovers. */
 function NetworkView({
   n,
   net,
@@ -714,9 +836,25 @@ function NetworkView({
   live,
   diagnostics,
   sel,
+  own,
+  baseVars,
+  pou,
   problems,
   count,
   pending,
+  onOpenParams,
+  onOpenPins,
+  onOpenCtx,
+  onInlineEdit,
+  popover,
+  onClosePopover,
+  inlineEdit,
+  onCloseInline,
+  suggestions,
+  vars,
+  outputTypes,
+  onEdit,
+  onDeclare,
   cut,
   route,
   previewPin,
@@ -740,9 +878,32 @@ function NetworkView({
   live: FbdLive | null;
   diagnostics: Diagnostic[];
   sel: Sel | null;
+  own: BoxDef[];
+  baseVars: readonly VarInfo[];
+  pou: DocModel['pous'][number];
   problems: Problems | null;
   count: number;
   pending: boolean;
+  onOpenParams: (id: number, anchor: AnchorBox) => void;
+  onOpenPins: (id: number, anchor: AnchorBox) => void;
+  onOpenCtx: (id: number, anchor: AnchorBox) => void;
+  onInlineEdit: (target: { kind: 'pin'; box: number; formal: string } | { kind: 'sink'; id: number }) => void;
+  popover:
+    | { kind: 'params'; net: number; id: number; anchor: AnchorBox }
+    | { kind: 'pins'; net: number; id: number; anchor: AnchorBox }
+    | { kind: 'ctx'; net: number; id: number; anchor: AnchorBox }
+    | null;
+  onClosePopover: () => void;
+  inlineEdit:
+    | { kind: 'pin'; net: number; box: number; formal: string; token: number }
+    | { kind: 'sink'; net: number; id: number; token: number }
+    | null;
+  onCloseInline: () => void;
+  suggestions: VarInfo[];
+  vars: VarInfo[];
+  outputTypes: Map<string, string>;
+  onEdit: (f: (m: DocModel, ids: Ids) => Edited, focus?: boolean) => void;
+  onDeclare: (name: string, type: string, section: Section) => void;
   cut: Wire | null;
   route: ReturnType<typeof wireRoute>;
   previewPin: FbdSocket | undefined;
@@ -866,6 +1027,59 @@ function NetworkView({
         onClick={(e) => {
           if (!onWire(e)) selectAt(e.target as Element);
         }}
+        onDoubleClick={(e) => {
+          if (pending || !net.root) return;
+          const g = (e.target as Element).closest('[data-testid="fbd-element"]');
+          const id = g ? Number(g.getAttribute('data-local-id')) : NaN;
+          if (!Number.isFinite(id)) return;
+          if (net.root.t === 'sink') {
+            if (net.root.src?.varId === id) {
+              e.stopPropagation();
+              onSelect({ kind: 'pin', pou: pouIndex, net: n, box: net.root.sink.id, formal: '' });
+              onInlineEdit({ kind: 'pin', box: net.root.sink.id, formal: '' });
+            } else if (net.root.sink.id === id && net.root.sink.kind !== 'return') {
+              e.stopPropagation();
+              onSelect({ kind: 'element', pou: pouIndex, net: n, id });
+              onInlineEdit({ kind: 'sink', id });
+            }
+            return;
+          }
+          for (const b of boxesOf(net.root)) {
+            const p = b.inputs.find((x) => x.src?.t === 'operand' && x.src.varId === id);
+            if (p) {
+              e.stopPropagation();
+              onSelect({ kind: 'pin', pou: pouIndex, net: n, box: b.id, formal: p.formal });
+              onInlineEdit({ kind: 'pin', box: b.id, formal: p.formal });
+              return;
+            }
+            const sink = b.outputs.flatMap((o) => o.to).find((s) => s.id === id && s.kind !== 'return');
+            if (sink) {
+              e.stopPropagation();
+              onSelect({ kind: 'element', pou: pouIndex, net: n, id: sink.id });
+              onInlineEdit({ kind: 'sink', id: sink.id });
+              return;
+            }
+          }
+        }}
+        onContextMenu={(e) => {
+          if (pending || !net.root) return;
+          const g = (e.target as Element).closest('[data-testid="fbd-element"]');
+          const id = g ? Number(g.getAttribute('data-local-id')) : NaN;
+          if (!Number.isFinite(id)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const hostRect = holder.current?.getBoundingClientRect();
+          const anchor: AnchorBox = {
+            x: e.clientX - (hostRect?.left ?? 0),
+            y: e.clientY - (hostRect?.top ?? 0),
+            w: 0,
+            h: 0,
+            pixel: true,
+          };
+          const box = findBoxIn(net.root, id);
+          if (box) onOpenPins(box.id, anchor);
+          else onOpenCtx(id, anchor);
+        }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -902,6 +1116,33 @@ function NetworkView({
                 </rect>
               ) : null;
             })}
+            {!pending &&
+              boxesOf(net.root).map((b) => {
+                const p = at.get(b.id);
+                if (!p) return null;
+                const def = findFbdBox(b.typeName, own);
+                const paramsTotal = def?.parameters?.length ?? 0;
+                const overrides = paramsTotal > 0 ? paramsOfInstance(baseVars, pou, b.instance) : {};
+                const paramsSet = (def?.parameters ?? []).filter((param) =>
+                  Object.keys(overrides).some((k) => k.toLowerCase() === param.name.toLowerCase() && (overrides[k] ?? '') !== '')
+                ).length;
+                const hid = hiddenPinsOf(b, def);
+                return (
+                  <BlockCanvasBadges
+                    key={`b${b.id}`}
+                    id={b.id}
+                    x={p.x}
+                    y={p.y}
+                    w={p.w}
+                    h={p.h}
+                    paramsTotal={paramsTotal}
+                    paramsSet={paramsSet}
+                    hiddenPins={hid.inputs.length + hid.outputs.length}
+                    onOpenParams={() => onOpenParams(b.id, { x: p.x, y: p.y, w: p.w, h: p.h })}
+                    onSelectBox={() => onOpenPins(b.id, { x: p.x, y: p.y, w: p.w, h: p.h })}
+                  />
+                );
+              })}
             {loose && <LooseWire wire={loose} connect={onReconnect} moves={moves} />}
             {!pending && targets.map((t) => {
               const chosen = sel?.kind === 'pin' && sel.box === t.box && sel.formal === t.formal;
@@ -937,6 +1178,235 @@ function NetworkView({
             })}
           </svg>
         )}
+        {!pending && inlineEdit && net.root && (() => {
+          const declareNow = (text: string, where: Parameters<typeof declarationFor>[0]) => {
+            const name =
+              /^[A-Za-z_]\w*$/.test(text.trim()) && !vars.some((v) => v.name.toLowerCase() === text.trim().toLowerCase()) ? text.trim() : null;
+            if (!name) return;
+            const proposed = declarationFor(where);
+            if (proposed.type !== '') onDeclare(name, proposed.type, proposed.section);
+          };
+          if (inlineEdit.kind === 'pin') {
+            if (net.root.t === 'sink' && net.root.sink.id === inlineEdit.box) {
+              const p = at.get(net.root.src?.varId ?? net.root.sink.id);
+              if (!p) return null;
+              const px = anchorToPixels(p, holder.current, svg);
+              return (
+                <div
+                  className="canvas-inline"
+                  data-testid="fbd-inline-operand"
+                  style={{ left: `${Math.max(4, Math.round(px.left - 8))}px`, top: `${Math.max(4, Math.round(px.top - 4))}px` }}
+                  onClick={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
+                  <OperandField
+                    label={`Operand ${net.root.sink.kind} ${net.root.sink.id} reads`}
+                    testId="fbd-pin-operand"
+                    value={net.root.src?.text ?? ''}
+                    suggestions={suggestions}
+                    focusToken={inlineEdit.token}
+                    onCommit={(text) => onEdit((m, ids) => setPinOperand(m, ids, { kind: 'pin', pou: pouIndex, net: n, box: net.root!.t === 'sink' ? net.root!.sink.id : inlineEdit.box, formal: '' }, text))}
+                    onLeave={onCloseInline}
+                  />
+                </div>
+              );
+            }
+            const box = findBoxIn(net.root, inlineEdit.box);
+            const pin = box?.inputs.find((p) => p.formal === inlineEdit.formal);
+            if (!box || !pin || pin.src?.t === 'box') return null;
+            const def = findFbdBox(box.typeName, own);
+            const target = targets.find((t) => t.box === box.id && t.formal === pin.formal);
+            const opBox = pin.src?.t === 'operand' && pin.src.varId !== null ? at.get(pin.src.varId) : null;
+            const anchor: AnchorBox = opBox ?? (target ? { x: target.x - 90, y: target.y - 12, w: 80, h: 20 } : { x: 20, y: 20, w: 80, h: 20 });
+            const px = anchorToPixels(anchor, holder.current, svg);
+            const pinSel: Extract<Sel, { kind: 'pin' }> = { kind: 'pin', pou: pouIndex, net: n, box: box.id, formal: pin.formal };
+            return (
+              <div
+                className="canvas-inline"
+                data-testid="fbd-inline-operand"
+                style={{ left: `${Math.max(4, Math.round(px.left))}px`, top: `${Math.max(4, Math.round(px.top - 4))}px` }}
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <OperandField
+                  label={`${pin.formal} of box ${box.id}`}
+                  testId="fbd-pin-operand"
+                  value={pin.src?.t === 'operand' ? pin.src.text : ''}
+                  suggestions={suggestions}
+                  focusToken={inlineEdit.token}
+                  onCommit={(text) => onEdit((m, ids) => setPinOperand(m, ids, pinSel, text))}
+                  onDeclare={(text) => {
+                    onEdit((m, ids) => setPinOperand(m, ids, pinSel, text));
+                    declareNow(text, { pinType: declaredType(def, 'inputs', pin.formal, pin.type) });
+                  }}
+                  onLeave={onCloseInline}
+                />
+              </div>
+            );
+          }
+          // Sink (assignment / jump) inline edit
+          const foundSink =
+            net.root.t === 'sink' && net.root.sink.id === inlineEdit.id
+              ? { sink: net.root.sink, outType: null as string | null }
+              : (() => {
+                  for (const b of boxesOf(net.root)) {
+                    const def = findFbdBox(b.typeName, own);
+                    for (const o of b.outputs) {
+                      const s = o.to.find((x) => x.id === inlineEdit.id);
+                      if (s) {
+                        const compiled = outputTypes.get(`${b.id}:${o.formal.toUpperCase()}`) ?? null;
+                        const declared = declaredType(def, 'outputs', o.formal, o.type);
+                        return { sink: s, outType: compiled ?? (concrete(declared) ? declared : null) };
+                      }
+                    }
+                  }
+                  return null;
+                })();
+          if (!foundSink || foundSink.sink.kind === 'return') return null;
+          const p = at.get(foundSink.sink.id);
+          if (!p) return null;
+          const px = anchorToPixels(p, holder.current, svg);
+          const s = foundSink.sink;
+          return (
+            <div
+              className="canvas-inline"
+              data-testid="fbd-inline-sink"
+              style={{ left: `${Math.max(4, Math.round(px.left - 4))}px`, top: `${Math.max(4, Math.round(px.top - 4))}px` }}
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <OperandField
+                label={s.kind === 'assign' ? `Variable assignment ${s.id} writes` : `Label jump ${s.id} goes to`}
+                testId="fbd-sink-operand"
+                value={s.text}
+                suggestions={s.kind === 'assign' ? suggestions : []}
+                focusToken={inlineEdit.token}
+                onCommit={(text) => onEdit((m, ids) => setSinkText(m, ids, pouIndex, n, s.id, text))}
+                onDeclare={
+                  s.kind === 'assign'
+                    ? (text) => {
+                        onEdit((m, ids) => setSinkText(m, ids, pouIndex, n, s.id, text));
+                        declareNow(text, { assign: foundSink.outType });
+                      }
+                    : undefined
+                }
+                onLeave={onCloseInline}
+              />
+            </div>
+          );
+        })()}
+        {!pending && popover && net.root && (() => {
+          if (popover.kind === 'params') {
+            const box = findBoxIn(net.root, popover.id);
+            const def = box ? findFbdBox(box.typeName, own) : null;
+            if (!box || !def || !def.parameters?.length) return null;
+            const liveBox = at.get(box.id);
+            const liveAnchor = !popover.anchor.pixel && liveBox ? { x: liveBox.x, y: liveBox.y, w: liveBox.w, h: liveBox.h } : popover.anchor;
+            return (
+              <BlockParamsPopover
+                anchor={liveAnchor}
+                container={holder.current}
+                svg={svg}
+                def={def}
+                instance={box.instance}
+                vars={vars}
+                overrides={paramsOfInstance(baseVars, pou, box.instance)}
+                onSetParam={(param, val) => onEdit((m) => setInstanceParam(m, pouIndex, box.instance, param, val, sel))}
+                onClose={onClosePopover}
+              />
+            );
+          }
+          if (popover.kind === 'pins') {
+            const box = findBoxIn(net.root, popover.id);
+            if (!box) return null;
+            const def = findFbdBox(box.typeName, own);
+            const hid = hiddenPinsOf(box, def);
+            const overrides = paramsOfInstance(baseVars, pou, box.instance);
+            const paramsTotal = def?.parameters?.length ?? 0;
+            const paramsSet = (def?.parameters ?? []).filter((param) =>
+              Object.keys(overrides).some((k) => k.toLowerCase() === param.name.toLowerCase() && (overrides[k] ?? '') !== '')
+            ).length;
+            const pins: PinMenuEntry[] = def
+              ? [
+                  ...def.inputs.map((pin) => {
+                    const visible = box.inputs.some((p) => p.formal.toUpperCase() === pin.name.toUpperCase());
+                    const hideable = visible && canHidePin(net.root!, box, 'inputs', pin.name, def);
+                    return { side: 'inputs' as const, pin, visible, canHide: hideable, reason: 'Connected or mandatory input' };
+                  }),
+                  ...def.outputs.map((pin) => {
+                    const visible = box.outputs.some((o) => o.formal.toUpperCase() === pin.name.toUpperCase());
+                    const hideable = visible && canHidePin(net.root!, box, 'outputs', pin.name, def);
+                    return { side: 'outputs' as const, pin, visible, canHide: hideable, reason: 'Connected or sole remaining output' };
+                  }),
+                ]
+              : [];
+            const hideableCount = pins.filter((p) => p.visible && p.canHide).length;
+            const actions: ContextAction[] = [
+              ...(EXTENSIBLE.has(box.typeName.toUpperCase())
+                ? [{ label: 'Add input', onClick: () => onEdit((m) => addInput(m, { kind: 'element', pou: pouIndex, net: n, id: box.id }), true) }]
+                : []),
+              { label: 'Delete block', danger: true, onClick: () => onEdit((m) => remove(m, { kind: 'element', pou: pouIndex, net: n, id: box.id })) },
+            ];
+            const liveBox = at.get(box.id);
+            const liveAnchor = !popover.anchor.pixel && liveBox ? { x: liveBox.x, y: liveBox.y, w: liveBox.w, h: liveBox.h } : popover.anchor;
+            return (
+              <BlockPinsMenuPopover
+                anchor={liveAnchor}
+                container={holder.current}
+                svg={svg}
+                title={box.typeName || 'Box'}
+                subtitle={box.instance || undefined}
+                pins={pins}
+                hideableCount={hideableCount}
+                hiddenCount={hid.inputs.length + hid.outputs.length}
+                paramsTotal={paramsTotal}
+                paramsSet={paramsSet}
+                onTogglePin={(side, formal, nextVisible) =>
+                  onEdit((m, ids) =>
+                    nextVisible ? showPin(m, ids, pouIndex, n, box.id, side, formal, own) : hidePin(m, ids, pouIndex, n, box.id, side, formal, own)
+                  )
+                }
+                onHideUnused={() => onEdit((m, ids) => hideUnusedPins(m, ids, pouIndex, n, box.id, own))}
+                onShowAll={() => onEdit((m, ids) => showAllPins(m, ids, pouIndex, n, box.id, own))}
+                onOpenParams={
+                  paramsTotal > 0
+                    ? () => {
+                        const p = at.get(box.id);
+                        onOpenParams(box.id, p ? { x: p.x, y: p.y, w: p.w, h: p.h } : popover.anchor);
+                      }
+                    : undefined
+                }
+                actions={actions}
+                onClose={onClosePopover}
+              />
+            );
+          }
+          if (popover.kind === 'ctx') {
+            const actions: ContextAction[] = [];
+            if (net.root.t === 'sink' && net.root.sink.id === popover.id && net.root.sink.kind !== 'return') {
+              actions.push({ label: 'Edit inline', onClick: () => onInlineEdit({ kind: 'sink', id: popover.id }) });
+            } else {
+              for (const b of boxesOf(net.root)) {
+                const pin = b.inputs.find((p) => p.src?.t === 'operand' && p.src.varId === popover.id);
+                if (pin) actions.push({ label: `Edit ${pin.formal} inline`, onClick: () => onInlineEdit({ kind: 'pin', box: b.id, formal: pin.formal }) });
+                const sink = b.outputs.flatMap((o) => o.to).find((s) => s.id === popover.id && s.kind !== 'return');
+                if (sink) actions.push({ label: 'Edit assignment inline', onClick: () => onInlineEdit({ kind: 'sink', id: sink.id }) });
+              }
+            }
+            actions.push({ label: 'Delete', danger: true, onClick: () => onEdit((m) => remove(m, { kind: 'element', pou: pouIndex, net: n, id: popover.id })) });
+            return (
+              <ElementContextMenu
+                anchor={popover.anchor}
+                container={holder.current}
+                svg={svg}
+                title="Element"
+                actions={actions}
+                onClose={onClosePopover}
+              />
+            );
+          }
+          return null;
+        })()}
       </div>
       {(problems?.networks.get(n) ?? []).map((p) => (
         <p key={p} className="muted" data-testid="fbd-network-problem">
@@ -948,12 +1418,14 @@ function NetworkView({
   );
 }
 
-/** The fields of what is selected: a box with its inputs and outputs, or an assignment, jump or return. */
+/** The structured Inspector → Properties sheet of the selected FBD element or pin. */
 function Fields({
   root,
   sel,
   focus,
   onFocused,
+  inlineEdit,
+  paramsPopoverOpen,
   suggestions,
   vars,
   own,
@@ -964,12 +1436,19 @@ function Fields({
   onSelect,
   onDeclare,
   isProgram,
+  baseVars,
+  pouModel,
   onLeave,
 }: {
   root: Root;
   sel: Exclude<Sel, { kind: 'network' }>;
   focus: { key: FieldKey; token: number } | null;
   onFocused: () => void;
+  inlineEdit:
+    | { kind: 'pin'; net: number; box: number; formal: string; token: number }
+    | { kind: 'sink'; net: number; id: number; token: number }
+    | null;
+  paramsPopoverOpen: number | null;
   suggestions: VarInfo[];
   vars: VarInfo[];
   own: BoxDef[];
@@ -981,6 +1460,8 @@ function Fields({
   onDeclare: (name: string, type: string, section: Section) => void;
   /** Whether the POU is a program: only a program declares a data block. */
   isProgram: boolean;
+  baseVars: readonly VarInfo[];
+  pouModel: DocModel['pous'][number];
   onLeave: () => void;
 }) {
   const { pou, net } = sel;
@@ -1018,74 +1499,92 @@ function Fields({
       </p>
     ));
 
+  const isInlinePin = (boxId: number, formal: string) =>
+    inlineEdit?.kind === 'pin' && inlineEdit.box === boxId && inlineEdit.formal === formal;
+  const isInlineSink = (sinkId: number) => inlineEdit?.kind === 'sink' && inlineEdit.id === sinkId;
+
   /** An assignment's variable, a jump's label, or a return. */
-  const sinkFields = (s: Sink, outType: string | null) => (
-    <span key={s.id} className="ld-pin" data-testid="fbd-sink" data-local-id={s.id} data-kind={s.kind}>
-      {s.kind === 'return' ? (
-        <span className="mono">RETURN</span>
-      ) : (
-        <>
-          <span className="mono">{s.kind === 'assign' ? (s.negated ? '/=' : '=') : '>>'}</span>
-          <OperandField
-            label={s.kind === 'assign' ? `Variable assignment ${s.id} writes` : `Label jump ${s.id} goes to`}
-            testId="fbd-sink-operand"
-            value={s.text}
-            suggestions={s.kind === 'assign' ? suggestions : []}
-            focusToken={token(sinkKey(s.id))}
-            onFocused={onFocused}
-            onCommit={(text) => onEdit((m, ids) => setSinkText(m, ids, pou, net, s.id, text))}
-            onDeclare={
-              s.kind === 'assign'
-                ? (text) => {
-                    onEdit((m, ids) => setSinkText(m, ids, pou, net, s.id, text));
-                    declareNow(text, { assign: outType });
-                  }
-                : undefined
-            }
-            onLeave={onLeave}
-          />
-        </>
-      )}
-      {s.kind === 'assign' && (
-        <label className="muted">
-          <input
-            type="checkbox"
-            data-testid="fbd-sink-negated"
-            checked={s.negated}
-            onChange={(e) => onEdit((m, ids) => setNegated(m, ids, pou, net, { sink: s.id }, e.target.checked))}
-          />{' '}
-          negated
-        </label>
-      )}
-      <button type="button" className="icon-btn" aria-label={`Delete ${s.kind} ${s.id}`} title="Delete" onClick={() => onEdit((m) => remove(m, { kind: 'element', pou, net, id: s.id }))}>
-        <Trash2 size={12} aria-hidden />
-      </button>
-      {s.kind === 'assign' && offer(s.text, { assign: outType })}
-      {told(s.id)}
-    </span>
-  );
+  const sinkFields = (s: Sink, outType: string | null) => {
+    const inline = isInlineSink(s.id);
+    return (
+      <span key={s.id} className="diag-props__sink ld-pin" data-testid="fbd-sink" data-local-id={s.id} data-kind={s.kind}>
+        {s.kind === 'return' ? (
+          <span className="mono">RETURN</span>
+        ) : (
+          <>
+            <span className="mono">{s.kind === 'assign' ? (s.negated ? '/=' : '=') : '>>'}</span>
+            <OperandField
+              label={s.kind === 'assign' ? `Variable assignment ${s.id} writes` : `Label jump ${s.id} goes to`}
+              testId={inline ? 'fbd-inspector-sink-operand' : 'fbd-sink-operand'}
+              value={s.text}
+              suggestions={s.kind === 'assign' ? suggestions : []}
+              focusToken={inline ? 0 : token(sinkKey(s.id))}
+              onFocused={onFocused}
+              onCommit={(text) => onEdit((m, ids) => setSinkText(m, ids, pou, net, s.id, text))}
+              onDeclare={
+                s.kind === 'assign'
+                  ? (text) => {
+                      onEdit((m, ids) => setSinkText(m, ids, pou, net, s.id, text));
+                      declareNow(text, { assign: outType });
+                    }
+                  : undefined
+              }
+              onLeave={onLeave}
+            />
+          </>
+        )}
+        {s.kind === 'assign' && (
+          <label className="muted">
+            <input
+              type="checkbox"
+              data-testid="fbd-sink-negated"
+              checked={s.negated}
+              onChange={(e) => onEdit((m, ids) => setNegated(m, ids, pou, net, { sink: s.id }, e.target.checked))}
+            />{' '}
+            negated
+          </label>
+        )}
+        <button type="button" className="icon-btn" aria-label={`Delete ${s.kind} ${s.id}`} title="Delete" onClick={() => onEdit((m) => remove(m, { kind: 'element', pou, net, id: s.id }))}>
+          <Trash2 size={12} aria-hidden />
+        </button>
+        {s.kind === 'assign' && offer(s.text, { assign: outType })}
+        {told(s.id)}
+      </span>
+    );
+  };
 
   // An assignment, jump or return that is the network's whole tree.
   if (root.t === 'sink') {
     const s = root.sink;
     const src = root.src;
+    const inline = isInlinePin(s.id, '');
     return (
-      <div className="ld-fields" data-testid="fbd-fields" data-local-id={s.id}>
-        <span className="ld-pin" data-testid="fbd-pin" data-formal="">
-          <span className="mono">reads</span>
-          <OperandField
-            label={`Operand ${s.kind} ${s.id} reads`}
-            testId="fbd-pin-operand"
-            value={src?.text ?? ''}
-            suggestions={suggestions}
-            focusToken={token(pinKey(s.id, ''))}
-            onFocused={onFocused}
-            onCommit={(text) => onEdit((m, ids) => setPinOperand(m, ids, { kind: 'pin', pou, net, box: s.id, formal: '' }, text))}
-            onLeave={onLeave}
-          />
-          {src && offer(src.text, { pinType: s.kind === 'assign' ? '' : 'BOOL' })}
-        </span>
-        {sinkFields(s, null)}
+      <div className="diag-props" data-testid="fbd-fields" data-local-id={s.id}>
+        <div className="diag-props__header">
+          <span className="diag-props__identity">
+            <strong className="mono">{s.kind[0]!.toUpperCase() + s.kind.slice(1)}</strong>
+            {s.text && <span className="diag-insp__badge">{s.text}</span>}
+          </span>
+        </div>
+        <div className="diag-props__section">
+          <div className="diag-props__row--single">
+            <span className="diag-props__pin-meta ld-pin" data-testid="fbd-pin" data-formal="">
+              <span className="mono muted">reads</span>
+              <OperandField
+                label={`Operand ${s.kind} ${s.id} reads`}
+                testId={inline ? 'fbd-inspector-pin-operand' : 'fbd-pin-operand'}
+                value={src?.text ?? ''}
+                suggestions={suggestions}
+                focusToken={inline ? 0 : token(pinKey(s.id, ''))}
+                onFocused={onFocused}
+                onCommit={(text) => onEdit((m, ids) => setPinOperand(m, ids, { kind: 'pin', pou, net, box: s.id, formal: '' }, text))}
+                onLeave={onLeave}
+              />
+              {src && offer(src.text, { pinType: s.kind === 'assign' ? '' : 'BOOL' })}
+            </span>
+            {sinkFields(s, null)}
+          </div>
+        </div>
       </div>
     );
   }
@@ -1096,132 +1595,202 @@ function Fields({
   const def = findFbdBox(box.typeName, own);
   const boxes = [...own, ...FBD_BOXES].map((d) => ({ name: d.name, type: d.kind === 'functionBlock' ? 'function block' : 'function', section: '' }));
   const pinSel = (formal: string): Extract<Sel, { kind: 'pin' }> => ({ kind: 'pin', pou, net, box: box.id, formal });
+  const hideableCount =
+    box.inputs.filter((p) => canHidePin(root, box, 'inputs', p.formal, def)).length +
+    box.outputs.filter((o) => canHidePin(root, box, 'outputs', o.formal, def)).length;
+  const hidden = hiddenPinsOf(box, def);
   return (
-    <div className="ld-fields" data-testid="fbd-fields" data-local-id={box.id}>
-      <OperandField
-        label={`Type of box ${box.id}`}
-        testId="fbd-box-type"
-        value={box.typeName}
-        suggestions={boxes}
-        focusToken={token(typeKey(box.id))}
-        onFocused={onFocused}
-        onCommit={(text) => {
-          const d = findFbdBox(text, own);
-          onEdit((m, ids) => {
-            const typed = setBoxType(m, ids, pou, net, box.id, text, own);
-            if (!typed.ok || d?.kind !== 'functionBlock' || box.instance !== '') return typed;
-            return setInstance(typed.model, ids, pou, net, box.id, instanceName(d.name, vars));
-          });
-        }}
-        onLeave={onLeave}
-      />
-      {/* A function's box shows the instance it still keeps (its block was a function block), so it can be cleared. */}
-      {def !== null && (def.kind === 'functionBlock' || box.instance !== '') && (
-        <OperandField
-          label={`Instance of box ${box.id}`}
-          testId="fbd-box-instance"
-          value={box.instance}
-          suggestions={def.kind === 'functionBlock' ? suggestions.filter((v) => v.type.toUpperCase() === def.name.toUpperCase()) : []}
-          focusToken={token(instanceKey(box.id))}
-          onFocused={onFocused}
-          declareOnEnter={def.kind === 'functionBlock'}
-          onCommit={(text) => onEdit((m, ids) => setInstance(m, ids, pou, net, box.id, text))}
-          onDeclare={
-            def.kind === 'functionBlock'
-              ? (text) => {
-                  onEdit((m, ids) => setInstance(m, ids, pou, net, box.id, text));
-                  declareNow(text, { instance: def.name });
-                }
-              : undefined
-          }
-          onLeave={onLeave}
-        />
-      )}
-      {def?.kind === 'functionBlock' && box.instance !== '' && offer(box.instance, { instance: def.name }, mayBeInstanceBlock(def, isProgram))}
-      {box.inputs.map((p) => {
-        const chosen = sel.kind === 'pin' && sel.formal === p.formal;
-        return (
-          <span key={`in${p.formal}`} className={`ld-pin${chosen ? ' is-selected' : ''}`} data-testid="fbd-pin" data-formal={p.formal}>
-            <button type="button" className="btn btn--flat mono" onClick={() => onSelect(pinSel(p.formal))} title={`Select ${p.formal}: a box put now goes into it`}>
-              {p.formal}
+    <div className="diag-props" data-testid="fbd-fields" data-local-id={box.id}>
+      <div className="diag-props__header">
+        <span className="diag-props__identity">
+          <OperandField
+            label={`Type of box ${box.id}`}
+            testId="fbd-box-type"
+            value={box.typeName}
+            suggestions={boxes}
+            focusToken={token(typeKey(box.id))}
+            onFocused={onFocused}
+            onCommit={(text) => {
+              const d = findFbdBox(text, own);
+              onEdit((m, ids) => {
+                const typed = setBoxType(m, ids, pou, net, box.id, text, own);
+                if (!typed.ok || d?.kind !== 'functionBlock' || box.instance !== '') return typed;
+                return setInstance(typed.model, ids, pou, net, box.id, instanceName(d.name, vars));
+              });
+            }}
+            onLeave={onLeave}
+          />
+          {def !== null && (def.kind === 'functionBlock' || box.instance !== '') && (
+            <OperandField
+              label={`Instance of box ${box.id}`}
+              testId="fbd-box-instance"
+              value={box.instance}
+              suggestions={def.kind === 'functionBlock' ? suggestions.filter((v) => v.type.toUpperCase() === def.name.toUpperCase()) : []}
+              focusToken={token(instanceKey(box.id))}
+              onFocused={onFocused}
+              declareOnEnter={def.kind === 'functionBlock'}
+              onCommit={(text) => onEdit((m, ids) => setInstance(m, ids, pou, net, box.id, text))}
+              onDeclare={
+                def.kind === 'functionBlock'
+                  ? (text) => {
+                      onEdit((m, ids) => setInstance(m, ids, pou, net, box.id, text));
+                      declareNow(text, { instance: def.name });
+                    }
+                  : undefined
+              }
+              onLeave={onLeave}
+            />
+          )}
+          {def?.kind === 'functionBlock' && box.instance !== '' && offer(box.instance, { instance: def.name }, mayBeInstanceBlock(def, isProgram))}
+        </span>
+        <span className="diag-props__actions">
+          {EXTENSIBLE.has(box.typeName.toUpperCase()) && (
+            <button type="button" className="btn btn--flat" data-testid="fbd-add-input" onClick={() => onEdit((m) => addInput(m, { kind: 'element', pou, net, id: box.id }), true)}>
+              <Plus size={12} aria-hidden /> Input
             </button>
-            {p.src?.t === 'box' ? (
-              <>
-                <span className="muted" data-testid="fbd-pin-from">
-                  from block {p.src.box.id} ({p.src.box.typeName || '??'}) {p.src.output}
-                </span>
-                <button type="button" className="btn btn--flat" data-testid="fbd-or-here" title="Join this input with a second signal in an OR box" onClick={() => onEdit((m, ids) => orAt(m, ids, pinSel(p.formal), own), true)}>
-                  Join with OR
+          )}
+          <BlockPinsControl
+            hideableCount={hideableCount}
+            hidden={hidden}
+            onHideUnused={() => onEdit((m, ids) => hideUnusedPins(m, ids, pou, net, box.id, own))}
+            onShowPin={(which, formal) => onEdit((m, ids) => showPin(m, ids, pou, net, box.id, which, formal, own))}
+            onShowAll={() => onEdit((m, ids) => showAllPins(m, ids, pou, net, box.id, own))}
+          />
+        </span>
+      </div>
+      <div className="diag-props__grid">
+        <div className="diag-props__section">
+          <div className="diag-props__section-head"><span>Inputs</span></div>
+          {box.inputs.map((p) => {
+            const chosen = sel.kind === 'pin' && sel.formal === p.formal;
+            const inline = isInlinePin(box.id, p.formal);
+            return (
+              <div key={`in${p.formal}`} className={`diag-props__row ld-pin${chosen ? ' is-selected' : ''}`} data-testid="fbd-pin" data-formal={p.formal}>
+                <button type="button" className="btn btn--flat mono diag-props__pin-label" onClick={() => onSelect(pinSel(p.formal))} title={`Select ${p.formal}: a box put now goes into it`}>
+                  {p.formal}
                 </button>
-              </>
-            ) : (
-              <OperandField
-                label={`${p.formal} of box ${box.id}`}
-                testId="fbd-pin-operand"
-                value={p.src?.text ?? ''}
-                suggestions={suggestions}
-                focusToken={token(pinKey(box.id, p.formal))}
-                onFocused={onFocused}
-                onCommit={(text) => onEdit((m, ids) => setPinOperand(m, ids, pinSel(p.formal), text))}
-                onDeclare={(text) => {
-                  onEdit((m, ids) => setPinOperand(m, ids, pinSel(p.formal), text));
-                  declareNow(text, { pinType: declaredType(def, 'inputs', p.formal, p.type) });
-                }}
-                onLeave={onLeave}
-              />
-            )}
-            <label className="muted">
-              <input
-                type="checkbox"
-                data-testid="fbd-pin-negated"
-                checked={p.negated}
-                onChange={(e) => onEdit((m, ids) => setNegated(m, ids, pou, net, { box: box.id, input: p.formal }, e.target.checked))}
-              />{' '}
-              negated
-            </label>
-            {p.src?.t === 'operand' && offer(p.src.text, { pinType: declaredType(def, 'inputs', p.formal, p.type) })}
-          </span>
-        );
-      })}
-      {EXTENSIBLE.has(box.typeName.toUpperCase()) && (
-        <button type="button" className="btn btn--flat" data-testid="fbd-add-input" onClick={() => onEdit((m) => addInput(m, { kind: 'element', pou, net, id: box.id }), true)}>
-          <Plus size={12} aria-hidden /> Input
-        </button>
-      )}
-      {box.outputs.map((o) => {
-        const compiled = outputTypes.get(`${box.id}:${o.formal.toUpperCase()}`) ?? null;
-        return (
-          <div key={`out${o.formal}`} className="ld-pin" data-testid="fbd-output" data-formal={o.formal}>
-            <span className="mono">{o.formal}</span>
-            {/* The type is the compiler's (ADR-013 §2.16), never the editor's guess. */}
-            <span className="muted" data-testid="fbd-output-type">
-              {compiled ?? 'type UNKNOWN until the program compiles'}
-            </span>
-            <label className="muted">
-              <input
-                type="checkbox"
-                data-testid="fbd-output-negated"
-                checked={o.negated}
-                onChange={(e) => onEdit((m, ids) => setNegated(m, ids, pou, net, { box: box.id, output: o.formal }, e.target.checked))}
-              />{' '}
-              negated
-            </label>
-            {o.to.map((s) => {
-              const declared = declaredType(def, 'outputs', o.formal, o.type);
-              return sinkFields(s, compiled ?? (concrete(declared) ? declared : null));
-            })}
-            <button
-              type="button"
-              className="btn btn--flat"
-              data-testid="fbd-add-assignment"
-              title={`Assign ${o.formal} to a variable`}
-              onClick={() => onEdit((m, ids) => addSink(m, ids, pou, net, box.id, o.formal), true)}
-            >
-              <Plus size={12} aria-hidden /> =
-            </button>
-          </div>
-        );
-      })}
+                <span className="diag-props__pin-meta">
+                  {p.src?.t === 'box' ? (
+                    <>
+                      <span className="muted" data-testid="fbd-pin-from">
+                        from block {p.src.box.id} ({p.src.box.typeName || '??'}) {p.src.output}
+                      </span>
+                      <button type="button" className="btn btn--flat" data-testid="fbd-or-here" title="Join this input with a second signal in an OR box" onClick={() => onEdit((m, ids) => orAt(m, ids, pinSel(p.formal), own), true)}>
+                        Join with OR
+                      </button>
+                    </>
+                  ) : (
+                    <OperandField
+                      label={`${p.formal} of box ${box.id}`}
+                      testId={inline ? 'fbd-inspector-pin-operand' : 'fbd-pin-operand'}
+                      value={p.src?.text ?? ''}
+                      suggestions={suggestions}
+                      focusToken={inline ? 0 : token(pinKey(box.id, p.formal))}
+                      onFocused={onFocused}
+                      onCommit={(text) => onEdit((m, ids) => setPinOperand(m, ids, pinSel(p.formal), text))}
+                      onDeclare={(text) => {
+                        onEdit((m, ids) => setPinOperand(m, ids, pinSel(p.formal), text));
+                        declareNow(text, { pinType: declaredType(def, 'inputs', p.formal, p.type) });
+                      }}
+                      onLeave={onLeave}
+                    />
+                  )}
+                  <label className="muted">
+                    <input
+                      type="checkbox"
+                      data-testid="fbd-pin-negated"
+                      checked={p.negated}
+                      onChange={(e) => onEdit((m, ids) => setNegated(m, ids, pou, net, { box: box.id, input: p.formal }, e.target.checked))}
+                    />{' '}
+                    negated
+                  </label>
+                  {p.src?.t === 'operand' && offer(p.src.text, { pinType: declaredType(def, 'inputs', p.formal, p.type) })}
+                </span>
+                {canHidePin(root, box, 'inputs', p.formal, def) ? (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    data-testid="box-hide-pin"
+                    data-side="inputs"
+                    data-pin={p.formal}
+                    title={`Hide unused pin ${p.formal}`}
+                    aria-label={`Hide pin ${p.formal}`}
+                    onClick={() => onEdit((m, ids) => hidePin(m, ids, pou, net, box.id, 'inputs', p.formal, own))}
+                  >
+                    <EyeOff size={12} aria-hidden />
+                  </button>
+                ) : (
+                  <span />
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div className="diag-props__section">
+          <div className="diag-props__section-head"><span>Outputs</span></div>
+          {box.outputs.map((o) => {
+            const compiled = outputTypes.get(`${box.id}:${o.formal.toUpperCase()}`) ?? null;
+            return (
+              <div key={`out${o.formal}`} className="diag-props__output-row ld-pin" data-testid="fbd-output" data-formal={o.formal}>
+                <div className="diag-props__output-head">
+                  <span className="mono diag-props__pin-label">{o.formal}</span>
+                  <span className="mono diag-params__type" data-testid="fbd-output-type">
+                    {compiled ?? 'type UNKNOWN until the program compiles'}
+                  </span>
+                  <label className="muted">
+                    <input
+                      type="checkbox"
+                      data-testid="fbd-output-negated"
+                      checked={o.negated}
+                      onChange={(e) => onEdit((m, ids) => setNegated(m, ids, pou, net, { box: box.id, output: o.formal }, e.target.checked))}
+                    />{' '}
+                    negated
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn--flat"
+                    data-testid="fbd-add-assignment"
+                    title={`Assign ${o.formal} to a variable`}
+                    onClick={() => onEdit((m, ids) => addSink(m, ids, pou, net, box.id, o.formal), true)}
+                  >
+                    <Plus size={12} aria-hidden /> =
+                  </button>
+                  {canHidePin(root, box, 'outputs', o.formal, def) && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      data-testid="box-hide-pin"
+                      data-side="outputs"
+                      data-pin={o.formal}
+                      title={`Hide unused pin ${o.formal}`}
+                      aria-label={`Hide pin ${o.formal}`}
+                      onClick={() => onEdit((m, ids) => hidePin(m, ids, pou, net, box.id, 'outputs', o.formal, own))}
+                    >
+                      <EyeOff size={12} aria-hidden />
+                    </button>
+                  )}
+                </div>
+                {o.to.length > 0 && (
+                  <div className="diag-props__sinks">
+                    {o.to.map((s) => {
+                      const declared = declaredType(def, 'outputs', o.formal, o.type);
+                      return sinkFields(s, compiled ?? (concrete(declared) ? declared : null));
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <BlockParamsControl
+          def={def}
+          instance={box.instance}
+          vars={vars}
+          overrides={paramsOfInstance(baseVars, pouModel, box.instance)}
+          hideTestId={paramsPopoverOpen === box.id}
+          onSetParam={(param, val) => onEdit((m) => setInstanceParam(m, pou, box.instance, param, val, sel))}
+        />
+      </div>
       {told(box.id)}
     </div>
   );

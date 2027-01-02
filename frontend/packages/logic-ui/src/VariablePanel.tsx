@@ -414,7 +414,10 @@ export function VariablePanel({ declarations, monitor, count, bindings, forced, 
                         aria-label={`${prefix} section ${index + 1}`}
                         value={row.section}
                         disabled={locked || result}
-                        onChange={(e) => update(index, { section: e.target.value })}
+                        onChange={(e) => {
+                          const section = e.target.value;
+                          update(index, section === 'VAR_INPUT CONSTANT' ? { section, retain: false } : { section });
+                        }}
                       >
                         {(result ? ['RETURN'] : declarations.sections).map((section) => (
                           <option key={section} value={section}>
@@ -436,8 +439,8 @@ export function VariablePanel({ declarations, monitor, count, bindings, forced, 
                       <input
                         type="checkbox"
                         aria-label={`Retain ${library ? 'library ' : ''}variable ${index + 1}`}
-                        checked={row.retain}
-                        disabled={locked || result || declarations.pinContract}
+                        checked={row.section === 'VAR_INPUT CONSTANT' ? false : row.retain}
+                        disabled={locked || result || declarations.pinContract || row.section === 'VAR_INPUT CONSTANT'}
                         onChange={(e) => {
                           const retain = e.target.checked;
                           if (row.section === 'VAR_GLOBAL' && declarations.sections.length === 1) {

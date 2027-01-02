@@ -774,7 +774,13 @@ export const setBoxType = (
 ) =>
   change(model, ids, at(pou, net, id), (root) => {
     const box = findBoxIn(root, id);
-    return box ? retype(box, type, own) : "The box is no longer there.";
+    if (!box) return "The box is no longer there.";
+    const err = retype(box, type, own);
+    if (err === null) {
+      delete box.hiddenIn;
+      delete box.hiddenOut;
+    }
+    return err;
   });
 
 export const setInstance = (
@@ -791,6 +797,307 @@ export const setInstance = (
     box.instance = text.trim();
     return null;
   });
+
+/** Whether an unwired pin of an FBD box can be hidden without breaking wiring or mandatory FC inputs. */
+export function canHidePin(
+  root: Root | null,
+  box: Box,
+  which: "inputs" | "outputs",
+  formal: string,
+  def: BoxDef | null,
+): boolean {
+  if (def === null) return false;
+  const upper = formal.toUpperCase();
+  if (which === "inputs") {
+    const pin = box.inputs.find((p) => p.formal === formal);
+    if (!pin || pin.src !== null) return false;
+    if (def.kind === "functionBlock") return true;
+    if (upper === "EN") return true;
+    if (EXTENSIBLE.has(box.typeName.toUpperCase()) && box.inputs.length > 2)
+      return true;
+    return false;
+  }
+  const out = box.outputs.find((o) => o.formal === formal);
+  if (!out || out.to.length > 0) return false;
+  // Never hide the output feeding a parent box or the sole remaining output of a box.
+  const parent = parentPin(root, box.id);
+  if (
+    parent &&
+    parent.pin.src?.t === "box" &&
+    parent.pin.src.output.toUpperCase() === upper
+  )
+    return false;
+  if (box.outputs.length <= 1) return false;
+  if (def.kind === "functionBlock") return true;
+  return upper === "ENO";
+}
+
+/** Pins declared by `def` that are currently hidden on FBD box `box`, in declaration order. */
+export function hiddenPinsOf(
+  box: Box,
+  def: BoxDef | null,
+): {
+  inputs: Array<{ name: string; type: string }>;
+  outputs: Array<{ name: string; type: string }>;
+} {
+  if (def === null) return { inputs: [], outputs: [] };
+  const shownIn = new Set(box.inputs.map((p) => p.formal.toUpperCase()));
+  const shownOut = new Set(box.outputs.map((o) => o.formal.toUpperCase()));
+  return {
+    inputs: def.inputs.filter((p) => !shownIn.has(p.name.toUpperCase())),
+    outputs: def.outputs.filter((o) => !shownOut.has(o.name.toUpperCase())),
+  };
+}
+
+/** Hide one unused pin of an FBD box (CODESYS style). */
+export function hidePin(
+  model: DocModel,
+  ids: Ids,
+  pou: number,
+  net: number,
+  id: number,
+  which: "inputs" | "outputs",
+  formal: string,
+  own: readonly BoxDef[],
+): Edited {
+  return change(model, ids, at(pou, net, id), (root) => {
+    const box = findBoxIn(root, id);
+    if (!box) return "The box is no longer there.";
+    const def = findFbdBox(box.typeName, own);
+    if (!canHidePin(root, box, which, formal, def))
+      return `Pin ${formal} cannot be hidden while connected or required.`;
+    if (which === "inputs") {
+      box.inputs = box.inputs.filter((p) => p.formal !== formal);
+      const prev = box.hiddenIn ?? [];
+      if (!prev.some((h) => h.toUpperCase() === formal.toUpperCase()))
+        box.hiddenIn = [...prev, formal];
+    } else {
+      box.outputs = box.outputs.filter((o) => o.formal !== formal);
+      const prev = box.hiddenOut ?? [];
+      if (!prev.some((h) => h.toUpperCase() === formal.toUpperCase()))
+        box.hiddenOut = [...prev, formal];
+    }
+    return null;
+  });
+}
+
+/** Hide every currently unused hideable pin of an FBD box in one Undo step. */
+export function hideUnusedPins(
+  model: DocModel,
+  ids: Ids,
+  pou: number,
+  net: number,
+  id: number,
+  own: readonly BoxDef[],
+): Edited {
+  return change(model, ids, at(pou, net, id), (root) => {
+    const box = findBoxIn(root, id);
+    if (!box) return "The box is no longer there.";
+    const def = findFbdBox(box.typeName, own);
+    let hiddenAny = false;
+    const dropIn: string[] = [];
+    for (const p of [...box.inputs]) {
+      if (canHidePin(root, box, "inputs", p.formal, def)) {
+        box.inputs = box.inputs.filter((x) => x.formal !== p.formal);
+        dropIn.push(p.formal);
+        hiddenAny = true;
+      }
+    }
+    const dropOut: string[] = [];
+    for (const o of [...box.outputs]) {
+      if (canHidePin(root, box, "outputs", o.formal, def)) {
+        box.outputs = box.outputs.filter((x) => x.formal !== o.formal);
+        dropOut.push(o.formal);
+        hiddenAny = true;
+      }
+    }
+    if (!hiddenAny) return "No unused pins can be hidden on this box.";
+    const merge = (prev: string[] | undefined, added: string[]) => {
+      const out = [...(prev ?? [])];
+      for (const f of added)
+        if (!out.some((x) => x.toUpperCase() === f.toUpperCase())) out.push(f);
+      return out;
+    };
+    if (dropIn.length > 0) box.hiddenIn = merge(box.hiddenIn, dropIn);
+    if (dropOut.length > 0) box.hiddenOut = merge(box.hiddenOut, dropOut);
+    return null;
+  });
+}
+
+/** Restore one hidden pin of an FBD box in its declaration order. */
+export function showPin(
+  model: DocModel,
+  ids: Ids,
+  pou: number,
+  net: number,
+  id: number,
+  which: "inputs" | "outputs",
+  formal: string,
+  own: readonly BoxDef[],
+): Edited {
+  return change(model, ids, at(pou, net, id), (root) => {
+    const box = findBoxIn(root, id);
+    if (!box) return "The box is no longer there.";
+    const def = findFbdBox(box.typeName, own);
+    if (!def) return "The box type is not known.";
+    const decl = def[which];
+    const targetIdx = decl.findIndex(
+      (p) => p.name.toUpperCase() === formal.toUpperCase(),
+    );
+    if (targetIdx < 0) return `${formal} is not a pin of ${def.name}.`;
+    const spec = decl[targetIdx]!;
+    const orderOf = (name: string) => {
+      const i = decl.findIndex(
+        (p) => p.name.toUpperCase() === name.toUpperCase(),
+      );
+      return i < 0 ? decl.length : i;
+    };
+    if (which === "inputs") {
+      if (
+        box.inputs.some(
+          (p) => p.formal.toUpperCase() === spec.name.toUpperCase(),
+        )
+      )
+        return `Pin ${spec.name} is already shown.`;
+      let idx = box.inputs.findIndex((p) => orderOf(p.formal) > targetIdx);
+      if (idx < 0) idx = box.inputs.length;
+      box.inputs.splice(idx, 0, {
+        formal: spec.name,
+        type: spec.type,
+        negated: false,
+        src: null,
+      });
+      const next = (box.hiddenIn ?? []).filter(
+        (h) => h.toUpperCase() !== spec.name.toUpperCase(),
+      );
+      if (next.length > 0) box.hiddenIn = next;
+      else delete box.hiddenIn;
+    } else {
+      if (
+        box.outputs.some(
+          (o) => o.formal.toUpperCase() === spec.name.toUpperCase(),
+        )
+      )
+        return `Pin ${spec.name} is already shown.`;
+      let idx = box.outputs.findIndex((o) => orderOf(o.formal) > targetIdx);
+      if (idx < 0) idx = box.outputs.length;
+      box.outputs.splice(idx, 0, {
+        formal: spec.name,
+        type: spec.type,
+        negated: false,
+        to: [],
+      });
+      const next = (box.hiddenOut ?? []).filter(
+        (h) => h.toUpperCase() !== spec.name.toUpperCase(),
+      );
+      if (next.length > 0) box.hiddenOut = next;
+      else delete box.hiddenOut;
+    }
+    return null;
+  });
+}
+
+/** Restore every hidden pin of an FBD box in declaration order in one Undo step. */
+export function showAllPins(
+  model: DocModel,
+  ids: Ids,
+  pou: number,
+  net: number,
+  id: number,
+  own: readonly BoxDef[],
+): Edited {
+  return change(model, ids, at(pou, net, id), (root) => {
+    const box = findBoxIn(root, id);
+    if (!box) return "The box is no longer there.";
+    const def = findFbdBox(box.typeName, own);
+    if (!def) return "The box type is not known.";
+    const missing = hiddenPinsOf(box, def);
+    if (missing.inputs.length === 0 && missing.outputs.length === 0)
+      return "All pins are already shown.";
+    const orderIn = (name: string) => {
+      const i = def.inputs.findIndex(
+        (p) => p.name.toUpperCase() === name.toUpperCase(),
+      );
+      return i < 0 ? def.inputs.length : i;
+    };
+    for (const spec of missing.inputs) {
+      const targetIdx = orderIn(spec.name);
+      let idx = box.inputs.findIndex((p) => orderIn(p.formal) > targetIdx);
+      if (idx < 0) idx = box.inputs.length;
+      box.inputs.splice(idx, 0, {
+        formal: spec.name,
+        type: spec.type,
+        negated: false,
+        src: null,
+      });
+    }
+    const orderOut = (name: string) => {
+      const i = def.outputs.findIndex(
+        (o) => o.name.toUpperCase() === name.toUpperCase(),
+      );
+      return i < 0 ? def.outputs.length : i;
+    };
+    for (const spec of missing.outputs) {
+      const targetIdx = orderOut(spec.name);
+      let idx = box.outputs.findIndex((o) => orderOut(o.formal) > targetIdx);
+      if (idx < 0) idx = box.outputs.length;
+      box.outputs.splice(idx, 0, {
+        formal: spec.name,
+        type: spec.type,
+        negated: false,
+        to: [],
+      });
+    }
+    delete box.hiddenIn;
+    delete box.hiddenOut;
+    return null;
+  });
+}
+
+/** Set or clear one `VAR_INPUT CONSTANT` parameter override on a local FB instance in this POU. */
+export function setInstanceParam(
+  model: DocModel,
+  pouIndex: number,
+  instanceName: string,
+  paramName: string,
+  value: string,
+  sel: Sel | null = null,
+): Edited {
+  const m = clone(model);
+  const pou = m.pous[pouIndex];
+  const inst = instanceName.trim();
+  const key = inst.toLowerCase();
+  if (!pou || !key)
+    return { ok: false, error: "Name a local function block instance first." };
+  const dec = pou.declared.find((d) => d.name.toLowerCase() === key);
+  if (dec) {
+    if (dec.section === "externalVars")
+      return {
+        ok: false,
+        error: "Per-instance parameter overrides apply to local FB instances.",
+      };
+    const next: Record<string, string> = { ...(dec.params ?? {}) };
+    const oldKey = Object.keys(next).find(
+      (k) => k.toLowerCase() === paramName.toLowerCase(),
+    );
+    if (oldKey && oldKey !== paramName) delete next[oldKey];
+    if (value.trim() === "") delete next[paramName];
+    else next[paramName] = value.trim();
+    if (Object.keys(next).length > 0) dec.params = next;
+    else delete dec.params;
+  } else {
+    const all = { ...(pou.paramOverrides ?? {}) };
+    const patch = { ...(all[key] ?? {}) };
+    const oldKey = Object.keys(patch).find(
+      (k) => k.toLowerCase() === paramName.toLowerCase(),
+    );
+    if (oldKey && oldKey !== paramName) delete patch[oldKey];
+    patch[paramName] = value.trim();
+    all[key] = patch;
+    pou.paramOverrides = all;
+  }
+  return { ok: true, model: m, sel };
+}
 
 /** An assignment's variable, or a jump's label. */
 export const setSinkText = (
@@ -1149,7 +1456,7 @@ export function check(
       }
       // A block whose declaration can change under the diagram: said per pin, never re-pinned.
       if (def.group === LIBRARY_GROUP || def.group === 'This document') {
-        for (const words of pinProblems(box.inputs, box.outputs, def))
+        for (const words of pinProblems(box.inputs, box.outputs, def, box.hiddenIn ?? []))
           problem(words);
       }
       if (

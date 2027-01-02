@@ -3176,13 +3176,25 @@ fn block_json(b: &mythos_logic_compiler::LibraryBlock) -> Value {
             .map(|(name, ty)| json!({ "name": name, "type": ty }))
             .collect()
     };
-    json!({
+    let mut obj = json!({
         "name": b.name,
         "kind": if b.function_block { "function_block" } else { "function" },
         "inputs": pins(&b.inputs),
         "outputs": pins(&b.outputs),
         "result": b.result,
-    })
+    });
+    if !b.parameters.is_empty() {
+        obj["parameters"] = Value::Array(
+            b.parameters
+                .iter()
+                .map(|p| match &p.default {
+                    Some(default) => json!({ "name": p.name, "type": p.ty, "default": default }),
+                    None => json!({ "name": p.name, "type": p.ty }),
+                })
+                .collect(),
+        );
+    }
+    obj
 }
 
 #[async_trait]
@@ -6007,5 +6019,52 @@ END_FUNCTION
         assert!(project.problems.is_empty(), "{:?}", project.problems);
         assert_eq!(project.blocks.len(), 1);
         assert_eq!(project.blocks[0].name, "S");
+    }
+
+    #[test]
+    fn check_library_reports_var_input_constant_parameters_separately_from_pins() {
+        let dir = project_dir();
+        dir.library(
+            "MotorDrive",
+            "FUNCTION_BLOCK MotorDrive\n\
+             VAR_INPUT CONSTANT\n\
+               MaxSpeed : INT := 100;\n\
+               RampTime : TIME := T#2s;\n\
+               Tag : STRING[16] := 'M1';\n\
+             END_VAR\n\
+             VAR_INPUT\n\
+               Enable : BOOL;\n\
+               Setpoint : INT;\n\
+             END_VAR\n\
+             VAR_OUTPUT\n\
+               Speed : INT;\n\
+             END_VAR\n\
+               IF Enable THEN Speed := MaxSpeed; ELSE Speed := Setpoint; END_IF;\n\
+             END_FUNCTION_BLOCK\n",
+        );
+        let result = check_library(dir.project(), None);
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(
+            result["blocks"],
+            json!([{
+                "name": "MotorDrive",
+                "kind": "function_block",
+                "inputs": [
+                    { "name": "Enable", "type": "BOOL" },
+                    { "name": "Setpoint", "type": "INT" },
+                ],
+                "parameters": [
+                    { "name": "MaxSpeed", "type": "INT", "default": "100" },
+                    { "name": "RampTime", "type": "TIME", "default": "T#2s" },
+                    { "name": "Tag", "type": "STRING[16]", "default": "'M1'" },
+                ],
+                "outputs": [
+                    { "name": "Speed", "type": "INT" },
+                ],
+                "result": null,
+                "source": "logic/library/MotorDrive.st",
+            }]),
+            "{result}"
+        );
     }
 }

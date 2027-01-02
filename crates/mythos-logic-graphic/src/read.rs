@@ -477,9 +477,11 @@ fn interface_of(
             }
             continue;
         }
-        // VAR_EXTERNAL CONSTANT: the program reads the block and does not write it.
+        // VAR_EXTERNAL CONSTANT (read-only data block) and FUNCTION_BLOCK VAR_INPUT CONSTANT
+        // (compile-time instance parameters).
         let external_constant = constant && kind == Section::External && !retain && !nonretain;
-        if constant && !external_constant {
+        let input_constant = constant && kind == Section::Input && !retain && !nonretain;
+        if constant && !external_constant && !input_constant {
             if retain || nonretain {
                 diags.push(places.diag(
                     at,
@@ -488,6 +490,10 @@ fn interface_of(
             } else {
                 diags.push(places.diag(at, "CONSTANT is not supported yet"));
             }
+            continue;
+        }
+        if input_constant && pou.kind != PouKind::FunctionBlock {
+            diags.push(places.diag(at, "VAR_INPUT CONSTANT is only allowed in a FUNCTION_BLOCK"));
             continue;
         }
         for attr in ["persistent", "nonpersistent"] {
@@ -513,7 +519,7 @@ fn interface_of(
         }
         for v in section.children_named("variable") {
             if let Some(mut d) = variable(v, kind, retention, pou, doc, places, diags) {
-                d.constant = external_constant;
+                d.constant = external_constant || input_constant;
                 pou.vars.push(d);
             }
         }
@@ -686,6 +692,21 @@ fn initial(node: &Node, at: u32, places: &mut Places, diags: &mut Vec<Diagnostic
         "arrayValue" => {
             let items = array_items(value, at, places, diags)?;
             Some(Init::Array(items, places.span(at)))
+        }
+        "structValue" => {
+            let mut entries = Vec::new();
+            for v in value.children_named("value") {
+                let member = v.attr("member").unwrap_or("").trim().to_string();
+                if member.is_empty() {
+                    diags.push(
+                        places.diag(at, "each value of a structValue needs a member attribute"),
+                    );
+                    return None;
+                }
+                let inner = initial(v, at, places, diags)?;
+                entries.push((member, places.span(at), inner));
+            }
+            Some(Init::Named(entries, places.span(at)))
         }
         other => {
             diags.push(places.diag(

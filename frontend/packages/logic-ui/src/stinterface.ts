@@ -3,7 +3,7 @@
 // file, so this module composes the two views at the API boundary.
 import { lineEnds } from './library';
 
-export const ST_SECTIONS = ['VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT', 'VAR_GLOBAL', 'VAR_TEMP', 'VAR_STAT', 'VAR'] as const;
+export const ST_SECTIONS = ['VAR_INPUT', 'VAR_INPUT CONSTANT', 'VAR_OUTPUT', 'VAR_IN_OUT', 'VAR_GLOBAL', 'VAR_TEMP', 'VAR_STAT', 'VAR'] as const;
 export type StSectionKind = (typeof ST_SECTIONS)[number];
 
 export interface StVariableRow {
@@ -27,7 +27,7 @@ export interface StInterfaceModel {
   parsed: boolean;
 }
 
-const SECTION_RE = /\b(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_GLOBAL|VAR_TEMP|VAR_STAT|VAR)\b([^]*?)\bEND_VAR\b/gi;
+const SECTION_RE = /\b(VAR_INPUT\s+CONSTANT|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_GLOBAL|VAR_TEMP|VAR_STAT|VAR)\b([^]*?)\bEND_VAR\b/gi;
 // For compact imports a declaration may begin on the POU header line.
 const INLINE_HEADER = /^(\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE)\s+[A-Za-z_]\w*(?:[ \t]+IMPLEMENTS[ \t]+[\w.]+)?(?:[ \t]*:[ \t]*[A-Za-z_]\w*)?)[ \t]+(?=VAR(?:_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT)?\b)/i;
 const HEADER_RE = /^(\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE)\b[^\r\n]*)(?:\r?\n|$)/i;
@@ -35,7 +35,7 @@ const FOOTER_RE = /^\s*END_(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE)\s*$/im;
 const NAME_RE = /^[A-Za-z_]\w*$/;
 
 function sectionOf(value: string): StSectionKind {
-  const candidate = value.toUpperCase() as StSectionKind;
+  const candidate = value.trim().replace(/\s+/g, ' ').toUpperCase() as StSectionKind;
   return ST_SECTIONS.includes(candidate) ? candidate : 'VAR';
 }
 
@@ -70,7 +70,10 @@ export function serializeStDeclarations(rows: StVariableRow[]): string {
   const grouped = new Map<string, StVariableRow[]>();
   for (const row of rows) grouped.set(row.section, [...(grouped.get(row.section) ?? []), row]);
   return [...grouped.entries()]
-    .map(([section, entries]) => `${section}${entries.some((row) => row.retain) ? ' RETAIN' : ''}\n${entries.map((row) => `  ${row.name} : ${row.type}${row.initial ? ` := ${row.initial}` : ''};`).join('\n')}\nEND_VAR`)
+    .map(([section, entries]) => {
+      const canRetain = section !== 'VAR_INPUT CONSTANT' && entries.some((row) => row.retain);
+      return `${section}${canRetain ? ' RETAIN' : ''}\n${entries.map((row) => `  ${row.name} : ${row.type}${row.initial ? ` := ${row.initial}` : ''};`).join('\n')}\nEND_VAR`;
+    })
     .join('\n\n');
 }
 

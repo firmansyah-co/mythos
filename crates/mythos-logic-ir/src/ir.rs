@@ -151,6 +151,9 @@ pub enum Init {
     Str(Vec<u8>),
     /// Of an array of STRING: each element's characters, as `Elements`.
     Texts(Vec<Vec<u8>>),
+    /// Named `VAR_INPUT CONSTANT` parameter overrides on a function block instance:
+    /// `(member_var_index, Init)`.
+    Instance(Vec<(usize, Init)>),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -170,8 +173,8 @@ pub struct Var {
     /// never bind a tag to write it.
     #[serde(default)]
     pub hidden: bool,
-    /// Declared in a CONSTANT section: no statement stores into it (the front-end refuses
-    /// one that would). Only a [`Section::External`] variable is one today.
+    /// Declared in a CONSTANT section (`VAR_EXTERNAL CONSTANT` or a function block's
+    /// `VAR_INPUT CONSTANT`): no statement stores into it (the front-end refuses one that would).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub constant: bool,
 }
@@ -697,7 +700,9 @@ impl Unit {
     /// instances is instances too: each element follows its type. In an unqualified instance,
     /// every member follows the type's declarations.
     pub fn member_retention(&self, instance: Retention, member: &Var) -> Retention {
-        if member.retention != Retention::Unqualified {
+        if member.constant {
+            Retention::NonRetain
+        } else if member.retention != Retention::Unqualified {
             member.retention
         } else if matches!(self.innermost(member.ty), Ty::Instance(_)) {
             Retention::Unqualified
