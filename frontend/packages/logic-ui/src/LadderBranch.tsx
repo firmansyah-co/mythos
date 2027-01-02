@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { Plus, X } from 'lucide-react';
 import { BranchRoute, DraftLabel, RouteFields, type Port, type End } from './BranchRoute';
+import { BitSymbol, type BitSpec } from './DiagramSymbols';
 import { ladderTrack, type LadderBranch, type Part } from './ldbranch';
 import { elementsOf } from './ldedit';
 import type { Item, VarInfo } from './ldmodel';
@@ -176,17 +177,25 @@ export function LadderBranchTrace({ draft: d, places, bottom, rail }: { draft: L
     return names.map((name, i) => {
       const x = from.x + spacing * (i + 0.5);
       const spec = existing[i] ?? parts[i]!.spec;
-      let symbol = '[Fn]';
-      if (spec.kind === 'coil' || spec.kind === 'contact') {
-        const mark = spec.edge === 'rising' ? 'P' : spec.edge === 'falling' ? 'N' : spec.negated ? '/' : spec.kind === 'coil' ? spec.storage?.[0]?.toUpperCase() : '';
-        symbol = spec.kind === 'coil' ? `(${mark || ' '})` : `|${mark || ' '}|`;
-      } else if (spec.kind === 'jump') symbol = '>>';
-      else if (spec.kind === 'return') symbol = 'RET';
+      const bit: BitSpec | null =
+        spec.kind === 'coil'
+          ? { kind: 'coil', negated: spec.negated, edge: spec.edge, storage: spec.storage }
+          : spec.kind === 'contact'
+            ? { kind: 'contact', negated: spec.negated, edge: spec.edge }
+            : null;
       return (
         <g key={i} transform={`translate(${x} ${y})`} className="branch-symbol">
-          <rect x="-15" y="-10" width="30" height="20" rx="3" />
-          <text y="4">{symbol}</text>
-          <DraftLabel text={name} y={-20} limit={Math.min(12, Math.floor((spacing - 10) / 7))} />
+          <rect x="-16" y="-11" width="32" height="22" rx="4" style={bit ? { stroke: 'none' } : undefined} />
+          {bit ? (
+            <BitSymbol bit={bit} x={-16} y={-11} w={32} h={22} stroke="var(--c-focus)" />
+          ) : spec.kind === 'jump' ? (
+            <path d="M-10 0H2M-3 -5L3 0L-3 5M3 -5L9 0L3 5" fill="none" stroke="var(--c-focus)" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" />
+          ) : spec.kind === 'return' ? (
+            <path d="M9 -4V2H-7M-3 -2L-7 2L-3 6" fill="none" stroke="var(--c-focus)" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" />
+          ) : (
+            <text y="4">Fn</text>
+          )}
+          <DraftLabel text={name} y={-21} limit={Math.min(12, Math.floor((spacing - 10) / 7))} />
         </g>
       );
     });

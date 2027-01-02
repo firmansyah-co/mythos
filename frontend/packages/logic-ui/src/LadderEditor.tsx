@@ -1408,13 +1408,13 @@ function NetworkView({
           {selected.map((id) => {
             if (lifted.has(id)) return null;
             const p = places.get(id);
-            return p ? <rect key={`sel${id}`} data-testid="ld-selected" data-local-id={id} {...outline(p, captions.get(id), 6)} fill="none" stroke="var(--c-focus)" strokeWidth={2} /> : null;
+            return p ? <rect key={`sel${id}`} data-testid="ld-selected" data-local-id={id} {...outline(p, captions.get(id), 6)} rx={4} fill="none" stroke="var(--c-focus)" strokeWidth={2} /> : null;
           })}
           {ownProblems.map((e) => {
             if (lifted.has(e.id)) return null;
             const p = places.get(e.id);
             return p ? (
-              <rect key={`p${e.id}`} data-testid="ld-problem" data-local-id={e.id} {...outline(p, captions.get(e.id), 3)} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
+              <rect key={`p${e.id}`} data-testid="ld-problem" data-local-id={e.id} {...outline(p, captions.get(e.id), 3)} rx={4} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
                 <title>{(problems?.elements.get(e.id) ?? []).join(' ')}</title>
               </rect>
             ) : null;
@@ -1451,6 +1451,7 @@ function NetworkView({
                 y={g.y - 5}
                 width={10}
                 height={10}
+                rx={2.5}
                 fill={sameGap(sel, g) ? 'var(--c-focus)' : 'var(--c-surface)'}
                 stroke="var(--c-text-muted)"
                 onClick={(e) => {

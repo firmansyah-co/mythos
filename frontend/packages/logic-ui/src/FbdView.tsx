@@ -22,6 +22,7 @@
 // - under a variable, its value; a forced variable, or a forced output, is marked FORCED.
 
 import type { ReactNode } from 'react';
+import { BlockFrame, CommentSymbol, ConnectorFlag, JumpSymbol, LabelSymbol, ReturnSymbol, VariableTag } from './DiagramSymbols';
 import { DiffMark, type DiffMarks } from './DiffMark';
 import type { Diagnostic, ValueProbe, WatchedValue } from './bridge';
 import { fbdNetworks, type FbdElement, type FbdPou } from './fbd';
@@ -178,30 +179,35 @@ function ElementView({
   let caption: string | null = null;
   const pinY = (i: number) => e.y + 30 + 20 * i;
   switch (e.kind) {
-    case 'block':
+    case 'block': {
+      const isOperator = ['AND', 'OR', 'XOR', 'NOT'].includes((e.typeName ?? '').toUpperCase());
       symbol = (
         <>
-          <rect x={e.x} y={e.y} width={w} height={h} fill="var(--c-surface)" stroke="var(--c-text)" />
-          <text x={e.x + w / 2} y={e.y + 14} textAnchor="middle" style={TEXT}>
-            {e.typeName}
-          </text>
+          <BlockFrame x={e.x} y={e.y} w={w} h={h} name={e.typeName} isFunctionBlock={!!e.instanceName} isOperator={isOperator} />
           {e.inputs.map((pin, i) => (
             <g key={`in${i}`} data-testid="fbd-pin" data-pin={pin.formal ?? ''} data-negated={pin.negated ? 'true' : undefined}>
+              {!pin.negated && <path d={`M${e.x - 3} ${pinY(i)}H${e.x}`} stroke="var(--c-text)" strokeWidth={1.6} />}
               <text x={e.x + 4} y={pinY(i) + 4} style={TEXT}>
                 {pin.formal}
-                {pin.expression !== null && pin.connections.length === 0 ? ` := ${pin.expression}` : ''}
+                {pin.expression !== null && pin.connections.length === 0 && (
+                  <>
+                    <tspan style={{ fill: 'var(--c-text-faint)' }}>{' := '}</tspan>
+                    <tspan style={{ fill: 'var(--c-text-muted)' }}>{pin.expression}</tspan>
+                  </>
+                )}
               </text>
-              {pin.negated && <circle cx={e.x - 4} cy={pinY(i)} r={4} fill="var(--c-surface)" stroke="var(--c-text)" />}
+              {pin.negated && <circle cx={e.x - 4} cy={pinY(i)} r={4} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.55} />}
             </g>
           ))}
           {e.outputs.map((pin, i) => {
             const read = values.get(pin.formal.toUpperCase());
             return (
               <g key={`out${i}`} data-testid="fbd-pin" data-pin={pin.formal} data-negated={pin.negated ? 'true' : undefined}>
+                {!pin.negated && <path d={`M${e.x + w} ${pinY(i)}H${e.x + w + 3}`} stroke="var(--c-text)" strokeWidth={1.6} />}
                 <text x={e.x + w - 4} y={pinY(i) + 4} textAnchor="end" style={TEXT}>
                   {pin.formal}
                 </text>
-                {pin.negated && <circle cx={e.x + w + 4} cy={pinY(i)} r={4} fill="var(--c-surface)" stroke="var(--c-text)" />}
+                {pin.negated && <circle cx={e.x + w + 4} cy={pinY(i)} r={4} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.55} />}
                 {read && <OutputValue read={read} x={e.x + w + 10} y={pinY(i) - 4} from={e.localId} output={pin.formal.toUpperCase()} />}
               </g>
             );
@@ -210,18 +216,20 @@ function ElementView({
       );
       caption = e.instanceName;
       break;
+    }
     case 'inVariable':
     case 'outVariable':
     case 'inOutVariable': {
       const read = values.get('');
       symbol = (
         <>
-          <rect x={e.x} y={e.y} width={w} height={h} rx={8} fill="var(--c-surface)" stroke="var(--c-text)" />
-          <text x={e.x + w / 2} y={e.y + h / 2 + 4} textAnchor="middle" style={TEXT}>
-            {e.variable}
-          </text>
-          {e.negated && e.kind === 'inVariable' && <circle cx={e.x + w + 4} cy={e.y + h / 2} r={4} fill="var(--c-surface)" stroke="var(--c-text)" />}
-          {e.negated && e.kind === 'outVariable' && <circle cx={e.x - 4} cy={e.y + h / 2} r={4} fill="var(--c-surface)" stroke="var(--c-text)" />}
+          <VariableTag kind={e.kind} x={e.x} y={e.y} w={w} h={h} label={e.variable ?? ''} />
+          {e.negated && e.kind === 'inVariable' && (
+            <circle cx={e.x + w + 4} cy={e.y + h / 2} r={4} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.55} />
+          )}
+          {e.negated && e.kind === 'outVariable' && (
+            <circle cx={e.x - 4} cy={e.y + h / 2} r={4} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.55} />
+          )}
           {read && e.kind !== 'outVariable' && <OutputValue read={read} x={e.x + w + 10} y={e.y + h / 2 - 4} from={e.localId} output="" />}
         </>
       );
@@ -231,14 +239,7 @@ function ElementView({
     case 'continuation':
       symbol = (
         <>
-          <path
-            d={`M${e.x} ${e.y}H${e.x + w - 10}L${e.x + w} ${e.y + h / 2}L${e.x + w - 10} ${e.y + h}H${e.x}${e.kind === 'continuation' ? `L${e.x + 10} ${e.y + h / 2}Z` : 'Z'}`}
-            fill="var(--c-surface)"
-            stroke="var(--c-text)"
-          />
-          <text x={e.x + w / 2} y={e.y + h / 2 + 4} textAnchor="middle" style={TEXT}>
-            {e.label}
-          </text>
+          <ConnectorFlag kind={e.kind} x={e.x} y={e.y} w={w} h={h} label={e.label} />
           {e.kind === 'continuation' && values.get('') && (
             <OutputValue read={values.get('') as Read} x={e.x + w + 10} y={e.y + h / 2 - 4} from={e.localId} output="" />
           )}
@@ -246,35 +247,16 @@ function ElementView({
       );
       break;
     case 'label':
-      symbol = (
-        <text x={e.x} y={e.y + h / 2 + 4} style={TEXT}>
-          {e.label}:
-        </text>
-      );
+      symbol = <LabelSymbol x={e.x} y={e.y} w={w} h={h} label={e.label} />;
       break;
     case 'jump':
-      symbol = (
-        <text x={e.x} y={e.y + h / 2 + 4} style={TEXT}>
-          {`>> ${e.label ?? ''}`}
-        </text>
-      );
+      symbol = <JumpSymbol x={e.x} y={e.y} w={w} h={h} label={e.label} />;
       break;
     case 'return':
-      symbol = (
-        <text x={e.x} y={e.y + h / 2 + 4} style={TEXT}>
-          {'<RETURN>'}
-        </text>
-      );
+      symbol = <ReturnSymbol x={e.x} y={e.y} w={w} h={h} />;
       break;
     case 'comment':
-      symbol = (
-        <>
-          <rect x={e.x} y={e.y} width={w} height={h} fill="none" stroke="var(--c-text-faint)" strokeDasharray="2 2" />
-          <text x={e.x + 4} y={e.y + 14} style={{ ...TEXT, fill: 'var(--c-text-muted)' }}>
-            {e.text}
-          </text>
-        </>
-      );
+      symbol = <CommentSymbol x={e.x} y={e.y} w={w} h={h} text={e.text} />;
       break;
   }
   // Under a variable, its own value as watched (an element of an array among them).
@@ -289,7 +271,7 @@ function ElementView({
       <title>{`${e.kind} ${e.localId}${e.variable ? `: ${e.variable}` : ''}`}</title>
       {symbol}
       {caption && (
-        <text x={e.x + w / 2} y={e.y - 4} textAnchor="middle" style={TEXT}>
+        <text x={e.x + w / 2} y={e.y - 5} textAnchor="middle" style={{ ...TEXT, fill: 'var(--c-accent)', fontWeight: 600 }}>
           {caption}
         </text>
       )}
@@ -470,6 +452,7 @@ export function FbdPouView({ pou, live, diagnostics, marks }: { marks?: DiffMark
             y={y - 4}
             width={w + 8}
             height={h + 8}
+            rx={4}
             fill="none"
             stroke="var(--c-bad)"
             strokeWidth={2}

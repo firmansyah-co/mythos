@@ -299,6 +299,12 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
+- Logic 0.23.0 standardizes IEC 61131-3 vector symbols across the LD, FBD and SFC
+  canvases, instruction palettes, favourites toolbars and moving-branch previews.
+  Contacts, coils, blocks, directional variable tags, jumps, returns, labels,
+  folded-corner comments, LD junction/fork nodes, connected SFC transition stems
+  and tinted qualifier action blocks share token-based light and dark styling
+  while preserving live power, force and fault states.
 - Logic 0.22.2 separates LD data pins from power paths when disconnecting wires.
   LD filters incompatible drop targets and branch joins. Escape works directly
   after clicking Disconnect or Move branch in LD and SFC. SFC shows the contents

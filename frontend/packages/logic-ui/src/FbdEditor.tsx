@@ -886,12 +886,12 @@ function NetworkView({
           >
             {selected.map((id) => {
               const p = at.get(id);
-              return p ? <rect key={`sel${id}`} data-testid="fbd-selected" data-local-id={id} {...outline(p, p.caption, 6)} fill="none" stroke="var(--c-focus)" strokeWidth={2} /> : null;
+              return p ? <rect key={`sel${id}`} data-testid="fbd-selected" data-local-id={id} {...outline(p, p.caption, 6)} rx={4} fill="none" stroke="var(--c-focus)" strokeWidth={2} /> : null;
             })}
             {marked.map((id) => {
               const p = at.get(id);
               return p ? (
-                <rect key={`p${id}`} data-testid="fbd-problem" data-local-id={id} {...outline(p, p.caption, 3)} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
+                <rect key={`p${id}`} data-testid="fbd-problem" data-local-id={id} {...outline(p, p.caption, 3)} rx={4} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
                   <title>{(problems?.elements.get(id) ?? []).join(' ')}</title>
                 </rect>
               ) : null;
@@ -911,6 +911,7 @@ function NetworkView({
                   y={t.y - 4}
                   width={8}
                   height={8}
+                  rx={2}
                   fill={chosen ? 'var(--c-focus)' : 'var(--c-surface)'}
                   stroke="var(--c-text-muted)"
                   onClick={(e) => {

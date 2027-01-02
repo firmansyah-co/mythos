@@ -653,10 +653,6 @@ button.logic-diagnostic:hover {
   flex-shrink: 0;
 }
 
-.ld-instruction__symbol::before {
-  content: attr(data-symbol);
-}
-
 .ld-instruction__name {
   min-width: 0;
   font-size: var(--fs-xs);
@@ -1215,5 +1211,5 @@ button.logic-diagnostic:hover {
   .ld-editor .ld-network__details { gap: 0; }
   .ld-network__details .ld-network__actions { margin-inline-start:auto; }
   .ld-editor .ld-editor__bar .ld-instruction:has([data-item="branch-close"]) { display:none; }
-  .ld-editor .ld-editor__bar .ld-instruction:has([data-item="branch-open"]) .ld-instruction__symbol::before { content: 'Branch'; font-family:var(--font-ui,system-ui); }
+  .ld-editor .ld-editor__bar .ld-instruction__symbol { width: 34px; }
 }

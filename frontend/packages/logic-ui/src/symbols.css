@@ -1,0 +1,175 @@
+/* Unified IEC 61131-3 diagram symbol styling across LD, FBD, and SFC.
+   All static fills derive from neutral/accent workbench tokens so live power (green),
+   fault (red), warning/unknown (amber), and online (orange) remain unmistakable. */
+
+[data-testid='ld-diagram'],
+[data-testid='fbd-diagram'],
+[data-testid='sfc-diagram'],
+.ld-palette,
+.ld-editor__bar {
+  --logic-header: color-mix(in srgb, var(--c-accent) 11%, var(--c-surface));
+  --logic-header-bar: color-mix(in srgb, var(--c-accent) 52%, var(--c-chrome-border));
+  --logic-header-fb: var(--c-accent);
+  --logic-var-bg: color-mix(in srgb, var(--c-surface-alt) 88%, var(--c-surface));
+  --logic-jump-bg: color-mix(in srgb, var(--c-accent) 8%, var(--c-surface));
+  --logic-label-bg: color-mix(in srgb, var(--c-accent) 10%, var(--c-surface));
+  --logic-comment-bg: color-mix(in srgb, var(--c-surface-alt) 92%, var(--c-surface));
+  --logic-comment-fold: color-mix(in srgb, var(--c-chrome-border) 55%, var(--c-surface-alt));
+  --logic-step-initial: color-mix(in srgb, var(--c-accent) 7%, var(--c-surface));
+  --logic-qualifier-bg: color-mix(in srgb, var(--c-accent) 10%, var(--c-surface));
+  --logic-icon-fill: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.logic-block--op {
+  --logic-header: color-mix(in srgb, var(--c-text-muted) 11%, var(--c-surface));
+  --logic-header-bar: color-mix(in srgb, var(--c-text-muted) 60%, var(--c-chrome-border));
+}
+
+.logic-block text {
+  font: 650 var(--fs-xs) var(--font-mono);
+  fill: var(--c-text);
+  letter-spacing: 0.02em;
+}
+
+.ld-instruction__symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  position: relative;
+  width: 36px;
+  height: 22px;
+  color: inherit;
+  pointer-events: none;
+}
+
+.ld-instruction__symbol svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.ld-instruction > .btn:is(:hover, :focus-visible) .ld-instruction__symbol {
+  color: var(--c-accent);
+}
+
+/* Miniature IEC function / logic block icon for palette & toolbar (zero text nodes). */
+.logic-gate {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 26px;
+  height: 19px;
+  padding-top: 2px;
+  border: 1.55px solid currentColor;
+  border-radius: 3px;
+  font: 650 10.5px/1 var(--font-mono);
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, currentColor 20%, transparent) 0 3.5px,
+    color-mix(in srgb, currentColor 4%, transparent) 3.5px 100%
+  );
+}
+
+.logic-gate.is-fb {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--c-accent) 42%, transparent) 0 4px,
+    color-mix(in srgb, var(--c-accent) 6%, transparent) 4px 100%
+  );
+}
+
+.logic-gate.is-call {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--c-accent) 32%, transparent) 0 4px,
+    color-mix(in srgb, var(--c-accent) 8%, transparent) 4px 100%
+  );
+}
+
+.logic-gate.is-empty {
+  border-style: dashed;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.logic-gate.is-compact {
+  font-size: 9px;
+  letter-spacing: -0.04em;
+}
+
+.logic-gate::before,
+.logic-action::before {
+  content: attr(data-code);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  padding-inline: 1px;
+}
+
+.logic-gate::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(currentColor 0 0) left 0 top 6.5px / 5.5px 1.6px,
+    linear-gradient(currentColor 0 0) left 0 bottom 6.5px / 5.5px 1.6px,
+    linear-gradient(currentColor 0 0) right 0 center / 5.5px 1.6px;
+  background-repeat: no-repeat;
+}
+
+/* Miniature IEC SFC action block icon: left tie stub + qualifier cell + right action bars. */
+.logic-action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  box-sizing: border-box;
+  width: 30px;
+  height: 18px;
+  margin-left: 4px;
+  border: 1.55px solid currentColor;
+  border-radius: 2.5px;
+  font: 650 10px/1 var(--font-mono);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.logic-action::before {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 100%;
+  border-right: 1.2px solid currentColor;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+
+.logic-action::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(currentColor 0 0) left 0 center / 4.2px 1.6px,
+    linear-gradient(currentColor 0 0) right 4px top 8px / 7px 1.5px,
+    linear-gradient(currentColor 0 0) right 4px bottom 8px / 7px 1.5px;
+  background-repeat: no-repeat;
+}
+
+.ld-editor__bar .ld-instruction > .btn {
+  min-width: 42px;
+}
+
+.ld-palette .ld-instruction__symbol {
+  color: var(--c-text);
+}
+
+/* Subtle polish on editor selection & insertion handles so they harmonize with rounded CAD symbols. */
+.ld-overlay .ld-gap {
+  transition: fill 80ms ease, stroke 80ms ease;
+}
+
+.ld-overlay .ld-gap:hover {
+  stroke: var(--c-accent);
+  fill: var(--c-select);
+}

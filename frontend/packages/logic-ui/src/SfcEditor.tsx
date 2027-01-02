@@ -731,13 +731,13 @@ function ChartView({
           {selected.map((id) => {
             const p = boxOf(id);
             return p ? (
-              <rect key={`sel${id}`} data-testid="sfc-selected" data-local-id={id} x={p.x - 6} y={p.y - 6} width={p.w + 12} height={p.h + 12} fill="none" stroke="var(--c-focus)" strokeWidth={2} />
+              <rect key={`sel${id}`} data-testid="sfc-selected" data-local-id={id} x={p.x - 6} y={p.y - 6} width={p.w + 12} height={p.h + 12} rx={4} fill="none" stroke="var(--c-focus)" strokeWidth={2} />
             ) : null;
           })}
           {marked.map((id) => {
             const p = boxOf(id);
             return p ? (
-              <rect key={`p${id}`} data-testid="sfc-problem" data-local-id={id} x={p.x - 3} y={p.y - 3} width={p.w + 6} height={p.h + 6} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
+              <rect key={`p${id}`} data-testid="sfc-problem" data-local-id={id} x={p.x - 3} y={p.y - 3} width={p.w + 6} height={p.h + 6} rx={4} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
                 <title>{(problems?.elements.get(id) ?? []).join(' ')}</title>
               </rect>
             ) : null;
