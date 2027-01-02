@@ -257,6 +257,29 @@ describe('building rungs', () => {
     expect(rung(source(), 0)).toBe(rung(before, 0));
   });
 
+  it('keeps coil controls compact and makes a parallel output movable from its coil', async () => {
+    const { container } = await opened(motor());
+    const root = editor(container);
+    act(() => root.focus());
+    press('r', { ctrl: true });
+    press('F2', { shift: true });
+    operand('start', true);
+    press('F7', { shift: true });
+    operand('run', true);
+    expect(container.querySelector('.ld-selection-tools')).toBeNull();
+    click(container.querySelector('[data-testid="ld-favourite"][data-item="branch-open"]'));
+    click(container.querySelector('[data-testid="ld-favourite"][data-item="coil"]'));
+    typeInto(container.querySelector('[aria-label="Parallel operand"]'), 'lamp');
+    act(() => elementOf(container, 'run', 'coil').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    click(container.querySelector('.ld-branch-draft .btn--primary'));
+    expect(rung(source(), 0)).toBe('contact start (coil run | coil lamp)');
+    expect(container.querySelector('.ld-selection-tools')?.textContent).toBe('Move branch');
+    click(container.querySelector('.ld-selection-tools button'));
+    expect(byTestId(container, 'ld-path-preview')).toBeTruthy();
+    press('Escape', {}, root);
+    expect(rung(source(), 0)).toBe('contact start (coil run | coil lamp)');
+  });
+
   it('stages the Fn instance and its declaration until the whole branch joins', async () => {
     const { container } = await opened(motor());
     act(() => editor(container).focus());

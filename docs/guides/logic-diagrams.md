@@ -23,7 +23,8 @@ list. Change the start by dragging the other handle or choosing **From**.
 
 - In LD, enter a contact operand and use **Add to branch** to keep building the open
   path. **Fn** adds a call. Pick the join and choose **Add path**. A branch ending
-  at the right rail needs an output. Dragging between insertion points sets both ends.
+  at the right rail needs an output. To add a parallel output select a coil, then
+  **Open branch** and **Coil** in the toolbar. Dragging between insertion points sets both ends.
   **Shift+F8** opens a branch. **Shift+F9** can mark its join before the first instruction.
 - In SFC, **Alternative** chooses one path between steps. **Simultaneous** runs paths
   together between transitions. Set the new condition or step name. **+ Step** adds a

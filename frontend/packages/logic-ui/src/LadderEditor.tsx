@@ -1370,7 +1370,7 @@ function NetworkView({
           </button>
         </div>
       )}
-      {here?.t === 'el' && selectedAt && !preview && ['block', 'contact', 'coil'].includes(here.el.kind) && (
+      {here?.t === 'el' && selectedAt && !preview && ['block', 'contact'].includes(here.el.kind) && (
         <div className="ld-selection-tools">
           <button className="btn" type="button" onClick={() => sel && onStart(sel, false)}>
             Branch
@@ -1383,7 +1383,7 @@ function NetworkView({
           <button
             className="btn"
             type="button"
-            disabled={here.el.kind === 'coil' || selectedAt.index === 0}
+            disabled={selectedAt.index === 0}
             onClick={() => onReorder(here.el.id, selectedAt.index - 1)}
           >
             Move left
@@ -1391,10 +1391,17 @@ function NetworkView({
           <button
             className="btn"
             type="button"
-            disabled={here.el.kind === 'coil' || selectedAt.index + 1 === (serial?.length ?? 0)}
+            disabled={selectedAt.index + 1 === (serial?.length ?? 0)}
             onClick={() => onReorder(here.el.id, selectedAt.index + 1)}
           >
             Move right
+          </button>
+        </div>
+      )}
+      {here?.t === 'el' && here.el.kind === 'coil' && selectedAt && selectedAt.path.length > 0 && !preview && (
+        <div className="ld-selection-tools">
+          <button className="btn" type="button" onClick={() => sel && onStart(sel, true)}>
+            Move branch
           </button>
         </div>
       )}
