@@ -3,7 +3,8 @@
 import type { End, Route, Stop } from './BranchRoute';
 import type { Ids, VarInfo } from './ldmodel';
 import { altBranch, insertPair, locate, renameStep, setCondition, simBranch, type Edited, type Sel } from './sfcedit';
-import { converges, wellFormed, type DocModel, type Item } from './sfcmodel';
+import type { SfcPou } from './sfc';
+import { converges, itemsOf, wellFormed, type DocModel, type Item } from './sfcmodel';
 
 export const firstId = (item: Item): number =>
   item.t === 'step' ? item.step.id : item.t === 'trans' ? item.trans.id : item.t === 'jump' ? item.id : item.div;
@@ -15,7 +16,7 @@ export type SfcBranch = Route & {
   ids: Ids;
   selected: Extract<Sel, { kind: 'el' }>;
   alt: boolean;
-  moving: boolean;
+  moving: { seq: Item[]; owner: Extract<Item, { t: 'sel' | 'sim' }> } | null;
   field: string;
   extra: number;
   originalStart: number;
@@ -79,7 +80,7 @@ export function startBranch(model: DocModel, sourceIds: Ids, sel: Sel, kind: Sta
     ids,
     selected: sel,
     alt,
-    moving,
+    moving: moving ? { seq, owner } : null,
     field,
     extra: 0,
     originalStart: from,
@@ -92,6 +93,33 @@ export function startBranch(model: DocModel, sourceIds: Ids, sel: Sel, kind: Sta
     stops,
     fixed,
   };
+}
+
+// Render the rest of the sequence in place. When a two-way fork loses one
+// path, bypass its two bars. Larger forks keep the bars for the remaining paths.
+export function withoutBranch(drawn: SfcPou, { seq, owner }: NonNullable<SfcBranch['moving']>) {
+  const lifted = new Set<number>();
+  for (const item of itemsOf(seq)) {
+    lifted.add(firstId(item));
+    if (item.t === 'step') {
+      if (item.step.block !== null) lifted.add(item.step.block);
+      for (const action of item.step.actions) lifted.add(action.id);
+    }
+    if ((item.t === 'sel' || item.t === 'sim') && item.conv !== null) lifted.add(item.conv);
+  }
+  const bypass = new Map<number, number[]>();
+  if (owner.branches.length === 2) {
+    for (const e of drawn.elements) {
+      if (e.localId !== owner.div && e.localId !== owner.conv) continue;
+      bypass.set(e.localId, e.from.filter((id) => !lifted.has(id)));
+      lifted.add(e.localId);
+    }
+  }
+  const elements = drawn.elements.filter((e) => !lifted.has(e.localId)).map((e) => ({
+    ...e,
+    from: e.from.flatMap((id) => bypass.get(id) ?? (lifted.has(id) ? [] : [id])),
+  }));
+  return { chart: { ...drawn, elements }, lifted };
 }
 
 export const endpoints = (p: SfcBranch) => ({

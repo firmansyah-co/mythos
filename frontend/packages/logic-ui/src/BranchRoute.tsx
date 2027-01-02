@@ -119,7 +119,7 @@ export function BranchRoute({ route, starts, ends, pick, choose, free, looseStar
           transform={`translate(${p.x},${p.y})`}
           data-testid="branch-port"
           data-index={p.value}
-          className={drag?.target === p ? 'branch-port is-target' : 'branch-port'}
+          className={drag?.target?.value === p.value ? 'branch-port is-target' : 'branch-port'}
           onClick={() => choose(active, p.value)}
         >
           <title>{p.label}</title>
@@ -128,7 +128,8 @@ export function BranchRoute({ route, starts, ends, pick, choose, free, looseStar
         </g>
       ))}
       {(['from', 'to'] as const).map((end) => {
-        const p = end === 'from' ? initial : (to ?? free);
+        // Move the captured grip with the path, leaving just a socket at its origin.
+        const p = end === 'from' ? a : b;
         return (
           <g
             key={end}
@@ -136,7 +137,7 @@ export function BranchRoute({ route, starts, ends, pick, choose, free, looseStar
             transform={`translate(${p.x},${p.y})`}
             className={active === end ? 'branch-grip is-active' : 'branch-grip'}
             onPointerDown={(e) => {
-              if (e.button !== 0) return;
+              if (e.button !== 0 || origin.current) return;
               e.stopPropagation();
               e.currentTarget.setPointerCapture(e.pointerId);
               origin.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -144,7 +145,8 @@ export function BranchRoute({ route, starts, ends, pick, choose, free, looseStar
             }}
             onPointerMove={(e) => {
               const o = origin.current;
-              if (o?.id !== e.pointerId || Math.hypot(e.clientX - o.x, e.clientY - o.y) < 4) return;
+              if (o?.id !== e.pointerId) return;
+              if (Math.hypot(e.clientX - o.x, e.clientY - o.y) < 4) return setDrag(null);
               const next = track(e, end);
               if (next) setDrag(next);
             }}
@@ -157,7 +159,8 @@ export function BranchRoute({ route, starts, ends, pick, choose, free, looseStar
               const target = track(e, end)?.target;
               if (target) choose(end, target.value);
             }}
-            onLostPointerCapture={() => {
+            onLostPointerCapture={(e) => {
+              if (origin.current?.id !== e.pointerId) return;
               origin.current = null;
               setDrag(null);
             }}

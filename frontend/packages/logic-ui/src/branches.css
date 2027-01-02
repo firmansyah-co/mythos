@@ -201,7 +201,7 @@
 }
 
 .sfc-editor__chart:has(.branch-route-drawing) > svg {
-  margin-left: 104px;
+  margin-left: 120px;
 }
 
 .wire-tools strong {
@@ -219,4 +219,16 @@
 }
 .fbd-editor .ld-network[data-kept] [data-testid='fbd-line'] {
   cursor: default;
+}
+
+.ld-carried {
+  transform: var(--ld-drag);
+  filter: drop-shadow(0 2px 2px var(--c-rule));
+}
+.ld-carried [data-testid="ld-element"] :is(path, rect) {
+  stroke: var(--c-focus);
+}
+.ld-carried rect[fill='transparent'] {
+  fill: var(--c-surface);
+  stroke: none;
 }

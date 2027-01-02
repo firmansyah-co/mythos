@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef } from 'react';
 import { BranchRoute, DraftLabel, RouteFields, type Port, type RouteProps, type Stop } from './BranchRoute';
 import { firstId, type SfcBranch } from './sfcbranch';
 import type { Placed } from './SfcView';
+import { conditionShown, type Item } from './sfcmodel';
 
 export type SfcDraft = Omit<RouteProps, 'route'> & {
   plan: SfcBranch;
@@ -60,7 +61,7 @@ export function SfcBranchBar({ draft: d }: { draft: SfcDraft }) {
         </div>
       )}
       <div className="branch-buttons">
-        <button type="button" className="btn btn--primary" data-testid="sfc-join" disabled={!!p.loose || (p.moving && p.to === null)} onClick={d.finish}>
+        <button type="button" className="btn btn--primary" data-testid="sfc-join" disabled={!!p.loose || (!!p.moving && p.to === null)} onClick={d.finish}>
           {p.moving ? 'Apply move' : p.fixed ? 'Add branch' : p.to === null && proposed ? `Join at ${proposed.label.slice(0, 20)}` : 'Join branch'}
         </button>
         <button type="button" className="btn" onClick={d.cancel}>
@@ -69,6 +70,34 @@ export function SfcBranchBar({ draft: d }: { draft: SfcDraft }) {
       </div>
     </div>
   );
+}
+
+// The overlay is the only drawing of the lifted path. Preserve its order,
+// summarize nested forks and use a count if the available span is too short.
+function MovingPath({ items, x, start, end }: { items: Item[]; x: number; start: number; end: number }) {
+  const spacing = (end - start) / items.length;
+  if (spacing < 48) {
+    return (
+      <g className="branch-symbol" transform={`translate(${x} ${(start + end) / 2})`}>
+        <DraftLabel text={`×${items.length}`} y={0} limit={8} />
+      </g>
+    );
+  }
+  return items.map((item, index) => {
+    const y = start + (index + 0.5) * spacing;
+    const transition = item.t === 'trans';
+    const label = transition ? conditionShown(item.trans)
+      : item.t === 'step' ? item.step.name
+      : item.t === 'jump' ? `→ ${item.target}` : `${item.branches.length} paths`;
+    const actions = item.t === 'step' ? item.step.actions.length : 0;
+    return (
+      <g key={firstId(item)} className="branch-symbol" data-local-id={firstId(item)} transform={`translate(${x} ${y})`}>
+        {transition ? <path stroke="var(--c-focus)" strokeWidth={4} d="M-14 0H14" /> : <rect x="-45" y="-11" width="90" height="22" />}
+        <DraftLabel text={label} y={transition ? -12 : 0} limit={transition ? 16 : 11} />
+        {actions > 0 && <DraftLabel text={`${actions} action${actions === 1 ? '' : 's'}`} y={20} limit={12} />}
+      </g>
+    );
+  });
 }
 
 export function SfcBranchTrace({ draft: d, placed }: { draft: SfcDraft; placed: Map<number, Placed> }) {
@@ -94,7 +123,7 @@ export function SfcBranchTrace({ draft: d, placed }: { draft: SfcDraft; placed: 
   const a = starts.find((s) => s.value === p.from);
   if (!a) return null;
   // Leave the right edge available for action blocks and condition labels.
-  const x = Math.min(...Array.from(placed.values(), (item) => item.box.x)) - 72;
+  const x = Math.min(...Array.from(placed.values(), (item) => item.box.x)) - 80;
   const free = { x, y: a.y + 64 + 26 * p.extra };
   return (
     <g data-testid="sfc-path-preview">
@@ -107,7 +136,9 @@ export function SfcBranchTrace({ draft: d, placed }: { draft: SfcDraft; placed: 
         free={free}
         looseStart={{ x, y: a.y }}
         line={(a, b, open) => `M${a.x} ${a.y}H${x}V${b.y}${open ? '' : 'H' + b.x}`}
-        symbols={(from, to) => Math.abs(to.y - from.y) >= 52 && (
+        symbols={(from, to) => p.moving ? (
+          <MovingPath items={p.moving.seq} x={x} start={from.y} end={to.y} />
+        ) : Math.abs(to.y - from.y) >= 52 && (
           <g className="branch-symbol" transform={`translate(${x} ${(from.y + to.y) / 2})`}>
             {p.alt ? <path stroke="var(--c-focus)" strokeWidth={4} d="M-14 0H14" /> : <rect x="-34" y="-10" width="68" height="20" />}
             <DraftLabel text={p.field} y={p.alt ? -12 : 0} limit={p.alt ? 14 : 8} />

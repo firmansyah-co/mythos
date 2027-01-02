@@ -275,15 +275,46 @@ describe('building a sequence', () => {
     const id = Number(exits[1]!.getAttribute('data-from'));
     clickSvg(exits[1]!);
     press('Delete');
-    expect(container.querySelectorAll('path.is-disconnected')).toHaveLength(1);
+    expect(container.querySelector(`[data-testid="sfc-link"][data-from="${id}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="sfc-link"][data-to="${id}"]`)).toBeNull();
     expect(source()).toBe(saved);
-    expect(drawn(container, id)).toBeTruthy();
+    expect(drawn(container, id)).toBeNull();
+    expect(container.querySelector('.branch-label text')?.textContent).toBe('stop');
+    expect(byTestId(container, 'sfc-selected')).toBeNull();
     clickSvg(named(container, 'Fill'));
     expect(byTestId(container, 'sfc-branch-draft')).toBeNull();
     expect(chart(source())).toBe('Start* sel{ -FALSE- | -stop- } Fill -FALSE- Drain');
     expect(drawn(container, id)).toBeTruthy();
     click(byTestId(container, 'sfc-undo'));
     expect(chart(source())).toBe(chart(saved));
+  });
+
+  it('lifts a simultaneous branch with its actions and restores it on Escape', async () => {
+    const { container } = await opened(tank());
+    click(item(container, 'pair'));
+    field('Fill');
+    clickSvg(named(container, 'Fill'));
+    click(item(container, 'sim'));
+    field('Mix');
+    clickSvg(named(container, 'Mix'));
+    press('F7', { shift: true }, editor(container));
+    field('stir', true);
+    const before = source();
+    const id = named(container, 'Mix')!.getAttribute('data-local-id');
+    clickSvg(named(container, 'Mix'));
+    click(byTestId(container, 'sfc-move-branch'));
+    expect(named(container, 'Mix')).toBeNull();
+    expect(byTestId(container, 'sfc-action')).toBeNull();
+    expect(container.querySelector('[data-kind="simultaneousDivergence"]')).toBeNull();
+    expect(container.querySelector('.branch-label text')?.textContent).toBe('Mix');
+    expect(named(container, 'Fill')).toBeTruthy();
+    expect(source()).toBe(before);
+    press('Escape', {}, editor(container));
+    expect(named(container, 'Mix')?.getAttribute('data-local-id')).toBe(id);
+    expect(byTestId(container, 'sfc-action')?.textContent).toContain('stir');
+    expect(container.querySelector('[data-kind="simultaneousDivergence"]')).toBeTruthy();
+    expect(byTestId(container, 'sfc-path-preview')).toBeNull();
+    expect(source()).toBe(before);
   });
 
   it('keeps simultaneous paths provisional, extends the draft and reconnects a serial cut with two taps', async () => {

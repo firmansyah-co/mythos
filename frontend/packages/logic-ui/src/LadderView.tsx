@@ -348,11 +348,15 @@ function valueText(e: LdElement, live: LadderLive | null, state: LiveState): str
 
 /** One POU's body. */
 export function PouView({
+  lifted,
+  dragging,
   marks,
   pou,
   live,
   diagnostics,
 }: {
+  lifted?: ReadonlySet<number>;
+  dragging?: boolean;
   marks?: DiffMarks;
   pou: LdPou;
   live: LadderLive | null;
@@ -398,6 +402,7 @@ export function PouView({
 
   const links: ReactNode[] = [];
   const junctions: ReactNode[] = [];
+  const carried: ReactNode[] = [];
   for (const e of elements) {
     e.inputs.forEach((input, index) => {
       // Where the links into this input join: the right-most point where one turns to it.
@@ -406,6 +411,10 @@ export function PouView({
       for (const c of input.connections) {
         const from = byId.get(c.from);
         if (!from) continue;
+        // Preserve the original viewport and pin locations. Connections to a lifted
+        // path no longer participate in junctions. A dragged box keeps its pin wires.
+        const moving = lifted?.has(e.localId) && lifted.has(c.from);
+        if (!dragging && (lifted?.has(e.localId) || lifted?.has(c.from))) continue;
         // A link from a rail is drawn level with the pin it reaches; one to a rail level with its source.
         const end0 = inPoint(e, index, { x: 0, y: from.y + at(from).h / 2 });
         const start = from.kind === 'leftPowerRail' ? { x: from.x + at(from).w, y: end0.y } : outPoint(from, c.formal);
@@ -424,8 +433,8 @@ export function PouView({
             : '';
         // A link is of the rung of the element it reaches, or, to the right rail, of its source.
         const rung = rungOf(e.localId) ?? rungOf(c.from);
-        const state = powerState(live, rung, c.from, { output });
-        links.push(
+        const state = powerState(moving ? null : live, rung, c.from, { output });
+        (moving ? carried : links).push(
           <g key={`${c.from}.${output}>${e.localId}.${index}`}>
             <path className="wire-hit" d={d} />
             <path
@@ -468,7 +477,7 @@ export function PouView({
 
   const left = Math.min(0, ...elements.map((e) => e.x)) - 30;
   const right = Math.max(200, ...elements.map((e) => e.x + at(e).w)) + 20;
-  const marked = diagnostics.filter((d) => d.element?.pou === pou.name && d.element.local_id != null);
+  const marked = diagnostics.filter((d) => d.element?.pou === pou.name && d.element.local_id != null && !lifted?.has(d.element.local_id));
 
   return (
     <svg
@@ -490,9 +499,17 @@ export function PouView({
       })}
       {links}
       {junctions}
-      {elements.map((e) => (
+      {elements.map((e) => !lifted?.has(e.localId) && (
         <ElementView key={e.localId} e={e} w={at(e).w} h={at(e).h} live={live} rung={rungOf(e.localId)} />
       ))}
+      {dragging && (
+        <g className="ld-carried" data-testid="ld-carried">
+          {carried}
+          {elements.map((e) => lifted?.has(e.localId) && (
+            <ElementView key={e.localId} e={e} w={at(e).w} h={at(e).h} live={null} rung={null} />
+          ))}
+        </g>
+      )}
       {order.map((ids, index) => {
         const first = byId.get(ids[0] ?? -1);
         if (!first) return null;

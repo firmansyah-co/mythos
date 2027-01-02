@@ -236,7 +236,7 @@ try {
     const r = (${query}).getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   })()`);
-  const drag = async (from, to) => {
+  const drag = async (from, to, beforeRelease) => {
     const move = (point, buttons) => send('Input.dispatchMouseEvent', {
       type: 'mouseMoved', ...point, buttons, button: buttons ? 'left' : 'none',
     });
@@ -244,6 +244,10 @@ try {
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button: 'left', buttons: 1, clickCount: 1 });
     await move({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }, 1);
     await move(to, 1);
+    if (beforeRelease) {
+      await sleep(100);
+      await beforeRelease();
+    }
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...to, button: 'left', buttons: 0, clickCount: 1 });
     await move({ x: 2, y: 2 }, 0);
     await sleep(250);
@@ -2580,7 +2584,12 @@ END_FUNCTION_BLOCK
     await until(`document.querySelector('[data-testid="check-summary"]')?.getAttribute('data-state') === 'good'`, 3500);
     const contact = (name) => center(`__ld.element('contact', '${name}')`);
     const gap = (i) => center(`document.querySelector('.ld-gap[data-index="${i}"]')`);
-    await drag(await contact('start'), await gap(2));
+    const destination = await gap(2);
+    await drag(await contact('start'), destination, async () => {
+      const carried = await evaluate(`!!__ld.element('contact','start')?.closest('.ld-carried') &&
+        document.querySelectorAll('[data-testid="ld-element"][data-kind="contact"]').length === 2`);
+      check('one LD contact follows the pointer with no copy at the source', carried && Math.abs((await contact('start')).x - destination.x) < 2);
+    });
     const moved = (await contact('start')).x > (await contact('stop')).x;
     check('dragging the centre of a normally open contact moves it along the rung', moved);
     if (moved) {
@@ -2592,7 +2601,12 @@ END_FUNCTION_BLOCK
     check('dragging between LD insertion points previews a parallel path', draft);
     if (draft) {
       const point = (selector) => center(`document.querySelector('${selector}')`);
-      await drag(await point('[data-testid="branch-to-handle"]'), await point('[data-testid="branch-port"][data-index="2"]'));
+      const handle = '[data-testid="branch-to-handle"]';
+      const join = await point('[data-testid="branch-port"][data-index="2"]');
+      await drag(await point(handle), join, async () => {
+        const tip = await point(handle);
+        check('the branch grip moves to the socket before release', Math.hypot(tip.x - join.x, tip.y - join.y) < 2);
+      });
       check('the join can move independently of the start', await evaluate(`document.querySelector('[aria-label="Branch join"]').value === '2'`));
       await evaluate(`__t.type('Parallel operand', 'motor'); true`);
       await sleep(150);
@@ -2917,7 +2931,12 @@ END_FUNCTION_BLOCK
         await shot(`logic-fbd-wire-${mode}`);
         if (touch) await tapVisible('[data-testid="wire-target"]');
         else await drag(await center(`document.querySelector('[data-testid="wire-port"]')`),
-          await center(`document.querySelector('[data-testid="wire-target"]')`));
+          await center(`document.querySelector('[data-testid="wire-target"]')`), async () => {
+            check('the FBD loose end moves to the new input and leaves an empty socket', await evaluate(`
+              !!document.querySelector('.loose-wire .branch-port.is-target') &&
+              document.querySelectorAll('.loose-wire .socket .is-armed').length === 1 &&
+              document.querySelectorAll('.loose-wire .socket .branch-dot[r="4"]').length === 1`));
+          });
         const moved = await pinOfLine() === 'IN2' && await evaluate(`!!__fbd.element('inVariable','start') && !__t.has('[data-testid="wire-tools"]')`);
         check(`FBD ${mode}: the same operand moves to IN2`, moved);
         if (moved) await evaluate(`__t.clickTestId('fbd-undo'); true`);
@@ -3184,6 +3203,9 @@ END_FUNCTION_BLOCK
   await shot('e2e_6l_sfc_editor');
   await evaluate(`__s.step('Pause')`); await sleep(200);
   await evaluate(`__t.clickTestId('sfc-move-branch'); true`); await sleep(250);
+  check('the moving SFC path appears only in the preview', await evaluate(`
+    !__t.has('[data-testid="sfc-element"][data-name="Pause"]') && !__s.conditions().includes('Run.T >= T#1s') &&
+    [...document.querySelectorAll('.branch-label text')].some(e => e.textContent === 'Pause')`));
   check('SFC shows the full timer condition on an opaque label clear of the draft wire', await evaluate(`(() => {
     const label = document.querySelector('.branch-label text');
     const plate = document.querySelector('.branch-label rect');
@@ -3194,6 +3216,9 @@ END_FUNCTION_BLOCK
   })()`));
   await shot('logic-sfc-move-preview');
   await evaluate(`__s.key('Escape')`); await sleep(200);
+  check('Escape restores the SFC step and its transitions', await evaluate(`
+    __t.has('[data-testid="sfc-element"][data-name="Pause"]') && __s.conditions().length === 4 &&
+    !__t.has('[data-testid="sfc-path-preview"]')`));
   await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
   await until('innerWidth === 390', 2000);

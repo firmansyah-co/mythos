@@ -1195,9 +1195,49 @@ function NetworkView({
         })()
       : [];
   const preview = !!draft || !!cut;
-  const bottom = Math.max(50, ...[...places.values()].map((p) => p.y + p.h));
   const start = useRef<{ id: number; pointer: number; x: number; y: number } | null>(null);
   const suppress = useRef(false);
+  const [dragging, setDragging] = useState<El | null>(null);
+  const lifted = new Set<number>();
+  const held = draft?.track.held;
+  for (const el of held ? elementsOf(held) : dragging ? [dragging] : []) {
+    lifted.add(el.id);
+    for (const pin of [...el.inputs, ...el.outputs]) if (pin.varId !== null) lifted.add(pin.varId);
+  }
+  // Reuse the lane that just opened up instead of leaving an empty row.
+  let bottom = 50;
+  if (draft) {
+    for (const e of view?.view.elements ?? []) {
+      if (held && (lifted.has(e.localId) || e.kind === 'leftPowerRail' || e.kind === 'rightPowerRail')) continue;
+      const p = places.get(e.localId)!;
+      bottom = Math.max(bottom, p.y + p.h);
+    }
+  }
+  const stopDrag = useCallback(() => {
+    const drag = start.current;
+    start.current = null;
+    const node = holder.current;
+    if (drag && node?.hasPointerCapture(drag.pointer)) node.releasePointerCapture(drag.pointer);
+    node?.style.removeProperty('--ld-drag');
+    node?.querySelector('.ld-target')?.classList.remove('ld-target');
+    setDragging(null);
+  }, []);
+  useLayoutEffect(() => {
+    if (!dragging) return;
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      stopDrag();
+    };
+    window.addEventListener('keydown', escape, true);
+    window.addEventListener('blur', stopDrag);
+    return () => {
+      window.removeEventListener('keydown', escape, true);
+      window.removeEventListener('blur', stopDrag);
+    };
+  }, [dragging, stopDrag]);
+  useLayoutEffect(() => stopDrag(), [net, locked, stopDrag]);
   const selectedAt = sel?.kind === 'element' && net.rung ? locate(net.rung, sel.id) : null;
   const serial = selectedAt && net.rung ? seriesAt(net.rung, selectedAt.path) : null;
   const here = selectedAt && serial?.[selectedAt.index];
@@ -1238,8 +1278,8 @@ function NetworkView({
         </p>
       )}
       <div
-        style={draft ? { paddingBottom: 64 } : undefined}
-        className="ld-network__diagram"
+        style={draft ? { paddingBottom: held ? 36 : 64 } : undefined}
+        className={dragging ? 'ld-network__diagram ld-moving' : 'ld-network__diagram'}
         role="group"
         aria-label={`Network ${number} diagram`}
         tabIndex={0}
@@ -1255,7 +1295,7 @@ function NetworkView({
         }}
         onPointerDown={(e) => {
           suppress.current = false;
-          if (e.pointerType !== 'mouse' || e.button !== 0 || !net.rung || preview) return;
+          if (e.pointerType !== 'mouse' || e.button !== 0 || !net.rung || locked) return;
           const target = (e.target as Element).closest('[data-testid="ld-element"]');
           const id = Number(target?.getAttribute('data-local-id'));
           if (!target || !elementsOf(net.rung).some((el) => el.id === id && ['block', 'contact'].includes(el.kind))) return;
@@ -1263,9 +1303,16 @@ function NetworkView({
         }}
         onPointerMove={(e) => {
           const s = start.current;
-          if (!s || s.pointer !== e.pointerId || !e.buttons || Math.hypot(e.clientX - s.x, e.clientY - s.y) < 6) return;
-          if (!e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.setPointerCapture(e.pointerId);
-          e.currentTarget.classList.add('ld-moving');
+          if (!s || s.pointer !== e.pointerId || !e.buttons || !net.rung) return;
+          if (!dragging) {
+            if (Math.hypot(e.clientX - s.x, e.clientY - s.y) < 6) return;
+            const el = elementsOf(net.rung).find((item) => item.id === s.id);
+            if (!el) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            suppress.current = true;
+            setDragging(el);
+          }
+          e.currentTarget.style.setProperty('--ld-drag', `translate(${e.clientX - s.x}px, ${e.clientY - s.y - 46}px)`);
           const at = nearest(e.clientX, e.clientY);
           e.currentTarget
             .querySelectorAll('.ld-gap')
@@ -1278,16 +1325,14 @@ function NetworkView({
               )
             );
         }}
-        onLostPointerCapture={(e) => {
-          start.current = null;
-          e.currentTarget.classList.remove('ld-moving');
-          e.currentTarget.querySelector('.ld-target')?.classList.remove('ld-target');
-        }}
+        onLostPointerCapture={stopDrag}
+        onPointerCancel={stopDrag}
         onPointerUp={(e) => {
           const from = start.current;
-          start.current = null;
-          if (!from || !net.rung || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-          suppress.current = true;
+          if (!from || e.pointerId !== from.pointer) return;
+          const captured = e.currentTarget.hasPointerCapture(e.pointerId);
+          stopDrag();
+          if (!net.rung || !captured) return;
           const dest = nearest(e.clientX, e.clientY);
           const before = locate(net.rung, from.id);
           if (!before || !dest || before.path.join() !== dest.path.join()) return;
@@ -1303,13 +1348,23 @@ function NetworkView({
           onDrop(owner ? { kind: 'element', pou: pouIndex, net: n, id: owner.id, to: null } : { kind: 'network', pou: pouIndex, net: n });
         }}
       >
-        {view && <PouView pou={view.view} live={live} diagnostics={diagnostics.map((d) => (d.element ? { ...d, element: { ...d.element, y: (d.element.y ?? 0) + view.dy } } : d))} />}
+        {view && (
+          <PouView
+            lifted={lifted}
+            dragging={!!dragging}
+            pou={view.view}
+            live={live}
+            diagnostics={diagnostics.map((d) => (d.element ? { ...d, element: { ...d.element, y: (d.element.y ?? 0) + view.dy } } : d))}
+          />
+        )}
         <Overlay svg={svg}>
           {selected.map((id) => {
+            if (lifted.has(id)) return null;
             const p = places.get(id);
             return p ? <rect key={`sel${id}`} data-testid="ld-selected" data-local-id={id} {...outline(p, captions.get(id), 6)} fill="none" stroke="var(--c-focus)" strokeWidth={2} /> : null;
           })}
           {ownProblems.map((e) => {
+            if (lifted.has(e.id)) return null;
             const p = places.get(e.id);
             return p ? (
               <rect key={`p${e.id}`} data-testid="ld-problem" data-local-id={e.id} {...outline(p, captions.get(e.id), 3)} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">

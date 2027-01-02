@@ -33,9 +33,13 @@ list. Change the start by dragging the other handle or choosing **From**.
   step and transition pair. Use **Join** or press Enter in the field to confirm the
   suggested endpoint. Hover over a shortened condition or step name in the draft
   to read its full text. Review any new transitions, which start with condition `FALSE`.
-- To move a whole path, select an instruction inside it, choose **Move branch**, change
-  either endpoint on the same sequence and choose **Apply move**. The instructions keep
-  their IDs. Use the jump target field for paths that end in jumps.
+- To move a whole path, select an instruction inside it and choose **Move branch**.
+  The path leaves its old position and appears in the dashed preview. Short spans
+  show a count. SFC also summarizes nested paths and actions. Change either endpoint
+  on the same sequence and choose **Apply move**. The instructions keep their IDs.
+  Use the jump target field for paths that end in jumps.
+- To reorder an LD contact or call, drag it with the mouse to a highlighted gap
+  in the same series. Escape or releasing away from a valid gap puts it back.
 - To disconnect one edge, select the line and choose **Disconnect** or press Delete.
   On a branch, tap or drag the loose end to a compatible socket to reconnect. On a
   serial link, tap both sockets or drag between them. A serial connection cannot skip
