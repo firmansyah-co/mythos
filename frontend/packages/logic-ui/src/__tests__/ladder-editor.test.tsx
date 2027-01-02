@@ -167,9 +167,8 @@ describe('building rungs', () => {
     const before = source();
     click(container.querySelector('.ld-selection-tools button'));
     act(() => elementOf(container, 'run').dispatchEvent(new MouseEvent('click', { bubbles: true })));
-    typeInto(container.querySelector('[aria-label="Parallel operand"]'), 'run');
-    click(container.querySelector('.ld-branch-draft .btn--primary'));
     expect(byTestId(container, 'ld-edit-error')?.textContent).toContain('rejoin');
+    expect(container.querySelector('[data-testid="branch-port"]')).toBeNull();
     expect(source()).toEqual(before);
   });
 
@@ -253,7 +252,10 @@ describe('building rungs', () => {
     expect(container.querySelector('[data-testid="ld-link"]')?.classList.contains('is-wire-selected')).toBe(true);
     press('Escape');
     tap(wire(elementOf(container, 'first')));
-    press('Delete');
+    const disconnect = container.querySelector<HTMLButtonElement>('.wire-tools button')!;
+    act(() => disconnect.focus());
+    click(disconnect);
+    expect(document.activeElement).toBe(editor(container));
     expect(container.querySelectorAll('[data-testid="wire-port"]')).toHaveLength(2);
     expect(container.querySelectorAll('path.is-disconnected')).toHaveLength(1);
     expect(container.querySelector<HTMLButtonElement>('.editor__tools .btn--primary')!.disabled).toBe(true);
@@ -285,6 +287,8 @@ describe('building rungs', () => {
     expect(byTestId(container, 'ld-selected')).toBeNull();
     expect(byTestId(container, 'ld-path-preview')?.querySelectorAll('.branch-symbol')).toHaveLength(2);
     expect(source()).toBe(before);
+    expect(container.querySelector('[data-testid="branch-port"][data-index="3"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Branch join"] option[value="3"]')).toBeNull();
     tap(elementOf(container, 'result', 'coil'));
     expect(byTestId(container, 'ld-edit-error')?.textContent).toContain('coil');
     expect(source()).toBe(before);
@@ -327,6 +331,71 @@ describe('building rungs', () => {
     expect(byTestId(container, 'ld-path-preview')).toBeNull();
     expect(source()).toBe(before);
     expect(rung(source(), 0)).toBe('contact start (coil run | coil lamp)');
+  });
+
+  it('disconnects TON.ET independently of the parallel Q path and preserves both on reconnect', async () => {
+    const { container } = await opened(motor());
+    const root = editor(container);
+    act(() => root.focus());
+    press('r', { ctrl: true });
+    for (const name of ['start', 'stop']) {
+      press('F2', { shift: true });
+      operand(name, true);
+    }
+    press('F7', { shift: true });
+    operand('motor', true);
+    const tap = (el: Element | null) => act(() => el!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    tap(elementOf(container, 'start'));
+    click(container.querySelector('.ld-selection-tools button'));
+    click(container.querySelector('.ld-branch-draft [aria-label^="Fn"]'));
+    click(container.querySelector('[data-call="TON"]'));
+    click(container.querySelector('.fn-form button[type="submit"]'));
+    tap(elementOf(container, 'start'));
+    click(container.querySelector('.ld-branch-draft .btn--primary'));
+    for (const [pin, value] of [['PT', 'T#2s'], ['ET', 'elapsed']] as const) {
+      const input = container.querySelector(`[data-testid="ld-pin"][data-formal="${pin}"] input`);
+      typeInto(input, value);
+      press('Enter', {}, input);
+    }
+    const before = source();
+    const output = (name: string) => container.querySelector(`[data-testid="ld-link"][data-output="${name}"]`)!;
+    const stop = elementOf(container, 'stop').getAttribute('data-local-id');
+    expect(output('Q').getAttribute('data-to')).toBe(stop);
+    expect(output('ET').getAttribute('data-to')).toBe(elementOf(container, 'elapsed', 'outVariable').getAttribute('data-local-id'));
+    tap(output('ET'));
+    press('Delete');
+    expect(byTestId(container, 'ld-branch-open')).toBeNull();
+    expect(byTestId(container, 'wire-tools')?.textContent).toContain('ET');
+    expect(output('ET').classList.contains('is-disconnected')).toBe(true);
+    expect(output('Q').classList.contains('is-disconnected')).toBe(false);
+    expect(container.querySelectorAll('[data-testid="wire-port"]')).toHaveLength(2);
+    expect(container.querySelector('[data-testid="branch-port"]')).toBeNull();
+    tap(elementOf(container, 'stop'));
+    expect(source()).toBe(before);
+    click(container.querySelector('.wire-tools .btn--primary'));
+    expect(output('Q').getAttribute('data-to')).toBe(stop);
+    expect(output('ET').classList.contains('is-disconnected')).toBe(false);
+    expect(source()).toBe(before);
+    tap(output('Q'));
+    press('Delete');
+    expect(byTestId(container, 'ld-branch-open')).toBeTruthy();
+    press('Escape');
+    expect(source()).toBe(before);
+
+    // An imported input may be a separate inVariable instead of an inline expression.
+    const imported = before
+      .replace('<expression>T#2s</expression>', '<connection refLocalId="1000"/>')
+      .replace('</LD>', '<inVariable localId="1000"><position x="0" y="160"/><connectionPointOut/><expression>T#2s</expression></inVariable></LD>');
+    unmountAll();
+    vi.unstubAllGlobals();
+    resetStores();
+    const next = await opened(motor({ programs: [{ entry: entryOf('Motor', { language: 'ld' }), source: imported }] }));
+    tap(next.container.querySelector('[data-testid="ld-link"][data-input="PT"]'));
+    press('Delete');
+    expect(byTestId(next.container, 'ld-branch-open')).toBeNull();
+    expect(byTestId(next.container, 'wire-tools')?.textContent).toContain('PT');
+    press('Escape');
+    expect(source()).toBe(imported);
   });
 
   it('stages the Fn instance and its declaration until the whole branch joins', async () => {

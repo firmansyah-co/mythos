@@ -441,6 +441,7 @@ export function PouView({
               data-testid="ld-link"
               data-from={c.from}
               data-output={output}
+              data-input={input.formal ?? ''}
               data-to={e.localId}
               data-state={state}
               d={d}

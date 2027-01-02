@@ -11,6 +11,32 @@ export type SfcDraft = Omit<RouteProps, 'route'> & {
   cancel: () => void;
 };
 
+function PathContents({ items }: { items: Item[] }) {
+  return (
+    <ol>
+      {items.map((item) => (
+        <li key={firstId(item)}>
+          {item.t === 'step' ? (
+            <>
+              <strong>{item.step.name}</strong>
+              {item.step.actions.map((a) => (
+                <div key={a.id}><code>{a.qualifier} {a.duration}</code> {a.kind === 'kept' ? `(${a.text})` : a.text}</div>
+              ))}
+            </>
+          ) : item.t === 'trans' ? <code>{conditionShown(item.trans) || 'No condition'}</code>
+            : item.t === 'jump' ? `Jump to ${item.target}`
+            : <>
+                {item.t === 'sel' ? 'Alternative' : 'Simultaneous'}
+                {item.branches.map((seq, i) => (
+                  <div key={i}>Path {i + 1}<PathContents items={seq} /></div>
+                ))}
+              </>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function SfcBranchBar({ draft: d }: { draft: SfcDraft }) {
   const p = d.plan;
   const fieldId = useId();
@@ -68,6 +94,12 @@ export function SfcBranchBar({ draft: d }: { draft: SfcDraft }) {
           Cancel
         </button>
       </div>
+      {p.moving && (
+        <details className="branch-contents">
+          <summary>Path contents</summary>
+          <PathContents items={p.moving.seq} />
+        </details>
+      )}
     </div>
   );
 }

@@ -251,12 +251,14 @@ export function SfcEditor({
     const plan = startBranch(model, session.ids, s, kind, vars, cut);
     if (typeof plan === 'string') return setMessage(plan);
     if (!cut) link.set(null);
+    root.current?.focus({ preventScroll: true });
     setSel(s);
     update(plan);
   }
   function disconnect() {
     const w = link.wire;
     if (!w || !pou) return;
+    root.current?.focus({ preventScroll: true });
     link.set({ ...w, cut: true });
     for (const end of ['from', 'to'] as const) {
       const id = end === 'from' ? w.to : w.from;

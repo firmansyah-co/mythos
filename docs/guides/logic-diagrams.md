@@ -35,16 +35,21 @@ list. Change the start by dragging the other handle or choosing **From**.
   to read its full text. Review any new transitions, which start with condition `FALSE`.
 - To move a whole path, select an instruction inside it and choose **Move branch**.
   The path leaves its old position and appears in the dashed preview. Short spans
-  show a count. SFC also summarizes nested paths and actions. Change either endpoint
+  show a count. In SFC, expand **Path contents** to review nested paths, complete
+  conditions and actions with their qualifiers. Change either endpoint
   on the same sequence and choose **Apply move**. The instructions keep their IDs.
   Use the jump target field for paths that end in jumps.
 - To reorder an LD contact or call, drag it with the mouse to a highlighted gap
-  in the same series. Escape or releasing away from a valid gap puts it back.
+  in the same series. A contact cannot cross an output or branch. Use **Move branch**
+  to move a whole path. Escape or releasing away from a valid gap puts it back.
 - To disconnect one edge, select the line and choose **Disconnect** or press Delete.
   On a branch, tap or drag the loose end to a compatible socket to reconnect. On a
   serial link, tap both sockets or drag between them. A serial connection cannot skip
-  intervening instructions.
+  intervening instructions. In LD, a block's data wire (for example, `ton1.ET`
+  to `elapsed`) reconnects only to its own sockets. Select a wire carrying the
+  rung's power (for example, `ton1.Q`) to move a parallel path.
 
+While routing, **DRAFT · NOT CHECKED** replaces the source check result.
 **Cancel** or Escape restores the original wiring. Finish or cancel before saving or
 loading. Leaving the editor discards the open draft. A completed change takes one
 Undo. The source, CLI and MCP only see complete connections.
@@ -61,7 +66,9 @@ choose **Reconnect** to restore the original connection without an Undo entry.
   connections from the original output stay in place.
 - To use the keyboard in LD, SFC or FBD, focus the diagram. **Alt+W** selects
   the next wire and **Alt+Shift+W** selects the previous one. In FBD, after
-  disconnecting, choose an input or output from the list and select **Move wire**.
+  disconnecting, choose an input or output from the list. The dashed line previews
+  the highlighted pin. Choose **Move wire** to apply it. If no other compatible pin
+  is available, reconnect the original wire or cancel.
 
 Targets stay within this network. The editor skips occupied inputs, loops and
 known type conflicts. Use **Join with OR** for two Boolean signals feeding one

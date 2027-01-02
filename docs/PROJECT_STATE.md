@@ -299,6 +299,12 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
+- Logic 0.22.2 separates LD data pins from power paths when disconnecting wires.
+  LD filters incompatible drop targets and branch joins. Escape works directly
+  after clicking Disconnect or Move branch in LD and SFC. SFC shows the contents
+  of moving paths on request. FBD previews the chosen pin and explains missing
+  destinations. Program and library editors mark [open connections](guides/logic-diagrams.md#route-a-branch)
+  as unchecked drafts until routing ends.
 - Logic 0.22.1 shows a single [moving path](guides/logic-diagrams.md#route-a-branch)
   in LD and SFC. The original instructions and their links return on cancel.
   LD contacts and calls follow the mouse during a reorder. Branch handles and loose

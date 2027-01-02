@@ -12,6 +12,15 @@ export function useBranchGuard(active: boolean) {
   }, [active, report]);
 }
 
+export function DraftStatus({ testId }: { testId: string }) {
+  return (
+    <span className="badge badge--neutral" role="status" data-testid={testId} data-state="neutral"
+      title="Finish or cancel the connection to check the diagram.">
+      DRAFT · NOT CHECKED
+    </span>
+  );
+}
+
 export type End = 'from' | 'to';
 export type Route = { from: number; to: number | null; picking: End; loose?: End };
 export type Stop = { value: number; label: string };
