@@ -2941,6 +2941,10 @@ END_FUNCTION_BLOCK
       }
       await evaluate(`document.querySelector('${line}').scrollIntoView({block:'center',inline:'center'}); true`);
       await sleep(200);
+      // Once a wire is cut the insertion targets disappear. Compare the
+      // retained SVG path with the one that ended on IN1 before the cut.
+      const original = await evaluate(`document.querySelector('${line}').getAttribute('d')`);
+      const originalPin = await pinOfLine();
       if (touch) await tapVisible(line);
       else {
         const position = await center(`document.querySelector('${line}')`);
@@ -2960,8 +2964,9 @@ END_FUNCTION_BLOCK
             picker.dispatchEvent(new Event('change', { bubbles: true }));
           })()`);
           await sleep(150);
-          check('FBD previews the selected input without applying it', await pinOfLine() === 'IN1' && await evaluate(`
-            __t.has('[data-testid="wire-preview"]') && document.querySelector('.loose-wire .is-target title').textContent.includes('IN2')`));
+          check('FBD previews the selected input without applying it', originalPin === 'IN1' && await evaluate(`
+            document.querySelector('${line}').getAttribute('d') === ${JSON.stringify(original)} &&
+            __t.has('[data-testid="wire-preview"]') && document.querySelector('.loose-wire .is-target title')?.textContent.includes('IN2')`));
         }
         await shot(`logic-fbd-wire-${mode}`);
         if (touch) await tapVisible('[data-testid="wire-target"]');
