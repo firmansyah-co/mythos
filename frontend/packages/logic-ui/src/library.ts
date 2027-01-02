@@ -51,12 +51,28 @@ export interface Pin {
   type: string;
 }
 
+/** A `VAR_INPUT CONSTANT` parameter of a library function block. */
+export interface BlockParameter {
+  name: string;
+  type: string;
+  default?: string;
+}
+
 /**
  * A function or function block of the project's library, as `POST /library/check` answers it:
- * its VAR_INPUT and VAR_OUTPUT variables in declaration order, and a function's result type
- * (`null` for a function block).
+ * its VAR_INPUT and VAR_OUTPUT variables in declaration order, optional VAR_INPUT CONSTANT
+ * parameters, and a function's result type (`null` for a function block).
  */
-export type LibraryBlock = { source?: string; package?: string; name: string; kind: 'function' | 'function_block'; inputs: Pin[]; outputs: Pin[]; result: string | null };
+export type LibraryBlock = {
+  source?: string;
+  package?: string;
+  name: string;
+  kind: 'function' | 'function_block';
+  inputs: Pin[];
+  parameters?: BlockParameter[];
+  outputs: Pin[];
+  result: string | null;
+};
 
 export type LibraryDeclarationKind = 'function' | 'function-block';
 

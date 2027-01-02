@@ -336,7 +336,11 @@ export const setVariant = (model: DocModel, ids: Ids, pou: number, id: number, v
   });
 
 export const setBoxType = (model: DocModel, ids: Ids, pou: number, id: number, type: string, own: readonly BoxDef[]) =>
-  change(model, ids, pou, id, (el) => retype(el, type, own));
+  change(model, ids, pou, id, (el) => {
+    retype(el, type, own);
+    delete el.hiddenIn;
+    delete el.hiddenOut;
+  });
 
 export const setInstance = (model: DocModel, ids: Ids, pou: number, id: number, text: string) =>
   change(model, ids, pou, id, (el) => {
@@ -352,6 +356,169 @@ export const setPin = (model: DocModel, ids: Ids, pou: number, id: number, which
     if (pin.operand === '') pin.varId = null;
     else if (which === 'outputs' && pin.varId === null) pin.varId = alloc();
   });
+
+/** Whether a non-power pin of an LD box can be hidden without breaking wiring or required FC inputs. */
+export function canHidePin(el: El, which: 'inputs' | 'outputs', formal: string, def: BoxDef | null): boolean {
+  if (el.kind !== 'block' || def === null) return false;
+  if (which === 'inputs' && formal === el.powerIn) return false;
+  if (which === 'outputs' && formal === el.powerOut) return false;
+  const pin = el[which].find((p) => p.formal === formal);
+  if (!pin || pin.operand !== '' || pin.varId !== null) return false;
+  const upper = formal.toUpperCase();
+  if (def.kind === 'functionBlock') return true;
+  return upper === 'EN' || upper === 'ENO';
+}
+
+/** Pins declared by `def` that are currently hidden on LD box `el`, in declaration order. */
+export function hiddenPinsOf(el: El, def: BoxDef | null): { inputs: Array<{ name: string; type: string }>; outputs: Array<{ name: string; type: string }> } {
+  if (el.kind !== 'block' || def === null) return { inputs: [], outputs: [] };
+  const layout = pinsOf(def);
+  const shownIn = new Set(el.inputs.map((p) => p.formal.toUpperCase()));
+  const shownOut = new Set(el.outputs.map((p) => p.formal.toUpperCase()));
+  return {
+    inputs: layout.inputs.filter((p) => !shownIn.has(p.name.toUpperCase())),
+    outputs: layout.outputs.filter((p) => !shownOut.has(p.name.toUpperCase())),
+  };
+}
+
+/** Hide one unused pin of an LD block (CODESYS style). */
+export function hidePin(model: DocModel, ids: Ids, pou: number, id: number, which: 'inputs' | 'outputs', formal: string, own: readonly BoxDef[]): Edited {
+  const m = clone(model);
+  const found = findEl(m, pou, id);
+  if (!found || found.el.kind !== 'block') return { ok: false, error: 'The box is no longer there.' };
+  const def = findBox(found.el.typeName, own);
+  if (!canHidePin(found.el, which, formal, def)) return { ok: false, error: `Pin ${formal} cannot be hidden while in use or required.` };
+  found.el[which] = found.el[which].filter((p) => p.formal !== formal);
+  const key = which === 'inputs' ? 'hiddenIn' : 'hiddenOut';
+  const prev = found.el[key] ?? [];
+  if (!prev.some((h) => h.toUpperCase() === formal.toUpperCase())) found.el[key] = [...prev, formal];
+  const netObj = m.pous[pou]?.networks[found.net];
+  if (netObj) netObj.dirty = true;
+  (m.pous[pou] as PouModel).touched = true;
+  void ids;
+  return { ok: true, model: m, sel: { kind: 'element', pou, net: found.net, id, to: null } };
+}
+
+/** Hide every currently unused hideable pin on an LD block in one Undo step. */
+export function hideUnusedPins(model: DocModel, ids: Ids, pou: number, id: number, own: readonly BoxDef[]): Edited {
+  const m = clone(model);
+  const found = findEl(m, pou, id);
+  if (!found || found.el.kind !== 'block') return { ok: false, error: 'The box is no longer there.' };
+  const def = findBox(found.el.typeName, own);
+  const dropIn = found.el.inputs.filter((p) => canHidePin(found.el, 'inputs', p.formal, def)).map((p) => p.formal);
+  const dropOut = found.el.outputs.filter((p) => canHidePin(found.el, 'outputs', p.formal, def)).map((p) => p.formal);
+  if (dropIn.length === 0 && dropOut.length === 0) return { ok: false, error: 'No unused pins can be hidden on this box.' };
+  const dropInSet = new Set(dropIn);
+  const dropOutSet = new Set(dropOut);
+  found.el.inputs = found.el.inputs.filter((p) => !dropInSet.has(p.formal));
+  found.el.outputs = found.el.outputs.filter((p) => !dropOutSet.has(p.formal));
+  const merge = (prev: string[] | undefined, added: string[]) => {
+    const out = [...(prev ?? [])];
+    for (const f of added) if (!out.some((x) => x.toUpperCase() === f.toUpperCase())) out.push(f);
+    return out;
+  };
+  if (dropIn.length > 0) found.el.hiddenIn = merge(found.el.hiddenIn, dropIn);
+  if (dropOut.length > 0) found.el.hiddenOut = merge(found.el.hiddenOut, dropOut);
+  const netObj = m.pous[pou]?.networks[found.net];
+  if (netObj) netObj.dirty = true;
+  (m.pous[pou] as PouModel).touched = true;
+  void ids;
+  return { ok: true, model: m, sel: { kind: 'element', pou, net: found.net, id, to: null } };
+}
+
+/** Restore one hidden pin of an LD block in its declaration order. */
+export function showPin(model: DocModel, ids: Ids, pou: number, id: number, which: 'inputs' | 'outputs', formal: string, own: readonly BoxDef[]): Edited {
+  const m = clone(model);
+  const found = findEl(m, pou, id);
+  if (!found || found.el.kind !== 'block') return { ok: false, error: 'The box is no longer there.' };
+  const def = findBox(found.el.typeName, own);
+  if (!def) return { ok: false, error: 'The box type is not known.' };
+  const layout = pinsOf(def)[which];
+  const targetIdx = layout.findIndex((p) => p.name.toUpperCase() === formal.toUpperCase());
+  if (targetIdx < 0) return { ok: false, error: `${formal} is not a pin of ${def.name}.` };
+  const spec = layout[targetIdx]!;
+  if (found.el[which].some((p) => p.formal.toUpperCase() === spec.name.toUpperCase())) {
+    return { ok: false, error: `Pin ${spec.name} is already shown.` };
+  }
+  const orderOf = (name: string) => {
+    const i = layout.findIndex((p) => p.name.toUpperCase() === name.toUpperCase());
+    return i < 0 ? layout.length : i;
+  };
+  let at = found.el[which].findIndex((p) => orderOf(p.formal) > targetIdx);
+  if (at < 0) at = found.el[which].length;
+  found.el[which].splice(at, 0, { formal: spec.name, type: spec.type, operand: '', negated: false, varId: null });
+  const key = which === 'inputs' ? 'hiddenIn' : 'hiddenOut';
+  const nextHidden = (found.el[key] ?? []).filter((h) => h.toUpperCase() !== spec.name.toUpperCase());
+  if (nextHidden.length > 0) found.el[key] = nextHidden;
+  else delete found.el[key];
+  const netObj = m.pous[pou]?.networks[found.net];
+  if (netObj) netObj.dirty = true;
+  (m.pous[pou] as PouModel).touched = true;
+  void ids;
+  return { ok: true, model: m, sel: { kind: 'element', pou, net: found.net, id, to: null } };
+}
+
+/** Restore every hidden pin of an LD block in declaration order in one Undo step. */
+export function showAllPins(model: DocModel, ids: Ids, pou: number, id: number, own: readonly BoxDef[]): Edited {
+  const m = clone(model);
+  const found = findEl(m, pou, id);
+  if (!found || found.el.kind !== 'block') return { ok: false, error: 'The box is no longer there.' };
+  const def = findBox(found.el.typeName, own);
+  if (!def) return { ok: false, error: 'The box type is not known.' };
+  const missing = hiddenPinsOf(found.el, def);
+  if (missing.inputs.length === 0 && missing.outputs.length === 0) return { ok: false, error: 'All pins are already shown.' };
+  let cur: DocModel = m;
+  for (const p of missing.inputs) {
+    const r = showPin(cur, ids, pou, id, 'inputs', p.name, own);
+    if (r.ok) cur = r.model;
+  }
+  for (const p of missing.outputs) {
+    const r = showPin(cur, ids, pou, id, 'outputs', p.name, own);
+    if (r.ok) cur = r.model;
+  }
+  const final = findEl(cur, pou, id);
+  if (final) {
+    delete final.el.hiddenIn;
+    delete final.el.hiddenOut;
+  }
+  return { ok: true, model: cur, sel: { kind: 'element', pou, net: found.net, id, to: null } };
+}
+
+/** Set or clear one `VAR_INPUT CONSTANT` parameter override on a local FB instance in this POU. */
+export function setInstanceParam(
+  model: DocModel,
+  pouIndex: number,
+  instanceName: string,
+  paramName: string,
+  value: string,
+  sel: Sel | null = null
+): Edited {
+  const m = clone(model);
+  const pou = m.pous[pouIndex];
+  const inst = instanceName.trim();
+  const key = inst.toLowerCase();
+  if (!pou || !key) return { ok: false, error: 'Name a local function block instance first.' };
+  const dec = pou.declared.find((d) => d.name.toLowerCase() === key);
+  if (dec) {
+    if (dec.section === 'externalVars') return { ok: false, error: 'Per-instance parameter overrides apply to local FB instances.' };
+    const next: Record<string, string> = { ...(dec.params ?? {}) };
+    const oldKey = Object.keys(next).find((k) => k.toLowerCase() === paramName.toLowerCase());
+    if (oldKey && oldKey !== paramName) delete next[oldKey];
+    if (value.trim() === '') delete next[paramName];
+    else next[paramName] = value.trim();
+    if (Object.keys(next).length > 0) dec.params = next;
+    else delete dec.params;
+  } else {
+    const all = { ...(pou.paramOverrides ?? {}) };
+    const patch = { ...(all[key] ?? {}) };
+    const oldKey = Object.keys(patch).find((k) => k.toLowerCase() === paramName.toLowerCase());
+    if (oldKey && oldKey !== paramName) delete patch[oldKey];
+    patch[paramName] = value.trim();
+    all[key] = patch;
+    pou.paramOverrides = all;
+  }
+  return { ok: true, model: m, sel };
+}
 
 function header(model: DocModel, ids: Ids, pouIndex: number, n: number, edit: (net: Network, alloc: () => number) => void): Edited {
   const m = clone(model);
@@ -470,6 +637,7 @@ export function operands(vars: readonly VarInfo[], own: readonly BoxDef[]): VarI
     const def = findBox(v.type, own);
     if (def?.kind === 'functionBlock') {
       for (const o of def.outputs) out.push({ name: `${v.name}.${o.name}`, type: o.type, section: 'member' });
+      for (const p of def.parameters ?? []) out.push({ name: `${v.name}.${p.name}`, type: p.type, section: 'member' });
     }
   }
   return out;
@@ -565,7 +733,7 @@ export function check(pou: PouModel, vars: readonly VarInfo[], own: readonly Box
           }
           // A block whose declaration can change under the diagram: said per pin, never re-pinned.
           if (def.group === LIBRARY_GROUP || def.group === 'This document') {
-            for (const words of pinProblems(el.inputs, el.outputs, def)) problem(words);
+            for (const words of pinProblems(el.inputs, el.outputs, def, el.hiddenIn ?? [])) problem(words);
             // The rung's power goes into and out of a BOOL: a power pin the declaration retyped is said.
             for (const [which, formal] of [
               ['inputs', el.powerIn],

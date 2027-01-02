@@ -11,6 +11,7 @@ import { act, type ReactElement } from 'react';
 import { vi } from 'vitest';
 import { activate, MODULE_ID } from '../entry';
 import { useLdPalette } from '../LdInstructions';
+import { useDiagramInspector } from '../diagramInspector';
 import { usePrograms } from '../programs';
 import type { CheckResult, ConfigProblem, Diagnostic, ForcedValue, ProgramEntry, RuntimeLoad, RuntimesAnswer, RuntimeStatus, WatchAnswer, WatchedValue } from '../bridge';
 import type { LibraryCheck, LibraryLanguage } from '../library';
@@ -103,6 +104,7 @@ export function resetStores(): void {
   resetShell();
   useLdPalette.setState({ place: null, own: [] });
   useLdPalette.getState().reread();
+  useDiagramInspector.setState({ slot: null, hosts: 0, selection: null, view: 'element' });
   listeners.clear();
   const real = createHost(MODULE_ID);
   deactivate = activate({

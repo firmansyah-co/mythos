@@ -1,7 +1,9 @@
 //! The interface of the project library's functions and function blocks, as the compiler
 //! checked it (`library_blocks`): what an editor's palette offers and what a box's pins are.
 
-use mythos_logic_compiler::{check_project, library_blocks, LibraryBlock, Sources};
+use mythos_logic_compiler::{
+    check_project, library_blocks, LibraryBlock, LibraryParameter, Sources,
+};
 
 fn pins(list: &[(&str, &str)]) -> Vec<(String, String)> {
     list.iter()
@@ -54,6 +56,7 @@ END_FUNCTION",
                 name: "Zvalve".into(),
                 function_block: true,
                 inputs: pins(&[("open", "BOOL"), ("limit", "REAL"), ("label", "STRING[12]")]),
+                parameters: vec![],
                 outputs: pins(&[("position", "REAL"), ("failed", "BOOL"), ("at_end", "BOOL")]),
                 result: None,
             },
@@ -61,6 +64,7 @@ END_FUNCTION",
                 name: "Mvalve".into(),
                 function_block: true,
                 inputs: pins(&[("run", "BOOL")]),
+                parameters: vec![],
                 outputs: pins(&[("done", "BOOL")]),
                 result: None,
             },
@@ -68,6 +72,7 @@ END_FUNCTION",
                 name: "Apump".into(),
                 function_block: false,
                 inputs: pins(&[("speed", "INT"), ("boost", "INT")]),
+                parameters: vec![],
                 outputs: vec![],
                 result: Some("INT".into()),
             },
@@ -92,6 +97,7 @@ END_FUNCTION",
             name: "Scale".into(),
             function_block: false,
             inputs: pins(&[("raw", "INT"), ("gain", "REAL")]),
+            parameters: vec![],
             outputs: vec![],
             result: Some("REAL".into()),
         }]
@@ -132,6 +138,7 @@ END_FUNCTION_BLOCK",
             name: "Debounce".into(),
             function_block: true,
             inputs: pins(&[("raw", "BOOL")]),
+            parameters: vec![],
             outputs: pins(&[("steady", "BOOL")]),
             result: None,
         }]
@@ -200,6 +207,102 @@ fn graphical_function_and_function_block_sources_are_library_blocks() {
     assert!(!blocks[0].function_block);
     assert_eq!(blocks[1].name, "Valve");
     assert!(blocks[1].function_block);
+}
+
+#[test]
+fn var_input_constant_parameters_are_reported_separately_from_pins_in_st_and_tc6() {
+    let st = (
+        "logic/library/MotorDrive.st",
+        "FUNCTION_BLOCK MotorDrive
+  VAR_INPUT CONSTANT
+    MaxSpeed : INT := 100;
+    RampTime : TIME := T#2s;
+    Tag : STRING[16] := 'M1';
+  END_VAR
+  VAR_INPUT
+    Enable : BOOL;
+    Setpoint : INT;
+  END_VAR
+  VAR_OUTPUT
+    Speed : INT;
+  END_VAR
+  IF Enable THEN
+    IF Setpoint > MaxSpeed THEN Speed := MaxSpeed; ELSE Speed := Setpoint; END_IF;
+  ELSE
+    Speed := 0;
+  END_IF;
+END_FUNCTION_BLOCK",
+    );
+    const TC6: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <types><dataTypes/><pous>
+    <pou name="GateFb" pouType="functionBlock">
+      <interface>
+        <inputVars constant="true">
+          <variable name="Gain"><type><REAL/></type><initialValue><simpleValue value="1.5"/></initialValue></variable>
+          <variable name="Invert"><type><BOOL/></type></variable>
+        </inputVars>
+        <inputVars><variable name="InVal"><type><REAL/></type></variable></inputVars>
+        <outputVars><variable name="OutVal"><type><REAL/></type></variable></outputVars>
+      </interface>
+      <body><FBD/></body>
+    </pou>
+  </pous></types>
+</project>"#;
+    let found = library_blocks(&Sources {
+        library: &[st],
+        tc6_library: &[("logic/library/GateFb.xml", TC6)],
+        ..Default::default()
+    })
+    .unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(
+        found,
+        vec![
+            LibraryBlock {
+                name: "MotorDrive".into(),
+                function_block: true,
+                inputs: pins(&[("Enable", "BOOL"), ("Setpoint", "INT")]),
+                parameters: vec![
+                    LibraryParameter {
+                        name: "MaxSpeed".into(),
+                        ty: "INT".into(),
+                        default: Some("100".into())
+                    },
+                    LibraryParameter {
+                        name: "RampTime".into(),
+                        ty: "TIME".into(),
+                        default: Some("T#2s".into())
+                    },
+                    LibraryParameter {
+                        name: "Tag".into(),
+                        ty: "STRING[16]".into(),
+                        default: Some("'M1'".into())
+                    },
+                ],
+                outputs: pins(&[("Speed", "INT")]),
+                result: None,
+            },
+            LibraryBlock {
+                name: "GateFb".into(),
+                function_block: true,
+                inputs: pins(&[("InVal", "REAL")]),
+                parameters: vec![
+                    LibraryParameter {
+                        name: "Gain".into(),
+                        ty: "REAL".into(),
+                        default: Some("1.5".into())
+                    },
+                    LibraryParameter {
+                        name: "Invert".into(),
+                        ty: "BOOL".into(),
+                        default: None
+                    },
+                ],
+                outputs: pins(&[("OutVal", "REAL")]),
+                result: None,
+            },
+        ]
+    );
 }
 
 #[test]

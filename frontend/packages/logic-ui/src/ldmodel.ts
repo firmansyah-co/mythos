@@ -49,6 +49,8 @@ export const TC6_NAMESPACE = 'http://www.plcopen.org/xml/tc6_0201';
 export const NETWORK_DATA = 'urn:mythos:logic:ld-network';
 /** The `addData` name of the record of localIds used, on a POU. */
 export const IDS_DATA = 'urn:mythos:logic:ld-editor';
+/** The `addData` name of intentionally hidden unused pins on a `<block>` (CODESYS style). */
+export const HIDDEN_PINS_DATA = 'urn:mythos:logic:hidden-pins';
 const XHTML = 'http://www.w3.org/1999/xhtml';
 
 export type ElKind = 'contact' | 'coil' | 'block' | 'jump' | 'return';
@@ -83,6 +85,9 @@ export interface El {
   /** The block's pins that carry the rung's power. */
   powerIn: string;
   powerOut: string;
+  /** Intentionally hidden unused pin names on this block (stored in `addData`). */
+  hiddenIn?: string[];
+  hiddenOut?: string[];
 }
 
 export type Item = { t: 'el'; el: El } | { t: 'par'; branches: Item[][] };
@@ -119,6 +124,8 @@ export interface Declared {
   name: string;
   type: string;
   section: Section;
+  /** Named `VAR_INPUT CONSTANT` parameter overrides on a newly declared FB instance. */
+  params?: Record<string, string>;
 }
 
 export interface PouModel {
@@ -127,6 +134,8 @@ export interface PouModel {
   networks: Network[];
   /** Variables declared in the editor, written into the interface. */
   declared: Declared[];
+  /** Per-instance `VAR_INPUT CONSTANT` parameter overrides edited on existing local FB instances (key = lowercase instance name). */
+  paramOverrides?: Record<string, Record<string, string>>;
   /** Changed in the editor: its body is written anew. */
   touched: boolean;
 }
@@ -142,6 +151,12 @@ export interface VarInfo {
   name: string;
   type: string;
   section: string;
+  /** Declared inside a `constant="true"` section (e.g. FB `VAR_INPUT CONSTANT` or `VAR_EXTERNAL CONSTANT`). */
+  constant?: boolean;
+  /** Simple literal initial value if present on the variable declaration. */
+  initial?: string;
+  /** Named FB instance parameter overrides from `<initialValue><structValue>`. */
+  params?: Record<string, string>;
 }
 
 /** What a POU's head gives: enough to offer it as a box. */
@@ -230,11 +245,153 @@ export function varsOf(iface: XNode | null): VarInfo[] {
   const out: VarInfo[] = [];
   for (const section of iface.children) {
     if (section.name === 'returnType') continue;
+    const constant = flag(section, 'constant');
     for (const v of childrenNamed(section, 'variable')) {
-      out.push({ name: attr(v, 'name') ?? '', type: typeOf(child(v, 'type')), section: section.name });
+      const initNode = child(v, 'initialValue');
+      const simple = initNode ? child(initNode, 'simpleValue') : null;
+      const initial = simple ? attr(simple, 'value') ?? undefined : undefined;
+      const struct = initNode ? child(initNode, 'structValue') : null;
+      let params: Record<string, string> | undefined;
+      if (struct) {
+        const map: Record<string, string> = {};
+        for (const entry of childrenNamed(struct, 'value')) {
+          const member = (attr(entry, 'member') ?? '').trim();
+          const val = attr(child(entry, 'simpleValue') ?? entry, 'value');
+          if (member && val !== null) map[member] = val;
+        }
+        if (Object.keys(map).length > 0) params = map;
+      }
+      out.push({
+        name: attr(v, 'name') ?? '',
+        type: typeOf(child(v, 'type')),
+        section: section.name,
+        ...(constant ? { constant: true } : {}),
+        ...(initial !== undefined ? { initial } : {}),
+        ...(params ? { params } : {}),
+      });
     }
   }
   return out;
+}
+
+/** Read intentionally hidden pin names from a `<block>` element's `addData`. */
+export function readHiddenPins(node: XNode): { inputs: string[]; outputs: string[] } {
+  const add = child(node, 'addData');
+  const data = add ? childrenNamed(add, 'data').find((d) => attr(d, 'name') === HIDDEN_PINS_DATA) : null;
+  const tag = data ? child(data, 'hiddenPins') : null;
+  if (!tag) return { inputs: [], outputs: [] };
+  const parse = (raw: string | null) =>
+    (raw ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  return { inputs: parse(attr(tag, 'inputs')), outputs: parse(attr(tag, 'outputs')) };
+}
+
+/** Emit preserved children of a `<block>` along with its hidden-pins `addData` when non-empty. */
+export function blockExtras(
+  src: string,
+  found: XNode | undefined,
+  q: (name: string) => string,
+  hiddenIn?: readonly string[],
+  hiddenOut?: readonly string[]
+): string {
+  const hasHidden = (hiddenIn?.length ?? 0) > 0 || (hiddenOut?.length ?? 0) > 0;
+  const add = found ? child(found, 'addData') : null;
+  const rest = extrasOf(src, found, ['position', 'inputVariables', 'inOutVariables', 'outputVariables', 'addData']);
+  const keptData = add
+    ? add.children
+        .filter((d) => !(d.name === 'data' && attr(d, 'name') === HIDDEN_PINS_DATA))
+        .map((d) => src.slice(d.start, d.end))
+    : [];
+  if (!hasHidden) {
+    if (!add || keptData.length === 0) return rest;
+    return `${rest}<${add.qname}>${keptData.join('')}</${add.qname}>`;
+  }
+  const attrs: string[] = [`xmlns="${HIDDEN_PINS_DATA}"`];
+  if (hiddenIn && hiddenIn.length > 0) attrs.push(`inputs="${escapeAttr(hiddenIn.join(','))}"`);
+  if (hiddenOut && hiddenOut.length > 0) attrs.push(`outputs="${escapeAttr(hiddenOut.join(','))}"`);
+  const mine = `<${q('data')} name="${HIDDEN_PINS_DATA}" handleUnknown="preserve"><hiddenPins ${attrs.join(' ')}/></${q('data')}>`;
+  const tagName = add?.qname ?? q('addData');
+  return `${rest}<${tagName}>${keptData.join('')}${mine}</${tagName}>`;
+}
+
+/** Serialize named FB instance parameter overrides into PLCopen TC6 `<initialValue><structValue>`. */
+export function structValueXml(params: Record<string, string> | undefined, prefix: string): string {
+  if (!params) return '';
+  const entries = Object.entries(params).filter(([, v]) => v.trim() !== '');
+  if (entries.length === 0) return '';
+  const items = entries
+    .map(
+      ([member, val]) =>
+        `<${prefix}value member="${escapeAttr(member)}"><${prefix}simpleValue value="${escapeAttr(val.trim())}"/></${prefix}value>`
+    )
+    .join('');
+  return `<${prefix}initialValue><${prefix}structValue>${items}</${prefix}structValue></${prefix}initialValue>`;
+}
+
+/** Splice edited `VAR_INPUT CONSTANT` parameter overrides onto existing local FB instance `<variable>` nodes. */
+export function spliceInstanceParams(
+  sp: PouParts,
+  overrides: Record<string, Record<string, string>> | undefined,
+  baseVars: readonly VarInfo[]
+): Splice[] {
+  if (!overrides || !sp.iface) return [];
+  const prefix = sp.node.qname.includes(':') ? `${sp.node.qname.split(':')[0]}:` : '';
+  const out: Splice[] = [];
+  for (const [instKey, patch] of Object.entries(overrides)) {
+    const base = baseVars.find((v) => v.name.toLowerCase() === instKey);
+    if (!base || base.section === 'externalVars') continue;
+    const merged: Record<string, string> = { ...(base.params ?? {}) };
+    for (const [k, v] of Object.entries(patch)) {
+      const existingKey = Object.keys(merged).find((x) => x.toLowerCase() === k.toLowerCase());
+      if (existingKey && existingKey !== k) delete merged[existingKey];
+      if (v.trim() === '') delete merged[k];
+      else merged[k] = v.trim();
+    }
+    let varNode: XNode | null = null;
+    for (const sec of sp.iface.children) {
+      if (sec.name === 'externalVars' || sec.name === 'returnType') continue;
+      const hit = childrenNamed(sec, 'variable').find((v) => (attr(v, 'name') ?? '').toLowerCase() === instKey);
+      if (hit) {
+        varNode = hit;
+        break;
+      }
+    }
+    if (!varNode) continue;
+    const xml = structValueXml(merged, prefix);
+    const oldInit = child(varNode, 'initialValue');
+    if (oldInit) {
+      out.push({ start: oldInit.start, end: oldInit.end, text: xml });
+    } else if (xml !== '') {
+      const at = varNode.children.find((c) => c.name === 'addData' || c.name === 'documentation')?.start ?? varNode.closeStart;
+      out.push({ start: at, end: at, text: xml });
+    }
+  }
+  return out;
+}
+
+/** Resolve the current `VAR_INPUT CONSTANT` parameter overrides for an FB instance (stored + declared + unsaved edits). */
+export function paramsOfInstance(
+  baseVars: readonly VarInfo[],
+  pou: { declared: readonly Declared[]; paramOverrides?: Record<string, Record<string, string>> } | undefined,
+  instanceName: string
+): Record<string, string> {
+  const key = instanceName.trim().toLowerCase();
+  if (!key) return {};
+  const base = baseVars.find((v) => v.name.toLowerCase() === key);
+  const dec = pou?.declared.find((d) => d.name.toLowerCase() === key);
+  const merged: Record<string, string> = { ...(base?.params ?? {}), ...(dec?.params ?? {}) };
+  const patch = pou?.paramOverrides?.[key];
+  if (patch) {
+    for (const [k, v] of Object.entries(patch)) {
+      const existingKey = Object.keys(merged).find((x) => x.toLowerCase() === k.toLowerCase());
+      if (existingKey && existingKey !== k) delete merged[existingKey];
+      if (v.trim() === '') delete merged[k];
+      else merged[k] = v.trim();
+    }
+  }
+  return merged;
 }
 
 /** A POU of the document as a box another POU may call. */
@@ -242,13 +399,25 @@ export function boxOfPou(source: { pous: readonly PouHead[] }, index: number): B
   const p = source.pous[index];
   if (!p || (p.pouType !== 'functionBlock' && p.pouType !== 'function')) return null;
   const pins = (section: string) =>
-    p.vars.filter((v) => v.section === section).map((v) => ({ name: v.name.toUpperCase(), type: v.type.toUpperCase() }));
+    p.vars
+      .filter((v) => v.section === section && !v.constant)
+      .map((v) => ({ name: v.name.toUpperCase(), type: v.type.toUpperCase() }));
   const outputs = pins('outputVars');
   if (p.pouType === 'function') {
     const ret = p.iface ? child(p.iface, 'returnType') : null;
     return { name: p.name, kind: 'function', inputs: pins('inputVars'), outputs: [{ name: 'OUT', type: typeOf(ret) }], group: 'This document' };
   }
-  return { name: p.name, kind: 'functionBlock', inputs: pins('inputVars'), outputs, group: 'This document' };
+  const parameters = p.vars
+    .filter((v) => v.section === 'inputVars' && v.constant)
+    .map((v) => ({ name: v.name, type: v.type.toUpperCase(), ...(v.initial !== undefined ? { default: v.initial } : {}) }));
+  return {
+    name: p.name,
+    kind: 'functionBlock',
+    inputs: pins('inputVars'),
+    outputs,
+    ...(parameters.length > 0 ? { parameters } : {}),
+    group: 'This document',
+  };
 }
 
 /** The document's own function and function block POUs as boxes. */
@@ -577,6 +746,9 @@ function rungOf(source: Source, sp: SourcePou, group: XNode[]): { rung: Item[]; 
         '';
       // The power pins are named as the block names them.
       el.powerOut = el.outputs.find((o) => o.formal.toUpperCase() === el.powerOut.toUpperCase())?.formal ?? el.powerOut;
+      const hidden = readHiddenPins(n);
+      if (hidden.inputs.length > 0) el.hiddenIn = hidden.inputs;
+      if (hidden.outputs.length > 0) el.hiddenOut = hidden.outputs;
     }
     els.set(id, el);
   }
@@ -899,6 +1071,7 @@ export function write(source: Source, model: DocModel, ids: Ids): Written {
       }
     }
     if (pou.declared.length > 0) edits.push(...declare(sp, pou.declared));
+    if (pou.paramOverrides) edits.push(...spliceInstanceParams(sp, pou.paramOverrides, sp.vars));
     if (pou.touched || ids.used.has(index)) edits.push(record(sp, Math.max(ids.next, idsRecord(sp.node) ?? 0)));
   });
   return { text: edits.length === 0 ? src : splice(src, edits), drawn };
@@ -912,7 +1085,7 @@ export function declare(sp: PouParts, declared: Declared[]): Splice[] {
     const upper = d.type.toUpperCase();
     const type =
       upper === 'STRING' ? `<${prefix}string/>` : elementary.includes(upper) ? `<${prefix}${upper}/>` : `<${prefix}derived name="${escapeAttr(d.type)}"/>`;
-    return `<${prefix}variable name="${escapeAttr(d.name)}"><${prefix}type>${type}</${prefix}type></${prefix}variable>`;
+    return `<${prefix}variable name="${escapeAttr(d.name)}"><${prefix}type>${type}</${prefix}type>${structValueXml(d.params, prefix)}</${prefix}variable>`;
   };
   const order: Section[] = ['inputVars', 'outputVars', 'localVars', 'externalVars'];
   const iface = sp.iface;
@@ -1241,7 +1414,7 @@ function emitRung(
       })
       .join('');
     parts.push(
-      `${openTag(name, attrs)}${position(p.x, p.y)}<${q('inputVariables')}>${inputs}</${q('inputVariables')}><${q('inOutVariables')}/><${q('outputVariables')}>${outputs}</${q('outputVariables')}>${extrasOf(src, found, ['position', 'inputVariables', 'inOutVariables', 'outputVariables'])}</${name}>`
+      `${openTag(name, attrs)}${position(p.x, p.y)}<${q('inputVariables')}>${inputs}</${q('inputVariables')}><${q('inOutVariables')}/><${q('outputVariables')}>${outputs}</${q('outputVariables')}>${blockExtras(src, found, q, el.hiddenIn, el.hiddenOut)}</${name}>`
     );
     // Each output's operand: an output variable wired straight from its pin beside the box.
     el.outputs.forEach((pin, i) => {

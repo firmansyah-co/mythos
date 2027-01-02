@@ -1080,14 +1080,59 @@
   text-overflow: ellipsis;
 }
 .tree__mark {
-  min-width: 16px;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--c-surface-alt);
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 17px;
+  min-width: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--c-rule);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-text-muted);
+  font: 600 9.5px/1 var(--font-mono);
+  letter-spacing: 0.03em;
   text-align: center;
 }
-.tree__mark--warn { background: var(--c-warn); color: var(--c-text-inverse); }
+.tree__mark:not(.tree__mark--warn):has(+ .tree__mark:not(.tree__mark--warn)) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.tree__mark:not(.tree__mark--warn) + .tree__mark:not(.tree__mark--warn) {
+  margin-left: -6px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  background: var(--c-surface-alt);
+  color: var(--c-text);
+}
+.tree__node[aria-selected="true"] .tree__mark:not(.tree__mark--warn) {
+  border-color: var(--c-chrome-border);
+  background: var(--c-surface);
+  color: var(--c-text);
+}
+.tree__node[aria-selected="true"] .tree__mark:not(.tree__mark--warn) + .tree__mark:not(.tree__mark--warn) {
+  background: var(--c-surface-alt);
+}
+.tree__mark--warn {
+  border-color: var(--c-warn);
+  border-radius: 999px;
+  background: var(--c-warn-soft);
+  color: var(--c-warn);
+}
+.tree__mark--warn:is([title="Unsaved changes"], [title="Not saved yet"]) {
+  width: 7px;
+  height: 7px;
+  min-width: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--c-online);
+  box-shadow: 0 0 0 2px var(--c-online-soft);
+  font-size: 0;
+  line-height: 0;
+  color: transparent;
+  overflow: hidden;
+}
 .tree__meta.is-warn { color: var(--c-warn); }
 .tree__node[aria-selected="true"] .tree__meta { color: var(--c-text); }
 .tree__add {

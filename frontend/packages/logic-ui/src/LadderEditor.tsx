@@ -23,7 +23,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { NetworkHeader, focusLabel } from './NetworkHeader';
-import { Plus, Redo, Undo } from 'lucide-react';
+import { EyeOff, Plus, Redo, Undo } from 'lucide-react';
+import { BlockCanvasBadges, BlockParamsControl, BlockPinsControl } from './BlockControls';
+import { DiagramInspectorPortal } from './diagramInspector';
+import { anchorToPixels, BlockParamsPopover, BlockPinsMenuPopover, ElementContextMenu, type AnchorBox, type ContextAction, type PinMenuEntry } from './DiagramPopover';
 import { useBranchGuard, type End } from './BranchRoute';
 import { outline, useWire, LooseWire, WireTools, type Wire } from './WireEdit';
 import { contact, ladderDestination, openPath, ladderTrack, joinPath, type LadderBranch } from './ldbranch';
@@ -35,6 +38,7 @@ import type { Diagnostic } from './bridge';
 import { findBox, type BoxDef } from './ldcatalog';
 import {
   addNetwork,
+  canHidePin,
   moveInstruction,
   reorderRange,
   check,
@@ -42,6 +46,9 @@ import {
   declareVariable,
   elementsOf,
   findEl,
+  hiddenPinsOf,
+  hidePin,
+  hideUnusedPins,
   insert,
   locate,
   moveNetwork,
@@ -51,15 +58,18 @@ import {
   setBoxType,
   setHeader,
   setInstance,
+  setInstanceParam,
   setLabel,
   setOperand,
   setPin,
   setVariant,
+  showAllPins,
+  showPin,
   STANDARD_BOXES,
   type Edited,
   type Sel,
 } from './ldedit';
-import { idsFor, open, ownBoxes, write, type DocModel, type Drawn, type El, type Ids, type Item, type Section, type Source, type VarInfo } from './ldmodel';
+import { idsFor, open, ownBoxes, paramsOfInstance, write, type DocModel, type Drawn, type El, type Ids, type Item, type Section, type Source, type VarInfo } from './ldmodel';
 import { readLadder, type LdElement, type LdPou } from './ladder';
 import { allInstructions, callable, dragged, Favourites, useLdPalette, useLibraryBoxes, type Instruction } from './LdInstructions';
 import { PouView, type LadderLive } from './LadderView';
@@ -492,6 +502,13 @@ export function LadderEditor({
   const [note, setNote] = useState<string | null>(null);
   /** The element whose first field takes the focus: one just put, or the selection on Enter. */
   const [focusReq, setFocusReq] = useState<{ id: number; token: number } | null>(null);
+  const [popover, setPopover] = useState<
+    | { kind: 'params'; net: number; id: number; anchor: AnchorBox }
+    | { kind: 'pins'; net: number; id: number; anchor: AnchorBox }
+    | { kind: 'ctx'; net: number; id: number; anchor: AnchorBox }
+    | null
+  >(null);
+  const [inlineEdit, setInlineEdit] = useState<{ net: number; id: number; token: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<Session | null>(null);
   sessionRef.current = session;
@@ -509,6 +526,8 @@ export function LadderEditor({
       return;
     }
     setCatalogAt(null);
+    setPopover(null);
+    setInlineEdit(null);
     setUnreadable(null);
     setSession(next);
     setSel(null);
@@ -573,7 +592,14 @@ export function LadderEditor({
       setSession(next);
       if (edited.sel) setSel(edited.sel);
       const chosen = edited.sel;
-      if (focus && chosen?.kind === 'element') setFocusReq({ id: chosen.id, token: Date.now() });
+      if (focus && chosen?.kind === 'element') {
+        const elKind = findEl(edited.model, chosen.pou, chosen.id)?.el.kind;
+        if (elKind === 'contact' || elKind === 'coil' || elKind === 'jump') {
+          setInlineEdit({ net: chosen.net, id: chosen.id, token: Date.now() });
+        } else {
+          setFocusReq({ id: chosen.id, token: Date.now() });
+        }
+      }
       onText(written.text);
       return null;
     },
@@ -840,7 +866,15 @@ export function LadderEditor({
       case 'Delete':
         return run(() => commit((m) => remove(m, sel)));
       case 'Enter':
-        return run(() => sel?.kind === 'element' && setFocusReq({ id: sel.id, token: Date.now() }));
+        return run(() => {
+          if (sel?.kind !== 'element') return;
+          const elKind = findEl(model, sel.pou, sel.id)?.el.kind;
+          if (elKind === 'contact' || elKind === 'coil' || elKind === 'jump') {
+            setInlineEdit({ net: sel.net, id: sel.id, token: Date.now() });
+          } else {
+            setFocusReq({ id: sel.id, token: Date.now() });
+          }
+        });
       case 'Alt+ArrowUp':
       case 'Alt+ArrowDown':
         return run(() => sel && commit((m) => moveNetwork(m, pouIndex, sel.net, key === 'Alt+ArrowUp' ? -1 : 1)));
@@ -1030,9 +1064,55 @@ export function LadderEditor({
                 live={isProgram ? live : null}
                 diagnostics={diagnostics.filter((d) => d.element?.pou === pou.name && d.element.local_id != null && drawn.ids.includes(d.element.local_id))}
                 sel={sel?.pou === pouIndex && sel.net === n ? sel : null}
+                own={own}
+                baseVars={pouSource.vars}
+                pou={pou}
                 problems={problems}
                 count={pou.networks.length}
-                onSelect={selectPoint}
+                onSelect={(s) => {
+                  setPopover(null);
+                  setInlineEdit(null);
+                  selectPoint(s);
+                }}
+                onInlineEdit={(id) => {
+                  setPopover(null);
+                  selectPoint({ kind: 'element', pou: pouIndex, net: n, id, to: null });
+                  setInlineEdit({ net: n, id, token: Date.now() });
+                }}
+                onOpenParams={(id, anchor) => {
+                  setInlineEdit(null);
+                  selectPoint({ kind: 'element', pou: pouIndex, net: n, id, to: null });
+                  setPopover((cur) => (cur?.kind === 'params' && cur.id === id ? null : { kind: 'params', net: n, id, anchor }));
+                }}
+                onOpenPins={(id, anchor) => {
+                  setInlineEdit(null);
+                  selectPoint({ kind: 'element', pou: pouIndex, net: n, id, to: null });
+                  setPopover((cur) => (cur?.kind === 'pins' && cur.id === id ? null : { kind: 'pins', net: n, id, anchor }));
+                }}
+                onOpenCtx={(id, anchor) => {
+                  setInlineEdit(null);
+                  selectPoint({ kind: 'element', pou: pouIndex, net: n, id, to: null });
+                  setPopover({ kind: 'ctx', net: n, id, anchor });
+                }}
+                popover={popover?.net === n ? popover : null}
+                onClosePopover={() => setPopover(null)}
+                inlineEdit={inlineEdit?.net === n ? inlineEdit : null}
+                onCloseInline={() => {
+                  setInlineEdit(null);
+                  backToDiagram();
+                }}
+                suggestions={suggestions}
+                vars={vars}
+                onEdit={(f) => commit(f)}
+                onDeclare={(name, type, section) =>
+                  declareWith(
+                    projectId,
+                    { name, type, section },
+                    () => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars)),
+                    refuse,
+                    setNote
+                  )
+                }
                 locked={pending}
                 draft={editing?.plan.net === n ? editing : null}
                 cut={link.wire?.cut && link.wire.net === n && !draft ? link.wire : null}
@@ -1073,35 +1153,105 @@ export function LadderEditor({
                 onInsertAbove={() => commit((m) => addNetwork(m, pouIndex, n))}
               >
                 {link.wire?.net === n && !draft && <WireTools wire={link.wire} label={connection?.label} disconnect={disconnect} reconnect={cancel} cancel={cancel} />}
-                {!pending && sel?.pou === pouIndex && sel.net === n && sel.kind === 'element' && (
-                  <ElementFields
-                    key={`${sel.id}`}
-                    el={findEl(model, pouIndex, sel.id)?.el ?? null}
-                    focus={focusReq?.id === sel.id ? focusReq.token : 0}
-                    onFocused={() => setFocusReq(null)}
-                    suggestions={suggestions}
-                    vars={vars}
-                    own={own}
-                    problems={problems?.elements.get(sel.id) ?? []}
-                    compiler={diagnostics.filter((d) => d.element?.pou === pou.name && d.element.local_id === sel.id).map((d) => d.message)}
-                    onEdit={(f) => commit(f)}
-                    onDeclare={(name, type, section) =>
-                      declareWith(
-                        projectId,
-                        { name, type, section },
-                        () => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars)),
-                        refuse,
-                        setNote
-                      )
-                    }
-                    pouIndex={pouIndex}
-                    isProgram={pou.pouType === 'program'}
-                    onLeave={backToDiagram}
-                  />
-                )}
               </NetworkView>
             );
           })}
+          {!pending && sel?.pou === pouIndex && (sel.kind === 'element' || sel.kind === 'gap') && (() => {
+            const net = pou.networks[sel.net];
+            if (!net?.rung) return null;
+            if (sel.kind === 'gap') {
+              return (
+                <DiagramInspectorPortal selectionKey={`ld:${pouIndex}:${sel.net}:gap:${sel.path.join('.')}:${sel.index}`} title={`Network ${sel.net + 1} · Insertion point`} badge="LD">
+                  <div className="diag-props" data-testid="ld-fields">
+                    <div className="diag-props__header">
+                      <span className="diag-props__identity">
+                        <strong>Insertion point</strong>
+                        <span className="muted">Network {sel.net + 1}</span>
+                      </span>
+                      <div className="ld-selection-tools diag-props__actions">
+                        <button className="btn" type="button" onClick={() => startPath(sel, false)}>
+                          Branch here
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </DiagramInspectorPortal>
+              );
+            }
+            const el = findEl(model, pouIndex, sel.id)?.el ?? null;
+            if (!el) return null;
+            const atLoc = locate(net.rung, el.id);
+            const series = atLoc ? seriesAt(net.rung, atLoc.path) : null;
+            const range = atLoc && series ? reorderRange(series, atLoc.index) : null;
+            const elTitle =
+              el.kind === 'block'
+                ? `${el.typeName || 'Box'}${el.instance ? ` · ${el.instance}` : ''}`
+                : el.kind === 'contact' || el.kind === 'coil' || el.kind === 'jump'
+                  ? `${el.kind[0]!.toUpperCase()}${el.kind.slice(1)}${el.operand ? ` · ${el.operand}` : ''}`
+                  : 'Return';
+            const selectionTools =
+              atLoc && ['block', 'contact'].includes(el.kind) ? (
+                <div className="ld-selection-tools diag-props__actions">
+                  <button className="btn" type="button" onClick={() => startPath(sel, false)}>
+                    Branch
+                  </button>
+                  {atLoc.path.length > 0 && (
+                    <button className="btn" type="button" onClick={() => startPath(sel, true)}>
+                      Move branch
+                    </button>
+                  )}
+                  <button className="btn" type="button" disabled={!range || atLoc.index === range.first} onClick={() => commit((m) => moveInstruction(m, sel, atLoc.index - 1))}>
+                    Move left
+                  </button>
+                  <button className="btn" type="button" disabled={!range || atLoc.index === range.last} onClick={() => commit((m) => moveInstruction(m, sel, atLoc.index + 1))}>
+                    Move right
+                  </button>
+                </div>
+              ) : el.kind === 'coil' && atLoc && atLoc.path.length > 0 ? (
+                <div className="ld-selection-tools diag-props__actions">
+                  <button className="btn" type="button" onClick={() => startPath(sel, true)}>
+                    Move branch
+                  </button>
+                </div>
+              ) : null;
+            return (
+              <DiagramInspectorPortal
+                selectionKey={`ld:${pouIndex}:${sel.net}:${el.id}`}
+                title={elTitle}
+                badge="LD"
+                needsFocus={focusReq?.id === el.id && inlineEdit?.id !== el.id}
+              >
+                <ElementFields
+                  key={`${el.id}`}
+                  el={el}
+                  focus={focusReq?.id === el.id && inlineEdit?.id !== el.id ? focusReq.token : 0}
+                  onFocused={() => setFocusReq(null)}
+                  inlineActive={inlineEdit?.id === el.id}
+                  paramsPopoverOpen={popover?.kind === 'params' && popover.id === el.id}
+                  selectionTools={selectionTools}
+                  suggestions={suggestions}
+                  vars={vars}
+                  own={own}
+                  problems={problems?.elements.get(el.id) ?? []}
+                  compiler={diagnostics.filter((d) => d.element?.pou === pou.name && d.element.local_id === el.id).map((d) => d.message)}
+                  onEdit={(f) => commit(f)}
+                  onDeclare={(name, type, section) =>
+                    declareWith(
+                      projectId,
+                      { name, type, section },
+                      () => commit((m) => declareVariable(m, pouIndex, { name, type, section }, pouSource.vars)),
+                      refuse,
+                      setNote
+                    )
+                  }
+                  pouIndex={pouIndex}
+                  isProgram={pou.pouType === 'program'}
+                  paramOverrides={paramsOfInstance(pouSource.vars, pou, el.instance)}
+                  onLeave={backToDiagram}
+                />
+              </DiagramInspectorPortal>
+            );
+          })()}
           <button
             type="button"
             className="btn btn--flat"
@@ -1117,7 +1267,7 @@ export function LadderEditor({
   );
 }
 
-/** One network: its number, title, label and comment, its drawing, and the fields of its selection. */
+/** One network: its number, title, label and comment, and its clean schematic drawing with on-canvas popovers. */
 function NetworkView({
   n,
   net,
@@ -1127,9 +1277,24 @@ function NetworkView({
   live,
   diagnostics,
   sel,
+  own,
+  baseVars,
+  pou,
   problems,
   count,
   onSelect,
+  onInlineEdit,
+  onOpenParams,
+  onOpenPins,
+  onOpenCtx,
+  popover,
+  onClosePopover,
+  inlineEdit,
+  onCloseInline,
+  suggestions,
+  vars,
+  onEdit,
+  onDeclare,
   locked,
   draft,
   cut,
@@ -1154,9 +1319,28 @@ function NetworkView({
   live: LadderLive | null;
   diagnostics: Diagnostic[];
   sel: Sel | null;
+  own: BoxDef[];
+  baseVars: readonly VarInfo[];
+  pou: DocModel['pous'][number];
   problems: ReturnType<typeof check> | null;
   count: number;
   onSelect: (s: Sel) => void;
+  onInlineEdit: (id: number) => void;
+  onOpenParams: (id: number, anchor: AnchorBox) => void;
+  onOpenPins: (id: number, anchor: AnchorBox) => void;
+  onOpenCtx: (id: number, anchor: AnchorBox) => void;
+  popover:
+    | { kind: 'params'; net: number; id: number; anchor: AnchorBox }
+    | { kind: 'pins'; net: number; id: number; anchor: AnchorBox }
+    | { kind: 'ctx'; net: number; id: number; anchor: AnchorBox }
+    | null;
+  onClosePopover: () => void;
+  inlineEdit: { net: number; id: number; token: number } | null;
+  onCloseInline: () => void;
+  suggestions: VarInfo[];
+  vars: VarInfo[];
+  onEdit: (f: (m: DocModel, ids: Ids) => Edited) => void;
+  onDeclare: (name: string, type: string, section: Section) => void;
   locked: boolean;
   draft: LadderDraft | null;
   cut: Wire | null;
@@ -1284,10 +1468,6 @@ function NetworkView({
     };
   }, [dragging, stopDrag]);
   useLayoutEffect(() => stopDrag(), [net, locked, stopDrag]);
-  const selectedAt = sel?.kind === 'element' && net.rung ? locate(net.rung, sel.id) : null;
-  const serial = selectedAt && net.rung ? seriesAt(net.rung, selectedAt.path) : null;
-  const here = selectedAt && serial?.[selectedAt.index];
-  const range = selectedAt && serial && reorderRange(serial, selectedAt.index);
   const nearest = (x: number, y: number) => {
     const bounds = svg?.getBoundingClientRect();
     if (!bounds || !svg || !bounds.width || !bounds.height) return;
@@ -1339,6 +1519,38 @@ function NetworkView({
             return;
           }
           if (!onWire(e)) selectAt(e.target as Element, e.shiftKey);
+        }}
+        onDoubleClick={(e) => {
+          if (locked || !net.rung) return;
+          const g = (e.target as Element).closest('[data-testid="ld-element"]');
+          const id = g ? Number(g.getAttribute('data-local-id')) : NaN;
+          if (!Number.isFinite(id)) return;
+          const hit = elementsOf(net.rung).find((x) => x.id === id);
+          if (!hit) return;
+          if (hit.kind === 'contact' || hit.kind === 'coil' || hit.kind === 'jump') {
+            e.stopPropagation();
+            onInlineEdit(hit.id);
+          }
+        }}
+        onContextMenu={(e) => {
+          if (locked || !net.rung) return;
+          const g = (e.target as Element).closest('[data-testid="ld-element"]');
+          const id = g ? Number(g.getAttribute('data-local-id')) : NaN;
+          if (!Number.isFinite(id)) return;
+          const hit = elementsOf(net.rung).find((x) => x.id === id);
+          if (!hit) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const hostRect = holder.current?.getBoundingClientRect();
+          const anchor: AnchorBox = {
+            x: e.clientX - (hostRect?.left ?? 0),
+            y: e.clientY - (hostRect?.top ?? 0),
+            w: 0,
+            h: 0,
+            pixel: true,
+          };
+          if (hit.kind === 'block') onOpenPins(hit.id, anchor);
+          else onOpenCtx(hit.id, anchor);
         }}
         onPointerDown={(e) => {
           suppress.current = false;
@@ -1423,6 +1635,36 @@ function NetworkView({
               </rect>
             ) : null;
           })}
+          {!preview &&
+            net.rung &&
+            elementsOf(net.rung)
+              .filter((e) => e.kind === 'block' && !lifted.has(e.id))
+              .map((e) => {
+                const p = places.get(e.id);
+                if (!p) return null;
+                const def = findBox(e.typeName, own);
+                const paramsTotal = def?.parameters?.length ?? 0;
+                const overrides = paramsTotal > 0 ? paramsOfInstance(baseVars, pou, e.instance) : {};
+                const paramsSet = (def?.parameters ?? []).filter((param) =>
+                  Object.keys(overrides).some((k) => k.toLowerCase() === param.name.toLowerCase() && (overrides[k] ?? '') !== '')
+                ).length;
+                const hid = hiddenPinsOf(e, def);
+                return (
+                  <BlockCanvasBadges
+                    key={`b${e.id}`}
+                    id={e.id}
+                    x={p.x}
+                    y={p.y}
+                    w={p.w}
+                    h={p.h}
+                    paramsTotal={paramsTotal}
+                    paramsSet={paramsSet}
+                    hiddenPins={hid.inputs.length + hid.outputs.length}
+                    onOpenParams={() => onOpenParams(e.id, { x: p.x, y: p.y, w: p.w, h: p.h })}
+                    onSelectBox={() => onOpenPins(e.id, { x: p.x, y: p.y, w: p.w, h: p.h })}
+                  />
+                );
+              })}
           {draft && <LadderBranchTrace draft={draft} places={places} bottom={bottom} rail={railRight} />}
           {cut && <LooseWire wire={cut} connect={onReconnect} />}
           {!preview &&
@@ -1477,6 +1719,187 @@ function NetworkView({
               </rect>
             ))}
         </Overlay>
+        {!preview && inlineEdit && net.rung && (() => {
+          const hit = elementsOf(net.rung).find((x) => x.id === inlineEdit.id);
+          const p = places.get(inlineEdit.id);
+          if (!hit || !p || (hit.kind !== 'contact' && hit.kind !== 'coil' && hit.kind !== 'jump')) return null;
+          const px = anchorToPixels(p, holder.current, svg);
+          const bools = suggestions.filter((v) => v.type.toUpperCase() === 'BOOL');
+          const declareNow = (text: string) => {
+            const name =
+              /^[A-Za-z_]\w*$/.test(text.trim()) && !vars.some((v) => v.name.toLowerCase() === text.trim().toLowerCase()) ? text.trim() : null;
+            if (!name) return;
+            const proposed = declarationFor(hit, {}, own);
+            if (proposed.type !== '') onDeclare(name, proposed.type, proposed.section);
+          };
+          return (
+            <div
+              className="canvas-inline"
+              data-testid="ld-inline-operand"
+              style={{ left: `${Math.max(4, Math.round(px.left - 18))}px`, top: `${Math.max(4, Math.round(px.top - 26))}px` }}
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <OperandField
+                label={`Operand of ${hit.kind} ${hit.id}`}
+                testId="ld-operand"
+                value={hit.operand}
+                suggestions={hit.kind === 'jump' ? [] : bools.length > 0 ? bools : suggestions}
+                focusToken={inlineEdit.token}
+                onCommit={(text) => onEdit((m, ids) => setOperand(m, ids, pouIndex, hit.id, text))}
+                onDeclare={
+                  hit.kind === 'jump'
+                    ? undefined
+                    : (text) => {
+                        onEdit((m, ids) => setOperand(m, ids, pouIndex, hit.id, text));
+                        declareNow(text);
+                      }
+                }
+                onLeave={onCloseInline}
+              />
+            </div>
+          );
+        })()}
+        {!preview && popover && net.rung && (() => {
+          const hit = elementsOf(net.rung).find((x) => x.id === popover.id);
+          if (!hit) return null;
+          const atLoc = locate(net.rung, hit.id);
+          const series = atLoc ? seriesAt(net.rung, atLoc.path) : null;
+          const range = atLoc && series ? reorderRange(series, atLoc.index) : null;
+          const hitSel: Sel = { kind: 'element', pou: pouIndex, net: n, id: hit.id, to: null };
+          if (popover.kind === 'params' && hit.kind === 'block') {
+            const def = findBox(hit.typeName, own);
+            if (!def || !def.parameters?.length) return null;
+            const liveBox = places.get(hit.id);
+            const liveAnchor = !popover.anchor.pixel && liveBox ? { x: liveBox.x, y: liveBox.y, w: liveBox.w, h: liveBox.h } : popover.anchor;
+            return (
+              <BlockParamsPopover
+                anchor={liveAnchor}
+                container={holder.current}
+                svg={svg}
+                def={def}
+                instance={hit.instance}
+                vars={vars}
+                overrides={paramsOfInstance(baseVars, pou, hit.instance)}
+                onSetParam={(param, val) => onEdit((m) => setInstanceParam(m, pouIndex, hit.instance, param, val))}
+                onClose={onClosePopover}
+              />
+            );
+          }
+          if (popover.kind === 'pins' && hit.kind === 'block') {
+            const def = findBox(hit.typeName, own);
+            const hid = hiddenPinsOf(hit, def);
+            const overrides = paramsOfInstance(baseVars, pou, hit.instance);
+            const paramsTotal = def?.parameters?.length ?? 0;
+            const paramsSet = (def?.parameters ?? []).filter((param) =>
+              Object.keys(overrides).some((k) => k.toLowerCase() === param.name.toLowerCase() && (overrides[k] ?? '') !== '')
+            ).length;
+            const pins: PinMenuEntry[] = def
+              ? [
+                  ...def.inputs.map((pin) => {
+                    const visible = hit.inputs.some((p) => p.formal.toUpperCase() === pin.name.toUpperCase());
+                    const hideable = visible && canHidePin(hit, 'inputs', pin.name, def);
+                    return {
+                      side: 'inputs' as const,
+                      pin,
+                      visible,
+                      canHide: hideable,
+                      reason: pin.name.toUpperCase() === hit.powerIn?.toUpperCase() ? 'Power rail pin cannot be hidden' : 'Clear operand before hiding',
+                    };
+                  }),
+                  ...def.outputs.map((pin) => {
+                    const visible = hit.outputs.some((p) => p.formal.toUpperCase() === pin.name.toUpperCase());
+                    const hideable = visible && canHidePin(hit, 'outputs', pin.name, def);
+                    return {
+                      side: 'outputs' as const,
+                      pin,
+                      visible,
+                      canHide: hideable,
+                      reason: pin.name.toUpperCase() === hit.powerOut?.toUpperCase() ? 'Power rail pin cannot be hidden' : 'Clear operand before hiding',
+                    };
+                  }),
+                ]
+              : [];
+            const hideableCount = pins.filter((p) => p.visible && p.canHide).length;
+            const actions: ContextAction[] = [
+              { label: 'Branch', onClick: () => onStart(hitSel, false) },
+              ...(atLoc && atLoc.path.length > 0 ? [{ label: 'Move branch', onClick: () => onStart(hitSel, true) }] : []),
+              {
+                label: 'Move left',
+                disabled: !atLoc || !range || atLoc.index === range.first,
+                onClick: () => atLoc && onReorder(hit.id, atLoc.index - 1),
+              },
+              {
+                label: 'Move right',
+                disabled: !atLoc || !range || atLoc.index === range.last,
+                onClick: () => atLoc && onReorder(hit.id, atLoc.index + 1),
+              },
+              { label: 'Delete block', danger: true, onClick: () => onEdit((m) => remove(m, hitSel)) },
+            ];
+            const liveBox = places.get(hit.id);
+            const liveAnchor = !popover.anchor.pixel && liveBox ? { x: liveBox.x, y: liveBox.y, w: liveBox.w, h: liveBox.h } : popover.anchor;
+            return (
+              <BlockPinsMenuPopover
+                anchor={liveAnchor}
+                container={holder.current}
+                svg={svg}
+                title={hit.typeName || 'Box'}
+                subtitle={hit.instance || undefined}
+                pins={pins}
+                hideableCount={hideableCount}
+                hiddenCount={hid.inputs.length + hid.outputs.length}
+                paramsTotal={paramsTotal}
+                paramsSet={paramsSet}
+                onTogglePin={(side, formal, nextVisible) =>
+                  onEdit((m, ids) =>
+                    nextVisible ? showPin(m, ids, pouIndex, hit.id, side, formal, own) : hidePin(m, ids, pouIndex, hit.id, side, formal, own)
+                  )
+                }
+                onHideUnused={() => onEdit((m, ids) => hideUnusedPins(m, ids, pouIndex, hit.id, own))}
+                onShowAll={() => onEdit((m, ids) => showAllPins(m, ids, pouIndex, hit.id, own))}
+                onOpenParams={
+                  paramsTotal > 0
+                    ? () => {
+                        const p = places.get(hit.id);
+                        onOpenParams(hit.id, p ? { x: p.x, y: p.y, w: p.w, h: p.h } : popover.anchor);
+                      }
+                    : undefined
+                }
+                actions={actions}
+                onClose={onClosePopover}
+              />
+            );
+          }
+          if (popover.kind === 'ctx') {
+            const actions: ContextAction[] = [];
+            if (hit.kind === 'contact' || hit.kind === 'coil' || hit.kind === 'jump') {
+              actions.push({ label: 'Edit operand inline', onClick: () => onInlineEdit(hit.id) });
+            }
+            if (hit.kind === 'contact') actions.push({ label: 'Branch', onClick: () => onStart(hitSel, false) });
+            if (atLoc && atLoc.path.length > 0 && (hit.kind === 'contact' || hit.kind === 'coil')) {
+              actions.push({ label: 'Move branch', onClick: () => onStart(hitSel, true) });
+            }
+            if (hit.kind === 'contact' && atLoc && range) {
+              actions.push(
+                { label: 'Move left', disabled: atLoc.index === range.first, onClick: () => onReorder(hit.id, atLoc.index - 1) },
+                { label: 'Move right', disabled: atLoc.index === range.last, onClick: () => onReorder(hit.id, atLoc.index + 1) }
+              );
+            }
+            actions.push({ label: `Delete ${hit.kind}`, danger: true, onClick: () => onEdit((m) => remove(m, hitSel)) });
+            return (
+              <ElementContextMenu
+                anchor={popover.anchor}
+                container={holder.current}
+                svg={svg}
+                title={hit.kind[0]!.toUpperCase() + hit.kind.slice(1)}
+                subtitle={hit.operand || undefined}
+                actions={actions}
+                onClose={onClosePopover}
+              />
+            );
+          }
+          return null;
+        })()}
       </div>
       {(problems?.networks.get(n) ?? []).map((p) => (
         <p key={p} className="muted" data-testid="ld-network-problem">
@@ -1484,58 +1907,19 @@ function NetworkView({
         </p>
       ))}
       {draft && <LadderBranchBar draft={draft} />}
-      {sel?.kind === 'gap' && !preview && (
-        <div className="ld-selection-tools">
-          <button className="btn" type="button" onClick={() => onStart(sel, false)}>
-            Branch here
-          </button>
-        </div>
-      )}
-      {here?.t === 'el' && selectedAt && !preview && ['block', 'contact'].includes(here.el.kind) && (
-        <div className="ld-selection-tools">
-          <button className="btn" type="button" onClick={() => sel && onStart(sel, false)}>
-            Branch
-          </button>
-          {!!selectedAt.path.length && (
-            <button className="btn" type="button" onClick={() => sel && onStart(sel, true)}>
-              Move branch
-            </button>
-          )}
-          <button
-            className="btn"
-            type="button"
-            disabled={!range || selectedAt.index === range.first}
-            onClick={() => onReorder(here.el.id, selectedAt.index - 1)}
-          >
-            Move left
-          </button>
-          <button
-            className="btn"
-            type="button"
-            disabled={!range || selectedAt.index === range.last}
-            onClick={() => onReorder(here.el.id, selectedAt.index + 1)}
-          >
-            Move right
-          </button>
-        </div>
-      )}
-      {here?.t === 'el' && here.el.kind === 'coil' && selectedAt && selectedAt.path.length > 0 && !preview && (
-        <div className="ld-selection-tools">
-          <button className="btn" type="button" onClick={() => sel && onStart(sel, true)}>
-            Move branch
-          </button>
-        </div>
-      )}
       {children}
     </section>
   );
 }
 
-/** The fields of the selected element: its operand, its kind, a box's type, instance and pins. */
+/** The structured Inspector → Properties sheet of the selected LD element. */
 function ElementFields({
   el,
   focus,
   onFocused,
+  inlineActive,
+  paramsPopoverOpen,
+  selectionTools,
   suggestions,
   vars,
   own,
@@ -1545,11 +1929,15 @@ function ElementFields({
   onDeclare,
   pouIndex,
   isProgram,
+  paramOverrides,
   onLeave,
 }: {
   el: El | null;
   focus: number;
   onFocused: () => void;
+  inlineActive: boolean;
+  paramsPopoverOpen: boolean;
+  selectionTools: ReactNode;
   suggestions: VarInfo[];
   vars: VarInfo[];
   own: BoxDef[];
@@ -1560,6 +1948,7 @@ function ElementFields({
   pouIndex: number;
   /** Whether the POU is a program: only a program declares a data block. */
   isProgram: boolean;
+  paramOverrides: Record<string, string>;
   onLeave: () => void;
 }) {
   if (!el) return null;
@@ -1586,143 +1975,233 @@ function ElementFields({
     const proposed = declarationFor(el, where, own);
     if (name && proposed.type !== '') onDeclare(name, proposed.type, proposed.section);
   };
-  let fields: ReactNode = null;
+  let body: ReactNode = null;
+  let heading = el.kind === 'block' ? (el.typeName || 'Box') : el.kind[0]!.toUpperCase() + el.kind.slice(1);
+  let subHeading = el.kind === 'block' ? el.instance : el.operand;
   if (el.kind === 'contact' || el.kind === 'coil') {
-    fields = (
-      <>
-        <OperandField
-          label={`Operand of ${el.kind} ${el.id}`}
-          testId="ld-operand"
-          value={el.operand}
-          suggestions={bools.length > 0 ? bools : suggestions}
-          focusToken={focus}
-          onFocused={onFocused}
-          onCommit={(text) => onEdit((m, ids) => setOperand(m, ids, pouIndex, el.id, text))}
-          onDeclare={(text) => {
-            onEdit((m, ids) => setOperand(m, ids, pouIndex, el.id, text));
-            declareNow(text, {});
-          }}
-          onLeave={onLeave}
-        />
-        <select
-          aria-label={`Kind of ${el.kind} ${el.id}`}
-          data-testid="ld-variant"
-          value={variantOf(el)}
-          onChange={(e) => {
-            const v = VARIANTS[el.kind]?.find(([k]) => k === e.target.value);
-            if (v) onEdit((m, ids) => setVariant(m, ids, pouIndex, el.id, v[2]));
-          }}
-        >
-          {(VARIANTS[el.kind] ?? []).map(([k, text]) => (
-            <option key={k} value={k}>
-              {text}
-            </option>
-          ))}
-        </select>
-        {offer(el.operand, {})}
-      </>
+    body = (
+      <div className="diag-props__section">
+        <div className="diag-props__section-head"><span>General</span></div>
+        <div className="diag-props__row--single">
+          <label className="diag-props__pin-label">
+            <span className="muted">Operand</span>
+            <OperandField
+              label={`Operand of ${el.kind} ${el.id}`}
+              testId={inlineActive ? 'ld-inspector-operand' : 'ld-operand'}
+              value={el.operand}
+              suggestions={bools.length > 0 ? bools : suggestions}
+              focusToken={inlineActive ? 0 : focus}
+              onFocused={onFocused}
+              onCommit={(text) => onEdit((m, ids) => setOperand(m, ids, pouIndex, el.id, text))}
+              onDeclare={(text) => {
+                onEdit((m, ids) => setOperand(m, ids, pouIndex, el.id, text));
+                declareNow(text, {});
+              }}
+              onLeave={onLeave}
+            />
+          </label>
+          <label className="diag-props__pin-label">
+            <span className="muted">Variant</span>
+            <select
+              aria-label={`Kind of ${el.kind} ${el.id}`}
+              data-testid="ld-variant"
+              value={variantOf(el)}
+              onChange={(e) => {
+                const v = VARIANTS[el.kind]?.find(([k]) => k === e.target.value);
+                if (v) onEdit((m, ids) => setVariant(m, ids, pouIndex, el.id, v[2]));
+              }}
+            >
+              {(VARIANTS[el.kind] ?? []).map(([k, text]) => (
+                <option key={k} value={k}>
+                  {text}
+                </option>
+              ))}
+            </select>
+          </label>
+          {offer(el.operand, {})}
+        </div>
+      </div>
     );
   } else if (el.kind === 'jump') {
-    fields = (
-      <OperandField
-        label={`Label jump ${el.id} goes to`}
-        testId="ld-operand"
-        value={el.operand}
-        suggestions={[]}
-        focusToken={focus}
-        onFocused={onFocused}
-        onCommit={(text) => onEdit((m, ids) => setOperand(m, ids, pouIndex, el.id, text))}
-        onLeave={onLeave}
-      />
+    body = (
+      <div className="diag-props__section">
+        <div className="diag-props__section-head"><span>Jump target</span></div>
+        <div className="diag-props__row--single">
+          <OperandField
+            label={`Label jump ${el.id} goes to`}
+            testId={inlineActive ? 'ld-inspector-operand' : 'ld-operand'}
+            value={el.operand}
+            suggestions={[]}
+            focusToken={inlineActive ? 0 : focus}
+            onFocused={onFocused}
+            onCommit={(text) => onEdit((m, ids) => setOperand(m, ids, pouIndex, el.id, text))}
+            onLeave={onLeave}
+          />
+        </div>
+      </div>
     );
   } else if (el.kind === 'block') {
     const def = findBox(el.typeName, own);
     const boxes = [...own, ...STANDARD_BOXES].map((d) => ({ name: d.name, type: d.kind === 'functionBlock' ? 'function block' : 'function', section: '' }));
     const needsType = el.typeName === '';
-    fields = (
-      <>
-        <OperandField
-          label={`Type of box ${el.id}`}
-          testId="ld-box-type"
-          value={el.typeName}
-          suggestions={boxes}
-          focusToken={needsType ? focus : 0}
-          onFocused={onFocused}
-          onCommit={(text) => {
-            const d = findBox(text, own);
-            onEdit((m, ids) => {
-              const typed = setBoxType(m, ids, pouIndex, el.id, text, own);
-              if (!typed.ok || d?.kind !== 'functionBlock' || el.instance !== '') return typed;
-              return setInstance(typed.model, ids, pouIndex, el.id, instanceName(d.name, vars));
-            });
-          }}
-          onLeave={onLeave}
-        />
-        {/* A function's box shows the instance it still keeps (its block was a function block), so it can be cleared. */}
-        {def !== null && (def.kind === 'functionBlock' || el.instance !== '') && (
-          <OperandField
-            label={`Instance of box ${el.id}`}
-            testId="ld-box-instance"
-            value={el.instance}
-            suggestions={def.kind === 'functionBlock' ? suggestions.filter((v) => v.type.toUpperCase() === def.name.toUpperCase()) : []}
-            focusToken={needsType ? 0 : focus}
-            onFocused={onFocused}
-            declareOnEnter={def.kind === 'functionBlock'}
-            onCommit={(text) => onEdit((m, ids) => setInstance(m, ids, pouIndex, el.id, text))}
-            onDeclare={
-              def.kind === 'functionBlock'
-                ? (text) => {
-                    onEdit((m, ids) => setInstance(m, ids, pouIndex, el.id, text));
-                    declareNow(text, { instance: true });
+    const dataInputs = el.inputs.filter((p) => p.formal !== el.powerIn);
+    const dataOutputs = el.outputs.filter((p) => p.formal !== el.powerOut);
+    const hideableCount =
+      el.inputs.filter((p) => canHidePin(el, 'inputs', p.formal, def)).length +
+      el.outputs.filter((p) => canHidePin(el, 'outputs', p.formal, def)).length;
+    const hidden = hiddenPinsOf(el, def);
+    body = (
+      <div className="diag-props__grid">
+        <div className="diag-props__section">
+          <div className="diag-props__section-head">
+            <span>Block &amp; Pins</span>
+            <BlockPinsControl
+              hideableCount={hideableCount}
+              hidden={hidden}
+              onHideUnused={() => onEdit((m, ids) => hideUnusedPins(m, ids, pouIndex, el.id, own))}
+              onShowPin={(which, formal) => onEdit((m, ids) => showPin(m, ids, pouIndex, el.id, which, formal, own))}
+              onShowAll={() => onEdit((m, ids) => showAllPins(m, ids, pouIndex, el.id, own))}
+            />
+          </div>
+          <div className="diag-props__row--single">
+            <label className="diag-props__pin-label">
+              <span className="muted">Type</span>
+              <OperandField
+                label={`Type of box ${el.id}`}
+                testId="ld-box-type"
+                value={el.typeName}
+                suggestions={boxes}
+                focusToken={needsType ? focus : 0}
+                onFocused={onFocused}
+                onCommit={(text) => {
+                  const d = findBox(text, own);
+                  onEdit((m, ids) => {
+                    const typed = setBoxType(m, ids, pouIndex, el.id, text, own);
+                    if (!typed.ok || d?.kind !== 'functionBlock' || el.instance !== '') return typed;
+                    return setInstance(typed.model, ids, pouIndex, el.id, instanceName(d.name, vars));
+                  });
+                }}
+                onLeave={onLeave}
+              />
+            </label>
+            {def !== null && (def.kind === 'functionBlock' || el.instance !== '') && (
+              <label className="diag-props__pin-label">
+                <span className="muted">Instance</span>
+                <OperandField
+                  label={`Instance of box ${el.id}`}
+                  testId="ld-box-instance"
+                  value={el.instance}
+                  suggestions={def.kind === 'functionBlock' ? suggestions.filter((v) => v.type.toUpperCase() === def.name.toUpperCase()) : []}
+                  focusToken={needsType ? 0 : focus}
+                  onFocused={onFocused}
+                  declareOnEnter={def.kind === 'functionBlock'}
+                  onCommit={(text) => onEdit((m, ids) => setInstance(m, ids, pouIndex, el.id, text))}
+                  onDeclare={
+                    def.kind === 'functionBlock'
+                      ? (text) => {
+                          onEdit((m, ids) => setInstance(m, ids, pouIndex, el.id, text));
+                          declareNow(text, { instance: true });
+                        }
+                      : undefined
                   }
-                : undefined
-            }
-            onLeave={onLeave}
-          />
-        )}
-        {def?.kind === 'functionBlock' && el.instance !== '' && offer(el.instance, { instance: true }, mayBeInstanceBlock(def, isProgram))}
-        {el.inputs
-          .filter((p) => p.formal !== el.powerIn)
-          .map((p) => (
-            <span key={`in${p.formal}`} className="ld-pin" data-testid="ld-pin" data-formal={p.formal}>
-              <span className="mono">{p.formal}</span>
-              <OperandField
-                label={`${p.formal} of box ${el.id}`}
-                testId="ld-pin-operand"
-                value={p.operand}
-                suggestions={suggestions}
-                focusToken={0}
-                onCommit={(text) => onEdit((m, ids) => setPin(m, ids, pouIndex, el.id, 'inputs', p.formal, text))}
-                onLeave={onLeave}
-              />
-              {offer(p.operand, { pin: p.formal, which: 'inputs' })}
-            </span>
+                  onLeave={onLeave}
+                />
+              </label>
+            )}
+            {def?.kind === 'functionBlock' && el.instance !== '' && offer(el.instance, { instance: true }, mayBeInstanceBlock(def, isProgram))}
+          </div>
+          {dataInputs.map((p) => (
+            <div key={`in${p.formal}`} className="diag-props__row ld-pin" data-testid="ld-pin" data-formal={p.formal}>
+              <span className="mono diag-props__pin-label">{p.formal}</span>
+              <span className="diag-props__pin-meta">
+                <OperandField
+                  label={`${p.formal} of box ${el.id}`}
+                  testId="ld-pin-operand"
+                  value={p.operand}
+                  suggestions={suggestions}
+                  focusToken={0}
+                  onCommit={(text) => onEdit((m, ids) => setPin(m, ids, pouIndex, el.id, 'inputs', p.formal, text))}
+                  onLeave={onLeave}
+                />
+                {offer(p.operand, { pin: p.formal, which: 'inputs' })}
+              </span>
+              {canHidePin(el, 'inputs', p.formal, def) ? (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  data-testid="box-hide-pin"
+                  data-side="inputs"
+                  data-pin={p.formal}
+                  title={`Hide unused pin ${p.formal}`}
+                  aria-label={`Hide pin ${p.formal}`}
+                  onClick={() => onEdit((m, ids) => hidePin(m, ids, pouIndex, el.id, 'inputs', p.formal, own))}
+                >
+                  <EyeOff size={12} aria-hidden />
+                </button>
+              ) : (
+                <span />
+              )}
+            </div>
           ))}
-        {el.outputs
-          .filter((p) => p.formal !== el.powerOut)
-          .map((p) => (
-            <span key={`out${p.formal}`} className="ld-pin" data-testid="ld-pin" data-formal={p.formal}>
-              <span className="mono">{p.formal}</span>
-              <OperandField
-                label={`${p.formal} of box ${el.id}`}
-                testId="ld-pin-operand"
-                value={p.operand}
-                suggestions={suggestions}
-                focusToken={0}
-                onCommit={(text) => onEdit((m, ids) => setPin(m, ids, pouIndex, el.id, 'outputs', p.formal, text))}
-                onLeave={onLeave}
-              />
-              {offer(p.operand, { pin: p.formal, which: 'outputs' })}
-            </span>
+          {dataOutputs.map((p) => (
+            <div key={`out${p.formal}`} className="diag-props__row ld-pin" data-testid="ld-pin" data-formal={p.formal}>
+              <span className="mono diag-props__pin-label">{p.formal}</span>
+              <span className="diag-props__pin-meta">
+                <OperandField
+                  label={`${p.formal} of box ${el.id}`}
+                  testId="ld-pin-operand"
+                  value={p.operand}
+                  suggestions={suggestions}
+                  focusToken={0}
+                  onCommit={(text) => onEdit((m, ids) => setPin(m, ids, pouIndex, el.id, 'outputs', p.formal, text))}
+                  onLeave={onLeave}
+                />
+                {offer(p.operand, { pin: p.formal, which: 'outputs' })}
+              </span>
+              {canHidePin(el, 'outputs', p.formal, def) ? (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  data-testid="box-hide-pin"
+                  data-side="outputs"
+                  data-pin={p.formal}
+                  title={`Hide unused pin ${p.formal}`}
+                  aria-label={`Hide pin ${p.formal}`}
+                  onClick={() => onEdit((m, ids) => hidePin(m, ids, pouIndex, el.id, 'outputs', p.formal, own))}
+                >
+                  <EyeOff size={12} aria-hidden />
+                </button>
+              ) : (
+                <span />
+              )}
+            </div>
           ))}
-      </>
+        </div>
+        <BlockParamsControl
+          def={def}
+          instance={el.instance}
+          vars={vars}
+          overrides={paramOverrides}
+          hideTestId={paramsPopoverOpen}
+          onSetParam={(param, val) => onEdit((m) => setInstanceParam(m, pouIndex, el.instance, param, val))}
+        />
+      </div>
     );
   } else {
-    fields = <span className="muted">A return leaves the POU when its rung has power.</span>;
+    heading = 'Return';
+    subHeading = '';
+    body = <p className="muted" style={{ margin: 0 }}>A return leaves the POU when its rung has power.</p>;
   }
   return (
-    <div className="ld-fields" data-testid="ld-fields" data-local-id={el.id}>
-      {fields}
+    <div className="diag-props" data-testid="ld-fields" data-local-id={el.id}>
+      <div className="diag-props__header">
+        <span className="diag-props__identity">
+          <strong className="mono">{heading}</strong>
+          {subHeading && <span className="diag-insp__badge">{subHeading}</span>}
+        </span>
+        {selectionTools}
+      </div>
+      {body}
       {[...problems, ...compiler.map((c) => `The compiler: ${c}`)].map((p) => (
         <p key={p} className="form__error" data-testid="ld-element-problem">
           {p}

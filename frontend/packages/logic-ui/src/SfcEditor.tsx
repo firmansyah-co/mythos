@@ -27,6 +27,8 @@ import { TextCall } from './CallCatalog';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Plus, Redo, Trash2, Undo } from 'lucide-react';
 import type { Diagnostic } from './bridge';
+import { DiagramInspectorPortal } from './diagramInspector';
+import { anchorToPixels, ElementContextMenu, type AnchorBox, type ContextAction } from './DiagramPopover';
 import { DeclareOffer, OperandField } from './LadderEditor';
 import { dragged, Favourites } from './LdInstructions';
 import type { Ids, Section, VarInfo } from './ldmodel';
@@ -151,6 +153,8 @@ export function SfcEditor({
   const [sel, setSel] = useState<Sel | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [focusReq, setFocusReq] = useState<{ key: FieldKey; token: number } | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<{ kind: 'step' | 'cond'; id: number; token: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ id: number; anchor: AnchorBox } | null>(null);
   const [draft, setDraft] = useState<SfcBranch | null>(null);
   const link = useWire(text);
   const pending = !!draft || !!link.wire?.cut;
@@ -170,6 +174,8 @@ export function SfcEditor({
       return;
     }
     setUnreadable(null);
+    setInlineEdit(null);
+    setCtxMenu(null);
     setSession(next);
     setSel(null);
     setPouIndex((at) => {
@@ -208,8 +214,23 @@ export function SfcEditor({
       setSession(next);
       if (edited.sel) setSel(edited.sel);
       if (focus && edited.sel) {
-        const key = firstField(edited.model.pous[edited.sel.pou] as PouModel, edited.sel);
-        if (key) setFocusReq({ key, token: Date.now() });
+        const pouNow = edited.model.pous[edited.sel.pou] as PouModel;
+        const key = firstField(pouNow, edited.sel);
+        if (key) {
+          if (key.startsWith('name:')) {
+            setInlineEdit({ kind: 'step', id: Number(key.slice(5)), token: Date.now() });
+          } else if (key.startsWith('cond:')) {
+            const id = Number(key.slice(5));
+            const loc = locate(pouNow, id);
+            if (loc?.item.t === 'trans' && (loc.item.trans.kind === 'st' || loc.item.trans.kind === 'none')) {
+              setInlineEdit({ kind: 'cond', id, token: Date.now() });
+            } else {
+              setFocusReq({ key, token: Date.now() });
+            }
+          } else {
+            setFocusReq({ key, token: Date.now() });
+          }
+        }
       }
       onText(written);
     },
@@ -398,7 +419,20 @@ export function SfcEditor({
       case 'Enter':
         return run(() => {
           const k = firstField(pou, sel);
-          if (k) setFocusReq({ key: k, token: Date.now() });
+          if (!k) return;
+          if (k.startsWith('name:')) {
+            setInlineEdit({ kind: 'step', id: Number(k.slice(5)), token: Date.now() });
+          } else if (k.startsWith('cond:')) {
+            const id = Number(k.slice(5));
+            const loc = locate(pou, id);
+            if (loc?.item.t === 'trans' && (loc.item.trans.kind === 'st' || loc.item.trans.kind === 'none')) {
+              setInlineEdit({ kind: 'cond', id, token: Date.now() });
+            } else {
+              setFocusReq({ key: k, token: Date.now() });
+            }
+          } else {
+            setFocusReq({ key: k, token: Date.now() });
+          }
         });
       case 'ArrowUp':
       case 'ArrowDown': {
@@ -570,10 +604,34 @@ export function SfcEditor({
                 }
                 if (link.wire?.cut) return;
                 link.set(null);
+                setInlineEdit(null);
+                setCtxMenu(null);
                 setSel(s);
                 setMessage(null);
                 root.current?.focus({ preventScroll: true });
               }}
+              onInlineEdit={(target) => {
+                if (pending) return;
+                setCtxMenu(null);
+                setSel({ kind: 'el', pou: pouIndex, id: target.id });
+                setInlineEdit({ ...target, token: Date.now() });
+              }}
+              onOpenCtx={(id, anchor) => {
+                if (pending) return;
+                setInlineEdit(null);
+                setSel({ kind: 'el', pou: pouIndex, id });
+                setCtxMenu({ id, anchor });
+              }}
+              inlineEdit={inlineEdit}
+              onCloseInline={() => {
+                setInlineEdit(null);
+                backToChart();
+              }}
+              ctxMenu={ctxMenu}
+              onCloseCtx={() => setCtxMenu(null)}
+              vars={vars}
+              onEdit={(f, focus) => commit(f, focus)}
+              onBranch={(kind, targetSel) => beginBranch(kind, targetSel)}
               onDrop={(s) => {
                 const x = dragged.current;
                 dragged.current = null;
@@ -582,41 +640,54 @@ export function SfcEditor({
             />
           )}
           {routing && <SfcBranchBar draft={routing} />}
-          {!pending && sel?.pou === pouIndex && sel.kind === 'el' && (
-            <Fields
-              onBranch={(kind) => beginBranch(kind, sel)}
-              pou={pou}
-              pouIndex={pouIndex}
-              sel={sel}
-              vars={vars}
-              problems={problems}
-              compiler={mine}
-              focus={focusReq}
-              onFocused={() => setFocusReq(null)}
-              onEdit={(f, focus) => commit(f, focus)}
-              onSelect={(s) => setSel(s)}
-              onDeclare={(name, type, section) => commit((m) => declareVariable(m, pouIndex, { name, type, section }, session.source.pous[pouIndex]?.vars ?? []))}
-              onLeave={backToChart}
-            />
-          )}
+          {!pending && sel?.pou === pouIndex && sel.kind === 'el' && (() => {
+            const loc = locate(pou, sel.id);
+            if (!loc) return null;
+            const item = loc.item;
+            const title =
+              item.t === 'step'
+                ? `Step · ${item.step.name}`
+                : item.t === 'trans'
+                  ? `Transition`
+                  : item.t === 'jump'
+                    ? `Jump · ${item.target || '…'}`
+                    : item.t === 'sel'
+                      ? 'Alternative branches'
+                      : 'Simultaneous branches';
+            return (
+              <DiagramInspectorPortal selectionKey={`sfc:${pouIndex}:${sel.id}`} title={title} badge="SFC" needsFocus={focusReq !== null}>
+                <Fields
+                  onBranch={(kind) => beginBranch(kind, sel)}
+                  pou={pou}
+                  pouIndex={pouIndex}
+                  sel={sel}
+                  vars={vars}
+                  problems={problems}
+                  compiler={mine}
+                  focus={focusReq}
+                  onFocused={() => setFocusReq(null)}
+                  inlineEdit={inlineEdit}
+                  onEdit={(f, focus) => commit(f, focus)}
+                  onSelect={(s) => setSel(s)}
+                  onDeclare={(name, type, section) => commit((m) => declareVariable(m, pouIndex, { name, type, section }, session.source.pous[pouIndex]?.vars ?? []))}
+                  onLeave={backToChart}
+                />
+              </DiagramInspectorPortal>
+            );
+          })()}
           {drawnPou && drawnPou.notDrawn.length > 0 && (
             <p className="form__error" data-testid="sfc-not-drawn">
               Not drawn: {drawnPou.notDrawn.join('; ')}.
             </p>
           )}
           {drawnPou && <NamedBodies pou={drawnPou} diagnostics={mine} />}
-          {!pending && !link.wire && sel?.kind !== 'el' && (
-            <p className="muted" data-testid="sfc-hint">
-              Select a step or a transition: a new step and transition, a branch or a jump go after it, and its fields are shown here.
-            </p>
-          )}
         </>
       )}
     </div>
   );
 }
 
-/** The chart drawn by the view, with the selection and the editor's own marks over it. */
+/** The chart drawn by the view, with the selection, on-canvas inline edit, context menu, and editor marks over it. */
 function ChartView({
   draft,
   cut,
@@ -630,6 +701,15 @@ function ChartView({
   sel,
   problems,
   onSelect,
+  onInlineEdit,
+  onOpenCtx,
+  inlineEdit,
+  onCloseInline,
+  ctxMenu,
+  onCloseCtx,
+  vars,
+  onEdit,
+  onBranch,
   onDrop,
 }: {
   pou: PouModel;
@@ -644,6 +724,15 @@ function ChartView({
   sel: Sel | null;
   problems: Problems | null;
   onSelect: (s: Sel) => void;
+  onInlineEdit: (target: { kind: 'step' | 'cond'; id: number }) => void;
+  onOpenCtx: (id: number, anchor: AnchorBox) => void;
+  inlineEdit: { kind: 'step' | 'cond'; id: number; token: number } | null;
+  onCloseInline: () => void;
+  ctxMenu: { id: number; anchor: AnchorBox } | null;
+  onCloseCtx: () => void;
+  vars: VarInfo[];
+  onEdit: (f: (m: DocModel, ids: Ids) => Edited, focus?: boolean) => void;
+  onBranch: (kind: Start, s: Sel) => void;
   onDrop: (s: Sel) => void;
 }) {
   const holder = useRef<HTMLDivElement>(null);
@@ -710,6 +799,35 @@ function ChartView({
       onClick={(e) => {
         if (!onWire(e)) onSelect(selectionAt(e.target as Element));
       }}
+      onDoubleClick={(e) => {
+        if (draft || cut) return;
+        const picked = selectionAt(e.target as Element);
+        if (picked.kind !== 'el') return;
+        const loc = locate(pou, picked.id);
+        if (!loc) return;
+        if (loc.item.t === 'step') {
+          e.stopPropagation();
+          onInlineEdit({ kind: 'step', id: loc.item.step.id });
+        } else if (loc.item.t === 'trans' && (loc.item.trans.kind === 'st' || loc.item.trans.kind === 'none')) {
+          e.stopPropagation();
+          onInlineEdit({ kind: 'cond', id: loc.item.trans.id });
+        }
+      }}
+      onContextMenu={(e) => {
+        if (draft || cut) return;
+        const picked = selectionAt(e.target as Element);
+        if (picked.kind !== 'el') return;
+        e.preventDefault();
+        e.stopPropagation();
+        const hostRect = holder.current?.getBoundingClientRect();
+        onOpenCtx(picked.id, {
+          x: e.clientX - (hostRect?.left ?? 0),
+          y: e.clientY - (hostRect?.top ?? 0),
+          w: 0,
+          h: 0,
+          pixel: true,
+        });
+      }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -744,6 +862,102 @@ function ChartView({
           })}
         </svg>
       )}
+      {!draft && !cut && inlineEdit && (() => {
+        const loc = locate(pou, inlineEdit.id);
+        const p = boxOf(inlineEdit.id);
+        if (!loc || !p) return null;
+        const px = anchorToPixels(p, holder.current, svg);
+        if (inlineEdit.kind === 'step' && loc.item.t === 'step') {
+          const step = loc.item.step;
+          return (
+            <div
+              className="canvas-inline"
+              data-testid="sfc-inline-step"
+              style={{ left: `${Math.max(4, Math.round(px.left))}px`, top: `${Math.max(4, Math.round(px.top - 4))}px` }}
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <OperandField
+                label={`Name of step ${step.id}`}
+                testId="sfc-step-name"
+                value={step.name}
+                suggestions={[]}
+                focusToken={inlineEdit.token}
+                onCommit={(text) => onEdit((m) => renameStep(m, pouIndex, step.id, text, vars))}
+                onLeave={onCloseInline}
+              />
+            </div>
+          );
+        }
+        if (inlineEdit.kind === 'cond' && loc.item.t === 'trans' && (loc.item.trans.kind === 'st' || loc.item.trans.kind === 'none')) {
+          const trans = loc.item.trans;
+          return (
+            <div
+              className="canvas-inline"
+              data-testid="sfc-inline-condition"
+              style={{ left: `${Math.max(4, Math.round(px.left + px.width + 6))}px`, top: `${Math.max(4, Math.round(px.top - 4))}px` }}
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <TextArea
+                label={`Condition of transition ${trans.id}`}
+                testId="sfc-condition"
+                value={trans.text}
+                focusToken={inlineEdit.token}
+                onFocused={() => {}}
+                onCommit={(text) => onEdit((m) => setCondition(m, pouIndex, trans.id, 'st', text))}
+                onLeave={onCloseInline}
+              />
+            </div>
+          );
+        }
+        return null;
+      })()}
+      {!draft && !cut && ctxMenu && (() => {
+        const loc = locate(pou, ctxMenu.id);
+        if (!loc) return null;
+        const item = loc.item;
+        const targetSel: Sel = { kind: 'el', pou: pouIndex, id: ctxMenu.id };
+        const actions: ContextAction[] = [];
+        let title = 'Element';
+        let subtitle: string | undefined;
+        if (item.t === 'step') {
+          title = 'Step';
+          subtitle = item.step.name;
+          actions.push({ label: 'Rename step inline', onClick: () => onInlineEdit({ kind: 'step', id: item.step.id }) });
+          actions.push({ label: 'Alternative branch', onClick: () => onBranch('alt', targetSel) });
+          actions.push({ label: 'Simultaneous branch', onClick: () => onBranch('sim', targetSel) });
+        } else if (item.t === 'trans') {
+          title = 'Transition';
+          if (item.trans.kind === 'st' || item.trans.kind === 'none') {
+            actions.push({ label: 'Edit condition inline', onClick: () => onInlineEdit({ kind: 'cond', id: item.trans.id }) });
+          }
+          actions.push({ label: 'Alternative branch', onClick: () => onBranch('alt', targetSel) });
+          actions.push({ label: 'Simultaneous branch', onClick: () => onBranch('sim', targetSel) });
+        } else if (item.t === 'jump') {
+          title = 'Jump';
+          subtitle = item.target || undefined;
+        } else {
+          title = item.t === 'sel' ? 'Alternative branches' : 'Simultaneous branches';
+          actions.push({ label: 'Add branch', onClick: () => onBranch(item.t === 'sel' ? 'alt' : 'sim', targetSel) });
+        }
+        if (loc.owner) {
+          actions.push({ label: 'Move branch', onClick: () => onBranch('move', targetSel) });
+          actions.push({ label: 'Delete branch', danger: true, onClick: () => onEdit((m) => removeBranch(m, pouIndex, targetSel)) });
+        }
+        actions.push({ label: 'Delete', danger: true, onClick: () => onEdit((m) => remove(m, pouIndex, targetSel)) });
+        return (
+          <ElementContextMenu
+            anchor={ctxMenu.anchor}
+            container={holder.current}
+            svg={svg}
+            title={title}
+            subtitle={subtitle}
+            actions={actions}
+            onClose={onCloseCtx}
+          />
+        );
+      })()}
     </div>
   );
 }
@@ -819,6 +1033,7 @@ function Fields({
   compiler,
   focus,
   onFocused,
+  inlineEdit,
   onEdit,
   onSelect,
   onDeclare,
@@ -832,6 +1047,7 @@ function Fields({
   compiler: Diagnostic[];
   focus: { key: FieldKey; token: number } | null;
   onFocused: () => void;
+  inlineEdit: { kind: 'step' | 'cond'; id: number; token: number } | null;
   onBranch: (kind: Start) => void;
   onEdit: (f: (m: DocModel, ids: Ids) => Edited, focus?: boolean) => void;
   onSelect: (s: Sel) => void;
@@ -886,46 +1102,70 @@ function Fields({
     </button>
   );
   if (item.t === 'step') {
+    const inlineStep = inlineEdit?.kind === 'step' && inlineEdit.id === item.step.id;
     return (
-      <div className="ld-fields sfc-fields" data-testid="sfc-fields" data-kind="step" data-local-id={item.step.id}>
-        <StepFields
-          step={item.step}
-          pou={pou}
-          pi={pi}
-          sel={sel}
-          vars={vars}
-          token={token}
-          onFocused={onFocused}
-          onEdit={onEdit}
-          onSelect={onSelect}
-          onDeclare={onDeclare}
-          onLeave={onLeave}
-          told={told}
-        />
-        {branchChoice}
-        {deleteButton('the step')}
-        {branchTools}
+      <div className="diag-props sfc-fields" data-testid="sfc-fields" data-kind="step" data-local-id={item.step.id}>
+        <div className="diag-props__header">
+          <span className="diag-props__identity">
+            <strong className="mono">Step</strong>
+            <span className="diag-insp__badge">{item.step.name}</span>
+          </span>
+          <span className="diag-props__actions">
+            {branchChoice}
+            {branchTools}
+            {deleteButton('the step')}
+          </span>
+        </div>
+        <div className="diag-props__section">
+          <StepFields
+            step={item.step}
+            pou={pou}
+            pi={pi}
+            sel={sel}
+            vars={vars}
+            token={token}
+            inlineActive={inlineStep}
+            onFocused={onFocused}
+            onEdit={onEdit}
+            onSelect={onSelect}
+            onDeclare={onDeclare}
+            onLeave={onLeave}
+            told={told}
+          />
+        </div>
         {told(item.step.id)}
       </div>
     );
   }
   if (item.t === 'trans') {
+    const inlineCond = inlineEdit?.kind === 'cond' && inlineEdit.id === item.trans.id;
     return (
-      <div className="ld-fields sfc-fields" data-testid="sfc-fields" data-kind="transition" data-local-id={item.trans.id}>
-        <TransFields trans={item.trans} pou={pou} pi={pi} token={token} onFocused={onFocused} onEdit={onEdit} onLeave={onLeave} />
-        {(item.trans.kind === 'st' || item.trans.kind === 'none') && (
-          <TextCall
-            site="expression"
-            label="Choose condition function"
-            vars={vars}
-            exclude={pou.name}
-            stateless={pou.pouType === 'function'}
-            onPick={({ text }) => onEdit((m) => setCondition(m, pi, item.trans.id, 'st', text), true)}
-          />
-        )}
-        {branchChoice}
-        {deleteButton('the transition')}
-        {branchTools}
+      <div className="diag-props sfc-fields" data-testid="sfc-fields" data-kind="transition" data-local-id={item.trans.id}>
+        <div className="diag-props__header">
+          <span className="diag-props__identity">
+            <strong className="mono">Transition</strong>
+          </span>
+          <span className="diag-props__actions">
+            {branchChoice}
+            {branchTools}
+            {deleteButton('the transition')}
+          </span>
+        </div>
+        <div className="diag-props__section">
+          <div className="diag-props__row--single">
+            <TransFields trans={item.trans} pou={pou} pi={pi} token={token} inlineActive={inlineCond} onFocused={onFocused} onEdit={onEdit} onLeave={onLeave} />
+            {(item.trans.kind === 'st' || item.trans.kind === 'none') && (
+              <TextCall
+                site="expression"
+                label="Choose condition function"
+                vars={vars}
+                exclude={pou.name}
+                stateless={pou.pouType === 'function'}
+                onPick={({ text }) => onEdit((m) => setCondition(m, pi, item.trans.id, 'st', text), true)}
+              />
+            )}
+          </div>
+        </div>
         {told(item.trans.id)}
       </div>
     );
@@ -933,35 +1173,52 @@ function Fields({
   if (item.t === 'jump') {
     const steps = pou.charts.flatMap((c) => stepsOf(c.items)).map((s) => s.name);
     return (
-      <div className="ld-fields sfc-fields" data-testid="sfc-fields" data-kind="jump" data-local-id={item.id}>
-        <label className="ld-pin">
-          <span>Jump to step</span>
-          <JumpTarget id={item.id} value={item.target} steps={steps} focusToken={token(jumpKey(item.id))} onFocused={onFocused} onChange={(to) => onEdit((m) => setJumpTarget(m, pi, item.id, to))} />
-        </label>
-        {deleteButton('the jump')}
-        {branchTools}
+      <div className="diag-props sfc-fields" data-testid="sfc-fields" data-kind="jump" data-local-id={item.id}>
+        <div className="diag-props__header">
+          <span className="diag-props__identity">
+            <strong className="mono">Jump</strong>
+            {item.target && <span className="diag-insp__badge">{item.target}</span>}
+          </span>
+          <span className="diag-props__actions">
+            {branchTools}
+            {deleteButton('the jump')}
+          </span>
+        </div>
+        <div className="diag-props__section">
+          <div className="diag-props__row--single">
+            <label className="ld-pin">
+              <span>Jump to step</span>
+              <JumpTarget id={item.id} value={item.target} steps={steps} focusToken={token(jumpKey(item.id))} onFocused={onFocused} onChange={(to) => onEdit((m) => setJumpTarget(m, pi, item.id, to))} />
+            </label>
+          </div>
+        </div>
         {told(item.id)}
       </div>
     );
   }
   return (
-    <div className="ld-fields sfc-fields" data-testid="sfc-fields" data-kind={item.t === 'sel' ? 'selectionDivergence' : 'simultaneousDivergence'} data-local-id={item.div}>
-      <span>
-        {item.t === 'sel' ? 'Alternative branches (selection)' : 'Simultaneous branches'}: {item.branches.length}
-      </span>
-      <button type="button" className="btn btn--flat" data-testid="sfc-add-branch" onClick={() => onBranch(item.t === 'sel' ? 'alt' : 'sim')}>
-        <Plus size={12} aria-hidden /> Branch
-      </button>
-      <button
-        type="button"
-        className="btn btn--flat"
-        data-testid="sfc-delete"
-        onClick={() => onEdit((m) => remove(m, pi, sel))}
-        title="Keeps the first branch that meets the convergence; deletes the others"
-      >
-        <Trash2 size={12} aria-hidden /> Delete the other branches
-      </button>
-      {branchTools}
+    <div className="diag-props sfc-fields" data-testid="sfc-fields" data-kind={item.t === 'sel' ? 'selectionDivergence' : 'simultaneousDivergence'} data-local-id={item.div}>
+      <div className="diag-props__header">
+        <span className="diag-props__identity">
+          <strong>{item.t === 'sel' ? 'Alternative branches (selection)' : 'Simultaneous branches'}</strong>
+          <span className="diag-insp__badge">{item.branches.length}</span>
+        </span>
+        <span className="diag-props__actions">
+          <button type="button" className="btn btn--flat" data-testid="sfc-add-branch" onClick={() => onBranch(item.t === 'sel' ? 'alt' : 'sim')}>
+            <Plus size={12} aria-hidden /> Branch
+          </button>
+          {branchTools}
+          <button
+            type="button"
+            className="btn btn--flat"
+            data-testid="sfc-delete"
+            onClick={() => onEdit((m) => remove(m, pi, sel))}
+            title="Keeps the first branch that meets the convergence; deletes the others"
+          >
+            <Trash2 size={12} aria-hidden /> Delete the other branches
+          </button>
+        </span>
+      </div>
       {told(item.div)}
     </div>
   );
@@ -993,6 +1250,7 @@ function TransFields({
   pou,
   pi,
   token,
+  inlineActive,
   onFocused,
   onEdit,
   onLeave,
@@ -1001,6 +1259,7 @@ function TransFields({
   pou: PouModel;
   pi: number;
   token: (key: FieldKey) => number;
+  inlineActive: boolean;
   onFocused: () => void;
   onEdit: (f: (m: DocModel, ids: Ids) => Edited, focus?: boolean) => void;
   onLeave: () => void;
@@ -1047,9 +1306,9 @@ function TransFields({
       ) : (
         <TextArea
           label={`Condition of transition ${id}`}
-          testId="sfc-condition"
+          testId={inlineActive ? 'sfc-inspector-condition' : 'sfc-condition'}
           value={trans.text}
-          focusToken={token(condKey(id))}
+          focusToken={inlineActive ? 0 : token(condKey(id))}
           onFocused={onFocused}
           onCommit={(text) => onEdit((m) => setCondition(m, pi, id, 'st', text))}
           onLeave={onLeave}
@@ -1069,6 +1328,7 @@ function StepFields({
   sel,
   vars,
   token,
+  inlineActive,
   onFocused,
   onEdit,
   onSelect,
@@ -1082,6 +1342,7 @@ function StepFields({
   sel: Extract<Sel, { kind: 'el' }>;
   vars: VarInfo[];
   token: (key: FieldKey) => number;
+  inlineActive: boolean;
   onFocused: () => void;
   onEdit: (f: (m: DocModel, ids: Ids) => Edited, focus?: boolean) => void;
   onSelect: (s: Sel) => void;
@@ -1101,23 +1362,25 @@ function StepFields({
     !pou.actions.some((n) => n.toLowerCase() === a.text.toLowerCase());
   return (
     <>
-      <span className="ld-pin">
-        <span>Step</span>
-        <OperandField
-          label={`Name of step ${step.id}`}
-          testId="sfc-step-name"
-          value={step.name}
-          suggestions={[]}
-          focusToken={token(nameKey(step.id))}
-          onFocused={onFocused}
-          onCommit={(text) => onEdit((m) => renameStep(m, pi, step.id, text, vars))}
-          onLeave={onLeave}
-        />
-      </span>
-      <label className="muted">
-        <input type="checkbox" data-testid="sfc-step-initial" checked={step.initial} disabled={step.initial} onChange={() => onEdit((m) => setInitial(m, pi, step.id))} title="A chart has one initial step: make another step initial to move it" />{' '}
-        initial step
-      </label>
+      <div className="diag-props__row--single">
+        <span className="ld-pin">
+          <span className="muted">Step</span>
+          <OperandField
+            label={`Name of step ${step.id}`}
+            testId={inlineActive ? 'sfc-inspector-step-name' : 'sfc-step-name'}
+            value={step.name}
+            suggestions={[]}
+            focusToken={inlineActive ? 0 : token(nameKey(step.id))}
+            onFocused={onFocused}
+            onCommit={(text) => onEdit((m) => renameStep(m, pi, step.id, text, vars))}
+            onLeave={onLeave}
+          />
+        </span>
+        <label className="muted">
+          <input type="checkbox" data-testid="sfc-step-initial" checked={step.initial} disabled={step.initial} onChange={() => onEdit((m) => setInitial(m, pi, step.id))} title="A chart has one initial step: make another step initial to move it" />{' '}
+          initial step
+        </label>
+      </div>
       <table className="sfc-actions" data-testid="sfc-action-table" aria-label={`Actions of step ${step.name}`}>
         <thead>
           <tr>

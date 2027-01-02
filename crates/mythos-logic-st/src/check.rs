@@ -134,7 +134,7 @@ enum Alias {
 /// How a function block's member is used from outside.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
-    Input,
+    Input { constant: bool },
     Output,
     Internal,
 }
@@ -504,6 +504,7 @@ impl Checker {
             let init = f.init.as_ref().and_then(|i| self.init(i, ty));
             self.unit.structs[at].fields[i].init = init;
         }
+        let mut pending_inits: Vec<(usize, usize, bool, Ty, ast::Init)> = Vec::new();
         for (i, p) in src.pous.iter().enumerate() {
             self.cur = i;
             self.in_library = p.library;
@@ -538,8 +539,17 @@ impl Checker {
                 });
             }
             for d in &p.vars {
-                self.declare(d, p);
+                self.declare(d, p, &mut pending_inits);
             }
+            self.in_library = false;
+        }
+        // Resolve FB instance initialiser lists once every POU's variables are declared,
+        // so forward-referenced FUNCTION_BLOCK types work in any order.
+        for (pou_idx, var_idx, in_lib, ty, init) in pending_inits {
+            self.cur = pou_idx;
+            self.in_library = in_lib;
+            let resolved = self.init(&init, ty);
+            self.unit.pous[pou_idx].vars[var_idx].init = resolved;
             self.in_library = false;
         }
     }
@@ -551,7 +561,12 @@ impl Checker {
             .position(|v| v.name.eq_ignore_ascii_case(name))
     }
 
-    fn declare(&mut self, d: &ast::VarDecl, pou: &ast::Pou) {
+    fn declare(
+        &mut self,
+        d: &ast::VarDecl,
+        pou: &ast::Pou,
+        pending_inits: &mut Vec<(usize, usize, bool, Ty, ast::Init)>,
+    ) {
         if self.find(&d.name).is_some() || self.is_refused(&d.name) {
             self.err(d.span, format!("{} is declared twice", d.name));
             return;
@@ -618,7 +633,13 @@ impl Checker {
                 _ => {}
             }
         }
-        let init = d.init.as_ref().and_then(|i| self.init(i, ty));
+        let defer = matches!((&d.init, ty), (Some(ast::Init::Named(..)), Ty::Instance(_)));
+        let init = if defer {
+            None
+        } else {
+            d.init.as_ref().and_then(|i| self.init(i, ty))
+        };
+        let var_idx = self.unit.pous[self.cur].vars.len();
         self.unit.pous[self.cur].vars.push(Var {
             name: d.name.clone(),
             ty,
@@ -626,8 +647,13 @@ impl Checker {
             retention: d.retention,
             init,
             hidden: d.hidden,
-            constant: false,
+            constant: d.constant,
         });
+        if defer {
+            if let Some(i) = d.init.clone() {
+                pending_inits.push((self.cur, var_idx, pou.library, ty, i));
+            }
+        }
     }
 
     /// A data block of the project, declared in `VAR_EXTERNAL`: the program's own copy of it,
@@ -675,7 +701,7 @@ impl Checker {
         if let Some(init) = &d.init {
             let span = match init {
                 ast::Init::Value(e) => e.span,
-                ast::Init::Array(_, span) => *span,
+                ast::Init::Array(_, span) | ast::Init::Named(_, span) => *span,
             };
             self.err(
                 span,
@@ -1077,6 +1103,65 @@ impl Checker {
                 );
                 None
             }
+            (ast::Init::Named(entries, _span), Ty::Instance(p)) => {
+                let fb_name = self.unit.pous[p].name.clone();
+                let mut overrides: Vec<(usize, Init)> = Vec::new();
+                let mut ok = true;
+                for (mname, mspan, minit) in entries {
+                    let found = self.unit.pous[p]
+                        .vars
+                        .iter()
+                        .enumerate()
+                        .find(|(_, v)| v.name.eq_ignore_ascii_case(mname))
+                        .map(|(idx, v)| (idx, v.ty, v.section, v.constant));
+                    let Some((idx, mty, section, constant)) = found else {
+                        if !self.gaps[p] {
+                            self.err(*mspan, format!("{fb_name} has no parameter {mname}"));
+                        }
+                        ok = false;
+                        continue;
+                    };
+                    if section != Section::Input || !constant {
+                        self.err(
+                            *mspan,
+                            format!("{mname} is not a VAR_INPUT CONSTANT parameter of {fb_name}"),
+                        );
+                        ok = false;
+                        continue;
+                    }
+                    if overrides.iter().any(|(k, _)| *k == idx) {
+                        self.err(*mspan, format!("{mname} is given twice"));
+                        ok = false;
+                        continue;
+                    }
+                    match self.init(minit, mty) {
+                        Some(val) => overrides.push((idx, val)),
+                        None => ok = false,
+                    }
+                }
+                if ok {
+                    Some(Init::Instance(overrides))
+                } else {
+                    None
+                }
+            }
+            (ast::Init::Named(_, span), Ty::Struct(_)) => {
+                self.err(
+                    *span,
+                    "an initialiser list (name := value, …) for a structure is not supported yet",
+                );
+                None
+            }
+            (ast::Init::Named(_, span), ty) => {
+                let what = self.n(ty);
+                self.err(
+                    *span,
+                    format!(
+                        "a {what} is not a function block instance: it does not take a parameter initialiser list"
+                    ),
+                );
+                None
+            }
         }
     }
 
@@ -1353,7 +1438,9 @@ impl Checker {
                     .iter()
                     .position(|v| v.name.eq_ignore_ascii_case(name))?;
                 let role = match vars[i].section {
-                    Section::Input => Role::Input,
+                    Section::Input => Role::Input {
+                        constant: vars[i].constant,
+                    },
                     Section::Output => Role::Output,
                     // A function block declares no data block; were one there, it is private.
                     Section::Var | Section::External => Role::Internal,
@@ -1472,9 +1559,16 @@ impl Checker {
                             "{text}.{m} is an output of the block; it cannot be written"
                         ));
                     }
+                    // VAR_INPUT CONSTANT: compile-time FB parameter, readable from outside,
+                    // never writable at runtime.
+                    Role::Input { constant: true } => {
+                        t.readonly.get_or_insert(format!(
+                            "{text}.{m} is a VAR_INPUT CONSTANT parameter of {block}; it cannot be written"
+                        ));
+                    }
                     // Figure 13 rule 2b: an input may be set from outside, separately
                     // from the call. Only the POU that holds the instance does so.
-                    Role::Input => {
+                    Role::Input { constant: false } => {
                         // Figure 13 rule 1b: an input is not read from outside.
                         t.unreadable.get_or_insert(format!(
                             "{text}.{m} is an input of the block; it is set from outside, not read there"
@@ -1840,7 +1934,16 @@ impl Checker {
             }
             match a {
                 ast::Arg::In(_, e, _) => {
-                    if role != Role::Input {
+                    if matches!(role, Role::Input { constant: true }) {
+                        self.err(
+                            pspan,
+                            format!(
+                                "{pname} is a VAR_INPUT CONSTANT parameter of {block}: set it in the instance declaration, not on a call"
+                            ),
+                        );
+                        continue;
+                    }
+                    if !matches!(role, Role::Input { constant: false }) {
                         self.err(
                             pspan,
                             format!(
@@ -1862,6 +1965,15 @@ impl Checker {
                 }
                 ast::Arg::Value(_) => {}
                 ast::Arg::Out(_, target, _) => {
+                    if matches!(role, Role::Input { constant: true }) {
+                        self.err(
+                            pspan,
+                            format!(
+                                "{pname} is a VAR_INPUT CONSTANT parameter of {block}, not an output"
+                            ),
+                        );
+                        continue;
+                    }
                     if role != Role::Output {
                         self.err(
                             pspan,

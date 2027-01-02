@@ -17,12 +17,23 @@ export interface PinDef {
   type: string;
 }
 
+/** A compile-time `VAR_INPUT CONSTANT` parameter of a function block (CODESYS style). */
+export interface ParamDef {
+  /** Declared parameter name (case preserved for display and `<value member="...">`). */
+  name: string;
+  type: string;
+  /** Formatted IEC literal default declared on the FB, if any. */
+  default?: string;
+}
+
 export interface BoxDef {
   package?: string;
   name: string;
   kind: 'functionBlock' | 'function';
   inputs: PinDef[];
   outputs: PinDef[];
+  /** `VAR_INPUT CONSTANT` parameters (not drawn as wire pins; configured per instance). */
+  parameters?: ParamDef[];
   /** The palette group it is listed in. */
   group: string;
 }

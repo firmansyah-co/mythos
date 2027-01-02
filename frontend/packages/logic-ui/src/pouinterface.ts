@@ -4,7 +4,7 @@
 import { TC6_NAMESPACE, child, children, tc6Pous } from './ladder';
 import { parseStDeclarations, serializeStDeclarations, type StSectionKind } from './stinterface';
 
-export type PlcSection = 'VAR_INPUT' | 'VAR_OUTPUT' | 'VAR_IN_OUT' | 'VAR' | 'VAR_TEMP' | 'RETURN';
+export type PlcSection = 'VAR_INPUT' | 'VAR_INPUT CONSTANT' | 'VAR_OUTPUT' | 'VAR_IN_OUT' | 'VAR' | 'VAR_TEMP' | 'RETURN';
 export interface PouVariableRow {
   name: string;
   type: string;
@@ -15,12 +15,19 @@ export interface PouVariableRow {
 
 const SECTION_ELEMENTS: Record<Exclude<PlcSection, 'RETURN'>, string> = {
   VAR_INPUT: 'inputVars',
+  'VAR_INPUT CONSTANT': 'inputVars',
   VAR_OUTPUT: 'outputVars',
   VAR_IN_OUT: 'inOutVars',
   VAR: 'localVars',
   VAR_TEMP: 'tempVars',
 };
-const ELEMENT_SECTIONS = new Map(Object.entries(SECTION_ELEMENTS).map(([section, element]) => [element, section as Exclude<PlcSection, 'RETURN'>]));
+const ELEMENT_SECTIONS = new Map<string, Exclude<PlcSection, 'RETURN'>>([
+  ['inputVars', 'VAR_INPUT'],
+  ['outputVars', 'VAR_OUTPUT'],
+  ['inOutVars', 'VAR_IN_OUT'],
+  ['localVars', 'VAR'],
+  ['tempVars', 'VAR_TEMP'],
+]);
 const UNSUPPORTED_ELEMENTS = new Set(['inOutVars', 'tempVars', 'globalVars', 'accessVars']);
 
 const typeNameOf = (variable: Element): string => {
@@ -32,7 +39,21 @@ const typeNameOf = (variable: Element): string => {
 
 const initialOf = (variable: Element): string => {
   const initial = child(variable, 'initialValue');
-  return initial ? child(initial, 'simpleValue')?.getAttribute('value') ?? '' : '';
+  if (!initial) return '';
+  const simple = child(initial, 'simpleValue');
+  if (simple) return simple.getAttribute('value') ?? '';
+  const struct = child(initial, 'structValue');
+  if (struct) {
+    const entries = children(struct, 'value')
+      .map((entry) => {
+        const member = entry.getAttribute('member')?.trim() ?? '';
+        const val = child(entry, 'simpleValue')?.getAttribute('value') ?? '';
+        return member && val ? `${member} := ${val}` : '';
+      })
+      .filter(Boolean);
+    return entries.length > 0 ? `(${entries.join(', ')})` : '';
+  }
+  return '';
 };
 
 const variableRowsOf = (pou: Element): PouVariableRow[] => {
@@ -41,15 +62,18 @@ const variableRowsOf = (pou: Element): PouVariableRow[] => {
   const rows: PouVariableRow[] = [];
   for (const section of children(iface)) {
     if (UNSUPPORTED_ELEMENTS.has(section.localName)) continue;
-    const kind = ELEMENT_SECTIONS.get(section.localName);
-    if (!kind) continue;
+    const base = ELEMENT_SECTIONS.get(section.localName);
+    if (!base) continue;
+    const constant = section.getAttribute('constant') === 'true' || section.getAttribute('constant') === '1';
+    const kind: PlcSection = base === 'VAR_INPUT' && constant ? 'VAR_INPUT CONSTANT' : base;
+    const sectionRetain = section.getAttribute('retain') === 'true' || section.getAttribute('retain') === '1';
     for (const variable of children(section, 'variable')) {
       rows.push({
         name: variable.getAttribute('name') ?? '',
         type: typeNameOf(variable),
         initial: initialOf(variable),
         section: kind,
-        retain: variable.getAttribute('retain') === 'true',
+        retain: !constant && (sectionRetain || variable.getAttribute('retain') === 'true'),
       });
     }
   }
@@ -91,6 +115,20 @@ function createTypeElement(doc: Document, type: string): Element {
   return typeElement;
 }
 
+function parseNamedInitial(value: string): Array<[string, string]> | null {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('(') || !trimmed.endsWith(')')) return null;
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return null;
+  const out: Array<[string, string]> = [];
+  for (const part of inner.split(',')) {
+    const m = /^\s*([A-Za-z_]\w*)\s*:=\s*(.+?)\s*$/.exec(part);
+    if (!m) return null;
+    out.push([m[1] as string, m[2] as string]);
+  }
+  return out;
+}
+
 function setInitial(variable: Element, value: string): void {
   const doc = variable.ownerDocument;
   if (!doc) return;
@@ -98,9 +136,23 @@ function setInitial(variable: Element, value: string): void {
   if (old) variable.removeChild(old);
   if (value.trim() === '') return;
   const initial = doc.createElementNS(TC6_NAMESPACE, 'initialValue');
-  const simple = doc.createElementNS(TC6_NAMESPACE, 'simpleValue');
-  simple.setAttribute('value', value);
-  initial.appendChild(simple);
+  const named = parseNamedInitial(value);
+  if (named) {
+    const struct = doc.createElementNS(TC6_NAMESPACE, 'structValue');
+    for (const [member, raw] of named) {
+      const entry = doc.createElementNS(TC6_NAMESPACE, 'value');
+      entry.setAttribute('member', member);
+      const simple = doc.createElementNS(TC6_NAMESPACE, 'simpleValue');
+      simple.setAttribute('value', raw);
+      entry.appendChild(simple);
+      struct.appendChild(entry);
+    }
+    initial.appendChild(struct);
+  } else {
+    const simple = doc.createElementNS(TC6_NAMESPACE, 'simpleValue');
+    simple.setAttribute('value', value);
+    initial.appendChild(simple);
+  }
   variable.appendChild(initial);
 }
 
@@ -134,14 +186,19 @@ export function composePlcopenInterface(source: string, rows: PouVariableRow[]):
     }
     const name = elementNameFor(row.section);
     if (!name) continue;
-    let group = children(iface, name)[0];
+    const isConstant = row.section === 'VAR_INPUT CONSTANT';
+    let group = children(iface, name).find((g) => {
+      const gConst = g.getAttribute('constant') === 'true' || g.getAttribute('constant') === '1';
+      return gConst === isConstant;
+    });
     if (!group) {
       group = doc.createElementNS(TC6_NAMESPACE, name);
+      if (isConstant) group.setAttribute('constant', 'true');
       iface.appendChild(group);
     }
     const variable = doc.createElementNS(TC6_NAMESPACE, 'variable');
     variable.setAttribute('name', row.name);
-    if (row.retain) variable.setAttribute('retain', 'true');
+    if (row.retain && !isConstant) variable.setAttribute('retain', 'true');
     setType(variable, row.type);
     setInitial(variable, row.initial);
     group.appendChild(variable);

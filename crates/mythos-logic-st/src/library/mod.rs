@@ -229,6 +229,11 @@ fn init_names(init: &ast::Init, out: &mut Vec<String>) {
     match init {
         ast::Init::Value(e) => expr_names(e, out),
         ast::Init::Array(list, _) => items(list, out),
+        ast::Init::Named(entries, _) => {
+            for (_, _, inner) in entries {
+                init_names(inner, out);
+            }
+        }
     }
 }
 

@@ -530,7 +530,7 @@ fn what_a_function_block_does_not_support_yet_is_refused_by_name() {
         ),
         (
             "FUNCTION_BLOCK B VAR x : INT; END_VAR END_FUNCTION_BLOCK PROGRAM Main VAR b : B := (x := 1); END_VAR END_PROGRAM",
-            "an initialiser list (name := value, …) for a structure or a function block instance is not supported yet",
+            "x is not a VAR_INPUT CONSTANT parameter of B",
         ),
         (
             "FUNCTION_BLOCK B END_FUNCTION_BLOCK PROGRAM Main VAR b : B := 1; END_VAR END_PROGRAM",
@@ -624,4 +624,206 @@ fn every_member_of_every_instance_is_a_symbol_by_its_path() {
         r.c.memory_size, 61,
         "the program's variables and nothing else"
     );
+}
+
+#[test]
+fn var_input_constant_parameters_customize_each_instance_and_stay_read_only() {
+    // Program declared BEFORE the FUNCTION_BLOCK to prove forward-referenced parameter init works.
+    let src = "
+PROGRAM Main
+  VAR_INPUT raw : INT; END_VAR
+  VAR_OUTPUT a_out : INT; b_out : INT; a_max : INT; b_max : INT; END_VAR
+  VAR
+    a : Clamped := (MaxOut := 20, Offset := 5);
+    b : Clamped;
+  END_VAR
+  a(val := raw, q => a_out);
+  b(val := raw, q => b_out);
+  a_max := a.MaxOut;
+  b_max := b.MaxOut;
+END_PROGRAM
+
+FUNCTION_BLOCK Clamped
+  VAR_INPUT CONSTANT
+    MaxOut : INT := 100;
+    Offset : INT := 0;
+  END_VAR
+  VAR_INPUT
+    val : INT;
+  END_VAR
+  VAR_OUTPUT
+    q : INT;
+  END_VAR
+  IF val + Offset > MaxOut THEN
+    q := MaxOut;
+  ELSE
+    q := val + Offset;
+  END_IF;
+END_FUNCTION_BLOCK
+";
+    let mut r = Run::new(src);
+    r.set("raw", Value::Int(10));
+    r.scan().unwrap();
+    assert_eq!(r.int("a_out"), 15); // 10 + 5 <= 20
+    assert_eq!(r.int("b_out"), 10); // default Offset=0, MaxOut=100
+    assert_eq!(r.int("a_max"), 20);
+    assert_eq!(r.int("b_max"), 100);
+
+    r.set("raw", Value::Int(30));
+    r.scan().unwrap();
+    assert_eq!(r.int("a_out"), 20); // clamped at a.MaxOut = 20
+    assert_eq!(r.int("b_out"), 30); // b uses default MaxOut = 100
+
+    // VAR_INPUT CONSTANT symbols are private and non-writable, and never RETAIN even in a VAR RETAIN instance.
+    let ret = Run::new(
+        "FUNCTION_BLOCK B
+           VAR_INPUT CONSTANT K : INT := 7; END_VAR
+           VAR acc : INT; END_VAR
+           acc := acc + K;
+         END_FUNCTION_BLOCK
+         PROGRAM Main
+           VAR RETAIN b : B := (K := 12); END_VAR
+           b();
+         END_PROGRAM",
+    );
+    let k_sym = ret.c.symbols.iter().find(|s| s.path == "b.K").unwrap();
+    assert!(!k_sym.writable && k_sym.private && !k_sym.retain);
+    let acc_sym = ret.c.symbols.iter().find(|s| s.path == "b.acc").unwrap();
+    assert!(acc_sym.retain);
+
+    // Every illegal write or misuse of VAR_INPUT CONSTANT is refused explicitly.
+    for (bad, want) in [
+        (
+            "PROGRAM Main VAR_INPUT CONSTANT x : INT := 1; END_VAR END_PROGRAM",
+            "VAR_INPUT CONSTANT is only allowed in a FUNCTION_BLOCK",
+        ),
+        (
+            "FUNCTION F : INT VAR_INPUT CONSTANT x : INT := 1; END_VAR F := x; END_FUNCTION PROGRAM Main END_PROGRAM",
+            "VAR_INPUT CONSTANT is only allowed in a FUNCTION_BLOCK",
+        ),
+        (
+            "FUNCTION_BLOCK B VAR_INPUT CONSTANT K : INT := 1; END_VAR K := 2; END_FUNCTION_BLOCK PROGRAM Main END_PROGRAM",
+            "K is an input of B; it cannot be written inside it",
+        ),
+        (
+            "FUNCTION_BLOCK B VAR_INPUT CONSTANT K : INT := 1; END_VAR END_FUNCTION_BLOCK PROGRAM Main VAR b : B; END_VAR b(K := 2); END_PROGRAM",
+            "K is a VAR_INPUT CONSTANT parameter of B: set it in the instance declaration, not on a call",
+        ),
+        (
+            "FUNCTION_BLOCK B VAR_INPUT CONSTANT K : INT := 1; END_VAR END_FUNCTION_BLOCK PROGRAM Main VAR b : B; END_VAR b.K := 2; END_PROGRAM",
+            "b.K is a VAR_INPUT CONSTANT parameter of B; it cannot be written",
+        ),
+        (
+            "FUNCTION_BLOCK B VAR_INPUT x : INT; END_VAR END_FUNCTION_BLOCK PROGRAM Main VAR b : B := (x := 2); END_VAR END_PROGRAM",
+            "x is not a VAR_INPUT CONSTANT parameter of B",
+        ),
+        (
+            "FUNCTION_BLOCK B VAR_INPUT CONSTANT K : INT := 1; END_VAR END_FUNCTION_BLOCK PROGRAM Main VAR b : B := (NoSuch := 2); END_VAR END_PROGRAM",
+            "B has no parameter NoSuch",
+        ),
+        (
+            "FUNCTION_BLOCK B VAR_INPUT CONSTANT K : INT := 1; END_VAR END_FUNCTION_BLOCK PROGRAM Main VAR b : B := (K := 1, K := 2); END_VAR END_PROGRAM",
+            "K is given twice",
+        ),
+    ] {
+        let d = diagnostics(bad);
+        assert!(
+            d.iter().any(|m| m.contains(want)),
+            "{bad}\n  wanted '{want}'\n  got {d:?}"
+        );
+    }
+}
+
+#[test]
+fn tc6_fbd_and_ld_support_var_input_constant_struct_value_and_hidden_unused_pins() {
+    use mythos_logic_compiler::{compile_sources, Sources, TargetProfile};
+
+    let fb_st = (
+        "logic/library/Limiter.st",
+        "FUNCTION_BLOCK Limiter
+  VAR_INPUT CONSTANT
+    MaxVal : INT := 100;
+  END_VAR
+  VAR_INPUT
+    Enable : BOOL;
+    Raw : INT;
+    Bonus : INT := 3;
+  END_VAR
+  VAR_OUTPUT
+    Active : BOOL;
+    OutVal : INT;
+    Clamped : BOOL;
+  END_VAR
+  Active := Enable;
+  IF Enable THEN
+    IF Raw + Bonus > MaxVal THEN
+      OutVal := MaxVal;
+      Clamped := TRUE;
+    ELSE
+      OutVal := Raw + Bonus;
+      Clamped := FALSE;
+    END_IF;
+  ELSE
+    OutVal := 0;
+    Clamped := FALSE;
+  END_IF;
+END_FUNCTION_BLOCK",
+    );
+
+    // FBD program: instance l1 overrides MaxVal := 15 via <structValue>, and block hides unused input Bonus & output Clamped!
+    let fbd_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <types><dataTypes/><pous>
+    <pou name="Main" pouType="program">
+      <interface>
+        <inputVars>
+          <variable name="en"><type><BOOL/></type></variable>
+          <variable name="raw"><type><INT/></type></variable>
+        </inputVars>
+        <outputVars>
+          <variable name="outv"><type><INT/></type></variable>
+        </outputVars>
+        <localVars>
+          <variable name="l1">
+            <type><derived name="Limiter"/></type>
+            <initialValue><structValue><value member="MaxVal"><simpleValue value="15"/></value></structValue></initialValue>
+          </variable>
+        </localVars>
+      </interface>
+      <body><FBD>
+        <inVariable localId="1" width="60" height="20"><position x="0" y="20"/><connectionPointOut/><expression>en</expression></inVariable>
+        <inVariable localId="2" width="60" height="20"><position x="0" y="50"/><connectionPointOut/><expression>raw</expression></inVariable>
+        <block localId="3" width="90" height="70" typeName="Limiter" instanceName="l1">
+          <position x="120" y="0"/>
+          <inputVariables>
+            <variable formalParameter="Enable"><connectionPointIn><relPosition x="0" y="30"/><connection refLocalId="1"/></connectionPointIn></variable>
+            <variable formalParameter="Raw"><connectionPointIn><relPosition x="0" y="60"/><connection refLocalId="2"/></connectionPointIn></variable>
+          </inputVariables>
+          <inOutVariables/>
+          <outputVariables>
+            <variable formalParameter="OutVal"><connectionPointOut><relPosition x="90" y="30"/></connectionPointOut></variable>
+          </outputVariables>
+        </block>
+        <outVariable localId="4" width="60" height="20"><position x="260" y="20"/><connectionPointIn><connection refLocalId="3" formalParameter="OutVal"/></connectionPointIn><expression>outv</expression></outVariable>
+      </FBD></body>
+    </pou>
+  </pous></types>
+</project>"#;
+
+    let mut r = Run::of(compile_sources(
+        &Sources {
+            tc6: &[("Main.xml", fbd_xml)],
+            library: &[fb_st],
+            ..Default::default()
+        },
+        &TargetProfile::pc(),
+    ));
+    r.set("en", Value::Bool(true));
+    r.set("raw", Value::Int(10));
+    r.scan().unwrap();
+    assert_eq!(r.int("outv"), 13); // 10 + hidden default Bonus(3) <= 15
+
+    r.set("raw", Value::Int(20));
+    r.scan().unwrap();
+    assert_eq!(r.int("outv"), 15); // clamped to overridden MaxVal(15)!
 }

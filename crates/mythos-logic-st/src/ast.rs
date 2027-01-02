@@ -102,6 +102,8 @@ pub enum Init {
     Value(Expr),
     /// `[1, 2, 3(0)]`
     Array(Vec<ArrayInit>, Span),
+    /// `(param := value, …)` for a function block instance's `VAR_INPUT CONSTANT` parameters.
+    Named(Vec<(String, Span, Init)>, Span),
 }
 
 #[derive(Debug, Clone)]
@@ -124,7 +126,8 @@ pub struct VarDecl {
     /// Made by another front-end for itself, not written by the program: the memory of a
     /// Ladder Diagram edge contact (`mythos_logic_ir::Var::hidden`). Never from ST text.
     pub hidden: bool,
-    /// Declared in `VAR_EXTERNAL CONSTANT` (`mythos_logic_ir::Var::constant`).
+    /// Declared in `VAR_EXTERNAL CONSTANT` or a function block's `VAR_INPUT CONSTANT`
+    /// (`mythos_logic_ir::Var::constant`).
     pub constant: bool,
 }
 

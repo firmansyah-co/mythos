@@ -416,6 +416,11 @@ export interface WorkbenchHost {
   setDiagnostics(owner: string, panel: DiagnosticsPanel | null): void;
   /** Bring the Diagnostics tab forward, opening the inspector if it is collapsed, as a compile does. */
   showDiagnostics(): void;
+  /**
+   * Bring the Properties tab forward (and open the inspector when `expand` is true), as selecting
+   * a diagram element or opening its properties does.
+   */
+  showProperties?(expand?: boolean): void;
 
   register: {
     treeSection(section: TreeSection): Dispose;

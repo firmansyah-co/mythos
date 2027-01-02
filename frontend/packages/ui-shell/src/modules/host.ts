@@ -273,6 +273,12 @@ export function createHost(module: string): WorkbenchHost {
       if (!workbench.panes.inspector) workbench.togglePane('inspector');
     },
 
+    showProperties: (expand = false) => {
+      const workbench = useWorkbench.getState();
+      workbench.setInspectorTab('properties');
+      if (expand && !workbench.panes.inspector) workbench.togglePane('inspector');
+    },
+
     register: {
       treeSection: (section: TreeSection) =>
         claim('treeSections', { module, item: section }, (item) => item.id),

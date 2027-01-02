@@ -685,9 +685,18 @@ impl Layouts<'_> {
                     );
                 }
             }
-            (Ty::Instance(p), _) => {
+            (Ty::Instance(p), init) => {
+                let overrides = match init {
+                    Some(Init::Instance(ov)) => ov.as_slice(),
+                    _ => &[],
+                };
                 for (k, v) in self.u.pous[p].vars.iter().enumerate() {
-                    self.init(image, at + self.pous[p].offsets[k], v.ty, v.init.as_ref());
+                    let chosen = overrides
+                        .iter()
+                        .find(|(idx, _)| *idx == k)
+                        .map(|(_, val)| val)
+                        .or(v.init.as_ref());
+                    self.init(image, at + self.pous[p].offsets[k], v.ty, chosen);
                 }
             }
             (Ty::Array(a), init) => {
@@ -757,8 +766,8 @@ impl Layouts<'_> {
                     let at = offset + self.pous[p].offsets[k];
                     let path = format!("{path}.{}", v.name);
                     let retention = self.u.member_retention(retention, v);
-                    // Only an input of a block is written from outside it.
-                    let private = private || v.section != Section::Input;
+                    // Only a non-constant input of a block is written from outside it.
+                    let private = private || v.section != Section::Input || v.constant;
                     self.symbols(out, &path, v.ty, section, retention, at, false, private);
                 }
             }

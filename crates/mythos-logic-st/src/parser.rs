@@ -792,10 +792,24 @@ impl Parser {
                 self.skip_section();
                 continue;
             }
-            // VAR_EXTERNAL CONSTANT: the program reads the block and does not write it.
-            let constant = section == Section::External && self.is_kw("CONSTANT");
-            if constant {
-                self.bump();
+            // VAR_EXTERNAL CONSTANT (read-only data block) and FUNCTION_BLOCK VAR_INPUT CONSTANT
+            // (compile-time instance parameters, CODESYS style).
+            let mut constant = false;
+            if self.is_kw("CONSTANT") {
+                if section == Section::External {
+                    constant = true;
+                    self.bump();
+                } else if section == Section::Input {
+                    if kind != PouKind::FunctionBlock {
+                        let _ = self.refuse::<()>(
+                            "VAR_INPUT CONSTANT is only allowed in a FUNCTION_BLOCK".into(),
+                        );
+                        self.skip_section();
+                        continue;
+                    }
+                    constant = true;
+                    self.bump();
+                }
             }
             let qualifier = [
                 "CONSTANT",
@@ -989,9 +1003,21 @@ impl Parser {
             return Ok(Init::Array(items, self.since(span)));
         }
         if self.at_named_list() {
-            return self.not_yet(
-                "an initialiser list (name := value, …) for a structure or a function block instance",
-            );
+            self.bump();
+            let mut items = Vec::new();
+            while !self.is_sym(")") {
+                let (name, mspan) = self.ident()?;
+                self.expect_sym(":=")?;
+                let value = self.deeper(|p| p.init())?;
+                items.push((name, mspan, value));
+                if self.is_sym(",") {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            self.expect_sym(")")?;
+            return Ok(Init::Named(items, self.since(span)));
         }
         Ok(Init::Value(self.expr()?))
     }

@@ -34,6 +34,7 @@
 import { findFbdBox, mainOutput } from "./fbdcatalog";
 import type { BoxDef } from "./ldcatalog";
 import {
+  blockExtras,
   CHAR,
   commentHeight,
   commentPart,
@@ -49,7 +50,9 @@ import {
   numOf,
   ownBoxes,
   posOf,
+  readHiddenPins,
   record,
+  spliceInstanceParams,
   titleOf,
   up,
   varsOf,
@@ -118,6 +121,9 @@ export interface Box {
   instance: string;
   inputs: Pin[];
   outputs: Out[];
+  /** Intentionally hidden unused pin names on this block (stored in `addData`). */
+  hiddenIn?: string[];
+  hiddenOut?: string[];
 }
 
 /** The tree of a network: a box, or an assignment, jump or return reading an operand (or nothing yet). */
@@ -151,6 +157,8 @@ export interface PouModel {
   pouType: string;
   networks: Network[];
   declared: Declared[];
+  /** Per-instance `VAR_INPUT CONSTANT` parameter overrides edited on existing local FB instances (key = lowercase instance name). */
+  paramOverrides?: Record<string, Record<string, string>>;
   touched: boolean;
 }
 
@@ -572,12 +580,15 @@ function treeOf(source: Source, sp: SourcePou, group: XNode[]): Root | string {
     building.add(id);
     const typeName = attr(n, "typeName") ?? "";
     const def = findFbdBox(typeName, own);
+    const hidden = readHiddenPins(n);
     const box: Box = {
       id,
       typeName,
       instance: attr(n, "instanceName") ?? "",
       inputs: [],
       outputs: [],
+      ...(hidden.inputs.length > 0 ? { hiddenIn: hidden.inputs } : {}),
+      ...(hidden.outputs.length > 0 ? { hiddenOut: hidden.outputs } : {}),
     };
     for (const input of inputsOf(n)) {
       const formal = input.formal ?? "";
@@ -984,6 +995,8 @@ export function write(source: Source, model: DocModel, ids: Ids): Written {
       }
     }
     if (pou.declared.length > 0) edits.push(...declare(sp, pou.declared));
+    if (pou.paramOverrides)
+      edits.push(...spliceInstanceParams(sp, pou.paramOverrides, sp.vars));
     if (pou.touched || ids.used.has(index))
       edits.push(record(sp, Math.max(ids.next, idsRecord(sp.node) ?? 0)));
   });
@@ -1222,7 +1235,7 @@ function emitRoot(
       )
       .join("");
     parts.push(
-      `${openTag(name, sized(b.id, p, found, more))}${position(p)}<${q("inputVariables")}>${inputs}</${q("inputVariables")}><${q("inOutVariables")}/><${q("outputVariables")}>${outputs}</${q("outputVariables")}>${extrasOf(src, found, ["position", "inputVariables", "inOutVariables", "outputVariables"])}</${name}>`,
+      `${openTag(name, sized(b.id, p, found, more))}${position(p)}<${q("inputVariables")}>${inputs}</${q("inputVariables")}><${q("inOutVariables")}/><${q("outputVariables")}>${outputs}</${q("outputVariables")}>${blockExtras(src, found, q, b.hiddenIn, b.hiddenOut)}</${name}>`,
     );
     for (const pin of b.inputs) {
       if (pin.src?.t === "operand") operand(pin.src);
