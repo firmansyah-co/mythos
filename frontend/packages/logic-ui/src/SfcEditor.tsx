@@ -1,3 +1,5 @@
+import { BranchChoice } from './BranchDraft';
+import { TextCall } from './CallCatalog';
 // The Sequential Function Chart editor (ADR-013 §2.8, §2.17, L3d-3), an engineer's; everyone else
 // gets the read-only view. It follows the FBD editor (FbdEditor.tsx), which follows the TIA
 // Portal's workflow by the owner's decision (2026-11-18); for a chart that is S7-GRAPH's sequence
@@ -255,7 +257,7 @@ export function SfcEditor({
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!session || !model || !pou) return;
     const target = e.target as HTMLElement;
-    if (target !== root.current && target.closest('input, textarea, select')) return;
+    if (target !== root.current && target.closest('input, textarea, select, button, dialog')) return;
     const key = `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`;
     const fav = all.find((x) => x.key === key);
     const run = (f: () => void) => {
@@ -405,7 +407,7 @@ export function SfcEditor({
                   aria-pressed={sel?.kind === 'chart' && sel.chart === n}
                   onClick={() => {
                     setSel({ kind: 'chart', pou: pouIndex, chart: n });
-                    root.current?.focus();
+                    root.current?.focus({ preventScroll: true });
                   }}
                 >
                   Sequence {n + 1}
@@ -425,7 +427,7 @@ export function SfcEditor({
               onSelect={(s) => {
                 setSel(s);
                 setMessage(null);
-                root.current?.focus();
+                root.current?.focus({ preventScroll: true });
               }}
               onDrop={(s) => {
                 const x = dragged.current;
@@ -705,6 +707,11 @@ function Fields({
       </button>
     </span>
   ) : null;
+  const branchChoice = (
+    <BranchChoice
+      onPick={(kind) => onEdit((m, ids) => (kind === 'alt' ? altBranch(m, ids, pi, sel, vars) : simBranch(m, ids, pi, sel, vars)), true)}
+    />
+  );
   const deleteButton = (what: string) => (
     <button type="button" className="btn btn--flat" data-testid="sfc-delete" onClick={() => onEdit((m) => remove(m, pi, { kind: 'el', pou: pi, id: sel.id }))} title="Delete (Delete)">
       <Trash2 size={12} aria-hidden /> Delete {what}
@@ -727,6 +734,7 @@ function Fields({
           onLeave={onLeave}
           told={told}
         />
+        {branchChoice}
         {deleteButton('the step')}
         {branchTools}
         {told(item.step.id)}
@@ -737,6 +745,17 @@ function Fields({
     return (
       <div className="ld-fields sfc-fields" data-testid="sfc-fields" data-kind="transition" data-local-id={item.trans.id}>
         <TransFields trans={item.trans} pou={pou} pi={pi} token={token} onFocused={onFocused} onEdit={onEdit} onLeave={onLeave} />
+        {(item.trans.kind === 'st' || item.trans.kind === 'none') && (
+          <TextCall
+            site="expression"
+            label="Choose condition function"
+            vars={vars}
+            exclude={pou.name}
+            stateless={pou.pouType === 'function'}
+            onPick={({ text }) => onEdit((m) => setCondition(m, pi, item.trans.id, 'st', text), true)}
+          />
+        )}
+        {branchChoice}
         {deleteButton('the transition')}
         {branchTools}
         {told(item.trans.id)}
@@ -1017,6 +1036,28 @@ function StepFields({
                       />
                     )}
                   </span>
+                )}
+                {a.kind === 'st' && (
+                  <TextCall
+                    site="action"
+                    label={`Append call to action ${a.id}`}
+                    vars={vars}
+                    exclude={pou.name}
+                    stateless={pou.pouType === 'function'}
+                    onPick={(choice) =>
+                      onEdit((m) => {
+                        const changed = setAction(m, pi, a.id, { text: [a.text.trimEnd(), choice.text].filter(Boolean).join('\n') });
+                        if (!changed.ok || !choice.declare || !choice.instance) return changed;
+                        const declared = declareVariable(
+                          changed.model,
+                          pi,
+                          { name: choice.instance, type: choice.def.name, section: 'localVars' },
+                          vars
+                        );
+                        return declared.ok ? { ...declared, sel: changed.sel } : declared;
+                      }, true)
+                    }
+                  />
                 )}
                 {undeclared(a) && <DeclareOffer name={a.text} proposed={{ type: 'BOOL', section: 'outputVars' }} fixedType onDeclare={(type, section) => onDeclare(a.text, type, section)} />}
                 {told(a.id)}

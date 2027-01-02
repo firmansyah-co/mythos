@@ -2171,7 +2171,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
         line: bodyDiagnosticLine(stModel, diagnostic.line),
         end_line: bodyDiagnosticLine(stModel, diagnostic.end_line),
       }));
-  const setStBody = (body: string) => {
+  const setStBody = (body: string, instance?: { name: string; type: string }) => {
     if (stModel === null) return;
     // Keep pasted full IEC sources usable for migration and existing keyboard workflows. Normal
     // edits from this editor contain only the executable body and are composed with the table.
@@ -2179,7 +2179,8 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
       setSource(name, body);
       return;
     }
-    setSource(name, composeStInterface(stModel, stModel.rows, stModel.script, body));
+    const script = stModel.script + (instance ? `\nVAR\n  ${instance.name} : ${instance.type};\nEND_VAR` : '');
+    setSource(name, composeStInterface(stModel, stModel.rows, script, body));
   };
   const setStDeclarations = (rows: StVariableRow[], script: string) => {
     if (stModel === null) return;
@@ -2354,6 +2355,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
             <SourceEditor
               ref={editor}
               source={stModel?.body ?? doc.source}
+              callVars={stModel?.rows} excludeCall={name}
               file={{ path: 'logic/programs/' + name + '.st', fullSource: doc.source,
                 firstLine: stModel?.bodyLine ?? 1, saved: doc.source === doc.savedSource }}
               suggestions={suggestions ?? []}

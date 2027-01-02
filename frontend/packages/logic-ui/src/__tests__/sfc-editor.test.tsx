@@ -244,6 +244,37 @@ describe('building a sequence', () => {
     expect(useModuleUi.getState().taskCards[PANES.instructions]).toBeUndefined();
   });
 
+  it('adds an FB to an inline ST action and only offers Boolean FCs for transitions', async () => {
+    const { container } = await opened(tank());
+    clickSvg(drawn(container, 1));
+    click(byTestId(container, 'sfc-add-action'));
+    field('horn');
+    const kind = byTestId(container, 'sfc-action-kind') as HTMLSelectElement;
+    act(() => {
+      kind.value = 'st';
+      kind.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    field('count := 1;');
+    click(container.querySelector('.fn-trigger'));
+    click(container.querySelector('[data-call="TON"]'));
+    const args = container.querySelectorAll('.fn-fields input');
+    typeInto(args[1]!, 'TRUE');
+    typeInto(args[2]!, 'T#1s');
+    click(container.querySelector('.fn-form button[type="submit"]'));
+    expect(source()).toContain('ton1(IN := TRUE, PT := T#1s);');
+    expect(source()).toContain('<derived name="TON"/>');
+    click(byTestId(container, 'sfc-undo'));
+    expect(source()).not.toContain('ton1');
+    click(item(container, 'pair'));
+    field('Fill');
+    const root = editor(container);
+    act(() => root.focus());
+    press('ArrowUp');
+    click(container.querySelector('[aria-label="Fn · Choose condition function"]'));
+    expect(container.querySelector('[data-call="GT"]')).not.toBeNull();
+    expect(container.querySelector('[data-call="TON"]')).toBeNull();
+  });
+
   it('edits the action table in place: qualifier, duration, statements; offers only what compiles', async () => {
     const { container } = await opened(tank());
     clickSvg(drawn(container, 1));

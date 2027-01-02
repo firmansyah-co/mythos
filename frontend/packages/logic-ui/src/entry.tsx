@@ -43,7 +43,7 @@ function stylesheet(): Dispose {
   if (typeof document === 'undefined' || import.meta.env.MODE === 'test') return () => undefined;
   const link = document.createElement('link');
   link.rel = 'stylesheet';
-  link.href = new URL('./logic.css', import.meta.url).href;
+  link.href = new URL(/* @vite-ignore */ './logic.css', import.meta.url).href;
   link.dataset.module = MODULE_ID;
   document.head.append(link);
   return () => link.remove();

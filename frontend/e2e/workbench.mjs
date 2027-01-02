@@ -232,6 +232,21 @@ try {
     }
     if (VISUAL_SET.includes(name)) await visualOf(tab, name, drawn);
   };
+  const tapVisible = async (selector) => {
+    const point = await evaluate(`(() => {
+      const b = document.querySelector(${JSON.stringify(selector)});
+      if (!b) return null;
+      b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const r = b.getBoundingClientRect();
+      const x=r.left+r.width/2, y=r.top+r.height/2;
+      return b.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+    })()`);
+    if (!point) return false;
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(280);
+    return true;
+  };
   const shot = (name) => shotOf(mainTab, name);
 
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -2558,6 +2573,28 @@ END_FUNCTION_BLOCK
   await evaluate(`__t.clickTestId('ld-add-network'); true`); await sleep(300);
   await evaluate(`__ld.palette('contact-no'); true`); await sleep(300);
   await evaluate(`__ld.operand('motor', false); true`); await sleep(300);
+  // A tap on a favorite opens Fn without relying on hover. Dismissal leaves the rung alone.
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
+  await until('innerWidth === 390', 2000);
+  const fnOpened = await tapVisible('[data-testid="ld-favourite"][data-item="box"]') &&
+    await tapVisible('.fn-list [data-call="TON"]');
+  const fnFits = await evaluate(`(() => {
+    const d = document.querySelector('.fn-dialog[open]');
+    const submit=d?.querySelector('button[type="submit"]')?.getBoundingClientRect();
+    return !!d && submit?.height >= 44 && d.scrollWidth <= d.clientWidth + 1 &&
+      d.getBoundingClientRect().width >= innerWidth - 2 &&
+      d.querySelector('[aria-label="Instance name"]')?.value === 'ton1' &&
+      d.querySelector('.fn-fields code')?.textContent.includes('PT: TIME');
+  })()`);
+  await shot('logic-call-mobile');
+  const dismissed = await tapVisible('[aria-label="Close catalog"]');
+  check('Fn opens on a 390 px touch screen with the timer signature and dismisses without an edit',
+    fnOpened && fnFits && dismissed && await evaluate(`!document.querySelector('.fn-dialog, [data-testid="ld-box-instance"]')`));
+  await evaluate(`document.querySelector('.fn-dialog [aria-label="Close catalog"]')?.click()`);
+  await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 });
+  await sleep(300);
   await evaluate(`__ld.palette('box:TON'); true`); await sleep(300);
   const instance = await evaluate(`[document.activeElement?.getAttribute('data-testid'), document.activeElement?.value]`);
   check('a TON from the palette asks for its instance with a name proposed', JSON.stringify(instance) === '["ld-box-instance","ton1"]', JSON.stringify(instance));
@@ -3035,6 +3072,17 @@ END_FUNCTION_BLOCK
   check('the editor’s quiet check after the last edit: it compiles', (await stepsSummary()) === 'good:COMPILES', await stepsSummary());
   await evaluate(`__s.step('Run')`); await sleep(300);
   await shot('e2e_6l_sfc_editor');
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
+  await until('innerWidth === 390', 2000);
+  const branchOpened = await tapVisible('.sfc-branch-choice > button');
+  check('a tap at a selected step offers both SFC branch types',
+    branchOpened && await evaluate(`document.querySelectorAll('.sfc-branch-choice [role=group] button').length === 2`));
+  if (branchOpened) await tapVisible('.sfc-branch-choice > button');
+  await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 });
+  await sleep(300);
+  await evaluate(`__s.step('Run')`); await sleep(200);
   // Run's row of actions from the keyboard: ↓ from the step selects the row of busy, marked in the
   // drawing with its step; Enter goes to what it runs, and Escape back to the chart with the row
   // kept; Delete takes the action and Ctrl+Z puts it back. The focus entering the row's qualifier,

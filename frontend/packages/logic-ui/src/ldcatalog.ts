@@ -18,6 +18,7 @@ export interface PinDef {
 }
 
 export interface BoxDef {
+  package?: string;
   name: string;
   kind: 'functionBlock' | 'function';
   inputs: PinDef[];

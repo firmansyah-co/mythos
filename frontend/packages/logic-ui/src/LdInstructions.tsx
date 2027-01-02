@@ -48,12 +48,19 @@ export const CONTROL: Instruction[] = [
   { id: 'return', symbol: '<RET>', name: 'Return', spec: { kind: 'return' } },
 ];
 
-export const EMPTY_BOX: Instruction = {
+export const CALL: Instruction = {
   id: 'box',
-  symbol: '[ ?? ]',
-  name: 'Empty box: any function or function block',
+  symbol: 'Fn',
+  name: 'Call function or function block',
   spec: { kind: 'box', type: '' },
   key: 'Shift+F5',
+};
+
+const EMPTY_BOX: Instruction = {
+  id: 'empty',
+  symbol: '[ ?? ]',
+  name: 'Empty box · type a name',
+  spec: { kind: 'box', type: '' },
 };
 
 export const boxInstruction = (def: BoxDef): Instruction => ({
@@ -104,7 +111,7 @@ export function libraryGroup<I>(own: readonly BoxDef[], library: LibraryBoxes, a
 
 /** Every instruction there is, with the document's own blocks (and the library's, when `own` holds them). */
 export function allInstructions(own: readonly BoxDef[]): Instruction[] {
-  return [...BIT_LOGIC, EMPTY_BOX, ...STANDARD_BOXES.map(boxInstruction), ...own.map(boxInstruction), ...CONTROL];
+  return [...BIT_LOGIC, CALL, EMPTY_BOX, ...STANDARD_BOXES.map(boxInstruction), ...own.map(boxInstruction), ...CONTROL];
 }
 
 /** The favourites a new viewer starts with, TIA's default set. */
@@ -187,16 +194,17 @@ export const LD_KIT: Kit = {
     const document = own.filter((d) => d.group !== LIBRARY_GROUP);
     return [
       ['Bit logic', BIT_LOGIC],
+      ['Calls', [CALL, EMPTY_BOX]],
       ...GROUPS.map((g): [string, Instruction[]] => [
         g,
-        [...(g === 'Timers' ? [EMPTY_BOX] : []), ...STANDARD_BOXES.filter((d) => d.group === g).map(boxInstruction)],
+        STANDARD_BOXES.filter((d) => d.group === g).map(boxInstruction),
       ]),
       libraryGroup(own, library, boxInstruction),
       ...(document.length > 0 ? [['This document', document.map(boxInstruction)] as [string, Instruction[]]] : []),
       ['Program control', CONTROL],
     ];
   },
-  open: ['Bit logic', 'Timers'],
+  open: ['Bit logic', 'Calls', 'Timers'],
   idle: 'No Ladder Diagram can take an instruction now.',
 };
 
@@ -228,6 +236,9 @@ export function InstructionButton({ x, where, kit = LD_KIT }: { x: AnyInstructio
         draggable
         disabled={place === null}
         onDragStart={onDragStart(x)}
+        onDragEnd={() => {
+          dragged.current = null;
+        }}
         onClick={() => place?.(x)}
         data-testid={where === 'favourites' ? `${p}-favourite` : `${p}-palette-item`}
         data-item={x.id}

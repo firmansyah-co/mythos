@@ -71,6 +71,13 @@ describe('graphical library declarations use the editable canvas', () => {
     expect(byTestId(container, 'library-unsaved')).toBeNull();
   });
 
+  it('keeps stateful blocks out of stateless FCs', async () => {
+    const { container } = await opened('ld');
+    click(container.querySelector('[data-testid="ld-favourite"][data-item="box"]'));
+    expect(container.querySelector('[data-call="ABS"]')).not.toBeNull();
+    expect(container.querySelector('[data-call="TON"]')).toBeNull();
+  });
+
   it('keeps the FC return and exposes interface/internal variables above the canvas', async () => {
     const { container } = await opened('ld');
     expect(byTestId(container, 'library-variable-editor')).not.toBeNull();
