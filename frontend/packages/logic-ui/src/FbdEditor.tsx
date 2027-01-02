@@ -19,13 +19,15 @@
 //   Ctrl+Z undo · Ctrl+Y or Ctrl+Shift+Z redo · Ctrl+S save
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useBranchGuard } from './BranchRoute';
+import { LooseWire, outline, useWire, WireTools, type Wire } from './WireEdit';
 import { NetworkHeader, focusLabel } from './NetworkHeader';
 import { Plus, Redo, Trash2, Undo } from 'lucide-react';
 import { CallCatalog } from './CallCatalog';
 import { instanceName, type CallChoice } from './calls';
 import { treeCall } from './treeCall';
 import type { Diagnostic } from './bridge';
-import { readFbd, type FbdElement, type FbdPou } from './fbd';
+import { readFbd, type FbdPou } from './fbd';
 import { EXTENSIBLE, findFbdBox } from './fbdcatalog';
 import {
   addInput,
@@ -40,6 +42,9 @@ import {
   FBD_BOXES,
   insert,
   moveNetwork,
+  moveWire,
+  wireRoute,
+  type FbdSocket,
   operands,
   orAt,
   pinOfOperand,
@@ -58,7 +63,7 @@ import {
 } from './fbdedit';
 import { allFbdInstructions, useFbdPalette, FBD_KIT, type FbdInstruction } from './FbdInstructions';
 import { open, varsOfPou, write, type Box, type DocModel, type Drawn, type Network, type Root, type Sink, type Source } from './fbdmodel';
-import { FbdPouView, type FbdLive } from './FbdView';
+import { FbdPouView, inPoint, outPoint, sizeOf, type FbdLive } from './FbdView';
 import type { BoxDef } from './ldcatalog';
 import { ownBoxes } from './ldmodel';
 import type { Ids, Section, VarInfo } from './ldmodel';
@@ -87,12 +92,6 @@ function start(text: string, before: Session | null): Session | string {
   // An id given out in this editor is not given out again, even after a discard.
   if (before) ids.next = Math.max(ids.next, before.ids.next);
   return { source: opened.source, ids, history: [opened.model], at: 0, text, drawn: write(opened.source, opened.model, idsOf(opened.source)).drawn };
-}
-
-/** The view's size of an element, where the document gives none. */
-function sizeOf(e: FbdElement): { w: number; h: number } {
-  if (e.kind === 'block') return { w: e.width ?? 100, h: e.height ?? 20 + 20 * Math.max(1, e.inputs.length, e.outputs.length) };
-  return { w: e.width ?? 80, h: e.height ?? 20 };
 }
 
 /** One network of the written document, as a POU of its own for the view, moved to the top. */
@@ -164,6 +163,10 @@ export function FbdEditor({
   outputTypes: Map<string, string>;
   fallback?: ReactNode;
 }) {
+  const link = useWire(text);
+  const wire = link.wire;
+  const pending = !!wire?.cut;
+  useBranchGuard(pending);
   const [catalogAt, setCatalogAt] = useState<{ selection: Sel; source: string } | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [unreadable, setUnreadable] = useState<string | null>(null);
@@ -219,7 +222,12 @@ export function FbdEditor({
   const drawnPou = read?.ok ? (read.pous.find((p) => p.name === pouSource?.name) ?? null) : null;
 
   const commit = useCallback(
-    (make: (m: DocModel, ids: Ids) => Edited, focus = false): string | null => {
+    (make: (m: DocModel, ids: Ids) => Edited, focus = false, reconnecting = false): string | null => {
+      if (pending && !reconnecting) {
+        const why = 'Reconnect or cancel the wire first.';
+        setMessage(why);
+        return why;
+      }
       const now = sessionRef.current;
       if (!now) return 'The document is not open.';
       setNote(null);
@@ -248,7 +256,7 @@ export function FbdEditor({
       onText(written.text);
       return null;
     },
-    [onText]
+    [onText, pending]
   );
 
   /** An edit that was not made, and why: no note of an earlier one stays beside it. */
@@ -259,6 +267,7 @@ export function FbdEditor({
 
   const travel = useCallback(
     (by: -1 | 1) => {
+      if (pending) return;
       const now = sessionRef.current;
       if (!now) return;
       const at = now.at + by;
@@ -273,7 +282,7 @@ export function FbdEditor({
       setNote(null);
       onText(written.text);
     },
-    [onText]
+    [onText, pending]
   );
 
   const backToDiagram = useCallback(() => root.current?.focus(), []);
@@ -281,6 +290,8 @@ export function FbdEditor({
   const place = useCallback(
     (instruction: FbdInstruction, where: Sel | null, choice?: CallChoice) => {
       if (!sessionRef.current) return;
+      if (pending) return refuse('Reconnect or cancel the wire first.');
+      link.set(null);
       const s = where ?? sel;
       if (instruction.id === 'box') {
         const target = s ?? { kind: 'network' as const, pou: pouIndex, net: 0 };
@@ -324,7 +335,7 @@ export function FbdEditor({
         return { ...named, sel: edited.sel };
       }, true);
     },
-    [sel, own, vars, commit, pouIndex, pou?.pouType, refuse]
+    [sel, own, vars, commit, pouIndex, pou?.pouType, refuse, pending, link.set]
   );
 
   const all = useMemo(() => allFbdInstructions(own), [own]);
@@ -340,16 +351,45 @@ export function FbdEditor({
     useFbdPalette.setState({ own: documentOwn });
   }, [documentOwn]);
 
+  function cancelWire() {
+    link.set(null);
+    setMessage(null);
+    root.current?.focus({ preventScroll: true });
+  }
+  function disconnect() {
+    if (wire) link.set({ ...wire, cut: true });
+    root.current?.focus({ preventScroll: true });
+  }
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!session || !model || !pou) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (wire && (e.key === 'Escape' || (pending && ctrl && e.key.toLowerCase() === 'z'))) {
+      e.preventDefault();
+      e.stopPropagation();
+      return cancelWire();
+    }
+    if (pending) {
+      if (ctrl && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
     const target = e.target as HTMLElement;
     if (target !== root.current && target.closest('input, textarea, select, button, dialog')) return;
+    if (!pending && link.cycle(e)) {
+      setSel(null);
+      setMessage(null);
+      return;
+    }
     const key = `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`;
     const fav = all.find((x) => x.key === key);
     const run = (f: () => void) => {
       e.preventDefault();
       f();
     };
+    if (wire && (key === 'Delete' || key === 'Backspace')) return run(disconnect);
+    if (wire && key.startsWith('Arrow')) link.set(null);
     if (fav) return run(() => place(fav, null));
     switch (key) {
       case 'Ctrl+z':
@@ -421,10 +461,16 @@ export function FbdEditor({
   }
 
   const isProgram = program !== null ? pou.name.toLowerCase() === program.toLowerCase() : pou.pouType === 'program';
+  const types = { own, vars, compiled: isProgram ? outputTypes : new Map<string, string>() };
+  const wireRoot = wire && pou.networks[wire.net]?.root;
+  const route = wire && wireRoot && wireRoute(wireRoot, wire, types);
+  function reconnect(target: FbdSocket) {
+    if (wire?.cut && !commit((m) => moveWire(m, pouIndex, wire, target, types), false, true)) cancelWire();
+  }
   const drawnOf = session.drawn[pouIndex] ?? [];
 
   return (
-    <div className="ld-editor fbd-editor" data-testid="fbd-editor" tabIndex={0} ref={root} onKeyDown={onKey} aria-label="Function Block Diagram editor">
+    <div className="ld-editor fbd-editor" data-testid="fbd-editor" tabIndex={0} ref={root} onKeyDown={onKey} aria-keyshortcuts="Alt+W Alt+Shift+W" aria-label="Function Block Diagram editor">
       {catalogAt && catalogAt.source === text && (
         <CallCatalog
           site="fbd"
@@ -447,19 +493,20 @@ export function FbdEditor({
           }
         />
       )}
-      <div className="toolbar ld-editor__bar" role="toolbar" aria-label="Favourites" data-testid="fbd-favourites">
+      <div className="toolbar ld-editor__bar" inert={pending} role="toolbar" aria-label="Favourites" data-testid="fbd-favourites">
         <Favourites kit={FBD_KIT} />
         <span className="toolbar__sep" aria-hidden />
-        <button type="button" className="btn" data-testid="fbd-undo" disabled={session.at === 0} onClick={() => travel(-1)} title="Undo (Ctrl+Z)">
+        <button type="button" className="btn" data-testid="fbd-undo" disabled={pending || session.at === 0} onClick={() => travel(-1)} title="Undo (Ctrl+Z)">
           <Undo size={13} aria-hidden /> Undo
         </button>
-        <button type="button" className="btn" data-testid="fbd-redo" disabled={session.at >= session.history.length - 1} onClick={() => travel(1)} title="Redo (Ctrl+Y)">
+        <button type="button" className="btn" data-testid="fbd-redo" disabled={pending || session.at >= session.history.length - 1} onClick={() => travel(1)} title="Redo (Ctrl+Y)">
           <Redo size={13} aria-hidden /> Redo
         </button>
         <button
           type="button"
           className="btn"
           data-testid="fbd-add-network"
+          disabled={pending}
           onClick={() => commit((m) => addNetwork(m, pouIndex, sel ? sel.net + 1 : pou.networks.length))}
           title="Add a network after the selected one (Ctrl+R)"
         >
@@ -488,7 +535,9 @@ export function FbdEditor({
                   aria-selected={i === pouIndex}
                   className="inspector__tab"
                   data-testid="fbd-pou-tab"
+                  disabled={pending}
                   onClick={() => {
+                    link.set(null);
                     setPouIndex(i);
                     setSel(null);
                   }}
@@ -524,7 +573,22 @@ export function FbdEditor({
                 sel={mine}
                 problems={problems}
                 count={pou.networks.length}
+                pending={pending}
+                cut={wire?.cut && wire.net === n ? wire : null}
+                route={wire?.net === n ? route ?? null : null}
+                onReconnect={cancelWire}
+                onMoveWire={reconnect}
+                onWire={(e) => {
+                  if (pending) return true;
+                  if (!net.root || !link.select(e, n)) return false;
+                  setSel(null);
+                  setMessage(null);
+                  root.current?.focus({ preventScroll: true });
+                  return true;
+                }}
                 onSelect={(s) => {
+                  if (pending) return;
+                  link.set(null);
                   setSel(s);
                   setMessage(null);
                   root.current?.focus({ preventScroll: true });
@@ -553,6 +617,19 @@ export function FbdEditor({
                 onDelete={() => commit((m) => remove(m, { kind: 'network', pou: pouIndex, net: n }))}
                 onInsertAbove={() => commit((m) => addNetwork(m, pouIndex, n))}
               >
+                {wire?.net === n && (
+                  <WireTools
+                    wire={wire}
+                    label={route ? `${route.source} → ${route.destination}` : undefined}
+                    disconnect={disconnect}
+                    reconnect={cancelWire}
+                    cancel={cancelWire}
+                  >
+                    {route && route.options.length > 0 ? (
+                      <WirePicker side={route.side} options={route.options} move={reconnect} restore={cancelWire} />
+                    ) : undefined}
+                  </WireTools>
+                )}
                 {mine && mine.kind !== 'network' && net.root && (
                   <Fields
                     root={net.root}
@@ -583,12 +660,35 @@ export function FbdEditor({
               </NetworkView>
             );
           })}
-          <button type="button" className="btn btn--flat" onClick={() => commit((m) => addNetwork(m, pouIndex, pou.networks.length))} data-testid="fbd-add-network-end">
+          <button type="button" className="btn btn--flat" onClick={() => commit((m) => addNetwork(m, pouIndex, pou.networks.length))} data-testid="fbd-add-network-end" disabled={pending}>
             <Plus size={13} aria-hidden /> Add network
           </button>
         </div>
       </div>
     </div>
+  );
+}
+
+function WirePicker({ side, options, move, restore }: {
+  side: string;
+  options: FbdSocket[];
+  move: (socket: FbdSocket) => void;
+  restore: () => void;
+}) {
+  const [value, setValue] = useState('');
+  const key = (o: FbdSocket) => `${o.box}:${o.formal}`;
+  const selected = options.find((o) => key(o) === value);
+  return (
+    <>
+      <span>{side === 'input' ? 'Move to + to free this input.' : 'Move to + to change output.'}</span>
+      <select className="wire-choose" aria-label={`New ${side}`} value={selected ? value : ''} onChange={(e) => setValue(e.target.value)}>
+        <option value="">Original {side}</option>
+        {options.map((o) => <option key={key(o)} value={key(o)}>{o.label}</option>)}
+      </select>
+      <button type="button" className="btn btn--primary" onClick={() => selected ? move(selected) : restore()}>
+        {selected ? 'Move wire' : 'Reconnect'}
+      </button>
+    </>
   );
 }
 
@@ -604,6 +704,12 @@ function NetworkView({
   sel,
   problems,
   count,
+  pending,
+  cut,
+  route,
+  onWire,
+  onReconnect,
+  onMoveWire,
   onSelect,
   onDrop,
   onHeader,
@@ -622,6 +728,12 @@ function NetworkView({
   sel: Sel | null;
   problems: Problems | null;
   count: number;
+  pending: boolean;
+  cut: Wire | null;
+  route: ReturnType<typeof wireRoute>;
+  onWire: (e: React.MouseEvent) => boolean;
+  onReconnect: () => void;
+  onMoveWire: (target: FbdSocket) => void;
   onSelect: (s: Sel) => void;
   onDrop: (s: Sel) => void;
   onHeader: (what: 'title' | 'comment' | 'label', value: string) => void;
@@ -642,8 +754,8 @@ function NetworkView({
   });
   const number = n + 1;
   const tree = net.root;
-  const at = new Map<number, { x: number; y: number; w: number; h: number }>();
-  for (const e of view?.view.elements ?? []) at.set(e.localId, { x: e.x, y: e.y, ...sizeOf(e) });
+  const at = new Map<number, { x: number; y: number; w: number; h: number; caption: string | null }>();
+  for (const e of view?.view.elements ?? []) at.set(e.localId, { x: e.x, y: e.y, ...sizeOf(e), caption: e.instanceName });
   /** What a click on a drawn element selects: a box or an assignment itself, an operand the input it feeds. */
   const selectionOf = (id: number): Sel | null => {
     if (!tree) return null;
@@ -668,6 +780,29 @@ function NetworkView({
     const p = at.get(tree.sink.id);
     if (p) targets.push({ box: tree.sink.id, formal: '', x: p.x - 6, y: p.y + p.h / 2 });
   }
+  // Leave room for the pin names. For a very short line, keep the two
+  // sockets separated. Memoize the points so a monitor refresh keeps a tap armed.
+  const loose = useMemo(() => {
+    if (!cut) return null;
+    const gap = Math.min(10, Math.max(0, (cut.end.x - cut.start.x - 24) / 2));
+    return {
+      ...cut,
+      start: { x: cut.start.x + gap, y: cut.start.y },
+      end: { x: cut.end.x - gap, y: cut.end.y },
+    };
+  }, [cut]);
+  const moves = loose && route && route.options.length ? {
+    fixed: route.side === 'input' ? loose.start : loose.end,
+    ports: route.options.flatMap((o, value) => {
+      const e = view?.view.elements.find((element) => element.localId === o.box);
+      if (!e) return [];
+      const point = route.side === 'input'
+        ? inPoint(e, e.inputs.findIndex((p) => p.formal === o.formal))
+        : outPoint(e, o.formal.toUpperCase());
+      return [{ x: point.x + (route.side === 'input' ? -10 : 10), y: point.y, value, label: o.label }];
+    }),
+    choose: (index: number) => onMoveWire(route.options[index]!),
+  } : undefined;
   const selected = sel?.kind === 'element' ? [sel.id] : [];
   const marked = [...(problems?.elements.keys() ?? [])].filter((id) => drawn.ids.includes(id));
   return (
@@ -679,6 +814,7 @@ function NetworkView({
       aria-label={`Network ${number}${net.title ? `: ${net.title}` : ''}`}
     >
       <NetworkHeader
+        locked={pending}
         language="fbd"
         number={number}
         count={count}
@@ -701,7 +837,11 @@ function NetworkView({
         tabIndex={0}
         ref={holder}
         data-testid="fbd-network-diagram"
-        onClick={(e) => selectAt(e.target as Element)}
+        onPointerEnter={(e) => e.currentTarget.toggleAttribute('data-mouse', e.pointerType === 'mouse')}
+        onPointerLeave={(e) => e.currentTarget.removeAttribute('data-mouse')}
+        onClick={(e) => {
+          if (!onWire(e)) selectAt(e.target as Element);
+        }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -728,17 +868,18 @@ function NetworkView({
           >
             {selected.map((id) => {
               const p = at.get(id);
-              return p ? <rect key={`sel${id}`} data-testid="fbd-selected" data-local-id={id} x={p.x - 6} y={p.y - 6} width={p.w + 12} height={p.h + 12} fill="none" stroke="var(--c-focus)" strokeWidth={2} /> : null;
+              return p ? <rect key={`sel${id}`} data-testid="fbd-selected" data-local-id={id} {...outline(p, p.caption, 6)} fill="none" stroke="var(--c-focus)" strokeWidth={2} /> : null;
             })}
             {marked.map((id) => {
               const p = at.get(id);
               return p ? (
-                <rect key={`p${id}`} data-testid="fbd-problem" data-local-id={id} x={p.x - 3} y={p.y - 3} width={p.w + 6} height={p.h + 6} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
+                <rect key={`p${id}`} data-testid="fbd-problem" data-local-id={id} {...outline(p, p.caption, 3)} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
                   <title>{(problems?.elements.get(id) ?? []).join(' ')}</title>
                 </rect>
               ) : null;
             })}
-            {targets.map((t) => {
+            {loose && <LooseWire wire={loose} connect={onReconnect} moves={moves} />}
+            {!pending && targets.map((t) => {
               const chosen = sel?.kind === 'pin' && sel.box === t.box && sel.formal === t.formal;
               return (
                 <rect

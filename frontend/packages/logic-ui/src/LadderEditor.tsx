@@ -25,7 +25,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { NetworkHeader, focusLabel } from './NetworkHeader';
 import { Plus, Redo, Undo } from 'lucide-react';
 import { useBranchGuard, type End } from './BranchRoute';
-import { useWire, LooseWire, WireTools, type Wire } from './WireEdit';
+import { outline, useWire, LooseWire, WireTools, type Wire } from './WireEdit';
 import { contact, ladderDestination, openPath, ladderTrack, joinPath, type LadderBranch } from './ldbranch';
 import { LadderBranchBar, LadderBranchTrace, type LadderDraft } from './LadderBranch';
 import { CallCatalog } from './CallCatalog';
@@ -762,6 +762,11 @@ export function LadderEditor({
     }
     const target = e.target as HTMLElement;
     if (target !== root.current && target.closest('input, textarea, select, button, dialog')) return;
+    if (!pending && link.cycle(e)) {
+      setSel(null);
+      setMessage(null);
+      return;
+    }
     const key = `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`;
     const fav = all.find((x) => x.key === key);
     const run = (f: () => void) => {
@@ -879,7 +884,7 @@ export function LadderEditor({
       : null;
 
   return (
-    <div className="ld-editor" data-testid="ld-editor" tabIndex={0} ref={root} onKeyDown={onKey} aria-label="Ladder Diagram editor">
+    <div className="ld-editor" data-testid="ld-editor" tabIndex={0} ref={root} onKeyDown={onKey} aria-keyshortcuts="Alt+W Alt+Shift+W" aria-label="Ladder Diagram editor">
       {catalogAt && catalogAt.source === text && (
         <CallCatalog
           site="ld"
@@ -953,6 +958,7 @@ export function LadderEditor({
                   data-testid="ld-pou-tab"
                   disabled={pending}
                   onClick={() => {
+                    link.set(null);
                     setPouIndex(i);
                     setSel(null);
                   }}
@@ -988,6 +994,7 @@ export function LadderEditor({
                 problems={problems}
                 count={pou.networks.length}
                 onSelect={selectPoint}
+                locked={pending}
                 draft={editing?.plan.net === n ? editing : null}
                 cut={link.wire?.cut && link.wire.net === n && !draft ? link.wire : null}
                 onReconnect={cancel}
@@ -1083,6 +1090,7 @@ function NetworkView({
   problems,
   count,
   onSelect,
+  locked,
   draft,
   cut,
   onReconnect,
@@ -1108,6 +1116,7 @@ function NetworkView({
   problems: ReturnType<typeof check> | null;
   count: number;
   onSelect: (s: Sel) => void;
+  locked: boolean;
   draft: LadderDraft | null;
   cut: Wire | null;
   onReconnect: () => void;
@@ -1156,9 +1165,12 @@ function NetworkView({
     onSelect({ kind: 'network', pou: pouIndex, net: n });
   };
   // Where each element of the rung is drawn, in the drawing's coordinates.
+  const captions = new Map<number, string>();
   const places = new Map<number, { x: number; y: number; w: number; h: number; line: number }>();
   for (const e of view?.view.elements ?? []) {
     const b = boxOf(e);
+    const caption = e.kind === 'block' ? e.instanceName : e.kind === 'contact' || e.kind === 'coil' ? e.variable : null;
+    if (caption) captions.set(e.localId, caption);
     const pin = e.kind === 'block' ? 30 : b.h / 2;
     places.set(e.localId, { ...b, line: b.y + (e.inputs[0]?.at?.y ?? pin) });
   }
@@ -1209,6 +1221,7 @@ function NetworkView({
       aria-label={`Network ${number}${net.title ? `: ${net.title}` : ''}`}
     >
       <NetworkHeader
+        locked={locked}
         language="ld"
         number={number}
         count={count}
@@ -1294,12 +1307,12 @@ function NetworkView({
         <Overlay svg={svg}>
           {selected.map((id) => {
             const p = places.get(id);
-            return p ? <rect key={`sel${id}`} data-testid="ld-selected" data-local-id={id} x={p.x - 6} y={p.y - 6} width={p.w + 12} height={p.h + 12} fill="none" stroke="var(--c-focus)" strokeWidth={2} /> : null;
+            return p ? <rect key={`sel${id}`} data-testid="ld-selected" data-local-id={id} {...outline(p, captions.get(id), 6)} fill="none" stroke="var(--c-focus)" strokeWidth={2} /> : null;
           })}
           {ownProblems.map((e) => {
             const p = places.get(e.id);
             return p ? (
-              <rect key={`p${e.id}`} data-testid="ld-problem" data-local-id={e.id} x={p.x - 3} y={p.y - 3} width={p.w + 6} height={p.h + 6} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
+              <rect key={`p${e.id}`} data-testid="ld-problem" data-local-id={e.id} {...outline(p, captions.get(e.id), 3)} fill="none" stroke="var(--c-warn)" strokeDasharray="3 2">
                 <title>{(problems?.elements.get(e.id) ?? []).join(' ')}</title>
               </rect>
             ) : null;

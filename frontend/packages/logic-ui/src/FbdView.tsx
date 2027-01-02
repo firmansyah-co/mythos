@@ -131,7 +131,7 @@ export function outputValue(live: FbdLive | null, network: number | null, from: 
 }
 
 /** The size of an element: the document's, or one that holds what is drawn in it. */
-function sizeOf(e: FbdElement): { w: number; h: number } {
+export function sizeOf(e: FbdElement): { w: number; h: number } {
   const given = (w: number, h: number) => ({ w: e.width ?? w, h: e.height ?? h });
   switch (e.kind) {
     case 'block':
@@ -328,6 +328,28 @@ function OutputValue({ read, x, y, from, output }: { read: Read; x: number; y: n
   );
 }
 
+export const inPoint = (e: FbdElement, index: number): Point => {
+  const pin = e.inputs[index];
+  if (pin?.at) return { x: e.x + pin.at.x, y: e.y + pin.at.y };
+  if (e.kind === 'block') return { x: e.x - (pin?.negated ? 8 : 0), y: e.y + 30 + 20 * index };
+  return { x: e.x - (e.negated && e.kind === 'outVariable' ? 8 : 0), y: e.y + sizeOf(e).h / 2 };
+};
+export const outPoint = (e: FbdElement, output: string): Point => {
+  const { w, h } = sizeOf(e);
+  if (e.kind === 'block') {
+    const index = Math.max(
+      0,
+      e.outputs.findIndex((o) => o.formal.toUpperCase() === output)
+    );
+    const pin = e.outputs[index];
+    if (pin?.at) return { x: e.x + pin.at.x, y: e.y + pin.at.y };
+    return { x: e.x + w + (pin?.negated ? 8 : 0), y: e.y + 30 + 20 * index };
+  }
+  const pin = e.outputs[0];
+  if (pin?.at) return { x: e.x + pin.at.x, y: e.y + pin.at.y };
+  return { x: e.x + w + (e.negated && e.kind === 'inVariable' ? 8 : 0), y: e.y + h / 2 };
+};
+
 /** One POU's body. */
 export function FbdPouView({ pou, live, diagnostics, marks }: { marks?: DiffMarks; pou: FbdPou; live: FbdLive | null; diagnostics: Diagnostic[] }) {
   const elements = pou.elements;
@@ -353,28 +375,6 @@ export function FbdPouView({ pou, live, diagnostics, marks }: { marks?: DiffMark
     return null;
   };
 
-  const inPoint = (e: FbdElement, index: number): Point => {
-    const pin = e.inputs[index];
-    if (pin?.at) return { x: e.x + pin.at.x, y: e.y + pin.at.y };
-    if (e.kind === 'block') return { x: e.x - (pin?.negated ? 8 : 0), y: e.y + 30 + 20 * index };
-    return { x: e.x - (e.negated && e.kind === 'outVariable' ? 8 : 0), y: e.y + at(e).h / 2 };
-  };
-  const outPoint = (e: FbdElement, output: string): Point => {
-    const { w, h } = at(e);
-    if (e.kind === 'block') {
-      const index = Math.max(
-        0,
-        e.outputs.findIndex((o) => o.formal.toUpperCase() === output)
-      );
-      const pin = e.outputs[index];
-      if (pin?.at) return { x: e.x + pin.at.x, y: e.y + pin.at.y };
-      return { x: e.x + w + (pin?.negated ? 8 : 0), y: e.y + 30 + 20 * index };
-    }
-    const pin = e.outputs[0];
-    if (pin?.at) return { x: e.x + pin.at.x, y: e.y + pin.at.y };
-    return { x: e.x + w + (e.negated && e.kind === 'inVariable' ? 8 : 0), y: e.y + h / 2 };
-  };
-
   // What each output carries, by element and formal parameter.
   const valueAt = (from: FbdElement, output: string): Read => outputValue(live, lineNetwork(from), from.localId, output);
 
@@ -391,19 +391,21 @@ export function FbdPouView({ pou, live, diagnostics, marks }: { marks?: DiffMark
         const d = start.y === end.y ? `M${start.x} ${start.y}H${end.x}` : `M${start.x} ${start.y}H${mid}V${end.y}H${end.x}`;
         const read = valueAt(from, output);
         lines.push(
-          <path
-            key={`${c.from}.${output}>${e.localId}.${index}`}
-            data-testid="fbd-line"
-            data-from={c.from}
-            data-output={output}
-            data-to={e.localId}
-            data-state={read.state}
-            d={d}
-            fill="none"
-            stroke={STROKE[read.state]}
-            strokeWidth={read.state === 'on' ? 3 : 1.5}
-            strokeDasharray={DASH[read.state]}
-          />
+          <g key={`${c.from}.${output}>${e.localId}.${index}`}>
+            <path className="wire-hit" d={d} />
+            <path
+              data-testid="fbd-line"
+              data-from={c.from}
+              data-output={output}
+              data-to={e.localId}
+              data-state={read.state}
+              d={d}
+              fill="none"
+              stroke={STROKE[read.state]}
+              strokeWidth={read.state === 'on' ? 3 : 1.5}
+              strokeDasharray={DASH[read.state]}
+            />
+          </g>
         );
       }
     });

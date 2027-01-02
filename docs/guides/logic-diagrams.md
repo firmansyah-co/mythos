@@ -25,11 +25,14 @@ list. Change the start by dragging the other handle or choosing **From**.
   path. **Fn** adds a call. Pick the join and choose **Add path**. A branch ending
   at the right rail needs an output. To add a parallel output select a coil, then
   **Open branch** and **Coil** in the toolbar. Dragging between insertion points sets both ends.
+  When the preview shows a count such as **×4**, the instructions share a short
+  span. Review their names in the draft bar before joining.
   **Shift+F8** opens a branch. **Shift+F9** can mark its join before the first instruction.
 - In SFC, **Alternative** chooses one path between steps. **Simultaneous** runs paths
   together between transitions. Set the new condition or step name. **+ Step** adds a
   step and transition pair. Use **Join** or press Enter in the field to confirm the
-  suggested endpoint. Review any new transitions, which start with condition `FALSE`.
+  suggested endpoint. Hover over a shortened condition or step name in the draft
+  to read its full text. Review any new transitions, which start with condition `FALSE`.
 - To move a whole path, select an instruction inside it, choose **Move branch**, change
   either endpoint on the same sequence and choose **Apply move**. The instructions keep
   their IDs. Use the jump target field for paths that end in jumps.
@@ -41,6 +44,27 @@ list. Change the start by dragging the other handle or choosing **From**.
 **Cancel** or Escape restores the original wiring. Finish or cancel before saving or
 loading. Leaving the editor discards the open draft. A completed change takes one
 Undo. The source, CLI and MCP only see complete connections.
+
+## Reconnect an FBD wire
+
+In an editable FBD network, select a wire and choose **Disconnect** or press
+**Delete**. The endpoints stay visible. Tap both ends, drag between them, or
+choose **Reconnect** to restore the original connection without an Undo entry.
+
+- For an operand or nested block, tap a **+** or drag a socket to it to move
+  the whole source to a free input. The old input becomes empty.
+- For an assignment, jump or return, choose a **+** at another output. Other
+  connections from the original output stay in place.
+- To use the keyboard in LD, SFC or FBD, focus the diagram. **Alt+W** selects
+  the next wire and **Alt+Shift+W** selects the previous one. In FBD, after
+  disconnecting, choose an input or output from the list and select **Move wire**.
+
+Targets stay within this network. The editor skips occupied inputs, loops and
+known type conflicts. Use **Join with OR** for two Boolean signals feeding one
+input. Run **Check** after a move to find missing required inputs and confirm
+types. **Escape** cancels a draft. Save and Load stay unavailable while it is
+open. A move takes one Undo. Imported networks marked as kept are read-only
+for wire editing.
 
 ## Edit a saved diagram with an agent
 

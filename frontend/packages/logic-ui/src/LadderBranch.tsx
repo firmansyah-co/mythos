@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { Plus, X } from 'lucide-react';
-import { BranchRoute, RouteFields, type Port, type End } from './BranchRoute';
+import { BranchRoute, DraftLabel, RouteFields, type Port, type End } from './BranchRoute';
 import { ladderTrack, type LadderBranch, type Part } from './ldbranch';
 import { elementsOf } from './ldedit';
 import type { Item, VarInfo } from './ldmodel';
@@ -23,6 +23,7 @@ export function LadderBranchBar({ draft: d }: { draft: LadderDraft }) {
   const spec = p.input.spec;
   const variant = spec.kind === 'coil' ? 'coil' : spec.kind === 'contact' ? (spec.edge ?? (spec.negated ? 'nc' : 'no')) : 'no';
   const output = p.parts.at(-1)?.spec.kind === 'coil';
+  const needsJoin = !p.moving && p.to === null && p.parts.length > 0 && !p.input.operand.trim();
   const change = (input: Part) => d.update({ ...p, input });
   return (
     <div className="branch-bar ld-branch-draft" data-testid="ld-branch-open">
@@ -89,7 +90,7 @@ export function LadderBranchBar({ draft: d }: { draft: LadderDraft }) {
                 value={p.input.operand}
                 onChange={(e) => change({ ...p.input, operand: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     if (p.to !== null) d.finish();
                     else d.append();
@@ -124,10 +125,10 @@ export function LadderBranchBar({ draft: d }: { draft: LadderDraft }) {
         <button
           type="button"
           className="btn btn--primary"
-          disabled={!!p.loose || (p.moving && p.to === null) || (!p.moving && !p.parts.length && !p.input.operand.trim())}
+          disabled={needsJoin || !!p.loose || (p.moving && p.to === null) || (!p.moving && !p.parts.length && !p.input.operand.trim())}
           onClick={d.finish}
         >
-          {p.moving ? 'Apply move' : p.to === null ? 'Add to branch' : 'Add path'}
+          {p.moving ? 'Apply move' : needsJoin ? 'Pick a join' : p.to === null ? 'Add to branch' : 'Add path'}
         </button>
         <button type="button" className="btn" onClick={d.cancel}>
           Cancel
@@ -159,8 +160,37 @@ export function LadderBranchTrace({ draft: d, places, bottom, rail }: { draft: L
   const y = bottom + 36;
   const start = port(p.from);
   const tip = { x: start.x + Math.max(54, 68 * names.length + 28), y };
-  const end = p.to === null ? tip : port(p.to);
-  const width = Math.max(36, end.x - start.x);
+  function symbols(from: { x: number }, to: { x: number }) {
+    const width = to.x - from.x;
+    if (!names.length || width < 32) return null;
+    const spacing = width / names.length;
+    if (spacing < 36) {
+      return (
+        <g className="branch-symbol" transform={`translate(${from.x + width / 2} ${y})`}>
+          <title>{names.join(' → ')}</title>
+          <rect x="-15" y="-10" width="30" height="20" rx="3" />
+          <text y="4">×{names.length}</text>
+        </g>
+      );
+    }
+    return names.map((name, i) => {
+      const x = from.x + spacing * (i + 0.5);
+      const spec = existing[i] ?? parts[i]!.spec;
+      let symbol = '[Fn]';
+      if (spec.kind === 'coil' || spec.kind === 'contact') {
+        const mark = spec.edge === 'rising' ? 'P' : spec.edge === 'falling' ? 'N' : spec.negated ? '/' : spec.kind === 'coil' ? spec.storage?.[0]?.toUpperCase() : '';
+        symbol = spec.kind === 'coil' ? `(${mark || ' '})` : `|${mark || ' '}|`;
+      } else if (spec.kind === 'jump') symbol = '>>';
+      else if (spec.kind === 'return') symbol = 'RET';
+      return (
+        <g key={i} transform={`translate(${x} ${y})`} className="branch-symbol">
+          <rect x="-15" y="-10" width="30" height="20" rx="3" />
+          <text y="4">{symbol}</text>
+          <DraftLabel text={name} y={-20} limit={Math.min(12, Math.floor((spacing - 10) / 7))} />
+        </g>
+      );
+    });
+  }
   return (
     <g data-testid="ld-path-preview">
       <BranchRoute
@@ -172,26 +202,8 @@ export function LadderBranchTrace({ draft: d, places, bottom, rail }: { draft: L
         choose={d.choose}
         pick={(picking) => d.update({ ...p, picking })}
         line={(a, b, open) => `M${a.x} ${a.y}V${y}H${b.x}${open ? '' : 'V' + b.y}`}
+        symbols={symbols}
       />
-      {names.map((name, i) => {
-        const x = start.x + (width * (i + 0.5)) / names.length;
-        const spec = existing[i] ?? parts[i]?.spec;
-        const symbol =
-          spec?.kind === 'coil'
-            ? '( )'
-            : spec?.kind === 'box' || spec?.kind === 'block'
-              ? '[Fn]'
-              : spec?.kind === 'contact' && spec.negated
-                ? '|/|'
-                : '| |';
-        return (
-          <g key={i} transform={`translate(${x} ${y})`} className="branch-symbol">
-            <rect x="-13" y="-10" width="26" height="20" rx="3" />
-            <text y="4">{symbol}</text>
-            {width / names.length > 42 && <text y="-15">{name.slice(0, 8)}</text>}
-          </g>
-        );
-      })}
     </g>
   );
 }

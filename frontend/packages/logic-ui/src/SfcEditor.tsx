@@ -362,6 +362,11 @@ export function SfcEditor({
     }
     const target = e.target as HTMLElement;
     if (target !== root.current && target.closest('input, textarea, select, button, dialog')) return;
+    if (!pending && link.cycle(e)) {
+      setSel(null);
+      setMessage(null);
+      return;
+    }
     const key = `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`;
     const fav = all.find((x) => x.key === key);
     const run = (f: () => void) => {
@@ -440,7 +445,7 @@ export function SfcEditor({
   const mine = diagnostics.filter((d) => d.element?.pou === pou.name);
 
   return (
-    <div className="ld-editor sfc-editor" data-testid="sfc-editor" tabIndex={0} ref={root} onKeyDown={onKey} aria-label="Sequential Function Chart editor">
+    <div className="ld-editor sfc-editor" data-testid="sfc-editor" tabIndex={0} ref={root} onKeyDown={onKey} aria-keyshortcuts="Alt+W Alt+Shift+W" aria-label="Sequential Function Chart editor">
       <div className="toolbar ld-editor__bar" role="toolbar" aria-label="Favourites" data-testid="sfc-favourites">
         <Favourites kit={SFC_KIT} />
         <span className="toolbar__sep" aria-hidden />

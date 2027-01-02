@@ -1,4 +1,4 @@
-/* Connection tools use the same controls in the two graphical editors. */
+/* Connection tools use the same controls in the graphical editors. */
 .branch-bar {
   display: flex;
   flex-wrap: wrap;
@@ -159,6 +159,16 @@
   text-anchor: middle;
   fill: var(--c-text);
 }
+.branch-symbol .branch-label rect {
+  stroke: none;
+}
+.branch-symbol .branch-label {
+  pointer-events: visiblePainted;
+  cursor: help;
+}
+.sfc-editor__chart > .ld-overlay {
+  top: 4px;
+}
 .ld-editor .wire-hit {
   stroke: transparent;
   stroke-width: 14px;
@@ -172,10 +182,10 @@
 .ld-editor .wire-hit {
   display: inline;
 }
-.ld-editor :is([data-testid='sfc-link'], [data-testid='ld-link']) {
+.ld-editor :is([data-testid='sfc-link'], [data-testid='ld-link'], [data-testid='fbd-line']) {
   cursor: pointer;
 }
-.ld-editor :is(.wire-hit:hover + path, .is-wire-selected) {
+.ld-editor :is(.wire-hit:hover + path, .wire-hit + path:hover, .is-wire-selected) {
   stroke: var(--c-focus);
   stroke-width: 3px;
 }
@@ -191,5 +201,22 @@
 }
 
 .sfc-editor__chart:has(.branch-route-drawing) > svg {
-  margin-left: 72px;
+  margin-left: 104px;
+}
+
+.wire-tools strong {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.wire-tools .wire-choose {
+  flex: 1 1 210px;
+}
+.loose-wire .branch-port:is(:hover, .is-target) {
+  color: var(--c-surface);
+}
+.fbd-editor .ld-network[data-kept] .wire-hit {
+  display: none;
+}
+.fbd-editor .ld-network[data-kept] [data-testid='fbd-line'] {
+  cursor: default;
 }

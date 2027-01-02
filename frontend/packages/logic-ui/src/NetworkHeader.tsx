@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, ChevronUp, Ellipsis } from 'lucide-react';
 
 interface Props {
+  locked?: boolean;
   language: 'ld' | 'fbd';
   number: number;
   count: number;
@@ -19,7 +20,7 @@ export function focusLabel(root: HTMLElement | null, number: number) {
   queueMicrotask(() => section?.querySelector<HTMLInputElement>('.ld-network__label input')?.focus());
 }
 
-export function NetworkHeader({ language, number, count, net, onHeader, onSelect, onMove, onDelete, onInsertAbove }: Props) {
+export function NetworkHeader({ locked, language, number, count, net, onHeader, onSelect, onMove, onDelete, onInsertAbove }: Props) {
   const [details, setDetails] = useState(false);
   const [title, setTitle] = useState(net.title);
   const [comment, setComment] = useState(net.comment);
@@ -29,7 +30,7 @@ export function NetworkHeader({ language, number, count, net, onHeader, onSelect
   useEffect(() => setLabelDraft(net.label), [net.label]);
   return (
     <>
-      <header className="ld-network__header">
+      <header className="ld-network__header" inert={locked}>
         <button type="button" className="btn btn--flat ld-network__number" onClick={onSelect} data-testid={`${language}-network-select`}>
           Network {number}
         </button>
@@ -58,7 +59,7 @@ export function NetworkHeader({ language, number, count, net, onHeader, onSelect
           {details ? <ChevronUp size={15} /> : <Ellipsis size={16} />}
         </button>
       </header>
-      <div className="ld-network__details" hidden={!details}>
+      <div className="ld-network__details" inert={locked} hidden={!details}>
         <label className="ld-network__label">
           <span className="muted">Label</span>
           <input

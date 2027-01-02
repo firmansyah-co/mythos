@@ -398,3 +398,67 @@ describe('who edits', () => {
     }
   });
 });
+
+describe('editing a wire independently of its elements', () => {
+  it('moves an undeclared operand with the pin picker and keeps the old connection until confirmed', async () => {
+    const { container } = await opened(mixer());
+    const root = editor(container);
+    act(() => root.focus());
+    press('r', { ctrl: true });
+    press('F2', { shift: true });
+    operand('pending');
+    const before = source();
+    press('W', { alt: true, shift: true }, root);
+    press('Delete');
+    const select = container.querySelector<HTMLSelectElement>('[aria-label="New input"]')!;
+    expect(select.options[1]?.textContent).toContain('IN2');
+    act(() => {
+      select.selectedIndex = 1;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(source()).toBe(before);
+    const move = container.querySelector('.wire-tools .btn--primary');
+    expect(move?.textContent).toBe('Move wire');
+    click(move);
+    expect(tree(source(), 0)).toBe('AND(IN1:=_, IN2:=pending)');
+    expect(container.textContent).toContain('pending is not declared');
+  });
+
+  it('locks a cut until cancelled or joined, preserves IDs and moves a source in one undo step', async () => {
+    const { calls, container } = await opened(mixer());
+    const root = editor(container);
+    act(() => root.focus());
+    press('r', { ctrl: true });
+    press('F2', { shift: true });
+    operand('start', true);
+    const before = source();
+    const line = () => container.querySelector('[data-testid="fbd-line"]')!;
+    const id = line().getAttribute('data-from');
+    clickSvg(line().previousElementSibling);
+    expect(line().classList.contains('is-wire-selected')).toBe(true);
+    expect(byTestId(container, 'wire-tools')?.textContent).toContain('IN1');
+    press('Delete');
+    expect(line().classList.contains('is-disconnected')).toBe(true);
+    expect(container.querySelectorAll('[data-testid="wire-port"]')).toHaveLength(2);
+    expect(container.querySelector<HTMLButtonElement>('.editor__tools .btn--primary')!.disabled).toBe(true);
+    press('s', { ctrl: true });
+    press('F3', { shift: true });
+    press('r', { ctrl: true });
+    await settle();
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0);
+    expect(source()).toBe(before);
+    press('Escape');
+    expect(byTestId(container, 'wire-tools')).toBeNull();
+    press('w', { alt: true });
+    expect(line().classList.contains('is-wire-selected')).toBe(true);
+    press('Backspace');
+    clickSvg(byTestId(container, 'wire-target'));
+    expect(byTestId(container, 'wire-tools')).toBeNull();
+    expect(tree(source(), 0)).toBe('AND(IN1:=_, IN2:=start)');
+    expect(line().getAttribute('data-from')).toBe(id);
+    click(byTestId(container, 'fbd-undo'));
+    expect(source()).toBe(before);
+    click(byTestId(container, 'fbd-redo'));
+    expect(tree(source(), 0)).toBe('AND(IN1:=_, IN2:=start)');
+  });
+});

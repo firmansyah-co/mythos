@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent } from 'react';
 import { CircleDot, GitFork } from 'lucide-react';
 import './branches.css';
 
@@ -64,15 +64,32 @@ export function RouteFields({ route, starts, ends, pick, choose }: RouteProps) {
   );
 }
 
+// Bound text to the available lane. The opaque plate keeps a crossing line
+// out of the glyphs, and the complete operand remains available on hover.
+export function DraftLabel({ text, y, limit }: { text: string; y: number; limit: number }) {
+  if (!text || limit < 2) return null;
+  const chars = Array.from(text);
+  const label = chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : text;
+  const width = Math.min(chars.length, limit) * 7 + 6;
+  return (
+    <g className="branch-label" transform={`translate(0 ${y})`}>
+      <title>{text}</title>
+      <rect x={-width / 2} y="-8" width={width} height="16" rx="3" />
+      <text y="4">{label}</text>
+    </g>
+  );
+}
+
 // Use the overlay's SVG transform for hit testing, even when the diagram is scrolled or zoomed.
 type Props = Omit<RouteProps, 'starts' | 'ends'> & {
   starts: Port[];
   ends: Port[];
   free: Point;
   looseStart?: Point;
+  symbols: (from: Point, to: Point) => ReactNode;
   line: (from: Point, to: Point, open: boolean) => string;
 };
-export function BranchRoute({ route, starts, ends, pick, choose, free, looseStart, line }: Props) {
+export function BranchRoute({ route, starts, ends, pick, choose, free, looseStart, line, symbols }: Props) {
   const [drag, setDrag] = useState<{ end: End; point: Point; target?: Port } | null>(null);
   const origin = useRef<{ id: number; x: number; y: number } | null>(null);
   const active = drag?.end ?? route.picking;
@@ -95,6 +112,7 @@ export function BranchRoute({ route, starts, ends, pick, choose, free, looseStar
   return (
     <g className="branch-route-drawing" onClick={(e) => e.stopPropagation()}>
       <path d={line(a, b, !to && drag?.end !== 'to')} className="branch-wire" data-testid="branch-preview-wire" />
+      {symbols(a, b)}
       {targets.map((p) => (
         <g
           key={p.value}
