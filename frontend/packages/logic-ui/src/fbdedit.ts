@@ -302,6 +302,102 @@ function touch(pou: PouModel, net: Network): void {
   net.dirty = true;
 }
 
+/** A wire in an editable tree is unique by its source and destination IDs.
+ * Move an input's whole source or one output's sink, never copy either. */
+export type FbdLink = { from: number; to: number; net: number };
+export type FbdSocket = { box: number; formal: string; label: string };
+export type PinTypes = {
+  own: readonly BoxDef[];
+  vars: readonly VarInfo[];
+  compiled: ReadonlyMap<string, string>;
+};
+
+const pinFrom = (receiver: Box | null, from: number) =>
+  receiver?.inputs.find(({ src }) => (src?.t === 'box' ? src.box.id : src?.varId) === from);
+
+export function wireRoute(root: Root, wire: FbdLink, types: PinTypes) {
+  const { own, vars, compiled } = types;
+  const label = (box: Box, formal: string) => `${box.instance || box.typeName || 'Box'} #${box.id} · ${formal}`;
+  const outputType = (b: Box, o: Out) =>
+    compiled.get(`${b.id}:${o.formal.toUpperCase()}`) ?? declaredType(findFbdBox(b.typeName, own), 'outputs', o.formal, o.type);
+  // An undeclared operand can still be moved while building a network. Only
+  // reject a problem introduced by the new pin's type. Check remains authoritative.
+  const mismatch = (text: string, wanted: string, writes: boolean) =>
+    operandProblem(text, wanted, writes, vars, own) !== operandProblem(text, null, writes, vars, own);
+  const options: FbdSocket[] = [];
+  const receiver = findBoxIn(root, wire.to);
+  const input = pinFrom(receiver, wire.from);
+  const src = input?.src;
+  if (receiver && input && src) {
+    const out = src.t === 'box' ? src.box.outputs.find((o) => o.formal === src.output) : null;
+    const source = src.t === 'box' ? label(src.box, src.output) : src.text;
+    const have = src.t === 'box' && out ? family(outputType(src.box, out)) : null;
+    const negated = src.t === 'box' ? out?.negated : src.negated;
+    // Reattaching inside the detached subtree would form a cycle and lose it.
+    const detached = new Set(src.t === 'box' ? boxesOf(src).map((b) => b.id) : []);
+    for (const box of boxesOf(root)) {
+      if (detached.has(box.id)) continue;
+      const def = findFbdBox(box.typeName, own);
+      for (const pin of box.inputs) {
+        if (pin.src) continue;
+        const type = declaredType(def, 'inputs', pin.formal, pin.type);
+        const boolean = pin.negated || negated;
+        if (boolean && family(type) && family(type) !== 'BOOL') continue;
+        const wanted = boolean ? 'BOOL' : type;
+        if (have && family(wanted) && have !== family(wanted)) continue;
+        if (src.t === 'operand' && mismatch(src.text, wanted, false)) continue;
+        options.push({ box: box.id, formal: pin.formal, label: label(box, pin.formal) });
+      }
+    }
+    return { side: 'input' as const, source, destination: label(receiver, input.formal), options };
+  }
+
+  const place = sinkPlace(root, wire.to);
+  if (!place) return null;
+  const { box, out, sink } = place;
+  const destination = sink.kind === 'assign' ? sink.text : sink.kind === 'jump' ? `Jump to ${sink.text}` : 'Return';
+  if (root.t === 'sink' && root.src?.varId === wire.from)
+    return { side: 'fixed' as const, source: root.src.text, destination, options };
+  if (!box || !out || box.id !== wire.from) return null;
+  for (const b of boxesOf(root)) {
+    for (const o of b.outputs) {
+      if (out === o) continue;
+      const type = outputType(b, o);
+      const boolean = sink.kind !== 'assign' || sink.negated || o.negated;
+      if (boolean && family(type) && family(type) !== 'BOOL') continue;
+      if (sink.kind === 'assign' && mismatch(sink.text, boolean ? 'BOOL' : type, true)) continue;
+      options.push({ box: b.id, formal: o.formal, label: label(b, o.formal) });
+    }
+  }
+  return { side: 'output' as const, source: label(box, out.formal), destination, options };
+}
+
+export function moveWire(model: DocModel, pou: number, wire: FbdLink, target: FbdSocket, types: PinTypes): Edited {
+  const m = clone(model);
+  const hit = netOf(m, { kind: 'network', pou, net: wire.net });
+  if (typeof hit === 'string') return { ok: false, error: hit };
+  const root = hit.net.root;
+  const route = root && wireRoute(root, wire, types);
+  const box = findBoxIn(root, target.box);
+  const fail = { ok: false as const, error: 'Choose a highlighted pin on this network.' };
+  if (!box || !route?.options.some((o) => o.box === target.box && o.formal === target.formal)) return fail;
+  if (route.side === 'input') {
+    const pin = box.inputs.find((p) => p.formal === target.formal);
+    const old = pinFrom(findBoxIn(root, wire.to), wire.from);
+    if (!old?.src || !pin || pin.src) return fail;
+    pin.src = old.src;
+    old.src = null;
+  } else {
+    const out = box.outputs.find((o) => o.formal === target.formal);
+    const previous = sinkPlace(root, wire.to);
+    if (!out || !previous?.out) return fail;
+    previous.out.to = previous.out.to.filter((s) => s !== previous.sink);
+    out.to.push(previous.sink);
+  }
+  touch(hit.pou, hit.net);
+  return { ok: true, model: m, sel: { kind: 'element', pou, net: wire.net, id: box.id } };
+}
+
 /** Put an instruction at the selection. */
 export function insert(
   model: DocModel,

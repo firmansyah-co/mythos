@@ -299,6 +299,13 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
+- Logic 0.22.0 adds [FBD wire editing](guides/logic-diagrams.md#reconnect-an-fbd-wire)
+  in programs and library bodies. Move a source to a free input or redirect a single
+  assignment, jump or return to another output within the same editable network.
+  The editor excludes occupied inputs, loops and known type conflicts. Check the
+  program after moving a wire because the old pin may require an operand.
+  LD, FBD and SFC share keyboard wire selection. LD groups crowded draft symbols,
+  and SFC keeps condition text clear of the preview line.
 - Logic 0.21.0 adds [open LD and SFC branches](guides/logic-diagrams.md#route-a-branch)
   in the program and library editors. Drag or tap to choose the endpoints, move a branch
   with its contents, or disconnect one edge. A draft stays local to the editor. A serial

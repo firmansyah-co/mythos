@@ -206,6 +206,36 @@ describe('building rungs', () => {
     expect(rung(source(), 0)).toBe('contact second contact first coil result');
   });
 
+  it('keeps a crowded branch legible without dropping draft instructions', async () => {
+    const { container } = await opened(motor());
+    const root = editor(container);
+    act(() => root.focus());
+    press('r', { ctrl: true });
+    press('F2', { shift: true });
+    operand('start', true);
+    press('F7', { shift: true });
+    operand('run', true);
+    const tap = () => act(() => elementOf(container, 'start').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    tap();
+    press('F8', { shift: true }, root);
+    const before = source();
+    for (const name of ['LongOperandName', 'next', 'third', 'last']) {
+      typeInto(container.querySelector('[aria-label="Parallel operand"]'), name);
+      click(container.querySelector('[aria-label="Append instruction"]'));
+    }
+    expect(container.querySelector('.branch-label text')?.textContent).toMatch(/…$/);
+    expect(container.querySelector<HTMLButtonElement>('.ld-branch-draft .btn--primary')!.disabled).toBe(true);
+    tap();
+    expect(container.querySelectorAll('.branch-symbol')).toHaveLength(1);
+    expect(container.querySelector('.branch-symbol text')?.textContent).toBe('×4');
+    expect(source()).toBe(before);
+    click(container.querySelector('.ld-branch-draft .btn--primary'));
+    expect(rung(source(), 0)).toContain('contact LongOperandName contact next contact third contact last');
+    click(byTestId(container, 'ld-undo'));
+    // The ID high-water mark advances even after Undo.
+    expect(rung(source(), 0)).toBe(rung(before, 0));
+  });
+
   it('cuts only one wire and moves a whole open branch without recreating its contacts', async () => {
     const { container } = await opened(motor());
     act(() => editor(container).focus());
@@ -219,6 +249,9 @@ describe('building rungs', () => {
     const tap = (el: Element | null) => act(() => el!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     const wire = (el: Element) => container.querySelector(`[data-testid="ld-link"][data-from="${el.getAttribute('data-local-id')}"]`);
     const initial = source();
+    press('w', { alt: true }, editor(container));
+    expect(container.querySelector('[data-testid="ld-link"]')?.classList.contains('is-wire-selected')).toBe(true);
+    press('Escape');
     tap(wire(elementOf(container, 'first')));
     press('Delete');
     expect(container.querySelectorAll('[data-testid="wire-port"]')).toHaveLength(2);

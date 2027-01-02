@@ -232,6 +232,22 @@ try {
     }
     if (VISUAL_SET.includes(name)) await visualOf(tab, name, drawn);
   };
+  const center = (query) => evaluate(`(() => {
+    const r = (${query}).getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  const drag = async (from, to) => {
+    const move = (point, buttons) => send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved', ...point, buttons, button: buttons ? 'left' : 'none',
+    });
+    await move(from, 0);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button: 'left', buttons: 1, clickCount: 1 });
+    await move({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }, 1);
+    await move(to, 1);
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...to, button: 'left', buttons: 0, clickCount: 1 });
+    await move({ x: 2, y: 2 }, 0);
+    await sleep(250);
+  };
   const tapVisible = async (selector) => {
     const point = await evaluate(`(() => {
       const b = document.querySelector(${JSON.stringify(selector)});
@@ -2562,24 +2578,8 @@ END_FUNCTION_BLOCK
   // would also pass if the space between a contact's two strokes were unclickable.
   {
     await until(`document.querySelector('[data-testid="check-summary"]')?.getAttribute('data-state') === 'good'`, 3500);
-    const center = (query) => evaluate(`(() => {
-      const r = (${query}).getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`);
     const contact = (name) => center(`__ld.element('contact', '${name}')`);
     const gap = (i) => center(`document.querySelector('.ld-gap[data-index="${i}"]')`);
-    const drag = async (from, to) => {
-      const move = (point, buttons) => send('Input.dispatchMouseEvent', {
-        type: 'mouseMoved', ...point, buttons, button: buttons ? 'left' : 'none',
-      });
-      await move(from, 0);
-      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button: 'left', buttons: 1, clickCount: 1 });
-      await move({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }, 1);
-      await move(to, 1);
-      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...to, button: 'left', buttons: 0, clickCount: 1 });
-      await move({ x: 2, y: 2 }, 0);
-      await sleep(250);
-    };
     await drag(await contact('start'), await gap(2));
     const moved = (await contact('start')).x > (await contact('stop')).x;
     check('dragging the centre of a normally open contact moves it along the rung', moved);
@@ -2594,6 +2594,9 @@ END_FUNCTION_BLOCK
       const point = (selector) => center(`document.querySelector('${selector}')`);
       await drag(await point('[data-testid="branch-to-handle"]'), await point('[data-testid="branch-port"][data-index="2"]'));
       check('the join can move independently of the start', await evaluate(`document.querySelector('[aria-label="Branch join"]').value === '2'`));
+      await evaluate(`__t.type('Parallel operand', 'motor'); true`);
+      await sleep(150);
+      await shot('logic-ld-branch-preview');
       await evaluate(`document.querySelector('.ld-branch-draft .branch-buttons button:last-child').click(); true`);
       await sleep(200);
     }
@@ -2880,6 +2883,55 @@ END_FUNCTION_BLOCK
   check('a new AND’s first input takes the focus, on screen',
     (await evaluate(`document.activeElement?.getAttribute('data-testid')`)) === 'fbd-pin-operand' && fbdOperand.inside, JSON.stringify(fbdOperand));
   await evaluate(`__fbd.operand('start', true); true`); await sleep(300);
+  // A wire is separate from both the operand and the input pin. Move it with
+  // a real mouse, undo, then repeat on a small touch screen.
+  {
+    const line = '[data-testid="fbd-line"]';
+    const pinOfLine = () => evaluate(`(() => {
+      const path = document.querySelector('${line}');
+      const y = path.getPointAtLength(path.getTotalLength()).y;
+      const pin = [...document.querySelectorAll('[data-testid="fbd-pin-target"]')].find(p => Number(p.getAttribute('y')) + 4 === y);
+      return pin?.dataset.formal;
+    })()`);
+    const testMove = async (touch) => {
+      const mode = touch ? 'touch' : 'mouse';
+      if (touch) {
+        await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+        await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
+        await until('innerWidth === 390', 2000);
+      }
+      await evaluate(`document.querySelector('${line}').scrollIntoView({block:'center',inline:'center'}); true`);
+      await sleep(200);
+      if (touch) await tapVisible(line);
+      else {
+        const position = await center(`document.querySelector('${line}')`);
+        await drag(position, position);
+      }
+      if (touch) await tapVisible('.wire-tools button');
+      else await evaluate(`__fbd.key('Delete'); true`);
+      await sleep(250);
+      const cutting = await evaluate(`__t.has('[data-testid="wire-target"]') && __t.has('path.is-disconnected') &&
+        document.querySelector('.editor__tools .btn--primary')?.disabled`);
+      check(`FBD ${mode}: disconnect keeps the operand and locks Save`, cutting);
+      if (cutting) {
+        await shot(`logic-fbd-wire-${mode}`);
+        if (touch) await tapVisible('[data-testid="wire-target"]');
+        else await drag(await center(`document.querySelector('[data-testid="wire-port"]')`),
+          await center(`document.querySelector('[data-testid="wire-target"]')`));
+        const moved = await pinOfLine() === 'IN2' && await evaluate(`!!__fbd.element('inVariable','start') && !__t.has('[data-testid="wire-tools"]')`);
+        check(`FBD ${mode}: the same operand moves to IN2`, moved);
+        if (moved) await evaluate(`__t.clickTestId('fbd-undo'); true`);
+      }
+      await evaluate(`__fbd.focus(); __fbd.key('Escape'); true`);
+      await sleep(200);
+      check(`FBD ${mode}: one Undo restores IN1`, await pinOfLine() === 'IN1');
+    };
+    await testMove(false);
+    await testMove(true);
+    await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 });
+    await sleep(300);
+  }
   // IN2: its point clicked, Enter to its field, stop; negated.
   await evaluate(`__fbd.pin(1, 'IN2'); true`); await sleep(300);
   await evaluate(`__fbd.focus(); __fbd.key('Enter'); true`); await sleep(300);
@@ -3130,6 +3182,18 @@ END_FUNCTION_BLOCK
   check('the editor’s quiet check after the last edit: it compiles', (await stepsSummary()) === 'good:COMPILES', await stepsSummary());
   await evaluate(`__s.step('Run')`); await sleep(300);
   await shot('e2e_6l_sfc_editor');
+  await evaluate(`__s.step('Pause')`); await sleep(200);
+  await evaluate(`__t.clickTestId('sfc-move-branch'); true`); await sleep(250);
+  check('SFC shows the full timer condition on an opaque label clear of the draft wire', await evaluate(`(() => {
+    const label = document.querySelector('.branch-label text');
+    const plate = document.querySelector('.branch-label rect');
+    if (!label || !plate || label.textContent !== 'Run.T >= T#1s') return false;
+    const a = label.getBoundingClientRect(), b = plate.getBoundingClientRect();
+    const c = document.querySelector('.sfc-editor__chart').getBoundingClientRect();
+    return a.left >= b.left && a.right <= b.right && b.left >= c.left && getComputedStyle(plate).fill !== 'none';
+  })()`));
+  await shot('logic-sfc-move-preview');
+  await evaluate(`__s.key('Escape')`); await sleep(200);
   await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
   await until('innerWidth === 390', 2000);

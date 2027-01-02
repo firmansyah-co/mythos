@@ -253,6 +253,12 @@ describe('building a sequence', () => {
     const initial = source();
     clickSvg(named(container, 'Start'));
     click(item(container, 'alt'));
+    type(document.activeElement, 'Run.T >= T#1s');
+    expect(container.querySelector('.branch-label text')?.textContent).toBe('Run.T >= T#1s');
+    expect(container.querySelector('.branch-label rect')).toBeTruthy();
+    type(document.activeElement, 'VeryLongCondition AND Ready');
+    expect(container.querySelector('.branch-label text')?.textContent).toMatch(/…$/);
+    expect(container.querySelector('.branch-label title')?.textContent).toBe('VeryLongCondition AND Ready');
     type(document.activeElement, 'stop');
     expect(byTestId(container, 'sfc-path-preview')).toBeTruthy();
     expect(container.querySelector<HTMLSelectElement>('[aria-label="Branch join"]')!.value).toBe('');
@@ -285,7 +291,12 @@ describe('building a sequence', () => {
     click(item(container, 'pair'));
     field('Fill');
     const before = source();
-    clickSvg(container.querySelector('[data-testid="sfc-link"]'));
+    press('w', { alt: true }, editor(container));
+    const links = container.querySelectorAll('[data-testid="sfc-link"]');
+    expect(links[0]?.classList.contains('is-wire-selected')).toBe(true);
+    press('W', { alt: true, shift: true });
+    expect(links[links.length - 1]?.classList.contains('is-wire-selected')).toBe(true);
+    press('w', { alt: true });
     press('Backspace');
     expect(container.querySelectorAll('[data-testid="wire-port"]')).toHaveLength(2);
     const sockets = container.querySelectorAll('[data-testid="wire-port"]');

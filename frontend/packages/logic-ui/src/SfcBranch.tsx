@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef } from 'react';
-import { BranchRoute, RouteFields, type Port, type RouteProps, type Stop } from './BranchRoute';
+import { BranchRoute, DraftLabel, RouteFields, type Port, type RouteProps, type Stop } from './BranchRoute';
 import { firstId, type SfcBranch } from './sfcbranch';
 import type { Placed } from './SfcView';
 
@@ -94,9 +94,8 @@ export function SfcBranchTrace({ draft: d, placed }: { draft: SfcDraft; placed: 
   const a = starts.find((s) => s.value === p.from);
   if (!a) return null;
   // Leave the right edge available for action blocks and condition labels.
-  const x = Math.min(a.x, ...ends.map((s) => s.x)) - 58;
-  const free = { x, y: a.y + 48 + 26 * p.extra };
-  const y = (a.y + (ends.find((s) => s.value === p.to)?.y ?? free.y)) / 2;
+  const x = Math.min(...Array.from(placed.values(), (item) => item.box.x)) - 72;
+  const free = { x, y: a.y + 64 + 26 * p.extra };
   return (
     <g data-testid="sfc-path-preview">
       <BranchRoute
@@ -108,12 +107,14 @@ export function SfcBranchTrace({ draft: d, placed }: { draft: SfcDraft; placed: 
         free={free}
         looseStart={{ x, y: a.y }}
         line={(a, b, open) => `M${a.x} ${a.y}H${x}V${b.y}${open ? '' : 'H' + b.x}`}
+        symbols={(from, to) => Math.abs(to.y - from.y) >= 52 && (
+          <g className="branch-symbol" transform={`translate(${x} ${(from.y + to.y) / 2})`}>
+            {p.alt ? <path stroke="var(--c-focus)" strokeWidth={4} d="M-14 0H14" /> : <rect x="-34" y="-10" width="68" height="20" />}
+            <DraftLabel text={p.field} y={p.alt ? -12 : 0} limit={p.alt ? 14 : 8} />
+            {p.extra > 0 && <DraftLabel text={`+${p.extra}`} y={p.alt ? 12 : 20} limit={6} />}
+          </g>
+        )}
       />
-      <g className="branch-symbol" transform={`translate(${x} ${y})`}>
-        {p.alt ? <path stroke="var(--c-focus)" strokeWidth={4} d="M-14 0H14" /> : <rect x="-20" y="-10" width="40" height="20" />}
-        <text y={p.alt ? -6 : 4}>{p.field.slice(0, p.alt ? 8 : 5)}</text>
-        {p.extra > 0 && <text y={18}>+{p.extra}</text>}
-      </g>
     </g>
   );
 }

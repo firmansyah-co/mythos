@@ -3,7 +3,7 @@
 // storage or hidden attribute is never dropped, and deleting a box never drops an assignment.
 
 import { describe, expect, it } from "vitest";
-import { remove, setSinkText } from "../fbdedit";
+import { moveWire, wireRoute, remove, setSinkText } from "../fbdedit";
 import { open, write, type Root } from "../fbdmodel";
 import type { Ids } from "../ldmodel";
 
@@ -196,5 +196,65 @@ describe("the FBD editor keeps what a program computes", () => {
         root.src?.t === "operand" &&
         root.src.text === "a",
     ).toBe(true);
+  });
+});
+
+describe("routing an FBD wire", () => {
+  const types = { own: [], vars: [{ name: "lamp", type: "BOOL", section: "outputVars" }], compiled: new Map<string, string>() };
+  const example = () => opened(doc([
+    inv(1, 10, "TRUE"),
+    inv(2, 50, "FALSE"),
+    block(3, "AND", pin("IN1", 1) + pin("IN2", null), out("OUT")),
+    block(4, "OR", pin("IN1", 3) + pin("IN2", 2) + pin("IN3", null), out("OUT")),
+    outv(5, 10, "lamp", 4),
+    outv(6, 50, "other", 4),
+  ].join("\n")));
+
+  it("moves the whole subtree and refuses cycles, occupied pins and missing sources", () => {
+    const o = example();
+    const root = o.model.pous[0]!.networks[0]!.root!;
+    const wire = { from: 3, to: 4, net: 0 };
+    const options = wireRoute(root, wire, types)!.options;
+    expect(options).toMatchObject([{ box: 4, formal: "IN3" }]);
+    const target = options[0]!;
+    for (const invalid of [{ ...target, box: 3, formal: "IN2" }, { ...target, formal: "IN2" }, { ...target, box: 123 }]) {
+      expect(moveWire(o.model, 0, wire, invalid, types).ok).toBe(false);
+    }
+    expect(moveWire(o.model, 0, { ...wire, from: 123 }, target, types).ok).toBe(false);
+    const next = moveWire(o.model, 0, wire, target, types);
+    if (!next.ok) throw new Error(next.error);
+    const again = opened(write(o.source, next.model, idsOf(o.source.firstFree)).text);
+    const after = again.model.pous[0]!.networks[0]!;
+    expect(after.why).toBeNull();
+    expect(after.root).toMatchObject({ box: { inputs: [
+      { src: null }, { src: { varId: 2 } }, { src: { box: { id: 3, inputs: [{ src: { varId: 1 } }, { src: null }] } } }
+    ] } });
+    expect(root).toMatchObject({ box: { inputs: [{ src: { box: { id: 3 } } }, { src: { varId: 2 } }, { src: null }] } });
+  });
+
+  it("reroutes just one assignment, checking the compiler's output type again on commit", () => {
+    const o = example();
+    const wire = { from: 4, to: 5, net: 0 };
+    const target = wireRoute(o.model.pous[0]!.networks[0]!.root!, wire, types)!.options[0]!;
+    expect(target).toMatchObject({ box: 3, formal: "OUT" });
+    expect(moveWire(o.model, 0, wire, target, { ...types, compiled: new Map([["3:OUT", "TIME"]]) }).ok).toBe(false);
+    const next = moveWire(o.model, 0, wire, target, types);
+    if (!next.ok) throw new Error(next.error);
+    const again = opened(write(o.source, next.model, idsOf(o.source.firstFree)).text);
+    const root = again.model.pous[0]!.networks[0]!.root!;
+    expect(wireRoute(root, { ...wire, from: 3 }, types)?.destination).toBe("lamp");
+    expect(wireRoute(root, { ...wire, to: 6 }, types)?.destination).toBe("other");
+    expect(wireRoute(root, wire, types)).toBeNull();
+  });
+
+  it("never offers a TIME pin to a Boolean input or edits a preserved network", () => {
+    const o = opened(doc(inv(1, 10, "TRUE") + block(2, "TON", pin("IN", 1) + pin("PT", null), out("Q") + out("ET"))));
+    const net = o.model.pous[0]!.networks[0]!;
+    const wire = { from: 1, to: 2, net: 0 };
+    expect(wireRoute(net.root!, wire, types)?.options).toEqual([]);
+    const target = { box: 2, formal: "PT", label: "" };
+    expect(moveWire(o.model, 0, wire, target, types).ok).toBe(false);
+    net.why = "kept";
+    expect(moveWire(o.model, 0, wire, target, types)).toMatchObject({ ok: false, error: expect.stringContaining("kept") });
   });
 });

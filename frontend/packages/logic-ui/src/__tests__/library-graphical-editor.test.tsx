@@ -90,6 +90,26 @@ describe('graphical library declarations use the editable canvas', () => {
     expect(save.disabled).toBe(false);
   });
 
+  it.each(['function', 'function-block'] as const)('guards a %s FBD cut and reconnects without an undo entry', async (kind) => {
+    const { container, calls } = await opened('fbd', kind);
+    const save = byTestId(container, 'library-save') as HTMLButtonElement;
+    click(byTestId(container, 'fbd-add-network-end'));
+    expect(save.disabled).toBe(false);
+    const tap = (el: Element) => act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    tap(byTestId(container, 'fbd-line')!);
+    click(container.querySelector('.wire-tools button'));
+    expect(save.disabled).toBe(true);
+    act(() => byTestId(container, 'fbd-editor')!.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true })));
+    await settle();
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0);
+    const ports = container.querySelectorAll('[data-testid="wire-port"]');
+    tap(ports[0]!);
+    tap(ports[1]!);
+    expect(save.disabled).toBe(false);
+    click(byTestId(container, 'fbd-undo'));
+    expect(container.querySelectorAll('[data-testid="fbd-network-edit"]')).toHaveLength(1);
+  });
+
   it('keeps stateful blocks out of stateless FCs', async () => {
     const { container } = await opened('ld');
     click(container.querySelector('[data-testid="ld-favourite"][data-item="box"]'));
