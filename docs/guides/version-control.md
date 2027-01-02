@@ -103,14 +103,33 @@ engineering host is required.
    approving. Use **Open GitHub** if the popup is blocked. On a headless
    machine, use `mythosctl vcs auth login --no-browser` to print the URL.
 3. Return to the IDE to see the signed-in account or run
-   `mythosctl vcs auth status`. If a repository is missing, use **Repository
-   access** or the `installation_uri` in the response to select repositories
-   for the official app on GitHub. Organization approval may be required.
+   `mythosctl vcs auth status`. Sign in separately in each client you use.
    Signing in alone does not publish your project.
 
 For automation, `mythosctl --json vcs auth login` returns the next step
 without opening a browser. While pending, call `mythosctl --json vcs auth poll`
 at the advertised interval. Keep the code and authorization URL private.
+
+### Give the app access to a private repository
+
+GitHub checks the signed-in account and the app installation separately.
+If publishing returns HTTP 403 or a known private repository returns HTTP
+404, check access before retrying.
+
+1. In the IDE, choose **Repository access**. In the CLI, run
+   `mythosctl --json vcs auth status` and open the `installation_uri` for
+   the official app. Select the personal account or organization that owns
+   the destination. An organization may require approval.
+2. Choose **Only select repositories** and select the intended repository.
+   If GitHub requires an existing repository for the first installation,
+   you can create an empty private repository on GitHub and select it.
+3. Complete any **Confirm access** prompt on GitHub. Reopen the installation
+   settings and verify the saved repository selection. Check that the
+   repository appears in **Link existing** or `mythosctl vcs repositories`.
+4. For an empty repository you already created, use **Link existing** and
+   **Push** (`mythosctl vcs link` and `mythosctl vcs push`). To create a new
+   repository from MythOS, use **Publish to GitHub** (`mythosctl vcs publish`).
+   Review the destination, visibility and outgoing commits before confirming.
 
 ### Remember and forget a login
 
