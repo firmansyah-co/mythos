@@ -63,7 +63,7 @@ import { FbdEditor } from './FbdEditor';
 import { FBD_KIT } from './FbdInstructions';
 import { FbdView } from './FbdView';
 import { readLadder, type Ladder } from './ladder';
-import { BranchGuard } from './BranchRoute';
+import { BranchGuard, DraftStatus } from './BranchRoute';
 import { LadderEditor } from './LadderEditor';
 import { LadderView, type LadderLive } from './LadderView';
 import { InstructionsCard } from './LdInstructions';
@@ -2276,7 +2276,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
         >
           <Download size={13} aria-hidden /> Load cold
         </button>
-        <CheckSummary doc={doc} />
+        {routing ? <DraftStatus testId="check-summary" /> : <CheckSummary doc={doc} />}
         {dirty && (
           <span className="badge badge--warn" data-testid="program-unsaved">
             UNSAVED

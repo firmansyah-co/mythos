@@ -165,6 +165,7 @@ export function FbdEditor({
 }) {
   const link = useWire(text);
   const wire = link.wire;
+  const [pinKey, setPinKey] = useState('');
   const pending = !!wire?.cut;
   useBranchGuard(pending);
   const [catalogAt, setCatalogAt] = useState<{ selection: Sel; source: string } | null>(null);
@@ -357,6 +358,7 @@ export function FbdEditor({
     root.current?.focus({ preventScroll: true });
   }
   function disconnect() {
+    setPinKey('');
     if (wire) link.set({ ...wire, cut: true });
     root.current?.focus({ preventScroll: true });
   }
@@ -464,6 +466,7 @@ export function FbdEditor({
   const types = { own, vars, compiled: isProgram ? outputTypes : new Map<string, string>() };
   const wireRoot = wire && pou.networks[wire.net]?.root;
   const route = wire && wireRoot && wireRoute(wireRoot, wire, types);
+  const previewPin = route?.options.find((pin) => socketKey(pin) === pinKey);
   function reconnect(target: FbdSocket) {
     if (wire?.cut && !commit((m) => moveWire(m, pouIndex, wire, target, types), false, true)) cancelWire();
   }
@@ -576,8 +579,13 @@ export function FbdEditor({
                 pending={pending}
                 cut={wire?.cut && wire.net === n ? wire : null}
                 route={wire?.net === n ? route ?? null : null}
+                previewPin={previewPin}
                 onReconnect={cancelWire}
                 onMoveWire={reconnect}
+                onMissWire={() => {
+                  setPinKey('');
+                  refuse('Drop on a highlighted + or use the pin list. The connection is still open.');
+                }}
                 onWire={(e) => {
                   if (pending) return true;
                   if (!net.root || !link.select(e, n)) return false;
@@ -621,12 +629,15 @@ export function FbdEditor({
                   <WireTools
                     wire={wire}
                     label={route ? `${route.source} → ${route.destination}` : undefined}
+                    hint={route?.side === 'input' ? 'No compatible input is free in this network.'
+                      : route?.side === 'output' ? 'No other compatible output is available in this network.'
+                      : 'This wire can only reconnect to its original pins.'}
                     disconnect={disconnect}
                     reconnect={cancelWire}
                     cancel={cancelWire}
                   >
                     {route && route.options.length > 0 ? (
-                      <WirePicker side={route.side} options={route.options} move={reconnect} restore={cancelWire} />
+                      <WirePicker side={route.side} options={route.options} selected={previewPin} preview={(key) => { setMessage(null); setPinKey(key); }} move={reconnect} restore={cancelWire} />
                     ) : undefined}
                   </WireTools>
                 )}
@@ -669,21 +680,22 @@ export function FbdEditor({
   );
 }
 
-function WirePicker({ side, options, move, restore }: {
+const socketKey = (o: FbdSocket) => `${o.box}:${o.formal}`;
+
+function WirePicker({ side, options, selected, preview, move, restore }: {
+  selected: FbdSocket | undefined;
+  preview: (key: string) => void;
   side: string;
   options: FbdSocket[];
   move: (socket: FbdSocket) => void;
   restore: () => void;
 }) {
-  const [value, setValue] = useState('');
-  const key = (o: FbdSocket) => `${o.box}:${o.formal}`;
-  const selected = options.find((o) => key(o) === value);
   return (
     <>
-      <span>{side === 'input' ? 'Move to + to free this input.' : 'Move to + to change output.'}</span>
-      <select className="wire-choose" aria-label={`New ${side}`} value={selected ? value : ''} onChange={(e) => setValue(e.target.value)}>
+      <span>{side === 'input' ? 'Moving leaves this input empty.' : 'Choose a different output.'}</span>
+      <select className="wire-choose" aria-label={`New ${side}`} value={selected ? socketKey(selected) : ''} onChange={(e) => preview(e.target.value)}>
         <option value="">Original {side}</option>
-        {options.map((o) => <option key={key(o)} value={key(o)}>{o.label}</option>)}
+        {options.map((o) => <option key={socketKey(o)} value={socketKey(o)}>{o.label}</option>)}
       </select>
       <button type="button" className="btn btn--primary" onClick={() => selected ? move(selected) : restore()}>
         {selected ? 'Move wire' : 'Reconnect'}
@@ -707,9 +719,11 @@ function NetworkView({
   pending,
   cut,
   route,
+  previewPin,
   onWire,
   onReconnect,
   onMoveWire,
+  onMissWire,
   onSelect,
   onDrop,
   onHeader,
@@ -731,9 +745,11 @@ function NetworkView({
   pending: boolean;
   cut: Wire | null;
   route: ReturnType<typeof wireRoute>;
+  previewPin: FbdSocket | undefined;
   onWire: (e: React.MouseEvent) => boolean;
   onReconnect: () => void;
   onMoveWire: (target: FbdSocket) => void;
+  onMissWire: () => void;
   onSelect: (s: Sel) => void;
   onDrop: (s: Sel) => void;
   onHeader: (what: 'title' | 'comment' | 'label', value: string) => void;
@@ -793,6 +809,7 @@ function NetworkView({
   }, [cut]);
   const moves = loose && route && route.options.length ? {
     fixed: route.side === 'input' ? loose.start : loose.end,
+    preview: previewPin ? route.options.indexOf(previewPin) : undefined,
     ports: route.options.flatMap((o, value) => {
       const e = view?.view.elements.find((element) => element.localId === o.box);
       if (!e) return [];
@@ -802,6 +819,7 @@ function NetworkView({
       return [{ x: point.x + (route.side === 'input' ? -10 : 10), y: point.y, value, label: o.label }];
     }),
     choose: (index: number) => onMoveWire(route.options[index]!),
+    missed: onMissWire,
   } : undefined;
   const selected = sel?.kind === 'element' ? [sel.id] : [];
   const marked = [...(problems?.elements.keys() ?? [])].filter((id) => drawn.ids.includes(id));

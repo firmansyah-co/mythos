@@ -640,6 +640,16 @@ export function declarationFor(
 /** The standard boxes the palette offers. */
 export const STANDARD_BOXES = STANDARD;
 
+/** The contiguous run a single instruction can move within, inclusive. */
+export function reorderRange(series: Item[], index: number) {
+  const movable = (item?: Item) => item?.t === 'el' && (item.el.kind === 'contact' || item.el.kind === 'block');
+  if (!movable(series[index])) return null;
+  let first = index, last = index;
+  while (movable(series[first - 1])) first--;
+  while (movable(series[last + 1])) last++;
+  return { first, last };
+}
+
 /** A drag may only reorder a series. Never rewire a parallel or move an output. */
 export function moveInstruction(model: DocModel, sel: Extract<Sel, { kind: 'element' }>, destination: number): Edited {
   const m = clone(model);
@@ -649,8 +659,8 @@ export function moveInstruction(model: DocModel, sel: Extract<Sel, { kind: 'elem
   const series = pos && net?.rung && seriesAt(net.rung, pos.path);
   if (!pos || !series || !pou || !net || !Number.isInteger(destination) || destination < 0 || destination >= series.length)
     return { ok: false, error: 'Choose an adjacent contact or call in this path.' };
-  const span = series.slice(Math.min(pos.index, destination), Math.max(pos.index, destination) + 1);
-  if (span.some((item) => item.t !== 'el' || !['contact', 'block'].includes(item.el.kind)))
+  const range = reorderRange(series, pos.index);
+  if (!range || destination < range.first || destination > range.last)
     return { ok: false, error: 'An instruction cannot move through an output or a branch.' };
   const item = series[pos.index]!;
   series.splice(pos.index, 1);

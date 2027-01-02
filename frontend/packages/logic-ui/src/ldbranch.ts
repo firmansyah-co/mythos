@@ -42,6 +42,17 @@ export function openPath(rung: Item[], sel: Sel, move = false): LadderBranch | s
   return { ...defaults, path, from: at, to: at + width, moving: { at, lane, selected: sel.id, join: at + width } };
 }
 
+const hasOutput = (items: Item[]) => elementsOf(items).some((e) => ['coil', 'return', 'jump'].includes(e.kind));
+
+// An empty draft may choose a join before the instruction is known (Shift+F9).
+// A held branch always has a known shape, even during a disconnect.
+function joinProblem(terminal: boolean, spanOutput: boolean, pathOutput: boolean | null) {
+  if (terminal) {
+    if (!spanOutput || pathOutput === false) return 'Use a coil at the right rail, or rejoin before the output.';
+  } else if (spanOutput || pathOutput) return 'A path with an output must end at the right rail.';
+  return null;
+}
+
 // For relocation, expose the original series with the chosen path lifted off it.
 // The remaining branches stay grouped, including any nested parallels.
 export function ladderTrack(rung: Item[], plan: LadderBranch) {
@@ -62,9 +73,22 @@ export function ladderTrack(rung: Item[], plan: LadderBranch) {
     const el = elementsOf([item])[0];
     return { value: i, label: `${i + 1} · ${item.t === 'par' ? 'Parallel' : el ? nameOf(el) : 'Wire'}` };
   });
-  const starts = labels.map((p) => ({ ...p, label: 'Before ' + p.label }));
-  const ends = labels.slice(plan.from).map((p) => ({ value: p.value + 1, label: 'After ' + p.label }));
-  return { track, held, starts, ends };
+  const rail = endOfRung(rung, plan.path);
+  const pathOutput = held ? hasOutput(held)
+    : plan.input.spec.kind === 'coil' || plan.parts.some((part) => part.spec.kind === 'coil') ? true
+    : plan.parts.length || plan.input.operand.trim() ? false : null;
+  // Count output positions once so testing each socket stays constant time.
+  const outputs = [0];
+  for (const item of track) outputs.push(outputs.at(-1)! + Number(hasOutput([item])));
+  const problem = (from: number, to: number) =>
+    joinProblem(rail && to === track.length, outputs[to]! !== outputs[from]!, pathOutput);
+  const starts = labels
+    .filter(({ value }) => !held || !problem(value, value + 1) || !problem(value, track.length))
+    .map((p) => ({ ...p, label: 'Before ' + p.label }));
+  const ends = labels.slice(plan.from)
+    .filter(({ value }) => !problem(plan.from, value + 1))
+    .map((p) => ({ value: p.value + 1, label: 'After ' + p.label }));
+  return { track, held, starts, ends, problem };
 }
 
 export function ladderDestination(rung: Item[], plan: LadderBranch, sel: Sel): number | null {
@@ -130,11 +154,9 @@ export function joinPath(model: DocModel, ids: Ids, plan: LadderBranch, vars: Va
   const last = parallel.at(-1);
   if (!last) return fail('Add a contact or a call before joining.');
   const terminal = to === track.length && endOfRung(rung, plan.path);
-  const outputs = (items: Item[]) => elementsOf(items).some((e) => ['coil', 'return', 'jump'].includes(e.kind));
-  if (terminal) {
-    if (!outputs(span) || !outputs(parallel)) return fail('Use a coil at the right rail, or rejoin before the output.');
-  } else if (outputs(span) || outputs(parallel)) return fail('A path with an output must end at the right rail.');
-  if (!held && outputs(parallel.slice(0, -1))) return fail('A coil must be the last instruction.');
+  const problem = joinProblem(terminal, hasOutput(span), hasOutput(parallel));
+  if (problem) return fail(problem);
+  if (!held && hasOutput(parallel.slice(0, -1))) return fail('A coil must be the last instruction.');
   const slot = moving?.lane ?? 1;
   const group = span.length === 1 && span[0]?.t === 'par' ? span[0] : { t: 'par' as const, branches: [span] };
   group.branches.splice(moving ? slot : group.branches.length, 0, parallel);

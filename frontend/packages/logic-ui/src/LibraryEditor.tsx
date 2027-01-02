@@ -10,7 +10,7 @@ import { host, mayEngineer, type Diagnostic } from './bridge';
 import { draw } from './draw';
 import { useFolders } from './folders';
 import { FbdEditor } from './FbdEditor';
-import { BranchGuard } from './BranchRoute';
+import { BranchGuard, DraftStatus } from './BranchRoute';
 import { LadderEditor } from './LadderEditor';
 import {
   deleteQuestion,
@@ -426,7 +426,7 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
         >
           <Check size={13} aria-hidden /> Check
         </button>
-        <CheckBadge doc={doc} />
+        {routing ? <DraftStatus testId="library-check" /> : <CheckBadge doc={doc} />}
         {doc.isNew && (
           <span className="badge badge--warn" data-testid="library-new">
             NOT SAVED YET

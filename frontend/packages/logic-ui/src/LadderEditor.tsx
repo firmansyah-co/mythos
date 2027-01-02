@@ -36,6 +36,7 @@ import { findBox, type BoxDef } from './ldcatalog';
 import {
   addNetwork,
   moveInstruction,
+  reorderRange,
   check,
   declarationFor,
   declareVariable,
@@ -115,6 +116,22 @@ function networkPou(pou: LdPou, drawn: Drawn): { view: LdPou; dy: number } {
   return { view: { ...pou, elements: [...rails, ...moved], notDrawn: [] }, dy };
 }
 
+function describeConnection(rung: Item[], wire: Wire, drawing: LdPou | null) {
+  const instructions = elementsOf(rung);
+  const from = instructions.find((el) => el.id === wire.from);
+  const to = instructions.find((el) => el.id === wire.to);
+  const rail = (id: number, kind: 'leftPowerRail' | 'rightPowerRail') =>
+    !!drawing?.elements.some((el) => el.localId === id && el.kind === kind);
+  const power =
+    (from ? from.kind !== 'block' || from.powerOut.toUpperCase() === wire.output.toUpperCase() : rail(wire.from, 'leftPowerRail')) &&
+    (to ? to.kind !== 'block' || to.powerIn.toUpperCase() === wire.input.toUpperCase() : rail(wire.to, 'rightPowerRail'));
+  const describe = (el: El | undefined, id: number, pin: string) => {
+    const name = el?.instance || el?.operand || el?.typeName || drawing?.elements.find((e) => e.localId === id)?.variable || '#' + id;
+    return pin ? name + '.' + pin : name;
+  };
+  return { power, label: describe(from, wire.from, wire.output) + ' → ' + describe(to, wire.to, wire.input) };
+}
+
 interface Gap {
   path: number[];
   index: number;
@@ -156,6 +173,16 @@ function gapsOf(rung: Item[], at: Map<number, { x: number; y: number; w: number;
   };
   walk(rung, [], railRight, 50);
   return out.filter((g) => Number.isFinite(g.x) && Number.isFinite(g.y));
+}
+
+type DragOrigin = { path: number[]; index: number; first: number; last: number; el: El };
+
+function dropTarget(from: DragOrigin, gap: Gap) {
+  if (from.path.join() !== gap.path.join())
+    return { error: from.path.length ? 'Use Move branch to move the whole path, or choose a gap in this path.' : 'Choose a gap on the same path.' };
+  const to = gap.index > from.index ? gap.index - 1 : gap.index;
+  if (to < from.first || to > from.last) return { error: 'An instruction cannot move through an output or a branch.' };
+  return { to };
 }
 
 const sameGap = (sel: Sel | null, g: Gap) => sel?.kind === 'gap' && sel.index === g.index && sel.path.join() === g.path.join();
@@ -593,17 +620,22 @@ export function LadderEditor({
     const plan = openPath(rung, s, move);
     if (typeof plan === 'string') return refuse(plan);
     setSel(s);
-    setDraft(cut ? { ...plan, picking: cut, to: cut === 'to' ? null : plan.to, loose: cut } : plan);
+    changeDraft(cut ? { ...plan, picking: cut, to: cut === 'to' ? null : plan.to, loose: cut } : plan);
     if (!cut) link.set(null);
-    setMessage(null);
     root.current?.focus({ preventScroll: true });
   }
+  // A variable attached to a block belongs to a data pin, even when the
+  // block is the first or last instruction of a parallel path.
+  const wire = link.wire;
+  const wireRung = wire && pou?.networks[wire.net]?.rung;
+  const connection = wire && wireRung && describeConnection(wireRung, wire, drawnPou);
   function disconnect() {
-    const w = link.wire;
+    const w = wire;
+    const rung = wireRung;
     if (!w) return;
-    const rung = pou?.networks[w.net]?.rung;
+    root.current?.focus({ preventScroll: true });
     link.set({ ...w, cut: true });
-    if (!rung) return;
+    if (!rung || !connection?.power) return;
     for (const end of ['from', 'to'] as const) {
       const id = end === 'from' ? w.to : w.from;
       const at = locate(rung, id);
@@ -616,8 +648,10 @@ export function LadderEditor({
     }
   }
   function changeDraft(plan: LadderBranch) {
-    setDraft(plan);
-    setMessage(null);
+    const rung = pou?.networks[plan.net]?.rung;
+    const problem = plan.to !== null && rung ? ladderTrack(rung, plan)?.problem(plan.from, plan.to) : null;
+    setDraft(problem ? { ...plan, to: null, picking: 'to', waiting: false } : plan);
+    setMessage(problem ?? null);
   }
   function choose(end: End, index: number) {
     if (!draft || index < 0) return;
@@ -625,13 +659,18 @@ export function LadderEditor({
     const stops = original && ladderTrack(original, draft);
     if (!stops || index > stops.track.length || (end === 'from' && index === stops.track.length)) return refuse('Pick a highlighted point on this path.');
     if (end === 'to' && index <= draft.from) return refuse('Choose a join after the start on this path.');
+    if (end === 'from' && !stops.starts.some((s) => s.value === index)) return refuse('Choose a start with a compatible join.');
+    if (end === 'to') {
+      const problem = stops.problem(draft.from, index);
+      if (problem) return refuse(problem);
+    }
     const loose = draft.loose === end ? undefined : draft.loose;
     const next = {
       ...draft,
       loose,
       waiting: false,
       picking: loose ?? ('to' as const),
-      ...(end === 'from' ? { from: index, to: draft.to !== null && draft.to > index ? draft.to : null } : { to: index }),
+      ...(end === 'from' ? { from: index, to: draft.to !== null && draft.to > index && !stops.problem(index, draft.to) ? draft.to : null } : { to: index }),
     };
     changeDraft(next);
     if (link.wire?.cut && !loose && next.to !== null) finish(next);
@@ -1007,6 +1046,7 @@ export function LadderEditor({
                 }}
                 onStart={(s, move) => startPath(s, move)}
                 onSpan={(first, last) => !pending && startPath({ kind: 'element', pou: pouIndex, net: n, id: first, to: last })}
+                onInvalidDrop={refuse}
                 onReorder={(id, destination) => commit((m) => moveInstruction(m, { kind: 'element', pou: pouIndex, net: n, id, to: null }, destination))}
                 onDrop={(s) => {
                   const fromTree = treeCall.current;
@@ -1032,7 +1072,7 @@ export function LadderEditor({
                 onDelete={() => commit((m) => remove(m, { kind: 'network', pou: pouIndex, net: n }))}
                 onInsertAbove={() => commit((m) => addNetwork(m, pouIndex, n))}
               >
-                {link.wire?.net === n && !draft && <WireTools wire={link.wire} disconnect={disconnect} reconnect={cancel} cancel={cancel} />}
+                {link.wire?.net === n && !draft && <WireTools wire={link.wire} label={connection?.label} disconnect={disconnect} reconnect={cancel} cancel={cancel} />}
                 {!pending && sel?.pou === pouIndex && sel.net === n && sel.kind === 'element' && (
                   <ElementFields
                     key={`${sel.id}`}
@@ -1097,6 +1137,7 @@ function NetworkView({
   onWire,
   onStart,
   onSpan,
+  onInvalidDrop,
   onReorder,
   onDrop,
   onHeader,
@@ -1123,6 +1164,7 @@ function NetworkView({
   onWire: (e: React.MouseEvent) => boolean;
   onStart: (s: Sel, move: boolean) => void;
   onSpan: (first: number, last: number) => void;
+  onInvalidDrop: (reason: string) => void;
   onReorder: (id: number, destination: number) => void;
   onDrop: (s: Sel) => void;
   onHeader: (what: 'title' | 'comment' | 'label', value: string) => void;
@@ -1195,12 +1237,12 @@ function NetworkView({
         })()
       : [];
   const preview = !!draft || !!cut;
-  const start = useRef<{ id: number; pointer: number; x: number; y: number } | null>(null);
+  const start = useRef<(DragOrigin & { pointer: number; x: number; y: number }) | null>(null);
   const suppress = useRef(false);
-  const [dragging, setDragging] = useState<El | null>(null);
+  const [dragging, setDragging] = useState<DragOrigin | null>(null);
   const lifted = new Set<number>();
   const held = draft?.track.held;
-  for (const el of held ? elementsOf(held) : dragging ? [dragging] : []) {
+  for (const el of held ? elementsOf(held) : dragging ? [dragging.el] : []) {
     lifted.add(el.id);
     for (const pin of [...el.inputs, ...el.outputs]) if (pin.varId !== null) lifted.add(pin.varId);
   }
@@ -1241,6 +1283,7 @@ function NetworkView({
   const selectedAt = sel?.kind === 'element' && net.rung ? locate(net.rung, sel.id) : null;
   const serial = selectedAt && net.rung ? seriesAt(net.rung, selectedAt.path) : null;
   const here = selectedAt && serial?.[selectedAt.index];
+  const range = selectedAt && serial && reorderRange(serial, selectedAt.index);
   const nearest = (x: number, y: number) => {
     const bounds = svg?.getBoundingClientRect();
     if (!bounds || !svg || !bounds.width || !bounds.height) return;
@@ -1298,28 +1341,32 @@ function NetworkView({
           if (e.pointerType !== 'mouse' || e.button !== 0 || !net.rung || locked) return;
           const target = (e.target as Element).closest('[data-testid="ld-element"]');
           const id = Number(target?.getAttribute('data-local-id'));
-          if (!target || !elementsOf(net.rung).some((el) => el.id === id && ['block', 'contact'].includes(el.kind))) return;
-          start.current = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY };
+          const origin = target && locate(net.rung, id);
+          if (!origin) return;
+          const series = seriesAt(net.rung, origin.path);
+          const item = series?.[origin.index];
+          const bounds = series && reorderRange(series, origin.index);
+          if (!bounds || item?.t !== 'el') return;
+          start.current = { ...origin, ...bounds, el: item.el, pointer: e.pointerId, x: e.clientX, y: e.clientY };
         }}
         onPointerMove={(e) => {
           const s = start.current;
           if (!s || s.pointer !== e.pointerId || !e.buttons || !net.rung) return;
           if (!dragging) {
             if (Math.hypot(e.clientX - s.x, e.clientY - s.y) < 6) return;
-            const el = elementsOf(net.rung).find((item) => item.id === s.id);
-            if (!el) return;
             e.currentTarget.setPointerCapture(e.pointerId);
             suppress.current = true;
-            setDragging(el);
+            setDragging(s);
           }
           e.currentTarget.style.setProperty('--ld-drag', `translate(${e.clientX - s.x}px, ${e.clientY - s.y - 46}px)`);
           const at = nearest(e.clientX, e.clientY);
+          const to = at && dropTarget(s, at).to;
           e.currentTarget
             .querySelectorAll('.ld-gap')
             .forEach((el) =>
               el.classList.toggle(
                 'ld-target',
-                at !== undefined &&
+                at !== undefined && to !== undefined && to !== s.index &&
                   el.getAttribute('data-path') === at.path.join('.') &&
                   el.getAttribute('data-index') === String(at.index)
               )
@@ -1334,10 +1381,10 @@ function NetworkView({
           stopDrag();
           if (!net.rung || !captured) return;
           const dest = nearest(e.clientX, e.clientY);
-          const before = locate(net.rung, from.id);
-          if (!before || !dest || before.path.join() !== dest.path.join()) return;
-          const to = dest.index > before.index ? dest.index - 1 : dest.index;
-          if (to !== before.index) onReorder(from.id, to);
+          if (!dest) return;
+          const result = dropTarget(from, dest);
+          if (result.to === undefined) return onInvalidDrop(result.error);
+          if (result.to !== from.index) onReorder(from.el.id, result.to);
         }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
@@ -1396,6 +1443,7 @@ function NetworkView({
                     onSpan(a.el.id, b.el.id);
                   }
                 }}
+                display={dragging && (dropTarget(dragging, g).to ?? dragging.index) === dragging.index ? 'none' : undefined}
                 data-path={g.path.join('.')}
                 data-index={g.index}
                 data-selected={sameGap(sel, g) ? 'true' : undefined}
@@ -1451,7 +1499,7 @@ function NetworkView({
           <button
             className="btn"
             type="button"
-            disabled={selectedAt.index === 0}
+            disabled={!range || selectedAt.index === range.first}
             onClick={() => onReorder(here.el.id, selectedAt.index - 1)}
           >
             Move left
@@ -1459,7 +1507,7 @@ function NetworkView({
           <button
             className="btn"
             type="button"
-            disabled={selectedAt.index + 1 === (serial?.length ?? 0)}
+            disabled={!range || selectedAt.index === range.last}
             onClick={() => onReorder(here.el.id, selectedAt.index + 1)}
           >
             Move right

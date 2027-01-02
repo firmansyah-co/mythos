@@ -98,6 +98,7 @@ describe('graphical library declarations use the editable canvas', () => {
     const tap = (el: Element) => act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     tap(byTestId(container, 'fbd-line')!);
     click(container.querySelector('.wire-tools button'));
+    expect(byTestId(container, 'library-check')?.textContent).toBe('DRAFT · NOT CHECKED');
     expect(save.disabled).toBe(true);
     act(() => byTestId(container, 'fbd-editor')!.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true })));
     await settle();
@@ -105,6 +106,7 @@ describe('graphical library declarations use the editable canvas', () => {
     const ports = container.querySelectorAll('[data-testid="wire-port"]');
     tap(ports[0]!);
     tap(ports[1]!);
+    expect(byTestId(container, 'library-check')?.textContent).not.toContain('DRAFT');
     expect(save.disabled).toBe(false);
     click(byTestId(container, 'fbd-undo'));
     expect(container.querySelectorAll('[data-testid="fbd-network-edit"]')).toHaveLength(1);

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent,
 import { Unplug } from 'lucide-react';
 import type { Point, Port } from './BranchRoute';
 
-export type Wire = { from: number; to: number; net: number; cut: boolean; start: Point; end: Point };
+export type Wire = { from: number; to: number; net: number; output: string; input: string; cut: boolean; start: Point; end: Point };
 export function useWire(text: string) {
   const [wire, set] = useState<Wire | null>(null);
   const path = useRef<SVGPathElement | null>(null);
@@ -29,7 +29,11 @@ export function useWire(text: string) {
     path.current = link;
     const start = link.getPointAtLength?.(0) ?? { x: 0, y: 0 };
     const end = link.getPointAtLength?.(link.getTotalLength()) ?? { x: 0, y: 0 };
-    set({ net, from: Number(link.dataset.from), to: Number(link.dataset.to), start, end, cut: false });
+    set({
+      net, from: Number(link.dataset.from), to: Number(link.dataset.to),
+      output: link.dataset.output ?? '', input: link.dataset.input ?? '',
+      start, end, cut: false,
+    });
   }
   // Traverse the same links the pointer can select, including overlapping
   // output branches. Imported networks kept verbatim have no editing tools.
@@ -63,12 +67,13 @@ export function outline(box: Point & { w: number; h: number }, caption: string |
   };
 }
 
-export function WireTools({ wire, disconnect, reconnect, cancel, label, children }: {
+export function WireTools({ wire, disconnect, reconnect, cancel, label, hint, children }: {
   wire: Wire;
   disconnect: () => void;
   reconnect: () => void;
   cancel: () => void;
   label?: string;
+  hint?: string;
   children?: ReactNode;
 }) {
   return (
@@ -77,7 +82,7 @@ export function WireTools({ wire, disconnect, reconnect, cancel, label, children
       {wire.cut ? (
         children ?? (
           <>
-            <span>Tap both ends or drag between them.</span>
+            <span>{hint ?? 'Tap both ends or drag between them.'}</span>
             <button type="button" className="btn btn--primary" onClick={reconnect}>
               Reconnect
             </button>
@@ -98,11 +103,17 @@ export function WireTools({ wire, disconnect, reconnect, cancel, label, children
 
 // A serial link only has its two original sockets. FBD can also offer
 // validated pins. Branch endpoints use BranchRoute instead.
-type Moves = { fixed: Point; ports: Port[]; choose: (value: number) => void };
+type Moves = {
+  fixed: Point;
+  preview?: number;
+  ports: Port[];
+  choose: (value: number) => void;
+  missed: () => void;
+};
 export function LooseWire({ wire, connect, moves }: { wire: Wire; connect: () => void; moves?: Moves }) {
   const [armed, set] = useState<Point | null>(null);
-  const [tip, setTip] = useState<{ point: Point; target?: Port } | null>(null);
-  const origin = useRef<{ id: number; x: number; y: number } | null>(null);
+  const [tip, setTip] = useState<{ point: Point; target?: Port; socket: Point } | null>(null);
+  const origin = useRef<{ id: number; x: number; y: number; socket: Point } | null>(null);
   const dragged = useRef(false);
   const sockets = [wire.start, wire.end];
   const distance = (p: Point, q: Point) => Math.hypot(p.x - q.x, p.y - q.y);
@@ -120,23 +131,26 @@ export function LooseWire({ wire, connect, moves }: { wire: Wire; connect: () =>
         target = p;
       }
     }
-    return { point: target ?? point, target };
+    return { point: target ?? point, target, socket: start.socket };
   };
   // The wire stays attached to the fixed pin. The loose end follows the
   // pointer, even when the drag started at the fixed pin.
-  const anchor = moves?.fixed ?? armed;
+  const anchor = moves?.fixed ?? tip?.socket ?? armed;
+  const target = tip ? tip.target : moves?.ports.find((p) => p.value === moves.preview);
+  const point = tip?.point ?? target;
   return (
     <g className="loose-wire" onClick={(e) => e.stopPropagation()}>
-      {anchor && tip && (
+      {anchor && point && (
         <g pointerEvents="none">
-          <path className="branch-wire" d={`M${anchor.x} ${anchor.y}L${tip.point.x} ${tip.point.y}`} />
-          {!tip.target && <circle className="branch-dot is-armed" cx={tip.point.x} cy={tip.point.y} r="7" />}
+          <path className="branch-wire" data-testid="wire-preview"
+            d={target ? `M${anchor.x} ${anchor.y}H${(anchor.x + point.x) / 2}V${point.y}H${point.x}` : `M${anchor.x} ${anchor.y}L${point.x} ${point.y}`} />
+          {!target && <circle className="branch-dot is-armed" cx={point.x} cy={point.y} r="7" />}
         </g>
       )}
       {moves?.ports.map((p) => (
         <g
           key={p.value}
-          className={tip?.target === p ? 'branch-port is-target' : 'branch-port'}
+          className={target === p ? 'branch-port is-target' : 'branch-port'}
           transform={`translate(${p.x},${p.y})`}
           data-testid="wire-target"
           onClick={() => moves.choose(p.value)}
@@ -157,7 +171,7 @@ export function LooseWire({ wire, connect, moves }: { wire: Wire; connect: () =>
             e.stopPropagation();
             e.currentTarget.setPointerCapture(e.pointerId);
             dragged.current = false;
-            origin.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+            origin.current = { id: e.pointerId, x: e.clientX, y: e.clientY, socket: p };
             if (!armed) set(p);
           }}
           onClick={() => {
@@ -179,20 +193,23 @@ export function LooseWire({ wire, connect, moves }: { wire: Wire; connect: () =>
             dragged.current = true;
             if (drag.target && moves) return moves.choose(drag.target.value);
             const other = i === 0 ? wire.end : wire.start;
-            if (distance(other, drag.point) < Math.min(18, distance(p, drag.point))) connect();
+            if (distance(other, drag.point) < Math.min(18, distance(p, drag.point))) return connect();
+            set(null);
+            moves?.missed();
           }}
           onLostPointerCapture={(e) => {
             if (origin.current?.id !== e.pointerId) return;
             origin.current = null;
             setTip(null);
+            set(null);
           }}
         >
           <circle cx={p.x} cy={p.y} r={Math.min(moves ? 10 : 19, distance(wire.start, wire.end) / 2)} fill="transparent" />
           <circle
             cx={p.x}
             cy={p.y}
-            r={tip && anchor !== p ? 4 : 7}
-            className={'branch-dot' + ((tip ? anchor : armed) === p ? ' is-armed' : '')}
+            r={point && anchor !== p ? 4 : 7}
+            className={'branch-dot' + ((point ? anchor : armed) === p ? ' is-armed' : '')}
           />
         </g>
       ))}

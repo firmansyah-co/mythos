@@ -417,11 +417,45 @@ describe('editing a wire independently of its elements', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(source()).toBe(before);
+    expect(byTestId(container, 'wire-preview')).toBeTruthy();
+    expect(container.querySelector('.loose-wire .is-target title')?.textContent).toContain('IN2');
+    expect(byTestId(container, 'check-summary')?.textContent).toBe('DRAFT · NOT CHECKED');
+    act(() => {
+      select.selectedIndex = 0;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(byTestId(container, 'wire-preview')).toBeNull();
+    expect(container.querySelector('.loose-wire .is-target')).toBeNull();
+    act(() => {
+      select.selectedIndex = 1;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
     const move = container.querySelector('.wire-tools .btn--primary');
     expect(move?.textContent).toBe('Move wire');
     click(move);
+    expect(byTestId(container, 'wire-preview')).toBeNull();
+    expect(byTestId(container, 'check-summary')?.textContent).not.toContain('DRAFT');
     expect(tree(source(), 0)).toBe('AND(IN1:=_, IN2:=pending)');
     expect(container.textContent).toContain('pending is not declared');
+  });
+
+  it('explains why a full AND can only reconnect and leaves its inputs alone', async () => {
+    const { container } = await opened(mixer());
+    const root = editor(container);
+    act(() => root.focus());
+    press('r', { ctrl: true });
+    press('F2', { shift: true });
+    operand('start', true);
+    clickSvg(pinTarget(container, 'IN2'));
+    press('Enter', {}, root);
+    operand('enable', true);
+    const before = source();
+    clickSvg(byTestId(container, 'fbd-line'));
+    click(container.querySelector('.wire-tools button'));
+    expect(byTestId(container, 'wire-tools')?.textContent).toContain('No compatible input is free');
+    expect(byTestId(container, 'wire-target')).toBeNull();
+    click(container.querySelector('.wire-tools .btn--primary'));
+    expect(source()).toBe(before);
   });
 
   it('locks a cut until cancelled or joined, preserves IDs and moves a source in one undo step', async () => {

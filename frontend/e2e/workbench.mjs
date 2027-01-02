@@ -252,6 +252,16 @@ try {
     await move({ x: 2, y: 2 }, 0);
     await sleep(250);
   };
+  // Use the real focus chain: a DOM click followed by editor.focus() masks
+  // lost focus when a toolbar button is replaced by a routing draft.
+  const clickDiagramButton = async (selector) => {
+    const node = `document.querySelector(${JSON.stringify(selector)})`;
+    await evaluate(`${node}.scrollIntoView({block:'nearest',inline:'nearest'}); true`);
+    await sleep(150);
+    const pos = await center(node);
+    if (!await evaluate(`${node}.contains(document.elementFromPoint(${pos.x}, ${pos.y}))`)) throw new Error('Unreachable control ' + selector);
+    await drag(pos, pos);
+  };
   const tapVisible = async (selector) => {
     const point = await evaluate(`(() => {
       const b = document.querySelector(${JSON.stringify(selector)});
@@ -2584,6 +2594,12 @@ END_FUNCTION_BLOCK
     await until(`document.querySelector('[data-testid="check-summary"]')?.getAttribute('data-state') === 'good'`, 3500);
     const contact = (name) => center(`__ld.element('contact', '${name}')`);
     const gap = (i) => center(`document.querySelector('.ld-gap[data-index="${i}"]')`);
+    await drag(await contact('start'), await gap(3), async () => {
+      check('LD does not highlight a drop beyond the coil', await evaluate(`
+        __t.has('.ld-carried') && !__t.has('.ld-target') && getComputedStyle(document.querySelector('.ld-gap[data-index="3"]')).display === 'none'`));
+    });
+    check('LD explains the rejected move and keeps the original order',
+      (await contact('start')).x < (await contact('stop')).x && await evaluate(`__t.has('[data-testid="ld-edit-error"]')`));
     const destination = await gap(2);
     await drag(await contact('start'), destination, async () => {
       const carried = await evaluate(`!!__ld.element('contact','start')?.closest('.ld-carried') &&
@@ -2624,6 +2640,15 @@ END_FUNCTION_BLOCK
     const selectedWire = await evaluate(`__t.has('[data-testid="wire-tools"]')`);
     check('a wire is selectable separately from either contact', selectedWire);
     if (selectedWire) {
+      await clickDiagramButton('.wire-tools button');
+      check('LD labels an open wire as an unchecked draft',
+        await evaluate(`document.querySelector('[data-testid="check-summary"]').textContent === 'DRAFT · NOT CHECKED'`));
+      await chord('Escape', 'Escape', 27, 0);
+      check('Escape immediately after clicking Disconnect restores the LD wire', await evaluate(`!__t.has('.wire-tools, .is-disconnected')`));
+      await evaluate(`(() => {
+        const id = __ld.element('contact','start').dataset.localId;
+        document.querySelector('[data-testid="ld-link"][data-from="' + id + '"]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      })()`);
       await evaluate(`__ld.focus(); __ld.key('Delete'); true`);
       await sleep(200);
       check('disconnect leaves both contacts and two open sockets', await evaluate(`!!__ld.element('contact','start') &&
@@ -2928,6 +2953,16 @@ END_FUNCTION_BLOCK
         document.querySelector('.editor__tools .btn--primary')?.disabled`);
       check(`FBD ${mode}: disconnect keeps the operand and locks Save`, cutting);
       if (cutting) {
+        if (!touch) {
+          await evaluate(`(() => {
+            const picker = document.querySelector('.wire-choose');
+            picker.selectedIndex = 1;
+            picker.dispatchEvent(new Event('change', { bubbles: true }));
+          })()`);
+          await sleep(150);
+          check('FBD previews the selected input without applying it', await pinOfLine() === 'IN1' && await evaluate(`
+            __t.has('[data-testid="wire-preview"]') && document.querySelector('.loose-wire .is-target title').textContent.includes('IN2')`));
+        }
         await shot(`logic-fbd-wire-${mode}`);
         if (touch) await tapVisible('[data-testid="wire-target"]');
         else await drag(await center(`document.querySelector('[data-testid="wire-port"]')`),
@@ -3202,7 +3237,7 @@ END_FUNCTION_BLOCK
   await evaluate(`__s.step('Run')`); await sleep(300);
   await shot('e2e_6l_sfc_editor');
   await evaluate(`__s.step('Pause')`); await sleep(200);
-  await evaluate(`__t.clickTestId('sfc-move-branch'); true`); await sleep(250);
+  await clickDiagramButton('[data-testid="sfc-move-branch"]');
   check('the moving SFC path appears only in the preview', await evaluate(`
     !__t.has('[data-testid="sfc-element"][data-name="Pause"]') && !__s.conditions().includes('Run.T >= T#1s') &&
     [...document.querySelectorAll('.branch-label text')].some(e => e.textContent === 'Pause')`));
@@ -3214,11 +3249,19 @@ END_FUNCTION_BLOCK
     const c = document.querySelector('.sfc-editor__chart').getBoundingClientRect();
     return a.left >= b.left && a.right <= b.right && b.left >= c.left && getComputedStyle(plate).fill !== 'none';
   })()`));
+  await chord('Escape', 'Escape', 27, 0);
+  check('Escape works directly after clicking SFC Move branch', await evaluate(`!__t.has('[data-testid="sfc-branch-draft"]')`));
+  await evaluate(`__s.step('Pause')`); await sleep(200);
+  await clickDiagramButton('[data-testid="sfc-move-branch"]');
   await shot('logic-sfc-move-preview');
   await evaluate(`__s.key('Escape')`); await sleep(200);
   check('Escape restores the SFC step and its transitions', await evaluate(`
     __t.has('[data-testid="sfc-element"][data-name="Pause"]') && __s.conditions().length === 4 &&
     !__t.has('[data-testid="sfc-path-preview"]')`));
+  await evaluate(`__s.pick('[data-testid="sfc-link"]')`); await sleep(200);
+  await clickDiagramButton('.wire-tools button');
+  await chord('Escape', 'Escape', 27, 0);
+  check('Escape works directly after clicking SFC Disconnect', await evaluate(`!__t.has('.wire-tools, .is-disconnected')`));
   await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
   await until('innerWidth === 390', 2000);

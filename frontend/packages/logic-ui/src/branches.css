@@ -35,6 +35,28 @@
 .branch-route {
   flex: 1 1 360px;
 }
+.branch-contents {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.branch-contents summary {
+  color: var(--c-accent);
+  cursor: pointer;
+  padding: 4px;
+}
+.branch-contents ol {
+  margin: 0;
+  padding-inline-start: 1.6em;
+  border-inline-start: 1px solid var(--c-rule);
+}
+.branch-contents li {
+  padding: 3px;
+}
+.branch-contents > ol {
+  max-height: 12rem;
+  overflow: auto;
+}
 .branch-buttons {
   margin-inline-start: auto;
 }
