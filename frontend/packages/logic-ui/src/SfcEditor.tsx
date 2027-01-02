@@ -1,6 +1,6 @@
 import { useBranchGuard, type End } from './BranchRoute';
 import { LooseWire, useWire, WireTools, type Wire } from './WireEdit';
-import { endpoints, firstId, joinBranch, startBranch, type SfcBranch, type Start } from './sfcbranch';
+import { endpoints, firstId, joinBranch, startBranch, withoutBranch, type SfcBranch, type Start } from './sfcbranch';
 import { SfcBranchBar, SfcBranchTrace, type SfcDraft } from './SfcBranch';
 import { BranchChoice } from './BranchDraft';
 import { TextCall } from './CallCatalog';
@@ -653,7 +653,13 @@ function ChartView({
     if (found !== svg) setSvg(found);
     if (now !== box) setBox(now);
   });
-  const placed = place(drawn, live !== null);
+  const moving = draft?.plan.moving;
+  const background = useMemo(() => moving ? withoutBranch(drawn, moving) : null, [drawn, moving]);
+  const chart = background?.chart ?? drawn;
+  const placed = place(chart, live !== null);
+  const visibleDiagnostics = background
+    ? diagnostics.filter((d) => d.element?.local_id == null || !background.lifted.has(d.element.local_id))
+    : diagnostics;
   /** The box of what `id` names: an element, or a row of an action block. */
   const boxOf = (id: number): { x: number; y: number; w: number; h: number } | null => {
     const p = placed.get(id);
@@ -708,7 +714,7 @@ function ChartView({
         onDrop(selectionAt(e.target as Element));
       }}
     >
-      <SfcPouView pou={drawn} live={live} diagnostics={diagnostics} />
+      <SfcPouView pou={chart} live={live} diagnostics={visibleDiagnostics} />
       {svg && (
         <svg
           className="ld-overlay"

@@ -278,6 +278,12 @@ describe('building rungs', () => {
     tap(wire(exit!));
     press('Delete');
     expect(byTestId(container, 'ld-branch-open')).toBeTruthy();
+    for (const id of [first, last]) {
+      expect(container.querySelector(`[data-testid="ld-element"][data-local-id="${id}"]`)).toBeNull();
+      expect(container.querySelector(`[data-testid="ld-link"]:is([data-from="${id}"],[data-to="${id}"])`)).toBeNull();
+    }
+    expect(byTestId(container, 'ld-selected')).toBeNull();
+    expect(byTestId(container, 'ld-path-preview')?.querySelectorAll('.branch-symbol')).toHaveLength(2);
     expect(source()).toBe(before);
     tap(elementOf(container, 'result', 'coil'));
     expect(byTestId(container, 'ld-edit-error')?.textContent).toContain('coil');
@@ -307,9 +313,19 @@ describe('building rungs', () => {
     click(container.querySelector('.ld-branch-draft .btn--primary'));
     expect(rung(source(), 0)).toBe('contact start (coil run | coil lamp)');
     expect(container.querySelector('.ld-selection-tools')?.textContent).toBe('Move branch');
+    const lamp = elementOf(container, 'lamp', 'coil').getAttribute('data-local-id');
+    const before = source();
     click(container.querySelector('.ld-selection-tools button'));
-    expect(byTestId(container, 'ld-path-preview')).toBeTruthy();
+    expect(byTestId(container, 'ld-path-preview')?.querySelector('.branch-label text')?.textContent).toBe('lamp');
+    expect(container.querySelectorAll('[data-testid="ld-element"][data-kind="coil"]')).toHaveLength(1);
+    expect(elementOf(container, 'run', 'coil')).toBeTruthy();
+    expect(container.querySelector(`[data-testid="ld-link"][data-from="${lamp}"]`)).toBeNull();
+    expect(source()).toBe(before);
     press('Escape', {}, root);
+    expect(elementOf(container, 'lamp', 'coil').getAttribute('data-local-id')).toBe(lamp);
+    expect(container.querySelector(`[data-testid="ld-link"][data-from="${lamp}"]`)).toBeTruthy();
+    expect(byTestId(container, 'ld-path-preview')).toBeNull();
+    expect(source()).toBe(before);
     expect(rung(source(), 0)).toBe('contact start (coil run | coil lamp)');
   });
 

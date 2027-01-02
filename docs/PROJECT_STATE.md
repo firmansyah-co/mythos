@@ -299,6 +299,10 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
+- Logic 0.22.1 shows a single [moving path](guides/logic-diagrams.md#route-a-branch)
+  in LD and SFC. The original instructions and their links return on cancel.
+  LD contacts and calls follow the mouse during a reorder. Branch handles and loose
+  wire ends follow the pointer, including when reconnecting FBD pins.
 - Logic 0.22.0 adds [FBD wire editing](guides/logic-diagrams.md#reconnect-an-fbd-wire)
   in programs and library bodies. Move a source to a free input or redirect a single
   assignment, jump or return to another output within the same editable network.

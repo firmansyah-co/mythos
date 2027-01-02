@@ -122,10 +122,17 @@ export function LooseWire({ wire, connect, moves }: { wire: Wire; connect: () =>
     }
     return { point: target ?? point, target };
   };
+  // The wire stays attached to the fixed pin. The loose end follows the
+  // pointer, even when the drag started at the fixed pin.
   const anchor = moves?.fixed ?? armed;
   return (
     <g className="loose-wire" onClick={(e) => e.stopPropagation()}>
-      {anchor && tip && <path className="branch-wire" d={`M${anchor.x} ${anchor.y}L${tip.point.x} ${tip.point.y}`} />}
+      {anchor && tip && (
+        <g pointerEvents="none">
+          <path className="branch-wire" d={`M${anchor.x} ${anchor.y}L${tip.point.x} ${tip.point.y}`} />
+          {!tip.target && <circle className="branch-dot is-armed" cx={tip.point.x} cy={tip.point.y} r="7" />}
+        </g>
+      )}
       {moves?.ports.map((p) => (
         <g
           key={p.value}
@@ -164,6 +171,7 @@ export function LooseWire({ wire, connect, moves }: { wire: Wire; connect: () =>
             if (origin.current?.id === e.pointerId) setTip(track(e));
           }}
           onPointerUp={(e) => {
+            if (origin.current?.id !== e.pointerId) return;
             const drag = track(e);
             origin.current = null;
             setTip(null);
@@ -173,13 +181,19 @@ export function LooseWire({ wire, connect, moves }: { wire: Wire; connect: () =>
             const other = i === 0 ? wire.end : wire.start;
             if (distance(other, drag.point) < Math.min(18, distance(p, drag.point))) connect();
           }}
-          onLostPointerCapture={() => {
+          onLostPointerCapture={(e) => {
+            if (origin.current?.id !== e.pointerId) return;
             origin.current = null;
             setTip(null);
           }}
         >
           <circle cx={p.x} cy={p.y} r={Math.min(moves ? 10 : 19, distance(wire.start, wire.end) / 2)} fill="transparent" />
-          <circle cx={p.x} cy={p.y} r="7" className={'branch-dot' + (armed === p ? ' is-armed' : '')} />
+          <circle
+            cx={p.x}
+            cy={p.y}
+            r={tip && anchor !== p ? 4 : 7}
+            className={'branch-dot' + ((tip ? anchor : armed) === p ? ' is-armed' : '')}
+          />
         </g>
       ))}
     </g>
