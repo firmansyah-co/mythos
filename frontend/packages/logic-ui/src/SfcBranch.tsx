@@ -124,9 +124,21 @@ function MovingPath({ items, x, start, end }: { items: Item[]; x: number; start:
     const actions = item.t === 'step' ? item.step.actions.length : 0;
     return (
       <g key={firstId(item)} className="branch-symbol" data-local-id={firstId(item)} transform={`translate(${x} ${y})`}>
-        {transition ? <path stroke="var(--c-focus)" strokeWidth={4} d="M-14 0H14" /> : <rect x="-45" y="-11" width="90" height="22" />}
-        <DraftLabel text={label} y={transition ? -12 : 0} limit={transition ? 16 : 11} />
-        {actions > 0 && <DraftLabel text={`${actions} action${actions === 1 ? '' : 's'}`} y={20} limit={12} />}
+        {transition ? (
+          <path stroke="var(--c-focus)" strokeWidth={3.5} strokeLinecap="round" d="M-14 0H14" />
+        ) : item.t === 'jump' ? (
+          <>
+            <path d="M-6 -6H6L0 3Z" fill="var(--c-focus)" stroke="var(--c-focus)" strokeLinejoin="round" />
+            <DraftLabel text={label} y={14} limit={12} />
+          </>
+        ) : (
+          <>
+            <rect x="-45" y="-12" width="90" height="24" rx="4" />
+            {item.t === 'step' && item.step.initial && <rect x="-42" y="-9" width="84" height="18" rx="2" fill="none" stroke="var(--c-focus)" />}
+          </>
+        )}
+        {item.t !== 'jump' && <DraftLabel text={label} y={transition ? -12 : 0} limit={transition ? 16 : 11} />}
+        {actions > 0 && <DraftLabel text={`${actions} action${actions === 1 ? '' : 's'}`} y={21} limit={12} />}
       </g>
     );
   });
@@ -172,7 +184,7 @@ export function SfcBranchTrace({ draft: d, placed }: { draft: SfcDraft; placed: 
           <MovingPath items={p.moving.seq} x={x} start={from.y} end={to.y} />
         ) : Math.abs(to.y - from.y) >= 52 && (
           <g className="branch-symbol" transform={`translate(${x} ${(from.y + to.y) / 2})`}>
-            {p.alt ? <path stroke="var(--c-focus)" strokeWidth={4} d="M-14 0H14" /> : <rect x="-34" y="-10" width="68" height="20" />}
+            {p.alt ? <path stroke="var(--c-focus)" strokeWidth={3.5} strokeLinecap="round" d="M-14 0H14" /> : <rect x="-34" y="-11" width="68" height="22" rx="4" />}
             <DraftLabel text={p.field} y={p.alt ? -12 : 0} limit={p.alt ? 14 : 8} />
             {p.extra > 0 && <DraftLabel text={`+${p.extra}`} y={p.alt ? 12 : 20} limit={6} />}
           </g>

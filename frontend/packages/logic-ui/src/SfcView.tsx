@@ -28,6 +28,7 @@
 //   condition; a forced value is marked FORCED where it is drawn.
 
 import type { ReactNode } from 'react';
+import { CommentSymbol } from './DiagramSymbols';
 import { DiffMark, type DiffMarks } from './DiffMark';
 import type { ChartProbe, Diagnostic, WatchedValue } from './bridge';
 import { actionText, conditionText, type SfcAction, type SfcElement, type SfcPou } from './sfc';
@@ -300,8 +301,12 @@ function StepView({ p, live }: { p: Placed; live: SfcLive | null }) {
   const read = stepState(live, e.localId);
   const stroke = STEP_STROKE[read.state];
   const status = read.state === 'active' ? `T ${read.time}` : read.state === 'unknown' ? 'UNKNOWN' : '';
+  const r = 4;
+  const capH = 3.5;
+  const capPath = `M${box.x + r} ${box.y}H${box.x + box.w - r}Q${box.x + box.w} ${box.y} ${box.x + box.w} ${box.y + capH}H${box.x}Q${box.x} ${box.y} ${box.x + r} ${box.y}Z`;
   return (
     <g
+      className="logic-step"
       data-testid="sfc-element"
       data-kind="step"
       data-local-id={e.localId}
@@ -316,15 +321,27 @@ function StepView({ p, live }: { p: Placed; live: SfcLive | null }) {
         y={box.y}
         width={box.w}
         height={box.h}
+        rx={r}
         fill={read.state === 'active' ? 'var(--c-good-soft)' : 'var(--c-surface)'}
         stroke={stroke}
-        strokeWidth={read.state === 'active' ? 3 : 1.5}
+        strokeWidth={read.state === 'active' ? 3 : 1.6}
         strokeDasharray={read.state === 'unknown' ? '2 3' : undefined}
       />
+      {read.state === 'none' && !e.initial && <path d={capPath} fill="var(--logic-header-bar)" />}
       {e.initial && (
-        <rect data-testid="sfc-initial-frame" x={box.x + 4} y={box.y + 4} width={box.w - 8} height={box.h - 8} fill="none" stroke={stroke} />
+        <rect
+          data-testid="sfc-initial-frame"
+          x={box.x + 4}
+          y={box.y + 4}
+          width={box.w - 8}
+          height={box.h - 8}
+          rx={2}
+          fill={read.state === 'active' ? 'none' : 'var(--logic-step-initial)'}
+          stroke={stroke}
+          strokeWidth={1.35}
+        />
       )}
-      <text x={p.axis} y={box.y + 17} textAnchor="middle" style={TEXT}>
+      <text x={p.axis} y={status || read.forced ? box.y + 17 : box.y + box.h / 2 + 4} textAnchor="middle" style={{ ...TEXT, fontWeight: 650 }}>
         {e.name}
       </text>
       {(status !== '' || read.forced) && (
@@ -349,11 +366,15 @@ function TransitionView({ p, live }: { p: Placed; live: SfcLive | null }) {
   const read = conditionState(live, e.localId);
   const condition = conditionText(e.condition);
   const bar = box.y + TRANSITION_H / 2;
+  const priorityText = p.priority !== null && p.priority !== undefined ? String(e.priority) : null;
+  const priorityW = priorityText ? Math.max(16, priorityText.length * 7 + 8) : 0;
   return (
     <g data-testid="sfc-element" data-kind="transition" data-local-id={e.localId} data-state={read.state} data-forced={read.forced ? 'true' : undefined}>
       <title>{`transition ${e.localId}: ${condition}${
         e.priority !== null && p.priority === null ? ` (priority ${e.priority} not used: the transition follows no selection divergence)` : ''
       }`}</title>
+      {/* Keep the vertical sequence flow connected cleanly through the horizontal transition bar. */}
+      <path d={`M${axis} ${box.y}V${box.y + TRANSITION_H}`} fill="none" stroke="var(--c-text)" strokeWidth={1.5} />
       <line
         data-testid="sfc-transition-bar"
         x1={axis - BAR_W / 2}
@@ -361,13 +382,31 @@ function TransitionView({ p, live }: { p: Placed; live: SfcLive | null }) {
         y1={bar}
         y2={bar}
         stroke={CONDITION_STROKE[read.state]}
-        strokeWidth={read.state === 'true' ? 5 : 3}
+        strokeWidth={read.state === 'true' ? 5 : 3.5}
+        strokeLinecap="round"
         strokeDasharray={CONDITION_DASH[read.state]}
       />
-      {p.priority !== null && p.priority !== undefined && (
-        <text data-testid="sfc-priority" x={axis - BAR_W / 2 - 6} y={bar + 4} textAnchor="end" style={{ ...TEXT, fill: 'var(--c-text-muted)' }}>
-          {e.priority}
-        </text>
+      {priorityText !== null && (
+        <>
+          <rect
+            x={axis - BAR_W / 2 - 4 - priorityW}
+            y={bar - 8}
+            width={priorityW}
+            height={16}
+            rx={3}
+            fill="var(--logic-header)"
+            stroke="var(--c-rule)"
+          />
+          <text
+            data-testid="sfc-priority"
+            x={axis - BAR_W / 2 - 4 - priorityW / 2}
+            y={bar + 4}
+            textAnchor="middle"
+            style={{ ...TEXT, fill: 'var(--c-text-muted)', fontWeight: 600 }}
+          >
+            {e.priority}
+          </text>
+        </>
       )}
       <text data-testid="sfc-condition" x={axis + BAR_W / 2 + 8} y={bar + 4} style={TEXT}>
         {shorten(condition)}
@@ -392,7 +431,7 @@ function ActionBlockView({ p, live }: { p: Placed; live: SfcLive | null }) {
   const { e, box } = p;
   const columns = p.columns ?? { qualifier: 30, action: 60, value: 0 };
   return (
-    <g data-testid="sfc-element" data-kind="actionBlock" data-local-id={e.localId}>
+    <g className="logic-actions" data-testid="sfc-element" data-kind="actionBlock" data-local-id={e.localId}>
       <title>{`action block ${e.localId}`}</title>
       {e.actions.map((a, i) => {
         const y = box.y + i * ROW_H;
@@ -408,7 +447,7 @@ function ActionBlockView({ p, live }: { p: Placed; live: SfcLive | null }) {
             data-forced={read.forced ? 'true' : undefined}
           >
             <title>{`${qualifierText(a)} ${what}`}</title>
-            <rect x={box.x} y={y} width={columns.qualifier} height={ROW_H} fill="var(--c-surface)" stroke="var(--c-text)" />
+            <rect x={box.x} y={y} width={columns.qualifier} height={ROW_H} fill="var(--logic-qualifier-bg)" stroke="var(--c-text)" strokeWidth={1.3} />
             <rect
               x={box.x + columns.qualifier}
               y={y}
@@ -416,11 +455,12 @@ function ActionBlockView({ p, live }: { p: Placed; live: SfcLive | null }) {
               height={ROW_H}
               fill={read.state === 'on' ? 'var(--c-good-soft)' : 'var(--c-surface)'}
               stroke="var(--c-text)"
+              strokeWidth={1.3}
             />
-            <text data-testid="sfc-qualifier" x={box.x + columns.qualifier / 2} y={y + 14} textAnchor="middle" style={TEXT}>
+            <text data-testid="sfc-qualifier" x={box.x + columns.qualifier / 2} y={y + 14} textAnchor="middle" style={{ ...TEXT, fontWeight: 650 }}>
               {qualifierText(a)}
             </text>
-            <text data-testid="sfc-action-text" x={box.x + columns.qualifier + 5} y={y + 14} style={TEXT}>
+            <text data-testid="sfc-action-text" x={box.x + columns.qualifier + 6} y={y + 14} style={TEXT}>
               {shorten(what)}
             </text>
             {read.state !== 'none' && (
@@ -432,6 +472,7 @@ function ActionBlockView({ p, live }: { p: Placed; live: SfcLive | null }) {
                   height={ROW_H}
                   fill="var(--c-surface)"
                   stroke="var(--c-text)"
+                  strokeWidth={1.3}
                 />
                 <text
                   data-testid="sfc-action-value"
@@ -461,31 +502,41 @@ function ElementView({ p, live }: { p: Placed; live: SfcLive | null }) {
       return <TransitionView p={p} live={live} />;
     case 'actionBlock':
       return <ActionBlockView p={p} live={live} />;
-    case 'jumpStep':
+    case 'jumpStep': {
+      const target = e.target ?? '';
+      const badgeW = Math.max(32, target.length * CHAR + 14);
       return (
-        <g data-testid="sfc-element" data-kind="jumpStep" data-local-id={e.localId} data-target={e.target ?? ''}>
-          <title>{`jump to step ${e.target ?? ''}`}</title>
-          <path d={`M${axis - 7} ${box.y}H${axis + 7}L${axis} ${box.y + 12}Z`} fill="var(--c-text)" stroke="var(--c-text)" />
-          <text x={axis + 12} y={box.y + 11} style={TEXT}>
-            {e.target}
+        <g data-testid="sfc-element" data-kind="jumpStep" data-local-id={e.localId} data-target={target}>
+          <title>{`jump to step ${target}`}</title>
+          <path d={`M${axis} ${box.y}V${box.y + 8}`} fill="none" stroke="var(--c-text)" strokeWidth={1.6} />
+          <path
+            d={`M${axis - 6} ${box.y + 6}H${axis + 6}L${axis} ${box.y + 15}Z`}
+            fill="var(--c-text)"
+            stroke="var(--c-text)"
+            strokeWidth={1.2}
+            strokeLinejoin="round"
+          />
+          <rect x={axis + 10} y={box.y + 1} width={badgeW} height={18} rx={4} fill="var(--logic-jump-bg)" stroke="var(--c-rule)" />
+          <text x={axis + 10 + badgeW / 2} y={box.y + 14} textAnchor="middle" style={{ ...TEXT, fontWeight: 650 }}>
+            {target}
           </text>
         </g>
       );
+    }
     case 'comment':
       return (
         <g data-testid="sfc-element" data-kind="comment" data-local-id={e.localId}>
-          <rect x={box.x} y={box.y} width={box.w} height={box.h} fill="none" stroke="var(--c-text-faint)" strokeDasharray="2 2" />
-          <text x={box.x + 4} y={box.y + 14} style={{ ...TEXT, fill: 'var(--c-text-muted)' }}>
-            {e.text}
-          </text>
+          <CommentSymbol x={box.x} y={box.y} w={box.w} h={box.h} text={e.text} />
         </g>
       );
     default:
       return (
         <g data-testid="sfc-element" data-kind={e.kind} data-local-id={e.localId}>
           <title>{`${e.kind} ${e.localId}`}</title>
-          <line x1={box.x} x2={box.x + box.w} y1={box.y} y2={box.y} stroke="var(--c-text)" strokeWidth={1.5} />
-          {isDouble(e) && <line x1={box.x} x2={box.x + box.w} y1={box.y + DOUBLE} y2={box.y + DOUBLE} stroke="var(--c-text)" strokeWidth={1.5} />}
+          <line x1={box.x} x2={box.x + box.w} y1={box.y} y2={box.y} stroke="var(--c-text)" strokeLinecap="round" strokeWidth={isDouble(e) ? 2.4 : 2.2} />
+          {isDouble(e) && (
+            <line x1={box.x} x2={box.x + box.w} y1={box.y + DOUBLE} y2={box.y + DOUBLE} stroke="var(--c-text)" strokeLinecap="round" strokeWidth={2.4} />
+          )}
         </g>
       );
   }
@@ -592,6 +643,7 @@ export function SfcPouView({ pou, live, diagnostics, changes }: { changes?: Diff
           y={m.box.y - 4}
           width={m.box.w + 8}
           height={m.box.h + 8}
+          rx={4}
           fill="none"
           stroke="var(--c-bad)"
           strokeWidth={2}

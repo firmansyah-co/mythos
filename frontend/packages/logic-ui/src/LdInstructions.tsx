@@ -9,6 +9,7 @@
 import { useMemo, type DragEvent } from 'react';
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
 import { Star, X } from 'lucide-react';
+import { InstructionSymbol } from './DiagramSymbols';
 import { GROUPS, type BoxDef } from './ldcatalog';
 import { STANDARD_BOXES, type Spec } from './ldedit';
 import { LIBRARY_GROUP, libraryBoxes, NO_BLOCKS, twinsOf, twinsWords, type LibraryBoxes } from './libraryblocks';
@@ -245,10 +246,9 @@ export function InstructionButton({ x, where, kit = LD_KIT }: { x: AnyInstructio
         title={`${x.name}${x.key ? ` (${x.key})` : ''}`}
         aria-label={x.name}
       >
-        {/* The symbol is a picture of the instruction, drawn by the style sheet like an icon: its
-            name is what is read and spoken, and the label a voice command uses (WCAG 2.5.3
-            counts every text node in the button as part of its label). */}
-        <span className="mono ld-instruction__symbol" data-symbol={x.symbol} aria-hidden />
+        {/* The symbol is drawn as an icon without visible text nodes: its name stays the only
+            accessible label (WCAG 2.5.3 counts every text node in the button as part of its label). */}
+        <InstructionSymbol id={x.id} symbol={x.symbol} language={p} />
         {where === 'palette' && <span className="ld-instruction__name">{x.name}</span>}
       </button>
       <button

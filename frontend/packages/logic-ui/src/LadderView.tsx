@@ -19,6 +19,7 @@
 // - under a contact or a coil, its variable's value; a forced variable is marked FORCED.
 
 import type { ReactNode } from 'react';
+import { BitSymbol, BlockFrame, CommentSymbol, JumpSymbol, LabelSymbol, ReturnSymbol, VariableTag } from './DiagramSymbols';
 import { DiffMark, type DiffMarks } from './DiffMark';
 import type { Diagnostic, PowerProbe, WatchedValue } from './bridge';
 import { networks, type LdElement, type LdPou } from './ladder';
@@ -153,44 +154,6 @@ function sizeOf(e: LdElement, body: { top: number; bottom: number }): { w: numbe
   }
 }
 
-function Contact({ e, w, h, stroke }: { e: LdElement; w: number; h: number; stroke: string }) {
-  const [a, b, m] = [e.x + w / 3, e.x + (2 * w) / 3, e.y + h / 2];
-  const mark = e.edge === 'rising' ? 'P' : e.edge === 'falling' ? 'N' : null;
-  return (
-    <>
-      <path d={`M${e.x} ${m}H${a}M${a} ${e.y}V${e.y + h}M${b} ${e.y}V${e.y + h}M${b} ${m}H${e.x + w}`} fill="none" stroke={stroke} strokeWidth={2} />
-      {e.negated && <path d={`M${a + 2} ${e.y + h - 2}L${b - 2} ${e.y + 2}`} stroke={stroke} strokeWidth={1.5} />}
-      {mark && (
-        <text x={e.x + w / 2} y={m + 4} textAnchor="middle" style={TEXT}>
-          {mark}
-        </text>
-      )}
-    </>
-  );
-}
-
-function CoilSymbol({ e, w, h, stroke }: { e: LdElement; w: number; h: number; stroke: string }) {
-  const [a, b, m, r] = [e.x + w / 3, e.x + (2 * w) / 3, e.y + h / 2, h / 2];
-  const mark =
-    e.storage === 'set' ? 'S' : e.storage === 'reset' ? 'R' : e.edge === 'rising' ? 'P' : e.edge === 'falling' ? 'N' : null;
-  return (
-    <>
-      <path
-        d={`M${e.x} ${m}H${a}M${a + r / 2} ${e.y}A${r} ${r} 0 0 0 ${a + r / 2} ${e.y + h}M${b - r / 2} ${e.y}A${r} ${r} 0 0 1 ${b - r / 2} ${e.y + h}M${b} ${m}H${e.x + w}`}
-        fill="none"
-        stroke={stroke}
-        strokeWidth={2}
-      />
-      {e.negated && <path d={`M${a + 3} ${e.y + h - 3}L${b - 3} ${e.y + 3}`} stroke={stroke} strokeWidth={1.5} />}
-      {mark && (
-        <text x={e.x + w / 2} y={m + 4} textAnchor="middle" style={TEXT}>
-          {mark}
-        </text>
-      )}
-    </>
-  );
-}
-
 /** One element: its symbol, its text, its live state and value. */
 function ElementView({
   e,
@@ -216,80 +179,89 @@ function ElementView({
   switch (e.kind) {
     case 'leftPowerRail':
     case 'rightPowerRail':
-      symbol = <rect x={e.x} y={e.y} width={w} height={h} fill="var(--c-text)" />;
+      symbol = <rect x={e.x} y={e.y} width={w} height={h} rx={1.5} fill="var(--c-text)" />;
       break;
     case 'contact':
-      symbol = <Contact e={e} w={w} h={h} stroke={stroke} />;
-      caption = e.variable;
-      break;
     case 'coil':
-      symbol = <CoilSymbol e={e} w={w} h={h} stroke={stroke} />;
+      symbol = (
+        <BitSymbol
+          bit={{ kind: e.kind, negated: e.negated, edge: e.edge, storage: e.storage }}
+          x={e.x}
+          y={e.y}
+          w={w}
+          h={h}
+          stroke={stroke}
+          fill={state === 'on' ? 'var(--c-good-soft)' : undefined}
+          describe
+        />
+      );
       caption = e.variable;
       break;
-    case 'block':
+    case 'block': {
+      const pinY = (i: number) => e.y + 30 + 20 * i;
       symbol = (
         <>
-          <rect x={e.x} y={e.y} width={w} height={h} fill="var(--c-surface)" stroke="var(--c-text)" />
-          <text x={e.x + w / 2} y={e.y + 14} textAnchor="middle" style={TEXT}>
-            {e.typeName}
-          </text>
+          <BlockFrame x={e.x} y={e.y} w={w} h={h} name={e.typeName} isFunctionBlock={!!e.instanceName} />
           {e.inputs.map((pin, i) => (
-            <text key={`in${i}`} x={e.x + 4} y={e.y + 34 + 20 * i} style={TEXT}>
-              {pin.negated ? `¬${pin.formal ?? ''}` : pin.formal}
-              {pin.expression !== null && pin.connections.length === 0 ? ` := ${pin.expression}` : ''}
-            </text>
+            <g key={`in${i}`} data-negated={pin.negated ? 'true' : undefined}>
+              {pin.negated ? (
+                <circle cx={e.x - 3.5} cy={pinY(i)} r={3.5} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.45} />
+              ) : (
+                <path d={`M${e.x - 3} ${pinY(i)}H${e.x}`} stroke="var(--c-text)" strokeWidth={1.6} />
+              )}
+              <text x={e.x + 4} y={pinY(i) + 4} style={TEXT}>
+                {pin.formal}
+                {pin.expression !== null && pin.connections.length === 0 && (
+                  <>
+                    <tspan style={{ fill: 'var(--c-text-faint)' }}>{' := '}</tspan>
+                    <tspan style={{ fill: 'var(--c-text-muted)' }}>{pin.expression}</tspan>
+                  </>
+                )}
+              </text>
+            </g>
           ))}
           {e.outputs.map((pin, i) => (
-            <text key={`out${i}`} x={e.x + w - 4} y={e.y + 34 + 20 * i} textAnchor="end" style={TEXT}>
-              {pin.negated ? `¬${pin.formal}` : pin.formal}
-            </text>
+            <g key={`out${i}`} data-negated={pin.negated ? 'true' : undefined}>
+              {pin.negated ? (
+                <circle cx={e.x + w + 3.5} cy={pinY(i)} r={3.5} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.45} />
+              ) : (
+                <path d={`M${e.x + w} ${pinY(i)}H${e.x + w + 3}`} stroke="var(--c-text)" strokeWidth={1.6} />
+              )}
+              <text x={e.x + w - 4} y={pinY(i) + 4} textAnchor="end" style={TEXT}>
+                {pin.formal}
+              </text>
+            </g>
           ))}
         </>
       );
       caption = e.instanceName;
       break;
+    }
     case 'inVariable':
     case 'outVariable':
     case 'inOutVariable':
       symbol = (
-        <>
-          <rect x={e.x} y={e.y} width={w} height={h} rx={8} fill="var(--c-surface)" stroke="var(--c-text)" />
-          <text x={e.x + w / 2} y={e.y + h / 2 + 4} textAnchor="middle" style={TEXT}>
-            {e.negated ? `NOT ${e.variable ?? ''}` : e.variable}
-          </text>
-        </>
+        <VariableTag
+          kind={e.kind}
+          x={e.x}
+          y={e.y}
+          w={w}
+          h={h}
+          label={e.negated ? `NOT ${e.variable ?? ''}` : (e.variable ?? '')}
+        />
       );
       break;
     case 'label':
-      symbol = (
-        <text x={e.x} y={e.y + h / 2 + 4} style={TEXT}>
-          {e.label}:
-        </text>
-      );
+      symbol = <LabelSymbol x={e.x} y={e.y} w={w} h={h} label={e.label} />;
       break;
     case 'jump':
-      symbol = (
-        <text x={e.x} y={e.y + h / 2 + 4} style={TEXT}>
-          {`>> ${e.label ?? ''}`}
-        </text>
-      );
+      symbol = <JumpSymbol x={e.x} y={e.y} w={w} h={h} label={e.label} stroke={stroke} />;
       break;
     case 'return':
-      symbol = (
-        <text x={e.x} y={e.y + h / 2 + 4} style={TEXT}>
-          {'<RETURN>'}
-        </text>
-      );
+      symbol = <ReturnSymbol x={e.x} y={e.y} w={w} h={h} stroke={stroke} />;
       break;
     case 'comment':
-      symbol = (
-        <>
-          <rect x={e.x} y={e.y} width={w} height={h} fill="none" stroke="var(--c-text-faint)" strokeDasharray="2 2" />
-          <text x={e.x + 4} y={e.y + 14} style={{ ...TEXT, fill: 'var(--c-text-muted)' }}>
-            {e.text}
-          </text>
-        </>
-      );
+      symbol = <CommentSymbol x={e.x} y={e.y} w={w} h={h} text={e.text} />;
       break;
   }
   const value = state === 'not-executed' ? null : valueText(e, live, own.state);
@@ -311,7 +283,12 @@ function ElementView({
       )}
       {symbol}
       {caption && (
-        <text x={e.x + w / 2} y={e.y - 4} textAnchor="middle" style={TEXT}>
+        <text
+          x={e.x + w / 2}
+          y={e.y - 5}
+          textAnchor="middle"
+          style={e.kind === 'block' ? { ...TEXT, fill: 'var(--c-accent)', fontWeight: 600 } : TEXT}
+        >
           {caption}
         </text>
       )}
@@ -403,6 +380,7 @@ export function PouView({
   const links: ReactNode[] = [];
   const junctions: ReactNode[] = [];
   const carried: ReactNode[] = [];
+  const fanout = new Map<string, Array<{ x: number; y: number; endY: number; state: LiveState }>>();
   for (const e of elements) {
     e.inputs.forEach((input, index) => {
       // Where the links into this input join: the right-most point where one turns to it.
@@ -434,6 +412,12 @@ export function PouView({
         // A link is of the rung of the element it reaches, or, to the right rail, of its source.
         const rung = rungOf(e.localId) ?? rungOf(c.from);
         const state = powerState(moving ? null : live, rung, c.from, { output });
+        if (!moving && from.kind !== 'leftPowerRail') {
+          const key = `${c.from}.${output}`;
+          const list = fanout.get(key) ?? [];
+          list.push({ x: start.y === end.y ? end.x : mid, y: start.y, endY: end.y, state });
+          fanout.set(key, list);
+        }
         (moving ? carried : links).push(
           <g key={`${c.from}.${output}>${e.localId}.${index}`}>
             <path className="wire-hit" d={d} />
@@ -459,21 +443,34 @@ export function PouView({
         const formal = (input.formal ?? '').toUpperCase();
         const state = powerState(live, rungOf(e.localId), e.localId, { input: formal });
         junctions.push(
-          <path
-            key={`junction>${e.localId}.${index}`}
-            data-testid="ld-junction"
-            data-to={e.localId}
-            data-input={formal}
-            data-state={state}
-            d={`M${joinX} ${end.y}H${end.x}`}
-            fill="none"
-            stroke={STROKE[state]}
-            strokeWidth={state === 'on' ? 3 : 1.5}
-            strokeDasharray={DASH[state]}
-          />
+          <g key={`junction>${e.localId}.${index}`}>
+            <path
+              data-testid="ld-junction"
+              data-to={e.localId}
+              data-input={formal}
+              data-state={state}
+              d={`M${joinX} ${end.y}H${end.x}`}
+              fill="none"
+              stroke={STROKE[state]}
+              strokeWidth={state === 'on' ? 3 : 1.5}
+              strokeDasharray={DASH[state]}
+            />
+            <circle cx={joinX} cy={end.y} r={state === 'on' ? 3.2 : 2.6} fill={STROKE[state]} aria-hidden />
+          </g>
         );
       }
     });
+  }
+  for (const [key, branches] of fanout) {
+    if (branches.length < 2) continue;
+    const turned = branches.filter((b) => b.endY !== b.y);
+    if (!turned.length) continue;
+    const seen = new Set<number>();
+    for (const b of turned) {
+      if (seen.has(b.x)) continue;
+      seen.add(b.x);
+      junctions.push(<circle key={`fork:${key}:${b.x}`} cx={b.x} cy={b.y} r={b.state === 'on' ? 3.2 : 2.6} fill={STROKE[b.state]} aria-hidden />);
+    }
   }
 
   const left = Math.min(0, ...elements.map((e) => e.x)) - 30;
@@ -547,6 +544,7 @@ export function PouView({
             y={y - 4}
             width={w + 8}
             height={h + 8}
+            rx={4}
             fill="none"
             stroke="var(--c-bad)"
             strokeWidth={2}

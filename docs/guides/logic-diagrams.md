@@ -2,6 +2,9 @@
 
 ## In the editor
 
+- LD, FBD and SFC share vector IEC 61131-3 symbols across the canvas, favourites
+  bar, Instructions card and moving-branch previews. Static symbols follow theme
+  tokens and keep live power, forced and fault colours distinct.
 - In LD or FBD select an insertion point, then choose **Fn** or press **Shift+F5**.
   Search by name, FC, FB or package. The picker shows the input and output pins.
   Recent calls and stars are local to this browser and project. You can also drag a
