@@ -69,21 +69,21 @@
               <expression>blink</expression>
             </outVariable>
             <comment localId="82" height="24" width="200"><position x="0" y="90"/><content><xhtml:p xmlns:xhtml="http://www.w3.org/1999/xhtml"></xhtml:p></content><addData><data name="urn:mythos:logic:ld-network" handleUnknown="preserve"><network xmlns="urn:mythos:logic:ld-network" title="The second timer"/></data></addData></comment>
-            <block localId="21" width="130" height="60" typeName="TON" instanceName="t2"><position x="130" y="140"/><inputVariables><variable formalParameter="IN"><connectionPointIn><relPosition x="0" y="30"/><connection refLocalId="20"/></connectionPointIn></variable><variable formalParameter="PT"><connectionPointIn><relPosition x="0" y="50"/><expression>T#40ms</expression></connectionPointIn></variable></inputVariables><inOutVariables/><outputVariables><variable formalParameter="Q"><connectionPointOut><relPosition x="130" y="30"/></connectionPointOut></variable></outputVariables></block>
+            <block localId="21" width="130" height="70" typeName="TON" instanceName="t2"><position x="130" y="140"/><inputVariables><variable formalParameter="IN"><connectionPointIn><relPosition x="0" y="30"/><connection refLocalId="20"/></connectionPointIn></variable><variable formalParameter="PT"><connectionPointIn><relPosition x="0" y="60"/><expression>T#40ms</expression></connectionPointIn></variable></inputVariables><inOutVariables/><outputVariables><variable formalParameter="Q"><connectionPointOut><relPosition x="130" y="30"/></connectionPointOut></variable></outputVariables></block>
             <inVariable localId="20" width="60" height="20"><position x="0" y="160"/><connectionPointOut><relPosition x="60" y="10"/></connectionPointOut><expression>blink</expression></inVariable>
             <outVariable localId="81" width="60" height="20"><position x="350" y="160"/><connectionPointIn><relPosition x="0" y="10"/><connection refLocalId="21" formalParameter="Q"/></connectionPointIn><expression>pulse</expression></outVariable>
             <inVariable localId="30">
-              <position x="0" y="230"/>
+              <position x="0" y="240"/>
               <connectionPointOut/>
               <expression>blink</expression>
             </inVariable>
             <inVariable localId="36">
-              <position x="0" y="290"/>
+              <position x="0" y="300"/>
               <connectionPointOut/>
               <expression>done</expression>
             </inVariable>
             <block localId="31" typeName="CTU" instanceName="c">
-              <position x="240" y="230"/>
+              <position x="240" y="240"/>
               <inputVariables>
                 <variable formalParameter="CU"><connectionPointIn><connection refLocalId="30"/></connectionPointIn></variable>
                 <variable formalParameter="R"><connectionPointIn><connection refLocalId="36"/></connectionPointIn></variable>
@@ -96,22 +96,22 @@
               </outputVariables>
             </block>
             <outVariable localId="34">
-              <position x="360" y="230"/>
+              <position x="360" y="240"/>
               <connectionPointIn><connection refLocalId="31" formalParameter="Q"/></connectionPointIn>
               <expression>done</expression>
             </outVariable>
             <outVariable localId="35">
-              <position x="360" y="270"/>
+              <position x="360" y="280"/>
               <connectionPointIn><connection refLocalId="31" formalParameter="CV"/></connectionPointIn>
               <expression>count</expression>
             </outVariable>
             <inVariable localId="40">
-              <position x="0" y="340"/>
+              <position x="0" y="350"/>
               <connectionPointOut/>
               <expression>done</expression>
             </inVariable>
             <block localId="41" typeName="XOR">
-              <position x="120" y="340"/>
+              <position x="120" y="350"/>
               <inputVariables>
                 <variable formalParameter="IN1"><connectionPointIn><connection refLocalId="40"/></connectionPointIn></variable>
                 <variable formalParameter="IN2"><connectionPointIn><connection refLocalId="41"/></connectionPointIn></variable>
@@ -122,17 +122,17 @@
               </outputVariables>
             </block>
             <outVariable localId="42">
-              <position x="240" y="340"/>
+              <position x="240" y="350"/>
               <connectionPointIn><connection refLocalId="41"/></connectionPointIn>
               <expression>toggle</expression>
             </outVariable>
             <inVariable localId="50">
-              <position x="0" y="430"/>
+              <position x="0" y="440"/>
               <connectionPointOut/>
               <expression>count</expression>
             </inVariable>
             <block localId="51" typeName="INT_TO_REAL">
-              <position x="120" y="430"/>
+              <position x="120" y="440"/>
               <inputVariables>
                 <variable formalParameter="IN"><connectionPointIn><connection refLocalId="50"/></connectionPointIn></variable>
               </inputVariables>
@@ -142,7 +142,7 @@
               </outputVariables>
             </block>
             <block localId="52" typeName="MUL">
-              <position x="240" y="430"/>
+              <position x="240" y="440"/>
               <inputVariables>
                 <variable formalParameter="IN1"><connectionPointIn><connection refLocalId="51"/></connectionPointIn></variable>
                 <variable formalParameter="IN2"><connectionPointIn><expression>0.5</expression></connectionPointIn></variable>
@@ -153,39 +153,39 @@
               </outputVariables>
             </block>
             <connector localId="53" name="LVL">
-              <position x="360" y="430"/>
+              <position x="360" y="440"/>
               <connectionPointIn><connection refLocalId="52"/></connectionPointIn>
             </connector>
             <continuation localId="54" name="LVL">
-              <position x="0" y="470"/>
+              <position x="0" y="480"/>
               <connectionPointOut/>
             </continuation>
             <outVariable localId="55">
-              <position x="120" y="470"/>
+              <position x="120" y="480"/>
               <connectionPointIn><connection refLocalId="54"/></connectionPointIn>
               <expression>level</expression>
             </outVariable>
             <inVariable localId="60">
-              <position x="0" y="520"/>
+              <position x="0" y="530"/>
               <connectionPointOut/>
               <expression>toggle</expression>
             </inVariable>
             <jump localId="61" label="SKIP">
-              <position x="120" y="520"/>
+              <position x="120" y="530"/>
               <connectionPointIn><connection refLocalId="60"/></connectionPointIn>
             </jump>
             <inVariable localId="70">
-              <position x="0" y="570"/>
+              <position x="0" y="580"/>
               <connectionPointOut/>
               <expression>steps</expression>
             </inVariable>
             <inVariable localId="72">
-              <position x="0" y="610"/>
+              <position x="0" y="620"/>
               <connectionPointOut/>
               <expression>blink</expression>
             </inVariable>
             <block localId="71" typeName="ADD">
-              <position x="120" y="570"/>
+              <position x="120" y="580"/>
               <inputVariables>
                 <variable formalParameter="EN"><connectionPointIn><connection refLocalId="72"/></connectionPointIn></variable>
                 <variable formalParameter="IN1"><connectionPointIn><connection refLocalId="70"/></connectionPointIn></variable>
@@ -198,17 +198,17 @@
               </outputVariables>
             </block>
             <outVariable localId="73">
-              <position x="240" y="570"/>
+              <position x="240" y="580"/>
               <connectionPointIn><connection refLocalId="71" formalParameter="OUT"/></connectionPointIn>
               <expression>steps</expression>
             </outVariable>
             <outVariable localId="74" negated="true">
-              <position x="240" y="610"/>
+              <position x="240" y="620"/>
               <connectionPointIn><connection refLocalId="71" formalParameter="ENO"/></connectionPointIn>
               <expression>held</expression>
             </outVariable>
             <label localId="80" label="SKIP">
-              <position x="0" y="680"/>
+              <position x="0" y="690"/>
             </label>
           </FBD>
         </body><addData><data name="urn:mythos:logic:ld-editor" handleUnknown="preserve"><localIds xmlns="urn:mythos:logic:ld-editor" next="83"/></data></addData>

@@ -156,20 +156,25 @@ export function VariableTag({
   h: number;
   label: string;
 }) {
+  // Draw a sleek 18 px compact TIA pill inside the 20 px TC6 box so adjacent 30 px rows keep a
+  // generous 12 px visual gap for live values while staying on the 10-unit TC6 grid.
+  const inset = h >= 20 ? 1 : 0;
+  const top = y + inset;
+  const vh = h - inset * 2;
   const m = y + h / 2;
   const r = 4;
   const tip = Math.min(7, w / 4);
   const shape =
     kind === 'inVariable'
-      ? `M${x + r} ${y}H${x + w - tip}L${x + w} ${m}L${x + w - tip} ${y + h}H${x + r}Q${x} ${y + h} ${x} ${y + h - r}V${y + r}Q${x} ${y} ${x + r} ${y}Z`
+      ? `M${x + r} ${top}H${x + w - tip}L${x + w} ${m}L${x + w - tip} ${top + vh}H${x + r}Q${x} ${top + vh} ${x} ${top + vh - r}V${top + r}Q${x} ${top} ${x + r} ${top}Z`
       : kind === 'outVariable'
-        ? `M${x + tip} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h - r}Q${x + w} ${y + h} ${x + w - r} ${y + h}H${x + tip}L${x} ${m}Z`
-        : `M${x + tip} ${y}H${x + w - tip}L${x + w} ${m}L${x + w - tip} ${y + h}H${x + tip}L${x} ${m}Z`;
+        ? `M${x + tip} ${top}H${x + w - r}Q${x + w} ${top} ${x + w} ${top + r}V${top + vh - r}Q${x + w} ${top + vh} ${x + w - r} ${top + vh}H${x + tip}L${x} ${m}Z`
+        : `M${x + tip} ${top}H${x + w - tip}L${x + w} ${m}L${x + w - tip} ${top + vh}H${x + tip}L${x} ${m}Z`;
   const textX = kind === 'inVariable' ? x + (w - tip / 2) / 2 : kind === 'outVariable' ? x + (w + tip / 2) / 2 : x + w / 2;
   return (
     <g className="logic-var">
       <path d={shape} fill="var(--logic-var-bg)" stroke="var(--c-text)" strokeWidth={1.35} strokeLinejoin="round" />
-      <text x={textX} y={m + 4} textAnchor="middle" style={TEXT}>
+      <text x={textX} y={m + 3.5} textAnchor="middle" style={TEXT}>
         {label}
       </text>
     </g>

@@ -790,7 +790,13 @@ function NetworkView({
   if (tree?.t === 'box') {
     for (const b of boxesOf(tree)) {
       const p = at.get(b.id);
-      if (p) b.inputs.forEach((pin, i) => targets.push({ box: b.id, formal: pin.formal, x: p.x - 6, y: p.y + 30 + 20 * i }));
+      const drawnEl = view?.view.elements.find((element) => element.localId === b.id);
+      if (p) {
+        b.inputs.forEach((pin, i) => {
+          const py = drawnEl ? inPoint(drawnEl, i).y : p.y + 30 + 20 * i;
+          targets.push({ box: b.id, formal: pin.formal, x: p.x - 6, y: py });
+        });
+      }
     }
   } else if (tree?.t === 'sink') {
     const p = at.get(tree.sink.id);

@@ -141,8 +141,14 @@ function sizeOf(e: LdElement, body: { top: number; bottom: number }): { w: numbe
     case 'contact':
     case 'coil':
       return given(30, 20);
-    case 'block':
-      return given(100, 20 + 20 * Math.max(1, e.inputs.length, e.outputs.length));
+    case 'block': {
+      const pinMax = Math.max(
+        30,
+        ...e.inputs.map((p, i) => p.at?.y ?? 30 + 20 * i),
+        ...e.outputs.map((p, i) => p.at?.y ?? 30 + 20 * i)
+      );
+      return given(100, Math.max(20 + 20 * Math.max(1, e.inputs.length, e.outputs.length), pinMax + 10));
+    }
     case 'inVariable':
     case 'outVariable':
     case 'inOutVariable':
@@ -198,18 +204,19 @@ function ElementView({
       caption = e.variable;
       break;
     case 'block': {
-      const pinY = (i: number) => e.y + 30 + 20 * i;
+      const inPinY = (i: number) => e.y + (e.inputs[i]?.at?.y ?? 30 + 20 * i);
+      const outPinY = (i: number) => e.y + (e.outputs[i]?.at?.y ?? 30 + 20 * i);
       symbol = (
         <>
           <BlockFrame x={e.x} y={e.y} w={w} h={h} name={e.typeName} isFunctionBlock={!!e.instanceName} />
           {e.inputs.map((pin, i) => (
             <g key={`in${i}`} data-negated={pin.negated ? 'true' : undefined}>
               {pin.negated ? (
-                <circle cx={e.x - 3.5} cy={pinY(i)} r={3.5} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.45} />
+                <circle cx={e.x - 3.5} cy={inPinY(i)} r={3.5} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.45} />
               ) : (
-                <path d={`M${e.x - 3} ${pinY(i)}H${e.x}`} stroke="var(--c-text)" strokeWidth={1.6} />
+                <path d={`M${e.x - 3} ${inPinY(i)}H${e.x}`} stroke="var(--c-text)" strokeWidth={1.6} />
               )}
-              <text x={e.x + 4} y={pinY(i) + 4} style={TEXT}>
+              <text x={e.x + 4} y={inPinY(i) + 4} style={TEXT}>
                 {pin.formal}
                 {pin.expression !== null && pin.connections.length === 0 && (
                   <>
@@ -223,11 +230,11 @@ function ElementView({
           {e.outputs.map((pin, i) => (
             <g key={`out${i}`} data-negated={pin.negated ? 'true' : undefined}>
               {pin.negated ? (
-                <circle cx={e.x + w + 3.5} cy={pinY(i)} r={3.5} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.45} />
+                <circle cx={e.x + w + 3.5} cy={outPinY(i)} r={3.5} fill="var(--c-surface)" stroke="var(--c-text)" strokeWidth={1.45} />
               ) : (
-                <path d={`M${e.x + w} ${pinY(i)}H${e.x + w + 3}`} stroke="var(--c-text)" strokeWidth={1.6} />
+                <path d={`M${e.x + w} ${outPinY(i)}H${e.x + w + 3}`} stroke="var(--c-text)" strokeWidth={1.6} />
               )}
-              <text x={e.x + w - 4} y={pinY(i) + 4} textAnchor="end" style={TEXT}>
+              <text x={e.x + w - 4} y={outPinY(i) + 4} textAnchor="end" style={TEXT}>
                 {pin.formal}
               </text>
             </g>
@@ -292,14 +299,20 @@ function ElementView({
           {caption}
         </text>
       )}
-      {value !== null && (
-        <text data-testid="ld-value" x={e.x + w / 2} y={e.y + h + 12} textAnchor="middle" style={{ ...TEXT, fill: STROKE[own.state === 'none' ? state : own.state] }}>
-          {value}
-        </text>
-      )}
-      {forced && (
-        <text data-testid="variable-forced" x={e.x + w / 2} y={e.y + h + 24} textAnchor="middle" style={{ ...TEXT, fill: 'var(--c-warn)' }}>
-          FORCED
+      {(value !== null || forced) && (
+        <text
+          x={e.x + w / 2}
+          y={e.y + h + 8}
+          textAnchor="middle"
+          style={{ ...TEXT, fontSize: '10px', fill: STROKE[own.state === 'none' ? state : own.state] }}
+        >
+          {value !== null && <tspan data-testid="ld-value">{value}</tspan>}
+          {value !== null && forced && ' '}
+          {forced && (
+            <tspan data-testid="variable-forced" style={{ fill: 'var(--c-warn)' }}>
+              FORCED
+            </tspan>
+          )}
         </text>
       )}
     </g>

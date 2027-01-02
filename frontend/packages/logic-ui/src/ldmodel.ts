@@ -698,16 +698,57 @@ export const up = (v: number) => Math.ceil(v / GRID) * GRID;
 export const CHAR = 7;
 const GAP = 30;
 
-/** The size of an element as written, and where its power pins are from its top. */
-export function elementSize(el: El): { w: number; h: number; pinIn: number; pinOut: number } {
+/** Compact TIA Portal pin spacing on the 10-unit grid: 20 px for inline/bare pins, 30 px when an external variable tag attaches. */
+const FIRST_PIN = 30;
+const INLINE_PIN = 20;
+const VAR_PIN = 30;
+const VAR_H = 20;
+
+/** The size of an element as written, with per-pin Y positions keeping power and external variable wires straight. */
+export function elementSize(el: El): { w: number; h: number; pinIn: number; pinOut: number; inY?: number[]; outY?: number[] } {
   if (el.kind === 'block') {
     const inText = Math.max(0, ...el.inputs.map((p) => (p.formal + (p.operand && p.varId === null ? ` := ${p.operand}` : '')).length));
     const outText = Math.max(0, ...el.outputs.map((p) => p.formal.length));
     const w = up(Math.max(80, CHAR * (inText + outText) + 30, CHAR * el.typeName.length + 20));
-    const h = 20 + 20 * Math.max(1, el.inputs.length, el.outputs.length);
+    // Keep paired left/right rows horizontally aligned (TIA Portal compact style):
+    // step 30 px whenever either side of the row carries an external variable tag, else 20 px.
+    const hasInVar = (i: number) => {
+      const p = el.inputs[i];
+      return !!p && p.formal !== el.powerIn && p.varId !== null;
+    };
+    const hasOutVar = (i: number) => {
+      const p = el.outputs[i];
+      return !!p && p.formal !== el.powerOut && p.operand !== '' && p.varId !== null;
+    };
+    const rows = Math.max(el.inputs.length, el.outputs.length);
+    const rowY: number[] = [];
+    for (let i = 0; i < rows; i++) {
+      if (i === 0) rowY.push(FIRST_PIN);
+      else {
+        const inNeed = i < el.inputs.length && (hasInVar(i) || hasInVar(i - 1));
+        const outNeed = i < el.outputs.length && (hasOutVar(i) || hasOutVar(i - 1));
+        rowY.push((rowY[i - 1] as number) + (inNeed || outNeed ? VAR_PIN : INLINE_PIN));
+      }
+    }
+    const inY = el.inputs.map((_, i) => rowY[i] as number);
+    const outY = el.outputs.map((_, i) => rowY[i] as number);
     const iIn = Math.max(0, el.inputs.findIndex((p) => p.formal === el.powerIn));
     const iOut = Math.max(0, el.outputs.findIndex((p) => p.formal === el.powerOut));
-    return { w, h, pinIn: 30 + 20 * iIn, pinOut: 30 + 20 * iOut };
+    const pinInY = inY[iIn] ?? FIRST_PIN;
+    const pinOutY = outY[iOut] ?? FIRST_PIN;
+    // Keep the rung's horizontal power path straight through the block even if powerIn/powerOut sit at different rows.
+    const powerY = Math.max(pinInY, pinOutY);
+    if (pinInY < powerY) {
+      const shift = powerY - pinInY;
+      for (let k = iIn; k < inY.length; k++) inY[k] = (inY[k] as number) + shift;
+    }
+    if (pinOutY < powerY) {
+      const shift = powerY - pinOutY;
+      for (let k = iOut; k < outY.length; k++) outY[k] = (outY[k] as number) + shift;
+    }
+    const maxPin = Math.max(FIRST_PIN, ...inY, ...outY);
+    const h = Math.max(20 + 20 * Math.max(1, el.inputs.length, el.outputs.length), maxPin + 10);
+    return { w, h, pinIn: powerY, pinOut: powerY, inY, outY };
   }
   if (el.kind === 'jump' || el.kind === 'return') return { w: 80, h: 20, pinIn: 10, pinOut: 10 };
   return { w: 30, h: 20, pinIn: 10, pinOut: 10 };
@@ -1172,19 +1213,19 @@ function emitRung(
     };
     const inputs = el.inputs
       .map((pin, i) => {
-        const rel = { x: 0, y: 30 + 20 * i };
+        const rel = { x: 0, y: s.inY?.[i] ?? FIRST_PIN + INLINE_PIN * i };
         const neg = pin.negated ? ' negated="true"' : '';
         let point: string;
         if (pin.formal === el.powerIn) point = cpIn(sources, rel);
         else if (pin.varId !== null) {
-          // Another tool's input variable, kept: it stays where it is wired from.
+          // Another tool's input variable, kept: centered straight on its pin.
           const vw = varWidth(pin.operand);
           const vx = p.x - 20 - vw;
-          const vy = p.y + rel.y - 10;
+          const vy = p.y + rel.y - VAR_H / 2;
           const vfound = sp.byId.get(pin.varId);
           ids.push(pin.varId);
           parts.push(
-            `${openTag(vfound?.qname ?? q('inVariable'), [['localId', String(pin.varId)], ['width', num(vw)], ['height', '20'], ...extraAttrs(vfound, ['localId', 'width', 'height'])])}${position(vx, vy)}${cpOut({ x: vw, y: 10 })}<${q('expression')}>${escapeText(pin.operand)}</${q('expression')}>${extrasOf(src, vfound, ['position', 'connectionPointOut', 'expression'])}</${vfound?.qname ?? q('inVariable')}>`
+            `${openTag(vfound?.qname ?? q('inVariable'), [['localId', String(pin.varId)], ['width', num(vw)], ['height', num(VAR_H)], ...extraAttrs(vfound, ['localId', 'width', 'height'])])}${position(vx, vy)}${cpOut({ x: vw, y: VAR_H / 2 })}<${q('expression')}>${escapeText(pin.operand)}</${q('expression')}>${extrasOf(src, vfound, ['position', 'connectionPointOut', 'expression'])}</${vfound?.qname ?? q('inVariable')}>`
           );
           point = `<${q('connectionPointIn')}><${q('relPosition')} x="0" y="${num(rel.y)}"/><${q('connection')} refLocalId="${pin.varId}"/></${q('connectionPointIn')}>`;
         } else if (pin.operand !== '') {
@@ -1196,23 +1237,24 @@ function emitRung(
     const outputs = el.outputs
       .map((pin, i) => {
         const neg = pin.negated ? ' negated="true"' : '';
-        return `<${q('variable')} formalParameter="${escapeAttr(pin.formal)}"${neg}>${cpOut({ x: s.w, y: 30 + 20 * i })}${pinExtras('outputVariables', pin.formal)}</${q('variable')}>`;
+        return `<${q('variable')} formalParameter="${escapeAttr(pin.formal)}"${neg}>${cpOut({ x: s.w, y: s.outY?.[i] ?? FIRST_PIN + INLINE_PIN * i })}${pinExtras('outputVariables', pin.formal)}</${q('variable')}>`;
       })
       .join('');
     parts.push(
       `${openTag(name, attrs)}${position(p.x, p.y)}<${q('inputVariables')}>${inputs}</${q('inputVariables')}><${q('inOutVariables')}/><${q('outputVariables')}>${outputs}</${q('outputVariables')}>${extrasOf(src, found, ['position', 'inputVariables', 'inOutVariables', 'outputVariables'])}</${name}>`
     );
-    // Each output's operand: an output variable wired to it, beside the box.
+    // Each output's operand: an output variable wired straight from its pin beside the box.
     el.outputs.forEach((pin, i) => {
       if (pin.formal === el.powerOut || pin.operand === '' || pin.varId === null) return;
       const vw = varWidth(pin.operand);
       const vx = p.x + s.w + 20;
-      const vy = p.y + 30 + 20 * i - 10;
+      const pinY = s.outY?.[i] ?? FIRST_PIN + INLINE_PIN * i;
+      const vy = p.y + pinY - VAR_H / 2;
       const vfound = sp.byId.get(pin.varId);
       right = Math.max(right, vx + vw);
       ids.push(pin.varId);
       parts.push(
-        `${openTag(vfound?.qname ?? q('outVariable'), [['localId', String(pin.varId)], ['width', num(vw)], ['height', '20'], ...extraAttrs(vfound, ['localId', 'width', 'height'])])}${position(vx, vy)}<${q('connectionPointIn')}><${q('relPosition')} x="0" y="10"/><${q('connection')} refLocalId="${el.id}" formalParameter="${escapeAttr(pin.formal)}"/></${q('connectionPointIn')}><${q('expression')}>${escapeText(pin.operand)}</${q('expression')}>${extrasOf(src, vfound, ['position', 'connectionPointIn', 'expression'])}</${vfound?.qname ?? q('outVariable')}>`
+        `${openTag(vfound?.qname ?? q('outVariable'), [['localId', String(pin.varId)], ['width', num(vw)], ['height', num(VAR_H)], ...extraAttrs(vfound, ['localId', 'width', 'height'])])}${position(vx, vy)}<${q('connectionPointIn')}><${q('relPosition')} x="0" y="${num(VAR_H / 2)}"/><${q('connection')} refLocalId="${el.id}" formalParameter="${escapeAttr(pin.formal)}"/></${q('connectionPointIn')}><${q('expression')}>${escapeText(pin.operand)}</${q('expression')}>${extrasOf(src, vfound, ['position', 'connectionPointIn', 'expression'])}</${vfound?.qname ?? q('outVariable')}>`
       );
     });
   };

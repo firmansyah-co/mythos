@@ -1219,7 +1219,11 @@ function NetworkView({
   if (net.rung) {
     for (const el of elementsOf(net.rung)) {
       const p = places.get(el.id);
-      if (p && el.kind === 'block') p.line = p.y + 30 + 20 * Math.max(0, el.inputs.findIndex((i) => i.formal === el.powerIn));
+      const drawnEl = view?.view.elements.find((element) => element.localId === el.id);
+      if (p && el.kind === 'block') {
+        const idx = Math.max(0, el.inputs.findIndex((i) => i.formal === el.powerIn));
+        p.line = p.y + (drawnEl?.inputs[idx]?.at?.y ?? 30 + 20 * idx);
+      }
     }
   }
   const leftRail = view?.view.elements.find((e) => e.kind === 'leftPowerRail');

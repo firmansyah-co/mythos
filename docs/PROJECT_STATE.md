@@ -299,6 +299,13 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
+- Logic 0.23.1 adopts compact TIA Portal straight-pin layout in LD and FBD.
+  FBD lays out blocks on the 10-unit TC6 grid with 30 px pin spacing and
+  stretches receiving inputs for nested subtrees so every operand, nested block
+  and assignment wire stays horizontal. LD aligns block power pins on the rung
+  line and expands paired rows to 30 px whenever an external variable tag
+  attaches, keeping data wires horizontal without overlapping tags or live
+  readouts.
 - Logic 0.23.0 standardizes IEC 61131-3 vector symbols across the LD, FBD and SFC
   canvases, instruction palettes, favourites toolbars and moving-branch previews.
   Contacts, coils, blocks, directional variable tags, jumps, returns, labels,
