@@ -1078,6 +1078,8 @@ function NetworkView({
         aria-label={`Network ${number} diagram`}
         tabIndex={0}
         ref={holder}
+        onPointerEnter={(e) => e.currentTarget.toggleAttribute('data-mouse', e.pointerType === 'mouse')}
+        onPointerLeave={(e) => e.currentTarget.removeAttribute('data-mouse')}
         onClick={(e) => {
           if (suppress.current) {
             suppress.current = false;

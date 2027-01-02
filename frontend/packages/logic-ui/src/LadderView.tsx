@@ -304,6 +304,11 @@ function ElementView({
       strokeDasharray={dash}
     >
       <title>{`${e.kind} ${e.localId}${e.variable ? `: ${e.variable}` : ''}`}</title>
+      {/* The centre of an open contact and the inside of a coil are empty SVG space.
+          Hit the whole symbol, including on browsers without pointer-events: bounding-box. */}
+      {(e.kind === 'contact' || e.kind === 'coil') && (
+        <rect x={e.x - 7} y={e.y - 12} width={w + 14} height={h + 24} fill="transparent" aria-hidden />
+      )}
       {symbol}
       {caption && (
         <text x={e.x + w / 2} y={e.y - 4} textAnchor="middle" style={TEXT}>

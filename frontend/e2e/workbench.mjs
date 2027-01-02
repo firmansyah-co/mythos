@@ -2558,6 +2558,40 @@ END_FUNCTION_BLOCK
   await evaluate(`__ld.operand('stop', true); true`); await sleep(300);
   await evaluate(`__ld.key('F7', { shift: true }); true`); await sleep(300);
   await evaluate(`__ld.operand('motor', true); true`); await sleep(300);
+  // Hit-test real SVG space with the mouse. Dispatching a click directly to a group
+  // would also pass if the space between a contact's two strokes were unclickable.
+  {
+    await until(`document.querySelector('[data-testid="check-summary"]')?.getAttribute('data-state') === 'good'`, 3500);
+    const center = (query) => evaluate(`(() => {
+      const r = (${query}).getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    const contact = (name) => center(`__ld.element('contact', '${name}')`);
+    const gap = (i) => center(`document.querySelector('.ld-gap[data-index="${i}"]')`);
+    const drag = async (from, to) => {
+      const move = (point, buttons) => send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved', ...point, buttons, button: buttons ? 'left' : 'none',
+      });
+      await move(from, 0);
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button: 'left', buttons: 1, clickCount: 1 });
+      await move({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }, 1);
+      await move(to, 1);
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...to, button: 'left', buttons: 0, clickCount: 1 });
+      await move({ x: 2, y: 2 }, 0);
+      await sleep(250);
+    };
+    await drag(await contact('start'), await gap(2));
+    const moved = (await contact('start')).x > (await contact('stop')).x;
+    check('dragging the centre of a normally open contact moves it along the rung', moved);
+    if (moved) {
+      await evaluate(`__t.clickTestId('ld-undo'); true`);
+      await until(`document.querySelector('[data-testid="check-summary"]')?.getAttribute('data-state') === 'good'`, 3500);
+    }
+    await drag(await gap(0), await gap(1));
+    const draft = await evaluate(`__t.has('[data-testid="ld-path-preview"]')`);
+    check('dragging between LD insertion points previews a parallel path', draft);
+    if (draft) await evaluate(`document.querySelector('.ld-branch-draft button:last-child').click(); true`);
+  }
   // The seal: a branch opened at start (Shift+F8) and closed there (Shift+F9), the motor contact in it.
   // One action a call: what React does with an event shows after it, not within the same script.
   await evaluate(`__ld.select('contact', 'start'); true`); await sleep(300);

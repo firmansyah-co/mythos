@@ -273,7 +273,8 @@
   user-select: none;
 }
 @media (hover: none), (pointer: coarse) {
-  .ld-network__diagram .ld-overlay .ld-gap:not([data-selected='true']) {
+  /* Hybrid devices can report a coarse primary pointer while a mouse is in use. */
+  .ld-network__diagram:not([data-mouse]) .ld-overlay .ld-gap:not([data-selected='true']) {
     opacity: 0;
     pointer-events: none;
   }
