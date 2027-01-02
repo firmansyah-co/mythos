@@ -780,7 +780,11 @@ function layoutRoot(root: Root): Placed[] {
   /** Lay `box` with its right edge at `right` and its top at `top`; the bottom of what it took. */
   const layBox = (box: Box, right: number, top: number): number => {
     const { w, h } = boxSize(box);
-    const x = right - w;
+    // An inner box may feed both its parent and separate assignments. Reserve
+    // space before the parent for the widest sink and its incoming wire.
+    const nested = root.t === "box" && box !== root.box;
+    const widest = nested ? Math.max(0, ...box.outputs.flatMap((o) => o.to.map(sinkWidth))) : 0;
+    const x = right - w - (widest ? widest + OUT_GAP : 0);
     out.push({ id: box.id, x, y: top, w, h });
     let cursor = top;
     box.inputs.forEach((pin, i) => {
@@ -806,7 +810,8 @@ function layoutRoot(root: Root): Placed[] {
         cursor = layBox(src.box, x - BOX_GAP, y) + 10;
       }
     });
-    let sinks = top;
+    // Leave the path from the inner output to the parent's input unobstructed.
+    let sinks = nested ? top + h + 10 : top;
     box.outputs.forEach((o, j) => {
       sinks = sinksAt(x + w + OUT_GAP, top + 30 + 20 * j, o.to, sinks);
     });

@@ -302,7 +302,8 @@ retention management.
 - Logic 0.22.0 adds [FBD wire editing](guides/logic-diagrams.md#reconnect-an-fbd-wire)
   in programs and library bodies. Move a source to a free input or redirect a single
   assignment, jump or return to another output within the same editable network.
-  The editor excludes occupied inputs, loops and known type conflicts. Check the
+  The layout reserves space for assignments from nested blocks. The editor excludes
+  occupied inputs, loops and known type conflicts. Check the
   program after moving a wire because the old pin may require an operand.
   LD, FBD and SFC share keyboard wire selection. LD groups crowded draft symbols,
   and SFC keeps condition text clear of the preview line.

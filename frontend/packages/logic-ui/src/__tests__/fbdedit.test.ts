@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { moveWire, wireRoute, remove, setSinkText } from "../fbdedit";
+import { readFbd } from "../fbd";
 import { open, write, type Root } from "../fbdmodel";
 import type { Ids } from "../ldmodel";
 
@@ -245,6 +246,30 @@ describe("routing an FBD wire", () => {
     expect(wireRoute(root, { ...wire, from: 3 }, types)?.destination).toBe("lamp");
     expect(wireRoute(root, { ...wire, to: 6 }, types)?.destination).toBe("other");
     expect(wireRoute(root, wire, types)).toBeNull();
+  });
+
+  it("keeps assignments of an inner box clear of the receiving block, its input wire and sibling nodes", () => {
+    const o = example();
+    const wire = { from: 4, to: 5, net: 0 };
+    const target = { box: 3, formal: "OUT", label: "" };
+    const first = moveWire(o.model, 0, wire, target, types);
+    if (!first.ok) throw new Error(first.error);
+    const second = moveWire(first.model, 0, { ...wire, to: 6 }, target, types);
+    if (!second.ok) throw new Error(second.error);
+    const named = setSinkText(second.model, idsOf(o.source.firstFree), 0, 0, 6, "Motor_Request_For_Second_Conveyor");
+    if (!named.ok) throw new Error(named.error);
+    const view = readFbd(write(o.source, named.model, idsOf(o.source.firstFree)).text);
+    if (!view.ok) throw new Error(view.error);
+    const at = (id: number) => view.pous[0]!.elements.find((e) => e.localId === id)!;
+    const inner = at(3);
+    const parent = at(4);
+    for (const sink of [at(5), at(6)]) {
+      expect(sink.x).toBeGreaterThan(inner.x + inner.width!);
+      expect(sink.x + sink.width!).toBeLessThan(parent.x);
+      expect(sink.y).toBeGreaterThan(inner.y + inner.height!);
+    }
+    expect(at(6).y).toBeGreaterThan(at(5).y + at(5).height!);
+    expect(at(2).y).toBeGreaterThan(at(6).y + at(6).height!);
   });
 
   it("never offers a TIME pin to a Boolean input or edits a preserved network", () => {
