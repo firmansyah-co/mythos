@@ -1,0 +1,195 @@
+/* Connection tools use the same controls in the two graphical editors. */
+.branch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px;
+  margin: 4px 0;
+  border: 1px solid var(--c-rule);
+  border-inline-start: 3px solid var(--c-accent);
+  background: var(--c-surface-alt);
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+  container: branch-bar / inline-size;
+}
+.branch-title,
+.branch-route,
+.branch-buttons,
+.branch-parts,
+.branch-input,
+.branch-stop {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+.branch-title {
+  flex: 1 1 190px;
+}
+.branch-title span {
+  color: var(--c-text-muted);
+}
+.branch-route {
+  flex: 1 1 360px;
+}
+.branch-buttons {
+  margin-inline-start: auto;
+}
+.branch-stop {
+  flex: 1 1 146px;
+  gap: 0;
+  flex-wrap: nowrap;
+}
+.branch-stop > .btn {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+.branch-bar .branch-stop > select {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.branch-stop .btn[aria-pressed='true'] {
+  color: var(--c-text);
+  background: var(--c-select);
+  border-color: var(--c-focus);
+}
+.branch-input {
+  flex: 1 1 320px;
+}
+.branch-bar :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  background: var(--c-surface);
+  color: var(--c-text);
+  border: 1px solid var(--c-chrome-border);
+  padding: 4px;
+  border-radius: var(--radius);
+}
+.branch-bar .branch-input > input,
+.branch-stop > select {
+  flex: 1 1 90px;
+}
+.branch-parts button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@container branch-bar (max-width: 420px) {
+  .branch-title {
+    flex-basis: 100%;
+  }
+  .branch-route {
+    align-items: stretch;
+  }
+  .branch-stop {
+    flex-basis: 120px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .branch-bar .branch-stop > :is(.btn, select) {
+    flex: 0 0 auto;
+    width: 100%;
+    border-radius: var(--radius);
+  }
+  .branch-buttons {
+    flex: 1 1 100%;
+  }
+  .branch-buttons .btn {
+    flex: 1;
+  }
+}
+@media (max-width: 620px), (pointer: coarse) {
+  .branch-bar :is(input, select, .btn, .icon-btn) {
+    min-height: 44px;
+  }
+  .branch-bar :is(input, select) {
+    font-size: 16px;
+  }
+}
+.ld-network__diagram .ld-overlay:has(.branch-route-drawing) {
+  overflow: visible;
+}
+.branch-wire {
+  fill: none;
+  stroke: var(--c-focus);
+  stroke-dasharray: 5 4;
+  stroke-width: 2.5;
+  pointer-events: none;
+}
+.branch-grip,
+.branch-port,
+.loose-wire .socket {
+  touch-action: none;
+  pointer-events: all;
+  color: var(--c-accent);
+  cursor: pointer;
+}
+.branch-grip {
+  cursor: grab;
+}
+.branch-grip:active {
+  cursor: grabbing;
+}
+.branch-dot {
+  fill: var(--c-surface);
+  stroke: var(--c-focus);
+  stroke-width: 2px;
+}
+.branch-port:is(:hover, .is-target) .branch-dot,
+.branch-grip.is-active .branch-dot,
+.branch-dot.is-armed {
+  fill: var(--c-focus);
+  stroke: var(--c-surface);
+  stroke-width: 2px;
+}
+.branch-grip.is-active {
+  color: var(--c-surface);
+}
+.branch-symbol {
+  font: 600 11px var(--font-mono, monospace);
+  pointer-events: none;
+}
+.branch-symbol rect {
+  fill: var(--c-surface);
+  stroke: var(--c-focus);
+}
+.branch-symbol text {
+  text-anchor: middle;
+  fill: var(--c-text);
+}
+.ld-editor .wire-hit {
+  stroke: transparent;
+  stroke-width: 14px;
+  fill: none;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.wire-hit {
+  display: none;
+}
+.ld-editor .wire-hit {
+  display: inline;
+}
+.ld-editor :is([data-testid='sfc-link'], [data-testid='ld-link']) {
+  cursor: pointer;
+}
+.ld-editor :is(.wire-hit:hover + path, .is-wire-selected) {
+  stroke: var(--c-focus);
+  stroke-width: 3px;
+}
+.ld-editor path.is-disconnected {
+  visibility: hidden;
+}
+.loose-wire .socket {
+  stroke-width: 3px;
+}
+.ld-editor .ld-network__diagram:has(.loose-wire) .ld-gap {
+  pointer-events: none;
+  opacity: 0;
+}
+
+.sfc-editor__chart:has(.branch-route-drawing) > svg {
+  margin-left: 72px;
+}

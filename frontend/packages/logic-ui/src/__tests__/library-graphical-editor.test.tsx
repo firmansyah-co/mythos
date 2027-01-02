@@ -71,6 +71,25 @@ describe('graphical library declarations use the editable canvas', () => {
     expect(byTestId(container, 'library-unsaved')).toBeNull();
   });
 
+  it.each(['function', 'function-block'] as const)('holds Save while a %s chart has an open branch', async (kind) => {
+    const { container, calls } = await opened('sfc', kind);
+    const root = byTestId(container, 'sfc-editor')!;
+    const save = byTestId(container, 'library-save') as HTMLButtonElement;
+    const key = (key: string, mods: KeyboardEventInit = {}) => act(() => {
+      root.dispatchEvent(new KeyboardEvent('keydown', { key, ...mods, bubbles: true, cancelable: true }));
+    });
+    key('r', { ctrlKey: true });
+    expect(save.disabled).toBe(false);
+    key('F3', { shiftKey: true });
+    expect(byTestId(container, 'sfc-branch-draft')).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    key('s', { ctrlKey: true });
+    await settle();
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0);
+    key('Escape');
+    expect(save.disabled).toBe(false);
+  });
+
   it('keeps stateful blocks out of stateless FCs', async () => {
     const { container } = await opened('ld');
     click(container.querySelector('[data-testid="ld-favourite"][data-item="box"]'));

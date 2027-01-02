@@ -2590,7 +2590,31 @@ END_FUNCTION_BLOCK
     await drag(await gap(0), await gap(1));
     const draft = await evaluate(`__t.has('[data-testid="ld-path-preview"]')`);
     check('dragging between LD insertion points previews a parallel path', draft);
-    if (draft) await evaluate(`document.querySelector('.ld-branch-draft button:last-child').click(); true`);
+    if (draft) {
+      const point = (selector) => center(`document.querySelector('${selector}')`);
+      await drag(await point('[data-testid="branch-to-handle"]'), await point('[data-testid="branch-port"][data-index="2"]'));
+      check('the join can move independently of the start', await evaluate(`document.querySelector('[aria-label="Branch join"]').value === '2'`));
+      await evaluate(`document.querySelector('.ld-branch-draft .branch-buttons button:last-child').click(); true`);
+      await sleep(200);
+    }
+    // Select the line clear of its insertion point. Delete must leave both contacts in place.
+    const wire = await evaluate(`(() => {
+      const id = __ld.element('contact','start').dataset.localId;
+      const r = document.querySelector('[data-testid="ld-link"][data-from="' + id + '"]').getBoundingClientRect();
+      return { x:r.left + r.width * 0.2, y:r.top + r.height / 2 };
+    })()`);
+    await drag(wire, wire);
+    const selectedWire = await evaluate(`__t.has('[data-testid="wire-tools"]')`);
+    check('a wire is selectable separately from either contact', selectedWire);
+    if (selectedWire) {
+      await evaluate(`__ld.focus(); __ld.key('Delete'); true`);
+      await sleep(200);
+      check('disconnect leaves both contacts and two open sockets', await evaluate(`!!__ld.element('contact','start') &&
+        !!__ld.element('contact','stop') && document.querySelectorAll('[data-testid="wire-port"]').length === 2`));
+      const socket = (index) => center(`document.querySelectorAll('[data-testid="wire-port"]')[${index}]`);
+      await drag(await socket(0), await socket(1));
+      check('dragging between sockets reconnects the line', await evaluate(`!__t.has('[data-testid="wire-tools"]')`));
+    }
   }
   // The seal: a branch opened at start (Shift+F8) and closed there (Shift+F9), the motor contact in it.
   // One action a call: what React does with an event shows after it, not within the same script.
@@ -3109,11 +3133,30 @@ END_FUNCTION_BLOCK
   await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 });
   await until('innerWidth === 390', 2000);
+  await evaluate(`__s.pick('[data-testid="sfc-link"]')`);
+  await sleep(200);
+  await evaluate(`__s.key('Delete')`);
+  await sleep(200);
+  await evaluate(`document.querySelector('[data-testid="wire-port"]')?.scrollIntoView({block:'center'}); true`);
+  await sleep(200);
+  check('two taps reconnect an SFC wire and leave no selected wire',
+    await tapVisible('[data-testid="wire-port"]') && await tapVisible('[data-testid="wire-port"]:last-child') &&
+      await evaluate(`!__t.has('[data-testid="wire-tools"]') && __s.conditions().length === 4`));
+  await evaluate(`__s.step('Run')`);
+  await sleep(300);
   const branchOpened = await tapVisible('.sfc-branch-choice > button');
   check('a tap at a selected step offers both SFC branch types',
     branchOpened && await evaluate(`document.querySelectorAll('.sfc-branch-choice [role=group] button').length === 2`));
   await shot('logic-sfc-branch-mobile');
-  if (branchOpened) await tapVisible('.sfc-branch-choice > button');
+  if (branchOpened) {
+    const open = await tapVisible('.sfc-branch-choice [role=group] button');
+    check('on touch the new SFC path stays open without adding a transition to the source',
+      open && await evaluate(`__t.has('[data-testid="sfc-path-preview"]') && __s.conditions().length === 4`));
+    check('tapping a compatible end previews the join', await tapVisible('[data-testid="branch-port"]') &&
+      await evaluate(`document.querySelector('[aria-label="Branch join"]').value !== ''`));
+    await tapVisible('.sfc-editor .branch-buttons button:last-child');
+    check('cancelling leaves the original SFC intact', await evaluate(`!__t.has('[data-testid="sfc-branch-draft"]') && __s.conditions().length === 4`));
+  }
   await send('Emulation.setTouchEmulationEnabled', { enabled: false });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, mobile: false, deviceScaleFactor: 1 });
   await sleep(300);

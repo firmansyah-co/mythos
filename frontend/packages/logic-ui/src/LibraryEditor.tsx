@@ -10,6 +10,7 @@ import { host, mayEngineer, type Diagnostic } from './bridge';
 import { draw } from './draw';
 import { useFolders } from './folders';
 import { FbdEditor } from './FbdEditor';
+import { BranchGuard } from './BranchRoute';
 import { LadderEditor } from './LadderEditor';
 import {
   deleteQuestion,
@@ -188,6 +189,7 @@ function CheckBadge({ doc }: { doc: LibraryDoc }) {
 }
 
 export function LibraryEditor({ name, onClose }: { name: string; onClose: (name: string) => void }) {
+  const [routing, setRouting] = useState(false);
   const doc = useLibrary((state) => state.docs[name]);
   const layout = useFolders(state => state.layout);
   const projectId = useLibrary((state) => state.projectId);
@@ -253,7 +255,7 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
 
   const may = mayEngineer();
   const dirty = isDirty(doc);
-  const working = doc.busy !== null;
+  const working = routing || doc.busy !== null;
   const refusal = doc.refusal;
   const current =
     doc.check !== null && !doc.check.earlierTypes && !doc.check.earlierLibrary && sameText(doc.check.text, doc.draft)
@@ -516,7 +518,7 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
       <LibraryVariablesPanel
         rows={variableRows}
         script={stModel?.script}
-        readOnly={!may}
+        readOnly={!may || routing}
         graphical={doc.language !== 'st'}
         pouType={graphicalInterface?.pouType ?? stModel?.header.split(/\s+/)[0]?.toUpperCase()}
         unsupported={graphicalInterface?.unsupported}
@@ -530,7 +532,7 @@ export function LibraryEditor({ name, onClose }: { name: string; onClose: (name:
       ) : (
         <>
           <div className="library-graphical-editor" data-testid="library-graphical-editor" data-language={doc.language}>
-            {graphical}
+            <BranchGuard.Provider value={setRouting}>{graphical}</BranchGuard.Provider>
           </div>
           <details className="library-graphical-source" data-testid="library-graphical-source">
             <summary>PLCopen TC6 source</summary>

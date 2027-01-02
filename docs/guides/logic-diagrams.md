@@ -14,14 +14,33 @@
 - For ST, place the caret where the call belongs. Fill the arguments and review
   the expression or statement. In SFC an inline ST action can assign an FC result
   or call an FB. A transition offers functions returning BOOL.
-- In LD select the first contact and choose **Branch**. Select the last contact on
-  the same path, choose normally open or normally closed, enter the parallel
-  operand and choose **Add path**. Leave both ends on one contact to bypass just
-  that contact. On a desktop you can also drag between gaps. Tap the move controls
-  to reorder on a touch screen. Use the network’s **…** for its label and actions.
-- In SFC select the step or transition and open **Branch**. An alternative chooses
-  one path. A simultaneous split activates all paths together. Check the conditions
-  and actions before saving.
+
+## Route a branch
+
+In a program or library, select a node and choose **Branch**. The dashed line is a
+draft. Tap a highlighted socket, drag the **+** handle to it, or use the **Join**
+list. Change the start by dragging the other handle or choosing **From**.
+
+- In LD, enter a contact operand and use **Add to branch** to keep building the open
+  path. **Fn** adds a call. Pick the join and choose **Add path**. A branch ending
+  at the right rail needs an output. To add a parallel output select a coil, then
+  **Open branch** and **Coil** in the toolbar. Dragging between insertion points sets both ends.
+  **Shift+F8** opens a branch. **Shift+F9** can mark its join before the first instruction.
+- In SFC, **Alternative** chooses one path between steps. **Simultaneous** runs paths
+  together between transitions. Set the new condition or step name. **+ Step** adds a
+  step and transition pair. Use **Join** or press Enter in the field to confirm the
+  suggested endpoint. Review any new transitions, which start with condition `FALSE`.
+- To move a whole path, select an instruction inside it, choose **Move branch**, change
+  either endpoint on the same sequence and choose **Apply move**. The instructions keep
+  their IDs. Use the jump target field for paths that end in jumps.
+- To disconnect one edge, select the line and choose **Disconnect** or press Delete.
+  On a branch, tap or drag the loose end to a compatible socket to reconnect. On a
+  serial link, tap both sockets or drag between them. A serial connection cannot skip
+  intervening instructions.
+
+**Cancel** or Escape restores the original wiring. Finish or cancel before saving or
+loading. Leaving the editor discards the open draft. A completed change takes one
+Undo. The source, CLI and MCP only see complete connections.
 
 ## Edit a saved diagram with an agent
 

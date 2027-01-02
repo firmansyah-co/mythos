@@ -166,6 +166,7 @@ describe('building rungs', () => {
     operand('run', true);
     const before = source();
     click(container.querySelector('.ld-selection-tools button'));
+    act(() => elementOf(container, 'run').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     typeInto(container.querySelector('[aria-label="Parallel operand"]'), 'run');
     click(container.querySelector('.ld-branch-draft .btn--primary'));
     expect(byTestId(container, 'ld-edit-error')?.textContent).toContain('rejoin');
@@ -205,6 +206,105 @@ describe('building rungs', () => {
     expect(rung(source(), 0)).toBe('contact second contact first coil result');
   });
 
+  it('cuts only one wire and moves a whole open branch without recreating its contacts', async () => {
+    const { container } = await opened(motor());
+    act(() => editor(container).focus());
+    press('r', { ctrl: true });
+    for (const name of ['first', 'second']) {
+      press('F2', { shift: true });
+      operand(name, true);
+    }
+    press('F7', { shift: true });
+    operand('result', true);
+    const tap = (el: Element | null) => act(() => el!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    const wire = (el: Element) => container.querySelector(`[data-testid="ld-link"][data-from="${el.getAttribute('data-local-id')}"]`);
+    const initial = source();
+    tap(wire(elementOf(container, 'first')));
+    press('Delete');
+    expect(container.querySelectorAll('[data-testid="wire-port"]')).toHaveLength(2);
+    expect(container.querySelectorAll('path.is-disconnected')).toHaveLength(1);
+    expect(container.querySelector<HTMLButtonElement>('.editor__tools .btn--primary')!.disabled).toBe(true);
+    expect(source()).toBe(initial);
+    press('Escape');
+    expect(container.querySelector('path.is-disconnected')).toBeNull();
+    tap(elementOf(container, 'first'));
+    click(container.querySelector('.ld-selection-tools button'));
+    const join = () => click(container.querySelector('.ld-branch-draft .btn--primary'));
+    typeInto(container.querySelector('[aria-label="Parallel operand"]'), 'result');
+    join();
+    expect(container.querySelector<HTMLSelectElement>('[aria-label="Branch join"]')!.value).toBe('');
+    expect(source()).toBe(initial);
+    typeInto(container.querySelector('[aria-label="Parallel operand"]'), 'second');
+    tap(elementOf(container, 'first'));
+    join();
+    expect(rung(source(), 0)).toBe('(contact first | contact result contact second) contact second coil result');
+    const before = source();
+    const first = elementOf(container, 'result').getAttribute('data-local-id');
+    const last = wire(elementOf(container, 'result'))!.getAttribute('data-to');
+    const exit = container.querySelector(`[data-testid="ld-element"][data-local-id="${last}"]`);
+    tap(wire(exit!));
+    press('Delete');
+    expect(byTestId(container, 'ld-branch-open')).toBeTruthy();
+    expect(source()).toBe(before);
+    tap(elementOf(container, 'result', 'coil'));
+    expect(byTestId(container, 'ld-edit-error')?.textContent).toContain('coil');
+    expect(source()).toBe(before);
+    tap(container.querySelector('[data-testid="branch-port"][data-index="2"]'));
+    expect(byTestId(container, 'ld-branch-open')).toBeNull();
+    expect(rung(source(), 0)).toBe('(contact first contact second | contact result contact second) coil result');
+    expect(elementOf(container, 'result').getAttribute('data-local-id')).toBe(first);
+    click(byTestId(container, 'ld-undo'));
+    expect(rung(source(), 0)).toBe(rung(before, 0));
+  });
+
+  it('keeps coil controls compact and makes a parallel output movable from its coil', async () => {
+    const { container } = await opened(motor());
+    const root = editor(container);
+    act(() => root.focus());
+    press('r', { ctrl: true });
+    press('F2', { shift: true });
+    operand('start', true);
+    press('F7', { shift: true });
+    operand('run', true);
+    expect(container.querySelector('.ld-selection-tools')).toBeNull();
+    click(container.querySelector('[data-testid="ld-favourite"][data-item="branch-open"]'));
+    click(container.querySelector('[data-testid="ld-favourite"][data-item="coil"]'));
+    typeInto(container.querySelector('[aria-label="Parallel operand"]'), 'lamp');
+    act(() => elementOf(container, 'run', 'coil').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    click(container.querySelector('.ld-branch-draft .btn--primary'));
+    expect(rung(source(), 0)).toBe('contact start (coil run | coil lamp)');
+    expect(container.querySelector('.ld-selection-tools')?.textContent).toBe('Move branch');
+    click(container.querySelector('.ld-selection-tools button'));
+    expect(byTestId(container, 'ld-path-preview')).toBeTruthy();
+    press('Escape', {}, root);
+    expect(rung(source(), 0)).toBe('contact start (coil run | coil lamp)');
+  });
+
+  it('stages the Fn instance and its declaration until the whole branch joins', async () => {
+    const { container } = await opened(motor());
+    act(() => editor(container).focus());
+    press('r', { ctrl: true });
+    press('F2', { shift: true });
+    operand('start', true);
+    press('F7', { shift: true });
+    operand('motor', true);
+    const before = source();
+    const tapStart = () => act(() => elementOf(container, 'start').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    tapStart();
+    click(container.querySelector('.ld-selection-tools button'));
+    click(container.querySelector('.ld-branch-draft [aria-label^="Fn"]'));
+    click(container.querySelector('[data-call="TON"]'));
+    click(container.querySelector('.fn-form button[type="submit"]'));
+    expect(source()).toBe(before);
+    tapStart();
+    click(container.querySelector('.ld-branch-draft .btn--primary'));
+    expect(source()).toContain('typeName="TON"');
+    expect(source()).toContain('<derived name="TON"/>');
+    click(byTestId(container, 'ld-undo'));
+    expect(source()).not.toContain('TON');
+    expect(rung(source(), 0)).toBe(rung(before, 0));
+  });
+
   it('builds a seal-in rung from the keyboard, declares its variables where they are typed, and saves it', async () => {
     const { calls, container } = await opened(motor());
     const root = editor(container);
@@ -229,7 +329,7 @@ describe('building rungs', () => {
     press('F8', { shift: true });
     expect(byTestId(container, 'ld-branch-open')).not.toBeNull();
     press('F9', { shift: true });
-    expect(byTestId(container, 'ld-gap')).not.toBeNull();
+    expect(byTestId(container, 'branch-to-handle')).not.toBeNull();
     press('F2', { shift: true });
     operand('motor');
     expect(rung(source(), 0)).toBe('(contact start | contact motor) contact/ stop coil motor');

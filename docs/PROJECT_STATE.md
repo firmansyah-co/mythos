@@ -299,6 +299,10 @@ retention management.
   LD, FBD and SFC sources, configured tasks and FB data blocks. Nested instance calls,
   transitive dependencies and live state are outside this lookup. A case-only rename
   now follows assigned programs and qualified reads while retaining published wire keys.
+- Logic 0.21.0 adds [open LD and SFC branches](guides/logic-diagrams.md#route-a-branch)
+  in the program and library editors. Drag or tap to choose the endpoints, move a branch
+  with its contents, or disconnect one edge. A draft stays local to the editor. A serial
+  connection can only reconnect its original sockets. Jump targets keep their own editor.
 - Logic 0.20.0 adds [Fn and diagram editing](guides/logic-diagrams.md). LD and FBD share a call
   picker with ST and SFC inline ST. LD has contact path selection, drag and tap controls. SFC
   distinguishes alternative from simultaneous branches. MCP `get_logic_diagram` and

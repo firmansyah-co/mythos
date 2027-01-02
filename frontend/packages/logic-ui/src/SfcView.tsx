@@ -545,16 +545,18 @@ export function SfcPouView({ pou, live, diagnostics, changes }: { changes?: Diff
       if (!from) continue;
       const d = p.e.kind === 'actionBlock' ? actionLinkPath(from, p) : linkPath(from, p);
       links.push(
-        <path
-          key={`${id}>${p.e.localId}`}
-          data-testid="sfc-link"
-          data-from={id}
-          data-to={p.e.localId}
-          d={d}
-          fill="none"
-          stroke="var(--c-text)"
-          strokeWidth={1.5}
-        />
+        <g key={`${id}>${p.e.localId}`}>
+          <path className="wire-hit" d={d} />
+          <path
+            data-testid="sfc-link"
+            data-from={id}
+            data-to={p.e.localId}
+            d={d}
+            fill="none"
+            stroke="var(--c-text)"
+            strokeWidth={1.5}
+          />
+        </g>
       );
     }
   }

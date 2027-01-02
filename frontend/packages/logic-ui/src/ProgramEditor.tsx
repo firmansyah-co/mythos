@@ -63,6 +63,7 @@ import { FbdEditor } from './FbdEditor';
 import { FBD_KIT } from './FbdInstructions';
 import { FbdView } from './FbdView';
 import { readLadder, type Ladder } from './ladder';
+import { BranchGuard } from './BranchRoute';
 import { LadderEditor } from './LadderEditor';
 import { LadderView, type LadderLive } from './LadderView';
 import { InstructionsCard } from './LdInstructions';
@@ -1962,6 +1963,7 @@ function CheckSummary({ doc }: { doc: ProgramDoc }) {
 }
 
 export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (name: string) => void }) {
+  const [routing, setRouting] = useState(false);
   const phase = usePrograms((s) => s.phase);
   const loadError = usePrograms((s) => s.loadError);
   const doc = usePrograms((s) => s.programs.find((d) => d.entry.name === name));
@@ -2144,7 +2146,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
 
   const may = mayEngineer();
   const dirty = isDirty(doc);
-  const working = busy !== null;
+  const working = routing || busy !== null;
   const state = runState(name, runtimes, doc.variablesProgram, doc.variablesVersion, unattributedOf(active, projectId, runtimes.runtimes));
   // Load replaces the instance named like the program: not offered for one that runs in a
   // runtime of another id, where it would report a load it did not make.
@@ -2337,7 +2339,7 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
       <div className="logic-editor">
         <VariablesPanel
           doc={doc}
-          readOnly={!may}
+          readOnly={!may || routing}
           state={shown}
           watching={watching}
           unattributed={unattributed}
@@ -2345,25 +2347,27 @@ export function ProgramEditor({ name, onRemoved }: { name: string; onRemoved?: (
           onStChange={stModel === null ? null : setStDeclarations}
         />
         <div className="logic-editor__source">
-          {isLadder && ladder !== null ? (
-            <LadderPanel doc={doc} ladder={ladder} state={shown} watching={watching} may={may} />
-          ) : isFbd && fbd !== null ? (
-            <FbdPanel doc={doc} fbd={fbd} state={shown} watching={watching} may={may} />
-          ) : isSfc && sfc !== null ? (
-            <SfcPanel doc={doc} sfc={sfc} state={shown} watching={watching} may={may} editor={editor} text={sfcText} />
-          ) : (
-            <SourceEditor
-              ref={editor}
-              source={stModel?.body ?? doc.source}
-              callVars={stModel?.rows} excludeCall={name}
-              file={{ path: 'logic/programs/' + name + '.st', fullSource: doc.source,
-                firstLine: stModel?.bodyLine ?? 1, saved: doc.source === doc.savedSource }}
-              suggestions={suggestions ?? []}
-              readOnly={!may}
-              diagnostics={stDiagnostics}
-              onChange={stModel === null ? (source) => setSource(name, source) : setStBody}
-            />
-          )}
+          <BranchGuard.Provider value={setRouting}>
+            {isLadder && ladder !== null ? (
+              <LadderPanel doc={doc} ladder={ladder} state={shown} watching={watching} may={may} />
+            ) : isFbd && fbd !== null ? (
+              <FbdPanel doc={doc} fbd={fbd} state={shown} watching={watching} may={may} />
+            ) : isSfc && sfc !== null ? (
+              <SfcPanel doc={doc} sfc={sfc} state={shown} watching={watching} may={may} editor={editor} text={sfcText} />
+            ) : (
+              <SourceEditor
+                ref={editor}
+                source={stModel?.body ?? doc.source}
+                callVars={stModel?.rows} excludeCall={name}
+                file={{ path: 'logic/programs/' + name + '.st', fullSource: doc.source,
+                  firstLine: stModel?.bodyLine ?? 1, saved: doc.source === doc.savedSource }}
+                suggestions={suggestions ?? []}
+                readOnly={!may}
+                diagnostics={stDiagnostics}
+                onChange={stModel === null ? (source) => setSource(name, source) : setStBody}
+              />
+            )}
+          </BranchGuard.Provider>
         </div>
       </div>
     </div>

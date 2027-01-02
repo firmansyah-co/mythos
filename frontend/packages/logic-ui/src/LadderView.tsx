@@ -426,19 +426,21 @@ export function PouView({
         const rung = rungOf(e.localId) ?? rungOf(c.from);
         const state = powerState(live, rung, c.from, { output });
         links.push(
-          <path
-            key={`${c.from}.${output}>${e.localId}.${index}`}
-            data-testid="ld-link"
-            data-from={c.from}
-            data-output={output}
-            data-to={e.localId}
-            data-state={state}
-            d={d}
-            fill="none"
-            stroke={STROKE[state]}
-            strokeWidth={state === 'on' ? 3 : 1.5}
-            strokeDasharray={DASH[state]}
-          />
+          <g key={`${c.from}.${output}>${e.localId}.${index}`}>
+            <path className="wire-hit" d={d} />
+            <path
+              data-testid="ld-link"
+              data-from={c.from}
+              data-output={output}
+              data-to={e.localId}
+              data-state={state}
+              d={d}
+              fill="none"
+              stroke={STROKE[state]}
+              strokeWidth={state === 'on' ? 3 : 1.5}
+              strokeDasharray={DASH[state]}
+            />
+          </g>
         );
       }
       // Past the point where they join, the links carry the junction's power (§8.2.3).

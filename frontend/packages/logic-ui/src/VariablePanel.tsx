@@ -310,7 +310,7 @@ export function VariablePanel({ declarations, monitor, count, bindings, forced, 
           </>
         )}
       </div>
-      <div ref={content} id={id} className="variable-content" hidden={!body}>
+      <div ref={content} id={id} className="variable-content" tabIndex={0} role="region" aria-label="Variable details" hidden={!body}>
         {issue}
         {tips && (
           <div className="variable-tips">
